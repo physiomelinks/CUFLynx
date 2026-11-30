@@ -78,6 +78,7 @@ from examples import EXAMPLE_MODELS, media_type as example_media_type
 from local_sensitivity import local_gradient_sources
 import ca_imports
 import export_pipeline
+import schema_checks
 from optimiser_budget import default_method as default_param_id_method
 from model_codegen import resolve_model_path, reset_cache as reset_codegen
 from obs_data import (
@@ -852,6 +853,9 @@ def _config_payload(output_dir: str = "") -> dict:
         # prediction_items (its param_id.validation, CA #535). CUFLynx scores
         # nothing itself, so without it the Analysis tab has only a note to show.
         "held_out_validation_supported": ca_accepts_held_out(),
+        # Whether libcuflynx checks input files against their schemas here
+        # (schema_checks.status); the release smoke test fails without it.
+        "schema_checks": schema_checks.status(),
         # The params_for_id `prior` vocabulary, from CA's schema, so the params
         # editor can offer a picker instead of dropping the column (which
         # silently reverted every non-uniform prior to uniform).
