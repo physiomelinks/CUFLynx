@@ -356,7 +356,9 @@ function applyLoadedOutputs(found) {
   // The per-generation history behind the best fit. Without it a reopened
   // calibration showed its result and an empty Progress tab, which reads as
   // "this run recorded nothing".
-  if (found.progress?.cost_history?.length) calib.applyProgress(found.progress)
+  if (found.progress?.cost_history?.length || found.progress?.param_history?.length) {
+    calib.applyProgress(found.progress)
+  }
 
   if (found.uq?.params?.length) {
     uq.params.value = found.uq.params

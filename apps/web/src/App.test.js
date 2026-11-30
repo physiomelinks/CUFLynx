@@ -3399,6 +3399,13 @@ describe('App.vue reopening a working dir', () => {
     expect(wrapper.vm.calib.paramHistory.value.paramNames).toEqual(['a/alpha'])
   })
 
+  it('fills the Progress tab from a run that recorded parameters and no costs (CMA-ES)', async () => {
+    const base = FOUND()
+    const wrapper = await load({ ...base, progress: { ...base.progress, cost_history: [] } })
+    expect(wrapper.vm.calib.costHistory.value).toEqual([])
+    expect(wrapper.vm.calib.paramHistory.value.generations).toEqual([[0.2], [0.4]])
+  })
+
   it('fills the sensitivity heatmap, which is read off a saved run', async () => {
     // `sa.indices` is a computed over the selected result: the old code assigned
     // to it, which changed nothing at all and left this panel empty.
