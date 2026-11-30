@@ -507,6 +507,30 @@ describe('App.vue', () => {
       wrapper.unmount()
     })
 
+    it('opens a run folder with no model of its own on the target, with its steps\' results',
+      async () => {
+        // a module-array target is built, not a file: its steps record no model here
+        localStorage.setItem('cuflynx-working-dir', '/repo')
+        loadWorkingDir.mockResolvedValueOnce({
+          found: ['calibration', 'study inputs'], missing: [], warnings: [],
+          calibration: { best: { params: { 'SGLT1/Scale_SGLT1': 0.0011 }, cost: 0.01 } },
+          study: { model: null, obs_data: '/repo/o.json', params_for_id: '/repo/p.json' },
+          study_workflow: opened })
+        const wrapper = shallowMount(App)
+        await flushPromises()
+        getWorkflow.mockResolvedValueOnce(described({ steps: { a: { status: 'done' } } }))
+        openWorkflowView.mockClear()
+        openStudyFromOutputs.mockClear()
+        wrapper.findComponent({ name: 'FileImport' }).vm.$emit('load-working-dir')
+        await flushPromises()
+        expect(openStudyFromOutputs).not.toHaveBeenCalled()
+        expect(openWorkflowView).toHaveBeenCalledWith('target', '/repo', expect.anything())
+        expect(wrapper.vm.sim.status.value).not.toBe('error')
+        expect(wrapper.vm.loadedOutputsSummary).toBe('Loaded calibration, study inputs. '
+          + 'Opened calibration workflow enterocyte (1 of 1 steps done)')
+        wrapper.unmount()
+      })
+
     it('adds the workflow to what the panels loaded', async () => {
       localStorage.setItem('cuflynx-working-dir', '/repo')
       loadWorkingDir.mockResolvedValueOnce({
