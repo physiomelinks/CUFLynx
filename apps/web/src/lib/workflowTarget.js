@@ -263,6 +263,51 @@ export function figureReads(figure, steps, figures) {
   return Object.entries(out).map(([from, files]) => ({ from, files }))
 }
 
+// the steps run after a fit rather than merged into the target
+const RUN_AFTER = ['sweep', 'simulate', 'figure']
+
+/**
+ * The ids of the steps the workflow chart draws right of the target box. Left of it go the
+ * steps merged into the target (calibration, combine, a set that is not point-only) and
+ * everything they take from; right of it the steps run on the target (`on_target`), every
+ * other sweep, simulate and figure step, whatever takes from one of those (so every arrow
+ * points right), and a point-only set whose every taker is right of the target. With nothing
+ * merged into the target, only the `on_target` steps and what takes from them go right.
+ * `steps` may hold drafts (`draft: true`, merged into nothing); `pending` are arrows to
+ * them ({source, target}).
+ */
+export function stepsAfterTarget(steps, pending = []) {
+  const byId = Object.fromEntries(steps.map((s) => [s.id, s]))
+  const sources = (s) => [...(s.draft ? [] : referencesOf(s, steps).map(([, id]) => id)),
+    ...pending.filter((l) => l.target === s.id).map((l) => l.source)].filter((id) => id in byId)
+  const isMerged = (s) => !s.draft && (['calibration', 'combine'].includes(kindOf(s))
+    || (kindOf(s) === 'set' && !s.point))
+  const before = new Set()
+  const todo = steps.filter(isMerged)
+  while (todo.length) {
+    const s = todo.pop()
+    if (before.has(s.id)) continue
+    before.add(s.id)
+    todo.push(...sources(s).map((id) => byId[id]))
+  }
+  const after = new Set(steps.filter((s) => !before.has(s.id)
+    && (s.on_target || (before.size && !s.draft && RUN_AFTER.includes(kindOf(s))))).map((s) => s.id))
+  for (let changed = true; changed;) {
+    changed = false
+    for (const s of steps) {
+      if (before.has(s.id) || after.has(s.id) || !sources(s).some((id) => after.has(id))) continue
+      after.add(s.id)
+      changed = true
+    }
+  }
+  for (const s of steps) {
+    if (kindOf(s) !== 'set' || !s.point || before.has(s.id) || after.has(s.id)) continue
+    const takers = steps.filter((t) => sources(t).includes(s.id))
+    if (takers.length && takers.every((t) => after.has(t.id))) after.add(s.id)
+  }
+  return after
+}
+
 /**
  * Where each step sits in the workflow chart: `{id: {col, row}}`. A step is one column right
  * of the furthest-right step it takes from (so every arrow points right), and a column holds

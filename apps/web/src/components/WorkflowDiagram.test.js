@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import { mount } from '@vue/test-utils'
 import WorkflowDiagram from './WorkflowDiagram.vue'
-import { edgesOf, layoutSteps } from '../lib/workflowTarget'
+import { edgesOf, layoutSteps, stepsAfterTarget } from '../lib/workflowTarget'
 
 const steps = [
   { id: 'sliders-1', kind: 'set', point: true, set: [{ parameter: 'm/alpha', value: 2 }] },
@@ -276,6 +276,51 @@ describe('WorkflowDiagram', () => {
     expect(box).toContain('figures · 2 files · sweep_traces')
     expect(box).toContain('sweep ← run')
     expect(c.find('[data-testid="workflow-node-run"]').text()).toContain('simulation')
+  })
+
+  it('puts sweeps, simulations and figures not merged into the target right of it', () => {
+    // the enterocyte workflow: a sweep at a calibration's result and a figure reading it are
+    // run after the fit, not merged into the target, so they sit right of the target box
+    const c = chart({
+      steps: [
+        { id: 'sliders', kind: 'set', point: true, set: [{ parameter: 'm/a', value: 1 }] },
+        { id: 'kir', start_from: 'sliders', settings: {} },
+        { id: 'whole_cell', fixed_from: ['kir'], settings: {} },
+        { id: 'dose', kind: 'set', point: true, set: [{ parameter: 'm/d', value: 2 }] },
+        { id: 'scan', kind: 'sweep', result_from: 'kir', start_from: 'dose' },
+        { id: 'run', kind: 'simulate', result_from: 'whole_cell' },
+        { id: 'traces', kind: 'figure', function: 'figures/standard_figures.py:sweep_traces',
+          inputs: { sweep: { sweep: 'scan' } } },
+        { id: 'sobol', kind: 'sensitivity', settings: { sa_options: { method: 'sobol' } } },
+      ],
+    })
+    const left = (id) => parseFloat(c.find(`[data-testid="${id}"]`).attributes('style').match(/left: ([\d.]+)px/)[1])
+    const target = left('workflow-node-target')
+    for (const id of ['scan', 'run', 'traces', 'dose']) {
+      expect(left(`workflow-node-${id}`), id).toBeGreaterThan(target)
+    }
+    // what is merged into the target, what it takes from, and the analyses stay left of it
+    for (const id of ['sliders', 'kir', 'whole_cell', 'sobol']) {
+      expect(left(`workflow-node-${id}`), id).toBeLessThan(target)
+    }
+    // every arrow still points right
+    expect(left('workflow-node-scan')).toBeGreaterThan(left('workflow-node-dose'))
+    expect(left('workflow-node-traces')).toBeGreaterThan(left('workflow-node-scan'))
+    expect(c.find('[data-testid="workflow-edge-kir-scan"]').exists()).toBe(true)
+  })
+
+  it('keeps a sweep left when a calibration takes from it, and lays out no target for sweeps alone', () => {
+    expect([...stepsAfterTarget([
+      { id: 'scan', kind: 'sweep' },
+      { id: 'fit', start_from: 'scan', settings: {} },
+    ])]).toEqual([])
+    expect([...stepsAfterTarget([{ id: 'scan', kind: 'sweep' }])]).toEqual([])
+    // and whatever takes from a step right of the target goes right of it too
+    expect([...stepsAfterTarget([
+      { id: 'fit', settings: {} },
+      { id: 'scan', kind: 'sweep', result_from: 'fit' },
+      { id: 'mcmc', kind: 'uq', result_from: 'scan' },
+    ])].sort()).toEqual(['mcmc', 'scan'])
   })
 
   it('arrows into or out of one box run side by side, and the whole of one lights up', async () => {
