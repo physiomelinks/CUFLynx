@@ -628,32 +628,36 @@ const PANEL_REFS = { calibration: calibrationPanel, sensitivity: sensitivityPane
   emulator: emulatorPanel, ia: iaPanel }
 
 /**
- * A step clicked in the Workflow view: its panel opens on the left with the step's
- * settings, and the next run from it changes this step (and reruns what takes from it).
+ * A step clicked in the Workflow view: it is selected and its view opens as the study.
+ * A step a panel makes also opens that panel on the left with its settings, and the next
+ * run from it changes this step (and reruns what takes from it); a run of another kind
+ * leaves it alone (runTargetFor).
  */
 async function onSelectWorkflowStep(stepId) {
   const step = workflowFileSteps.value.find((s) => s.id === stepId)
   if (!step) return
-  const panel = stepPanel(step.kind)
-  if (!panel || !PANEL_REFS[panel]) {
-    wf.error.value = `Step ${stepId} is a ${step.kind} step: no panel makes it, so it has no settings to change here.`
-    return
-  }
   wf.error.value = ''
   // Selected and its panel filled at once; its model then loads behind (CA generates it,
   // seconds on a library model), so a click is not held up by it.
   wf.editStep(stepId)
-  leftTab.value = panel
-  await nextTick()
-  const fill = () => PANEL_REFS[panel].value?.applySettings?.(panelSettings(step, wf.described.value))
-  fill()
+  const panel = stepPanel(step.kind)
+  const fill = PANEL_REFS[panel]
+    ? () => PANEL_REFS[panel].value?.applySettings?.(panelSettings(step, wf.described.value))
+    : null
+  if (fill) {
+    leftTab.value = panel
+    await nextTick()
+    fill()
+  }
   // the step becomes the current study, so Imports show its model, obs_data and
-  // params_for_id; a step with no model of its own (a set step, a sweep on the target) has
-  // nothing to load
-  if (workflowDetails.value[stepId]?.viewable !== false) {
-    const loaded = await onSelectWorkflowTab(stepId)
+  // params_for_id; a sweep or simulation on the target shows the target, and a step with no
+  // model at all (a set, a figure, a reduction) has nothing to load
+  const view = workflowDetails.value[stepId]?.viewable !== false ? stepId
+    : step.on_target ? 'target' : null
+  if (view) {
+    const loaded = await onSelectWorkflowTab(view)
     // a study loaded may re-seed a panel's defaults: fill it again, if still this step's
-    if (loaded && wf.target.value?.step === stepId) fill()
+    if (loaded && fill && wf.target.value?.step === stepId) fill()
   }
 }
 
