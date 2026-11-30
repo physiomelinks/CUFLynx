@@ -57,8 +57,13 @@ def sleepy_worker(tmp_path, monkeypatch):
     return script
 
 
-def _in_thread(fn, *args, **kwargs):
-    """Run ``fn`` on a thread; returns (thread, box) with box["value"] or box["error"]."""
+def _in_thread(fn, *args, ready=None, **kwargs):
+    """Run ``fn`` on a thread; returns (thread, box) with box["value"] or box["error"].
+
+    ``ready``: a condition to wait for (up to 10 s) before returning, such as the run
+    being in flight; without one, a short fixed wait. A fixed wait is not enough where
+    the call first starts the worker process, which a slow CI runner can take longer
+    over."""
     box = {}
 
     def run():
@@ -69,15 +74,27 @@ def _in_thread(fn, *args, **kwargs):
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
-    time.sleep(0.15)  # let it reach the worker before the next request
+    if ready is None:
+        time.sleep(0.15)  # let it reach the worker before the next request
+        return t, box
+    deadline = time.monotonic() + 10
+    while not ready():
+        assert time.monotonic() < deadline, "the call never got to the worker"
+        time.sleep(0.01)
     return t, box
+
+
+def _live_in_flight(get_worker):
+    """A ``ready`` condition: the worker ``get_worker()`` returns is running a live call."""
+    return lambda: (w := get_worker()) is not None and bool(w._in_flight_live)
 
 
 def test_a_newer_live_run_stops_a_long_one(sleepy_worker):
     worker = SimWorker(sys.executable, SETTINGS, timeout=30)
     worker.start()
     try:
-        t, box = _in_thread(worker.call, "run_protocol", live=True, model_id="whole_cell", sleep=20)
+        t, box = _in_thread(worker.call, "run_protocol", live=True, model_id="whole_cell", sleep=20,
+                            ready=_live_in_flight(lambda: worker))
         started = time.monotonic()
         with pytest.raises(WorkerGone):
             worker.call("run_protocol", live=True, model_id="channel", sleep=0)
@@ -126,7 +143,8 @@ def test_a_live_run_can_be_cancelled(sleepy_worker):
     worker.start()
     try:
         assert worker.interrupt("cancelled") is False, "nothing in flight"
-        t, box = _in_thread(worker.call, "run_protocol", live=True, model_id="a", sleep=20)
+        t, box = _in_thread(worker.call, "run_protocol", live=True, model_id="a", sleep=20,
+                            ready=_live_in_flight(lambda: worker))
         assert worker.interrupt("cancelled") is True
         t.join(5)
         assert isinstance(box.get("error"), WorkerStopped)
@@ -146,7 +164,8 @@ def engine_with_worker(sleepy_worker, monkeypatch):
 
 def test_the_engine_restarts_the_worker_for_the_newer_run(engine_with_worker):
     eng = engine_with_worker
-    t, box = _in_thread(eng._worker_call, "run_protocol", {}, live=True, model_id="whole_cell", sleep=20)
+    t, box = _in_thread(eng._worker_call, "run_protocol", {}, live=True, model_id="whole_cell", sleep=20,
+                        ready=_live_in_flight(lambda: eng._worker))
     reply = eng._worker_call("run_protocol", {}, live=True, model_id="channel", sleep=0)
     t.join(5)
     assert reply["result"]["model_id"] == "channel"
@@ -158,7 +177,8 @@ def test_the_engine_restarts_the_worker_for_the_newer_run(engine_with_worker):
 def test_cancel_live_stops_the_run_in_flight(engine_with_worker):
     eng = engine_with_worker
     assert eng.cancel_live() is False
-    t, box = _in_thread(eng._worker_call, "run_protocol", {}, live=True, model_id="a", sleep=20)
+    t, box = _in_thread(eng._worker_call, "run_protocol", {}, live=True, model_id="a", sleep=20,
+                        ready=_live_in_flight(lambda: eng._worker))
     assert eng.cancel_live() is True
     t.join(5)
     assert box["error"].reason == "cancelled"
