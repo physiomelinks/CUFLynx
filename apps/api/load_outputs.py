@@ -686,7 +686,10 @@ def _with_study_steps(output_dir: str, result: dict, missing: list) -> None:
                 result[section] = value
         used[panel] = step.get("step")
     result["study_steps"] = used
-    result["study"] = _study_from_steps(result.get("study"), steps)
+    result["warnings"] = list(result.get("warnings") or [])
+    result["study"] = _study_from_steps(
+        result.get("study"), steps, study_workflow.workflow_path(output_dir),
+        result["warnings"])
 
 
 def _sobol_progress(directory: str) -> dict | None:
@@ -728,11 +731,28 @@ def _run_progress(output_dir: str, result: dict) -> dict:
     return {"sobol": sobol, "emulator": emulator, "profile": profile}
 
 
-def _study_from_steps(study: dict | None, steps: dict) -> dict:
+def _workflow_step_input(workflow_file: str, step_id, key: str) -> str | None:
+    """The ``key`` file (obs_data, params_for_id) that ``step_id`` of ``workflow_file``
+    names, resolved against the workflow file's folder; None when it names none."""
+    try:
+        raw = study_workflow.read_raw(workflow_file)
+    except (OSError, ValueError):
+        return None
+    step = next((s for s in raw.get("steps") or [] if isinstance(s, dict)
+                 and s.get("id") == step_id), None)
+    name = (step or {}).get(key)
+    if not isinstance(name, str):
+        return None
+    return os.path.normpath(os.path.join(os.path.dirname(workflow_file), name))
+
+
+def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
+                      warnings: list) -> dict:
     """``study`` with what it could not find taken from the study workflow: the model the
     steps ran (the target) and the obs_data and params_for_id of the latest calibration step
     (else of the latest step; a uq step's obs_data is its MLE copy). A working dir reopened
-    with no model loaded has no file prefix to find them by."""
+    with no model loaded has no file prefix to find them by. An input recorded where it is
+    not now comes from ``workflow_file``'s step, else is named in ``warnings``."""
     study = dict(study or {})
     source = steps.get("calibration") or max(
         steps.values(), key=lambda r: _iso_time(r.get("finished")) or 0)
@@ -747,6 +767,17 @@ def _study_from_steps(study: dict | None, steps: dict) -> dict:
         "obs_data": existing((inputs.get("obs_data") or {}).get("path")),
         "params_for_id": existing((inputs.get("params_for_id") or {}).get("path")),
     }
+    # The workflow's own step names its inputs relative to the workflow file, which is what
+    # the run directory belongs to: those first (a changed one marks the step stale), so a
+    # run made in another folder or on another machine opens with this folder's files.
+    for key in ("obs_data", "params_for_id"):
+        own = existing(_workflow_step_input(workflow_file, source.get("step"), key))
+        recorded = (inputs.get(key) or {}).get("path")
+        found[key] = own or found[key]
+        if recorded and not found[key]:
+            warnings.append(f"the {key} of step {source.get('step')} was not found: "
+                            f"{recorded} is not on this machine, and the workflow names "
+                            f"none that is")
     if not study.get("model") and found["model"]:
         study["model_is_calibrated"] = False
         study["file_prefix"] = study.get("file_prefix") or os.path.splitext(
