@@ -2509,6 +2509,40 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.model.modelId.value).not.toBe('kir-model')
   })
 
+  it('a clicked step no panel makes opens its view, with no error', async () => {
+    const { openWorkflowView } = await import('./lib/api')
+    const wrapper = await mountApp()
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: '/p/w.json',
+      workflow: { workflow_name: 'w', target: { module_array: 'a.json' },
+                  steps: [{ id: 'sglt1' },
+                          { id: 'sglt1_glucose_sweep', kind: 'sweep', result_from: 'sglt1' },
+                          { id: 'energy_cost', kind: 'sweep', on_target: true },
+                          { id: 'fig5', kind: 'figure', inputs: { sglt1: { sweep: 'sglt1_glucose_sweep' } } }] },
+    }
+    const leftTab = wrapper.vm.leftTab
+    openWorkflowView.mockClear()
+    const opened = { model_id: 'm', model_filename: 'm.cellml', workflow_view: {} }
+    openWorkflowView.mockResolvedValueOnce(opened)
+    await wrapper.vm.onSelectWorkflowStep('sglt1_glucose_sweep')
+    expect(wrapper.vm.wf.error.value).toBe('')
+    expect(openWorkflowView).toHaveBeenCalledWith('sglt1_glucose_sweep', expect.anything(), expect.anything())
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'sglt1_glucose_sweep' })
+    // no panel makes it, so the left-hand tab stays as it was
+    expect(wrapper.vm.leftTab).toBe(leftTab)
+    // a sweep on the target has no model of its own: the target opens
+    openWorkflowView.mockClear()
+    openWorkflowView.mockResolvedValueOnce(opened)
+    await wrapper.vm.onSelectWorkflowStep('energy_cost')
+    expect(openWorkflowView).toHaveBeenCalledWith('target', expect.anything(), expect.anything())
+    // a figure step has no model: selected (Analysis shows its figures), nothing loaded
+    openWorkflowView.mockClear()
+    await wrapper.vm.onSelectWorkflowStep('fig5')
+    expect(wrapper.vm.wf.error.value).toBe('')
+    expect(openWorkflowView).not.toHaveBeenCalled()
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'fig5' })
+  })
+
   it("a model box's Calibrate opens its model alone and asks for the step's obs_data", async () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await mountApp()
@@ -2583,10 +2617,12 @@ describe('analysis runs carry the protocol window', () => {
     expect(startCalibration.mock.calls[0][1].workflow_target).toEqual(
       { mode: 'edit', step: 'calibration-1', workflow: path })
 
-    // a step no panel makes says so, and changes nothing
+    // a step no panel makes is selected with no error, and leaves the panel as it was; a
+    // calibration run then does not change it
     await wrapper.vm.onSelectWorkflowStep('sliders-1')
-    expect(wrapper.vm.wf.error.value).toContain('no panel makes it')
+    expect(wrapper.vm.wf.error.value).toBe('')
     expect(wrapper.vm.leftTab).toBe('calibration')
+    expect(wrapper.vm.wf.runTarget('calibration')).not.toMatchObject({ step: 'sliders-1' })
 
     // a second calibration has to be asked for: New step puts a box on the chart, and the
     // next run makes it, once

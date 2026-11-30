@@ -281,19 +281,22 @@ const progressText = computed(() => {
           @click="emit('close')"
         />
       </div>
+      <Message
+        v-if="described.plan_error"
+        severity="error"
+        :closable="false"
+        data-testid="workflow-plan-error"
+      >
+        <strong>libcuflynx cannot plan this workflow.</strong> Until it can, nothing runs and the
+        chart has no boxes of where the values come from. A libcuflynx older than the workflow
+        (Settings: CA directory or Python) refuses it.
+        <div class="wf-plan-error">{{ described.plan_error }}</div>
+      </Message>
       <p v-if="workflow.description" class="wf-hint">{{ workflow.description }}</p>
       <p class="wf-hint" :title="described.path">
         <code>{{ described.path }}</code><br />
         Run directory: <code>{{ described.output_dir }}</code>
       </p>
-      <Message
-        v-if="described.plan_error"
-        severity="warn"
-        :closable="false"
-        data-testid="workflow-plan-error"
-      >
-        {{ described.plan_error }}
-      </Message>
       <Message
         v-for="problem in problems"
         :key="problem"
@@ -616,6 +619,12 @@ const progressText = computed(() => {
   background: #fff;
   border: 1px solid var(--p-content-border-color, #555);
   border-radius: 4px;
+}
+.wf-plan-error {
+  margin-top: 0.3rem;
+  font-family: var(--p-font-family-mono, monospace);
+  font-size: 0.78rem;
+  white-space: pre-wrap;
 }
 .wf-intro,
 .wf-hint {
