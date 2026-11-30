@@ -311,6 +311,8 @@ class WorkflowManager:
         self.view_models: dict[str, str] = {}
         # an uploaded workflow's files named relative to its folder and not there (UPLOAD_HINT)
         self.upload_missing: list[str] = []
+        # the copy of a stored version ``_edit`` is writing into, while it does
+        self._edit_root: str | None = None
         self._job: WorkflowJob | None = None
         self._lock = threading.Lock()
 
@@ -604,12 +606,14 @@ class WorkflowManager:
         try:
             shutil.copytree(folder, scratch, dirs_exist_ok=True)
             self.path = os.path.join(scratch, relative)
+            self._edit_root = scratch
             written = write()
             self.path = str(working_dir.store(root, kind, scratch, relative))
         except BaseException:
             self.path = original
             raise
         finally:
+            self._edit_root = None
             shutil.rmtree(scratch, ignore_errors=True)
         if not working_dir.is_inside(scratch, written):
             return written                  # a file outside the workflow's folder
@@ -688,14 +692,21 @@ class WorkflowManager:
         if role == "params_for_id":
             content = _params_for_id_json(content)
         named = step.get(role)
+        path = first = None
         if isinstance(named, str) and named and (
                 role != "params_for_id" or named.lower().endswith(".json")):
             path = self._resolve(named)
-        else:
-            # a new file: beside the workflow, or a CSV's .json beside the CSV; one already
-            # there is never taken over
-            first = (os.path.splitext(named)[0] + ".json" if isinstance(named, str) and named
-                     else f"{step_id}{STEP_INPUTS[role]}")
+            if self._edit_root and not working_dir.is_inside(self._edit_root, path):
+                # a stored version keeps only its own folder: a file it names outside it (an
+                # uploaded workflow's "../" path) is written beside the workflow instead
+                path, first = None, os.path.basename(named)
+                self.upload_missing = [f for f in self.upload_missing
+                                       if os.path.normpath(f) != os.path.normpath(named)]
+        elif isinstance(named, str) and named:
+            first = os.path.splitext(named)[0] + ".json"    # a CSV's .json beside the CSV
+        if path is None:
+            # a new file; one already there is never taken over
+            first = first or f"{step_id}{STEP_INPUTS[role]}"
             name, n = first, 2
             while os.path.exists(self._resolve(name)):
                 stem, ext = os.path.splitext(first)
