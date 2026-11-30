@@ -182,6 +182,24 @@ describe('WorkflowPanel', () => {
     expect(html.indexOf('workflow-plan-error')).toBeLessThan(html.indexOf(described.path))
   })
 
+  it('says to open an uploaded workflow with Browse when its relative files are missing', () => {
+    const hint = 'This workflow names its files relative to its own folder, which an upload ' +
+      'does not carry, so these are not found: fit_a_obs_data.json. Open it with Browse (the ' +
+      'folder icon next to Open), or upload an OMEX that packs its files.'
+    expect(mountPanel({ described, tabs }).find('[data-testid="workflow-upload-hint"]').exists())
+      .toBe(false)
+    const panel = mountPanel({
+      described: { ...described, upload_hint: hint, plan_error: 'its obs_data file does not exist' },
+      tabs,
+    })
+    const shown = panel.find('[data-testid="workflow-upload-hint"]')
+    expect(shown.text()).toBe(hint)
+    expect(shown.attributes('severity')).toBe('warn')
+    // read before CA's own refusal, which names the upload's folder, not the user's
+    const html = panel.html()
+    expect(html.indexOf('workflow-upload-hint')).toBeLessThan(html.indexOf('workflow-plan-error'))
+  })
+
   it("shows CA's warnings about the workflow, which do not stop a run (CA's refusals do)", () => {
     const problem = 'calibration workflow "study": 1 parameter(s) of m are calibrated by more ' +
       "than one step, and the later step replaces the earlier: \"m/a\" by 'c-1', then 'c-2'"

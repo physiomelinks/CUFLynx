@@ -172,6 +172,58 @@ def ca_workflow(name: str):
         raise WorkflowUnavailable(NEEDS_CA) from exc
 
 
+#: Shown on an uploaded workflow whose files, named relative to its own folder, are not there.
+UPLOAD_HINT = ("This workflow names its files relative to its own folder, which an upload "
+               "does not carry, so these are not found: {files}. Open it with Browse (the "
+               "folder icon next to Open), or upload an OMEX that packs its files.")
+
+
+def missing_relative_files(path: str, module_library_dirs: list[str]) -> list[str]:
+    """The files the workflow at ``path`` names relative to its own folder that are not
+    there, as named (relative to that folder). Which strings are such files is CA's:
+    ``load_workflow`` makes each one absolute against the workflow's folder, so they are
+    the strings that differ when the same file is parsed from another folder.
+    [] when CA refuses the workflow: the view shows CA's reason."""
+    path = os.path.abspath(path)
+    folder = os.path.dirname(path)
+    try:
+        here = list(_strings(_ca_call("load_workflow", path, module_library_dirs)))
+        with tempfile.TemporaryDirectory(prefix="cuflynx_workflow_") as elsewhere:
+            # deeper than ``folder``, so a "../" that climbs past the root from there differs
+            deeper = os.path.join(elsewhere, *["d"] * (folder.count(os.sep) + 1))
+            os.makedirs(deeper)
+            copy = shutil.copy(path, deeper)
+            there = list(_strings(_ca_call("load_workflow", copy, module_library_dirs)))
+    except (WorkflowError, WorkflowUnavailable):
+        return []
+    return sorted({os.path.relpath(a, folder) for a, b in zip(here, there)
+                   if a != b and os.path.isabs(a) and not os.path.exists(a)})
+
+
+def _strings(obj, seen: set | None = None):
+    """Every string (and path) inside ``obj``, in a fixed order: a CA object's attributes,
+    dicts and sequences (not sets, whose order differs between two parses)."""
+    if isinstance(obj, (str, os.PathLike)):
+        yield os.fspath(obj)
+        return
+    seen = set() if seen is None else seen
+    if id(obj) in seen:
+        return
+    seen.add(id(obj))
+    if isinstance(obj, dict):
+        items = obj.values()
+    elif isinstance(obj, (list, tuple)):
+        items = obj
+    elif hasattr(obj, "__dict__"):
+        items = vars(obj).values()
+    elif hasattr(obj, "__slots__"):
+        items = (getattr(obj, s) for s in obj.__slots__ if hasattr(obj, s))
+    else:
+        return
+    for item in items:
+        yield from _strings(item, seen)
+
+
 def _ca_call(name: str, *args, **kwargs):
     """Call a CA workflow function, turning CA's refusal into a WorkflowError.
 
@@ -255,6 +307,8 @@ class WorkflowManager:
         # model_id -> the tab it was loaded for, so the target's variable mapping can be
         # kept where CA's methods writer looks for it (beside the target's parameters file).
         self.view_models: dict[str, str] = {}
+        # an uploaded workflow's files named relative to its folder and not there (UPLOAD_HINT)
+        self.upload_missing: list[str] = []
         self._job: WorkflowJob | None = None
         self._lock = threading.Lock()
 
@@ -265,6 +319,7 @@ class WorkflowManager:
             self.path = self.output_dir = None
             self.module_library_dirs = []
             self.view_models = {}
+            self.upload_missing = []
         if job and job.proc and job.proc.poll() is None:
             job.proc.terminate()
 
@@ -301,6 +356,7 @@ class WorkflowManager:
         self.path = path
         self.output_dir = os.path.abspath(output_dir) if output_dir else None
         self.module_library_dirs = list(module_library_dirs)
+        self.upload_missing = []
         return {"name": name}
 
     def load_run(self, run_dir: str, module_library_dirs: list[str]) -> dict:
@@ -337,6 +393,11 @@ class WorkflowManager:
             "output_dir": self.output_dir,
             "module_library_dirs": self.module_library_dirs,
         }
+        # an edit of a step's file writes it into the workflow's folder: rechecked each time
+        folder = os.path.dirname(self.path)
+        missing = [f for f in self.upload_missing if not os.path.exists(os.path.join(folder, f))]
+        if missing:
+            out["upload_hint"] = UPLOAD_HINT.format(files=", ".join(missing))
         try:
             with open(self.path) as fh:
                 out["workflow"] = json.load(fh)
