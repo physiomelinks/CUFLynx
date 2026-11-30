@@ -650,12 +650,13 @@ async function onSelectWorkflowStep(stepId) {
     fill()
   }
   // the step becomes the current study, so Imports show its model, obs_data and
-  // params_for_id; a sweep or simulation on the target shows the target, and a step with no
-  // model at all (a set, a figure, a reduction) has nothing to load
+  // params_for_id; a sweep or simulation on the target shows the target's model with its own
+  // obs_data and params_for_id, and a step with no model at all (a set, a figure, a
+  // reduction) has nothing to load
   const view = workflowDetails.value[stepId]?.viewable !== false ? stepId
     : step.on_target ? 'target' : null
   if (view) {
-    const loaded = await onSelectWorkflowTab(view)
+    const loaded = await onSelectWorkflowTab(view, view === stepId ? {} : { inputsFrom: stepId })
     // a study loaded may re-seed a panel's defaults: fill it again, if still this step's
     if (loaded && fill && wf.target.value?.step === stepId) fill()
   }

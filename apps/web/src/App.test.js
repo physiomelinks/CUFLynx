@@ -2509,6 +2509,29 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.model.modelId.value).not.toBe('kir-model')
   })
 
+  it("a clicked step on the target shows the target's model with its own obs_data", async () => {
+    const { openWorkflowView } = await import('./lib/api')
+    const wrapper = await mountApp()
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: '/p/enterocyte_calibration_workflow.json',
+      workflow: { workflow_name: 'enterocyte', target: { module_array: 'a.json' },
+                  steps: [{ id: 'whole_cell', obs_data: 'protocols/target_obs_data.json' },
+                          { id: 'fig16_sweep', kind: 'sweep', on_target: true,
+                            obs_data: 'protocols/fig16_obs_data.json' }] },
+    }
+    openWorkflowView.mockClear()
+    openWorkflowView.mockResolvedValueOnce({
+      model_id: 'target-m', model_filename: 'target.cellml',
+      obs_data: { filename: 'fig16_obs_data.json', protocol_info: {}, data_items: [] },
+      workflow_view: { view: 'target', obs_data_path: '/p/protocols/fig16_obs_data.json' },
+    })
+    await wrapper.vm.onSelectWorkflowStep('fig16_sweep')
+    expect(openWorkflowView).toHaveBeenCalledWith('target', expect.anything(), { inputsFrom: 'fig16_sweep' })
+    expect(wrapper.vm.wf.error.value).toBe('')
+    // Imports show the step's obs_data, not the target's
+    expect(wrapper.vm.loadedObsFilename).toBe('fig16_obs_data.json')
+  })
+
   it('a clicked step no panel makes opens its view, with no error', async () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await mountApp()
@@ -2530,11 +2553,11 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'sglt1_glucose_sweep' })
     // no panel makes it, so the left-hand tab stays as it was
     expect(wrapper.vm.leftTab).toBe(leftTab)
-    // a sweep on the target has no model of its own: the target opens
+    // a sweep on the target has no model of its own: the target opens, with its own inputs
     openWorkflowView.mockClear()
     openWorkflowView.mockResolvedValueOnce(opened)
     await wrapper.vm.onSelectWorkflowStep('energy_cost')
-    expect(openWorkflowView).toHaveBeenCalledWith('target', expect.anything(), expect.anything())
+    expect(openWorkflowView).toHaveBeenCalledWith('target', expect.anything(), { inputsFrom: 'energy_cost' })
     // a figure step has no model: selected (Analysis shows its figures), nothing loaded
     openWorkflowView.mockClear()
     await wrapper.vm.onSelectWorkflowStep('fig5')
