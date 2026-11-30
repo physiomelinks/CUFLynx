@@ -2705,6 +2705,8 @@ async function onModelLoaded(data) {
   // Not awaited: the solver settings an import adopted only need to reach the
   // Settings dialog, and the model must not wait on them.
   refreshConfig()
+  // a reload's summary describes what it loaded: not a model loaded after it
+  loadedOutputsSummary.value = ''
   model.setModel(data)
   // An archive that carries a calibration_workflow.json: offer it in the Workflow
   // tab rather than opening it, which would replace this study with its tabs --
@@ -4001,6 +4003,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :started-at="sim.startedAt.value"
           :cancel-note="cancelNote"
           :notice="backendFallbackNotice"
+          :info="loadedOutputsSummary"
           @cancel="cancelSimulation"
         />
       </section>

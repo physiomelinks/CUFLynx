@@ -3478,6 +3478,15 @@ describe('App.vue reopening a working dir', () => {
     expect(wrapper.vm.loadedOutputsSummary).toContain('calibrated model')
   })
 
+  it('shows what the reload loaded in the status bar, until another model is loaded', async () => {
+    const wrapper = await load()
+    const bar = () => wrapper.findComponent({ name: 'StatusBar' })
+    expect(bar().props('info')).toContain('Opened Model')
+    await wrapper.vm.onModelLoaded({ model_id: 'other', name: 'Other', filename: 'o.cellml' })
+    await flushPromises()
+    expect(bar().props('info')).toBe('')
+  })
+
   it('still shows the results when the study cannot be opened', async () => {
     // Results are worth showing even when the model that produced them is not
     // loadable -- but the failure is said out loud rather than left as an empty
