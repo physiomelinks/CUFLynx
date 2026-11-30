@@ -170,8 +170,16 @@ describe('WorkflowPanel', () => {
 
   it('cannot run a workflow CA could not resolve, and shows why', () => {
     const panel = mountPanel({ described: { ...described, plan_error: 'no lin_a' }, tabs })
-    expect(panel.find('[data-testid="workflow-plan-error"]').text()).toContain('no lin_a')
+    const error = panel.find('[data-testid="workflow-plan-error"]')
+    expect(error.text()).toContain('no lin_a')
     expect(panel.find('[data-testid="workflow-run"]').attributes('disabled')).toBeDefined()
+    // an error, not a warning, first under the workflow's name, saying what it stops and
+    // where to look: a libcuflynx older than the workflow leaves the value boxes out
+    expect(error.attributes('severity')).toBe('error')
+    expect(error.text()).toContain('no boxes of where the values come from')
+    expect(error.text()).toContain('Settings')
+    const html = panel.html()
+    expect(html.indexOf('workflow-plan-error')).toBeLessThan(html.indexOf(described.path))
   })
 
   it("shows CA's warnings about the workflow, which do not stop a run (CA's refusals do)", () => {
