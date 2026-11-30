@@ -89,6 +89,7 @@ import {
 import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
+import WorkflowChoiceDialog from './components/WorkflowChoiceDialog.vue'
 import { requestNotificationPermission } from './lib/notify'
 import { useRunNotifications } from './stores/useRunNotifications'
 import { useSavedRuns } from './stores/useSavedRuns'
@@ -182,13 +183,23 @@ async function showOpenedWorkflow() {
   return `Opened calibration workflow ${wf.name.value} (${progress})`
 }
 
-async function loadOutputsFromDirectory(runDir) {
+// A reload of a working dir with several workflows asks which to open
+// ({choices, chosen, dir, runDir}; null when not asking).
+const workflowChoice = ref(null)
+
+function onChooseWorkflow(path) {
+  const { runDir } = workflowChoice.value ?? {}
+  workflowChoice.value = null
+  loadOutputsFromDirectory(runDir, path)
+}
+
+async function loadOutputsFromDirectory(runDir, workflowPath) {
   const dir = workingDir.value.trim()
   if (!dir || loadingOutputs.value) return
   loadingOutputs.value = true
   try {
     const found = await loadWorkingDir(
-      dir, model.filePrefix.value || undefined, runDir)
+      dir, model.filePrefix.value || undefined, runDir, workflowPath)
     loadedOutputs.value = found
     loadedOutputsWarnings.value = found.warnings ?? []
     // A calibration workflow's run directory holds no one study: its steps each
@@ -205,6 +216,10 @@ async function loadOutputsFromDirectory(runDir) {
     }
     if (found.error) {
       sim.setError(found.error)
+      return
+    }
+    if (found.study_workflow?.choices) {
+      workflowChoice.value = { ...found.study_workflow, dir, runDir }
       return
     }
     // The working dir's workflow, which the server has opened: shown in the Workflow view,
@@ -4468,6 +4483,11 @@ watch(() => obs.obsData.value, scheduleRun)
       @select="(d) => (workingDir = d)"
     />
 
+    <WorkflowChoiceDialog
+      :ask="workflowChoice"
+      @choose="onChooseWorkflow"
+      @cancel="workflowChoice = null"
+    />
     <!-- Save / load slider values to a file (issue #106). -->
     <SaveParamsDialog
       v-model:visible="saveParamsOpen"

@@ -478,6 +478,35 @@ describe('App.vue', () => {
       wrapper.unmount()
     })
 
+    it('asks which workflow when the folder has several, and reloads with the pick', async () => {
+      localStorage.setItem('cuflynx-working-dir', '/repo')
+      const choices = [
+        { path: '/repo/workflow/study/calibration_workflow.json', name: 'study', steps: [] },
+        { path: opened.path, name: 'enterocyte', steps: [] }]
+      loadWorkingDir.mockResolvedValueOnce({
+        found: [], missing: [], warnings: [],
+        study_workflow: { path: choices[0].path, chosen: choices[0].path, choices } })
+      const wrapper = shallowMount(App)
+      await flushPromises()
+      loadWorkingDir.mockClear()
+      wrapper.findComponent({ name: 'FileImport' }).vm.$emit('load-working-dir')
+      await flushPromises()
+      const dialog = wrapper.findComponent({ name: 'WorkflowChoiceDialog' })
+      expect(dialog.props('ask')).toMatchObject({ dir: '/repo', chosen: choices[0].path, choices })
+      expect(wrapper.vm.sim.status.value).not.toBe('error')
+
+      loadWorkingDir.mockResolvedValueOnce({
+        found: [], missing: [], warnings: [], study_workflow: opened })
+      getWorkflow.mockResolvedValueOnce(described(null))
+      dialog.vm.$emit('choose', opened.path)
+      await flushPromises()
+      expect(loadWorkingDir).toHaveBeenLastCalledWith('/repo', undefined, undefined, opened.path)
+      expect(dialog.props('ask')).toBeNull()
+      expect(wrapper.vm.loadedOutputsSummary).toBe(
+        'Opened calibration workflow enterocyte (not run yet)')
+      wrapper.unmount()
+    })
+
     it('adds the workflow to what the panels loaded', async () => {
       localStorage.setItem('cuflynx-working-dir', '/repo')
       loadWorkingDir.mockResolvedValueOnce({

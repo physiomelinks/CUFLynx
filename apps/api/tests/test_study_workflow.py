@@ -10,6 +10,7 @@ The real runs are in ``test_study_workflow_integration.py``.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -1058,3 +1059,88 @@ def test_the_runner_config_names_the_workflow_as_a_str_when_ca_gives_a_path(tmp_
     json.dumps(config)
     assert config["workflow"] == config["study_step"]["workflow"] == str(Builder.path)
     assert plan.path == str(Builder.path) and plan.write() == str(Builder.path)
+
+
+# -- which workflows a working dir has, and which one opens ---------------------------------
+
+def _workflow_at(path: Path, name: str) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"workflow_name": name, "steps": [{"id": "fit"}]}))
+    return str(path)
+
+
+def _cam_workflow(repo: Path, model="enterocyte") -> str:
+    return _workflow_at(repo / "system_models" / "cellular" / model / "parameterisations"
+                        / "uncalibrated" / f"{model}_calibration_workflow.json", model)
+
+
+def test_a_repo_roots_workflow_is_found_where_cam_keeps_it(tmp_path):
+    repo = tmp_path / "repo"
+    cam = _cam_workflow(repo)
+    assert study_workflow.workflow_files(str(repo)) == [cam]
+    assert study_workflow.workflow_path(str(repo)) == cam
+    assert study_workflow.working_dir_of(cam) == str(repo)
+    # its runs go where a working dir's workflow runs go: workflows/<workflow_name>
+    assert study_workflow.run_dir(str(repo), "enterocyte") == str(repo / "workflows" / "enterocyte")
+    # the model's own folder as the working dir finds it too
+    model_dir = repo / "system_models" / "cellular" / "enterocyte"
+    assert study_workflow.workflow_files(str(model_dir)) == [cam]
+    assert study_workflow.working_dir_of(cam) == str(repo)
+
+
+def test_a_fresh_clone_reload_opens_its_cam_workflow_with_no_error(client, opened_files, tmp_path):
+    repo = tmp_path / "repo"
+    cam = _cam_workflow(repo)
+    found = client.get("/api/working-dir/load", params={"dir": str(repo)}).json()
+    assert found["study_workflow"] == {"path": cam, "opened": True}
+    assert opened_files == [cam]
+    assert not found.get("error")
+
+
+def test_a_reload_with_several_workflows_asks_which_and_remembers_the_answer(
+        client, opened_files, tmp_path):
+    repo = tmp_path / "repo"
+    cam = _cam_workflow(repo)
+    own = _workflow_at(repo / "workflow" / "study" / "calibration_workflow.json", "study")
+    os.utime(cam, (1, 1))                       # the study workflow is the latest
+
+    found = client.get("/api/working-dir/load", params={"dir": str(repo)}).json()
+    assert opened_files == []
+    assert found["study_workflow"]["chosen"] == own
+    assert {c["path"] for c in found["study_workflow"]["choices"]} == {cam, own}
+    assert [c["name"] for c in found["study_workflow"]["choices"]] == ["study", "enterocyte"]
+
+    found = client.get("/api/working-dir/load",
+                       params={"dir": str(repo), "workflow": cam}).json()
+    assert found["study_workflow"] == {"path": cam, "opened": True}
+    assert opened_files == [cam]
+    # remembered for the folder: offered first next time, and opened when it is set
+    assert study_workflow.workflow_path(str(repo)) == cam
+    found = client.get("/api/working-dir/load", params={"dir": str(repo)}).json()
+    assert found["study_workflow"]["chosen"] == cam
+    main.workflow.reset()
+    client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(repo)})
+    assert opened_files[-1] == cam
+
+
+def test_a_workflow_named_that_is_not_the_folders_is_not_remembered(
+        client, opened_files, tmp_path):
+    repo = tmp_path / "repo"
+    _cam_workflow(repo)
+    _workflow_at(repo / "workflow" / "study" / "calibration_workflow.json", "study")
+    elsewhere = _workflow_at(tmp_path / "other" / "workflow" / "x" / "calibration_workflow.json", "x")
+    found = client.get("/api/working-dir/load",
+                       params={"dir": str(repo), "workflow": elsewhere}).json()
+    assert opened_files == []
+    assert len(found["study_workflow"]["choices"]) == 2
+    assert study_workflow.chosen_workflow(str(repo)) is None
+
+
+def test_a_workflow_opened_by_path_is_remembered_for_its_working_dir(
+        client, opened_files, tmp_path):
+    repo = tmp_path / "repo"
+    cam = _cam_workflow(repo)
+    _workflow_at(repo / "workflow" / "study" / "calibration_workflow.json", "study")
+    os.utime(cam, (1, 1))
+    client.post("/api/workflow/load", json={"path": cam, "working_dir": str(repo)})
+    assert study_workflow.chosen_workflow(str(repo)) == cam
