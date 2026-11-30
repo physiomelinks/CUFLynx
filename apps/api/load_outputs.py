@@ -654,9 +654,16 @@ def _direct_times(output_dir: str, result: dict) -> dict:
     }
 
 
+def _has_best(result: dict) -> bool:
+    """Whether a calibration's best fit was read: CA's reader answers an empty one
+    (no params, no cost) for a folder with no run."""
+    best = (result.get("calibration") or {}).get("best") or {}
+    return bool(best.get("params")) or best.get("cost") is not None
+
+
 def _has_direct(panel: str, result: dict) -> bool:
     if panel == "calibration":
-        return bool((result.get("calibration") or {}).get("best"))
+        return _has_best(result)
     if panel in ("sobol", "local"):
         return bool((result.get("sensitivity") or {}).get(panel))
     return bool((result.get("uq") or {}).get("params"))
@@ -869,7 +876,7 @@ def load_outputs(output_dir: str, file_prefix: str | None = None,
                                      lambda: _run_progress(output_dir, result), missing)
 
     found = []
-    if (result["calibration"] or {}).get("best"):
+    if _has_best(result):
         found.append("calibration")
     if (result["progress"] or {}).get("cost_history"):
         found.append("progress")

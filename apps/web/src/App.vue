@@ -225,11 +225,14 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
     // The working dir's workflow, which the server has opened: shown in the Workflow view,
     // whose step tabs load each finished step's results.
     const workflowNote = found.study_workflow?.opened ? await showOpenedWorkflow() : ''
-    // A workflow with nothing in the panels (not run yet, or run only as workflow steps)
-    // is what the folder holds: say so, and open it on its target.
-    if (workflowNote && !found.found.length) {
-      loadedOutputsSummary.value = workflowNote
+    // A workflow whose folder has no model of its own (a repo root, not run yet or run
+    // elsewhere) is what the folder holds: open it on its target, which builds the model,
+    // then fill the panels with what its steps left.
+    if (workflowNote && !found.study?.model) {
       if (wf.loaded.value && !wf.described.value?.plan_error) await onSelectWorkflowTab('target')
+      if (found.found.length) applyLoadedOutputs(found)
+      loadedOutputsSummary.value = found.found.length
+        ? `Loaded ${found.found.join(', ')}. ${workflowNote}` : workflowNote
       return
     }
     // The study first: installing a model clears the obs_data, the params and

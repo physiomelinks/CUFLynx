@@ -152,6 +152,15 @@ def test_the_posterior_comes_from_the_chosen_run_too(tmp_path):
 # --- tolerance ----------------------------------------------------------------
 
 @pytest.mark.unit
+def test_a_folder_with_no_run_finds_nothing(tmp_path):
+    """A repo root that holds only a workflow has no calibration: reload then opens the
+    workflow on its target rather than trying to open a study."""
+    (tmp_path / "README.md").write_text("a module library")
+    result = load_outputs.load_outputs(str(tmp_path))
+    assert result["found"] == []
+
+
+@pytest.mark.unit
 def test_a_missing_directory_is_reported_not_raised(tmp_path):
     result = load_outputs.load_outputs(str(tmp_path / "nope"))
     assert result["found"] == []
