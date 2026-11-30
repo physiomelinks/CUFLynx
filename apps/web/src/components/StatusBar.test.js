@@ -21,6 +21,18 @@ describe('StatusBar', () => {
     expect(mountBar({ status: 'ok', lastRunMs: 42 }).text()).toContain('Done')
   })
 
+  it('does not say Ready while a run is in flight', () => {
+    expect(mountBar({ status: 'running', startedAt: Date.now() }).text()).not.toContain('Ready')
+  })
+
+  it('shows what was loaded beside the status, but not over an error that says it', () => {
+    const info = 'Opened calibration workflow enterocyte (31 of 31 steps done)'
+    expect(mountBar({ status: 'idle', info }).find('[data-testid="status-info"]').text())
+      .toBe(info)
+    expect(mountBar({ status: 'error', message: info, info })
+      .find('[data-testid="status-info"]').exists()).toBe(false)
+  })
+
   // Issue #138: a simulation failure is now several lines — the solver's reason,
   // the settings it failed under, then what to change. Collapsing those into one
   // run of text is what the old single-line bar did.

@@ -19,6 +19,9 @@ const props = defineProps({
   // falling back to a backend this process can actually run (#122). Shown
   // alongside the status, not instead of it: the run did succeed.
   notice: { type: String, default: '' },
+  // What the last action loaded (a reopened working dir's summary). Not shown on an
+  // error, whose message already says it.
+  info: { type: String, default: '' },
 })
 const emit = defineEmits(['cancel'])
 
@@ -86,7 +89,10 @@ const slow = computed(() => props.status === 'running' && elapsedMs.value >= SLO
     <span v-else-if="status === 'cancelled'" class="idle" data-testid="status-cancelled">
       Cancelled. The plots show the last finished run.
     </span>
-    <span v-else class="idle">Ready</span>
+    <span v-else-if="status !== 'running'" class="idle">Ready</span>
+    <span v-if="info && status !== 'error'" class="idle status-info" data-testid="status-info">
+      {{ info }}
+    </span>
     <Message
       v-if="notice"
       severity="warn"
