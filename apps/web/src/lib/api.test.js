@@ -21,6 +21,7 @@ import {
   peekInbox,
   liveRunStopped,
   cancelLiveRun,
+  openWorkflowView,
 } from './api'
 
 beforeEach(() => {
@@ -68,6 +69,15 @@ describe('api client', () => {
     const data = await uploadCellML(file)
     expect(data.model_id).toBe('abc123')
     expect(axios.post).toHaveBeenCalledOnce()
+  })
+
+  it("opens a workflow view with another step's inputs only when asked", async () => {
+    axios.post.mockResolvedValue({ data: { model_id: 'm' } })
+    await openWorkflowView('target', '/w', { inputsFrom: 'fig16_sweep' })
+    expect(axios.post.mock.calls[0][1]).toEqual(
+      { view: 'target', config_outputs_dir: '/w', inputs_from: 'fig16_sweep' })
+    await openWorkflowView('target', '/w')
+    expect(axios.post.mock.calls[1][1]).toEqual({ view: 'target', config_outputs_dir: '/w' })
   })
 
   it('test_simulate_called_with_params', async () => {
