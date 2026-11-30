@@ -22,6 +22,7 @@ import workflow_manager as workflow_mod
 import main
 import omex_import
 import settings_store
+import working_dir
 from conftest import (LV_MODEL_PATH, LV_OBS_DATA_PATH, LV_PARAMS_CSV_PATH, ca_model_name,
                       set_ca_module)
 
@@ -250,6 +251,34 @@ def test_an_uploaded_workflow_naming_files_by_relative_path_says_to_open_it_with
     r = client.post("/api/workflow/load", json={"path": stored})
     assert r.status_code == 200, r.text
     assert "upload_hint" not in r.json()
+
+
+def test_a_file_given_for_a_step_naming_one_outside_the_upload_goes_beside_it(
+        client, monkeypatch, tmp_path):
+    """An uploaded workflow is a stored version: a step's "../" file is not overwritten
+    outside it (from the scratch copy that climbs to anywhere), but written beside the
+    workflow and named by the step, and the hint stops naming it."""
+    _fake_ca(monkeypatch)
+    work = tmp_path / "work"
+    fit_a, rest = WORKFLOW["steps"]
+    outside = "../../../../../lin_a/fit_a/fit_a_obs_data.json"
+    uploaded = {**WORKFLOW, "steps": [{**fit_a, "obs_data": outside}, rest]}
+    r = client.post(f"/api/workflow/upload?config_outputs_dir={work}",
+                    files={"file": ("calibration_workflow.json", json.dumps(uploaded),
+                                    "application/json")})
+    assert r.status_code == 200, r.text
+    assert os.path.normpath(outside) in r.json()["upload_hint"]
+
+    r = client.post("/api/workflow/step_input",
+                    json={"step_id": "fit_a", "role": "obs_data", "content": '{"a": 1}'})
+    assert r.status_code == 200, r.text
+    described = client.get("/api/workflow").json()
+    folder = Path(described["path"]).parent
+    assert working_dir.is_inside(work, folder)
+    assert (folder / "fit_a_obs_data.json").read_text() == '{"a": 1}'
+    step = described["workflow"]["steps"][0]
+    assert step["obs_data"] == "fit_a_obs_data.json"
+    assert os.path.normpath(outside) not in described["upload_hint"]
 
 
 def test_a_relative_file_climbing_past_the_root_is_still_named(monkeypatch, tmp_path):
