@@ -1088,6 +1088,17 @@ def test_a_repo_roots_workflow_is_found_where_cam_keeps_it(tmp_path):
     assert study_workflow.working_dir_of(cam) == str(repo)
 
 
+def test_a_workflow_is_found_in_its_personalisations_folder(tmp_path):
+    """A personalisation's workflow lives in its own folder: default/, or its name."""
+    repo = tmp_path / "repo"
+    params = repo / "system_models" / "cellular" / "enterocyte" / "parameterisations"
+    default = _workflow_at(params / "default" / "calibration_workflow.json", "enterocyte")
+    named = _workflow_at(params / "rabbit_ileum" / "calibration_workflow.json", "rabbit")
+    assert sorted(study_workflow.workflow_files(str(repo))) == sorted([default, named])
+    assert sorted(study_workflow.workflow_files(str(params.parent))) == sorted([default, named])
+    assert study_workflow.working_dir_of(default) == str(repo)
+
+
 def test_a_fresh_clone_reload_opens_its_cam_workflow_with_no_error(client, opened_files, tmp_path):
     repo = tmp_path / "repo"
     cam = _cam_workflow(repo)

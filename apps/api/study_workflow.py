@@ -57,12 +57,13 @@ WORKFLOW_FILE_NAME = "calibration_workflow.json"
 #: the same working dir (another model) is ``study-2``, ...
 WORKFLOW_NAME = "study"
 RUNS_DIR = "workflows"
-#: Where circulatory-autogen-modules keeps a model's workflow, from a repo root or from the
-#: model's own folder: a working dir set to either opens it where CAM's tools expect it.
+#: Where circulatory-autogen-modules keeps a model's workflow: in the folder of the
+#: personalisation it calibrates (``parameterisations/default/``, or the personalisation's
+#: name), from a repo root or from the model's own folder, so a working dir set to either
+#: opens it where CAM's tools expect it.
 CAM_WORKFLOW_GLOBS = (
-    os.path.join("system_models", "*", "*", "parameterisations", "uncalibrated",
-                 "*_workflow.json"),
-    os.path.join("parameterisations", "uncalibrated", "*_workflow.json"),
+    os.path.join("system_models", "*", "*", "parameterisations", "*", "*_workflow.json"),
+    os.path.join("parameterisations", "*", "*_workflow.json"),
 )
 #: The reason a set step of slider values carries into the provenance.
 SLIDER_REASON = "slider values in CUFLynx"
