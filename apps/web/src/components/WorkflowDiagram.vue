@@ -19,7 +19,7 @@ import { computed, ref } from 'vue'
 import { SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { figureFunction } from '../lib/workflowFigures'
 
-import { figureInputs, figureReads, layoutSteps, modelShort, referencesOf } from '../lib/workflowTarget'
+import { figureInputs, figureReads, layoutSteps, modelShort, referencesOf, stepsAfterTarget } from '../lib/workflowTarget'
 import { routeEdges } from '../lib/workflowRoutes'
 
 const props = defineProps({
@@ -190,9 +190,10 @@ function data(step) {
 }
 
 // -- layout ----------------------------------------------------------------------------
-// Columns, left to right: the model; the steps by what they take from (layoutSteps); the
-// target the calibrated values merge into; the steps run on that merged target (a sweep
-// `on_target`); the external figures, each after what it reads.
+// Columns, left to right: the model; the steps merged into the target and what they take
+// from, by what they take from (layoutSteps); the target the calibrated values merge into;
+// the sweeps, simulations and figure steps (stepsAfterTarget); the external figures, each
+// after what it reads.
 const positions = computed(() => props.layout?.positions ?? {})
 const pendingLinks = computed(() => props.layout?.links ?? [])
 const drafts = computed(() => (props.layout?.drafts ?? []).map((d) =>
@@ -209,20 +210,8 @@ function draftWords(step) {
   if (step.action === 'figure') return ['Draw figures: click to choose them', 'not set up · figure']
   return ['New step: run a panel to make it', 'not run · its kind is what you run']
 }
-// the steps after the target: those run on it (`on_target`), and the figure steps that read
-// one of them, so every arrow points right
-const afterTarget = computed(() => {
-  const ids = new Set(props.steps.filter((s) => s.on_target).map((s) => s.id))
-  for (const d of drafts.value) if (d.on_target) ids.add(d.id)
-  for (let pass = 0; pass <= props.steps.length; pass += 1) {
-    const before = ids.size
-    for (const s of props.steps) {
-      if (Object.values(figureInputs(s)).some((i) => ids.has(i.step))) ids.add(s.id)
-    }
-    if (ids.size === before) break
-  }
-  return ids
-})
+// the steps right of the target: run on it, or run after a fit and not merged (stepsAfterTarget)
+const afterTarget = computed(() => stepsAfterTarget([...props.steps, ...drafts.value], pendingLinks.value))
 const onTarget = computed(() => [...props.steps, ...drafts.value].filter((s) => afterTarget.value.has(s.id)))
 const mainSteps = computed(() => [...props.steps, ...drafts.value].filter((s) => !afterTarget.value.has(s.id)))
 const placed = computed(() => layoutSteps(mainSteps.value, positions.value, pendingLinks.value))
@@ -285,10 +274,12 @@ const cells = computed(() => {
   const ordered = [...mainSteps.value].sort((a, b) => placed.value[a.id].row - placed.value[b.id].row)
   for (const s of ordered) col[s.id] = { col: placed.value[s.id].col + colOffset.value, kind: 'step' }
   if (hasTarget.value) col.target = { col: targetCol.value, kind: 'target' }
-  // run on the target: the column after it; a figure step: one right of what it reads
+  // right of the target: one column right of the furthest box a step takes from
+  const sourcesOf = (s) => [...(s.draft ? [] : referencesOf(s, props.steps).map(([, id]) => id)),
+    ...pendingLinks.value.filter((l) => l.target === s.id).map((l) => l.source)]
   for (let pass = 0; pass <= onTarget.value.length; pass += 1) {
     for (const s of onTarget.value) {
-      const after = Object.values(figureInputs(s)).map((i) => col[i.step]?.col ?? targetCol.value)
+      const after = sourcesOf(s).map((id) => col[id]?.col ?? targetCol.value)
       col[s.id] = { col: Math.max(targetCol.value, ...after) + 1, kind: 'step' }
     }
   }
