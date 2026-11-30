@@ -256,13 +256,14 @@ def test_a_relative_file_climbing_past_the_root_is_still_named(monkeypatch, tmp_
     """From a shallow folder, CA resolves a long "../" path to one that looks absolute; it is
     still a file named relative to the workflow, and is named."""
     _fake_ca(monkeypatch)
-    climb = "../" * (str(tmp_path).count(os.sep) + 3) + "lib/fit_a_obs_data.json"
+    # far past the root, more "../" than the temp dir CUFLynx copies into is deep (CI's /tmp)
+    climb = "../" * (3 * str(tmp_path).count(os.sep) + 10) + "lib/fit_a_obs_data.json"
+    climb = os.path.normpath(climb)
     fit_a, rest = WORKFLOW["steps"]
     path = tmp_path / "calibration_workflow.json"
     path.write_text(json.dumps({**WORKFLOW, "steps": [{**fit_a, "obs_data": climb}, rest]}))
     named = workflow_mod.missing_relative_files(str(path), [])
-    assert any(n.endswith(os.path.join("lib", "fit_a_obs_data.json")) and n.startswith("..")
-               for n in named)
+    assert climb in named  # as written, not as it resolves from this folder
 
 
 def test_an_uploaded_workflow_naming_its_files_by_absolute_path_has_no_hint(

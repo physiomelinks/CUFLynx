@@ -180,23 +180,25 @@ UPLOAD_HINT = ("This workflow names its files relative to its own folder, which 
 
 def missing_relative_files(path: str, module_library_dirs: list[str]) -> list[str]:
     """The files the workflow at ``path`` names relative to its own folder that are not
-    there, as named (relative to that folder). Which strings are such files is CA's:
+    there, as the workflow names them. Which strings are such files is CA's:
     ``load_workflow`` makes each one absolute against the workflow's folder, so they are
     the strings that differ when the same file is parsed from another folder.
     [] when CA refuses the workflow: the view shows CA's reason."""
     path = os.path.abspath(path)
-    folder = os.path.dirname(path)
     try:
         here = list(_strings(_ca_call("load_workflow", path, module_library_dirs)))
         with tempfile.TemporaryDirectory(prefix="cuflynx_workflow_") as elsewhere:
-            # deeper than ``folder``, so a "../" that climbs past the root from there differs
-            deeper = os.path.join(elsewhere, *["d"] * (folder.count(os.sep) + 1))
+            # deeper than any "../" in the file climbs: from there no path reaches the root,
+            # so every relative one differs from ``here`` and reads back as the file wrote it
+            with open(path, encoding="utf-8", errors="replace") as f:
+                depth = f.read().count("..") + 1
+            deeper = os.path.join(elsewhere, *["d"] * depth)
             os.makedirs(deeper)
             copy = shutil.copy(path, deeper)
             there = list(_strings(_ca_call("load_workflow", copy, module_library_dirs)))
     except (WorkflowError, WorkflowUnavailable):
         return []
-    return sorted({os.path.relpath(a, folder) for a, b in zip(here, there)
+    return sorted({os.path.relpath(b, deeper) for a, b in zip(here, there)
                    if a != b and os.path.isabs(a) and not os.path.exists(a)})
 
 
