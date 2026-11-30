@@ -5051,6 +5051,9 @@ class WorkflowViewRequest(BaseModel):
     # False: the view's model only, without the step's obs_data and params_for_id (a new
     # step on that model brings its own).
     inputs: bool = True
+    # A step whose obs_data and params_for_id the view is opened with instead of its own:
+    # a step run on the target (`view` "target"), which has no model of its own.
+    inputs_from: str = ""
 
 
 class WorkflowRunRequest(BaseModel):
@@ -5073,8 +5076,8 @@ _workflow_view_cache: dict[tuple, dict] = {}
 
 def _view_key(req) -> tuple | None:
     """What a tab's study depends on: the workflow file, every step's result in its run
-    directory (a run, a rerun or a deletion changes them), the CA dir, the tab and whether
-    its inputs come with it. A workflow never run has no run directory yet: no results.
+    directory (a run, a rerun or a deletion changes them), the CA dir, the tab, whether
+    its inputs come with it and whose they are. A workflow never run has no run directory yet: no results.
     None when no workflow is open. (The working dir matters only to an external model's
     tab, which is not kept.)"""
     out = workflow.output_dir
@@ -5095,7 +5098,7 @@ def _view_key(req) -> tuple | None:
     top_stat = os.stat(top).st_mtime_ns if os.path.isfile(top) else 0
     return (workflow.path, own.st_mtime_ns, own.st_size, tuple(results), top_stat,
             tuple(workflow.module_library_dirs or ()), os.environ.get("CIRCULATORY_AUTOGEN_SRC", ""),
-            req.view, bool(req.inputs))
+            req.view, bool(req.inputs), req.inputs_from)
 
 
 def _workflow_http(fn, *args, **kwargs):
@@ -5602,6 +5605,10 @@ def _workflow_view(req: WorkflowViewRequest) -> dict:
 def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     work_dir = UPLOAD_DIR / "workflow_views" / uuid.uuid4().hex
     view = _workflow_http(workflow.view, req.view, str(work_dir))
+    if req.inputs_from:
+        # a step run on the target (a sweep with on_target) has no model of its own: the
+        # target's, with the step's own obs_data and params_for_id
+        view = {**view, **_workflow_http(workflow.step_input_paths, req.inputs_from)}
     if not req.inputs:
         view = {**view, "obs_data_path": None, "params_for_id_path": None}
     try:
