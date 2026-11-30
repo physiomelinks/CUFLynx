@@ -331,3 +331,30 @@ def test_a_working_dir_without_a_study_workflow_reads_its_direct_runs(tmp_path):
     found = load_outputs.load_outputs(str(work))
     assert "study_steps" not in found
     assert found["calibration"]["best"]["params"][f"{LV}/alpha"] == 7.0
+
+
+def test_inputs_recorded_on_another_machine_come_from_the_workflows_own_step(tmp_path):
+    # a run unzipped on another machine: its step_result names inputs that are not here
+    work = tmp_path / "w"
+    run = _study(work)
+    result = json.loads((run / "calibration-1" / "step_result.json").read_text())
+    elsewhere = tmp_path / "their_machine"
+    result["inputs"] = {k: {"path": str(elsewhere / f"{k}.json")}
+                        for k in ("obs_data", "params_for_id")}
+    (run / "calibration-1" / "step_result.json").write_text(json.dumps(result))
+    # the recorded obs_data is still where it ran: the workflow's own file wins over it
+    elsewhere.mkdir()
+    (elsewhere / "obs_data.json").write_text("{}")
+    workflow_file = work / "workflow" / "calibration_workflow.json"
+    raw = json.loads(workflow_file.read_text())
+    raw["steps"][0]["obs_data"] = "protocols/fit_obs_data.json"
+    workflow_file.write_text(json.dumps(raw))
+    (work / "workflow" / "protocols").mkdir()
+    (work / "workflow" / "protocols" / "fit_obs_data.json").write_text("{}")
+
+    found = load_outputs.load_outputs(str(work))
+    assert found["study"]["obs_data"] == str(work / "workflow" / "protocols" / "fit_obs_data.json")
+    # the workflow names no params_for_id for the step: said, not dropped silently
+    assert found["study"]["params_for_id"] is None
+    assert any("params_for_id of step calibration-1" in w and str(elsewhere) in w
+               for w in found["warnings"]), found["warnings"]
