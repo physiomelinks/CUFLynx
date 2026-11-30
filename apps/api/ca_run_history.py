@@ -29,6 +29,7 @@ import csv
 import json
 import math
 import os
+import re
 from pathlib import Path
 
 #: CA lays a run down in ``<output_dir>/<case_type>_<obs_prefix>/``. Its own
@@ -1433,22 +1434,65 @@ DISTRIBUTION_SAMPLES = "samples.npy"
 
 
 def step_result(step_dir: str) -> dict | None:
-    """A workflow step's ``step_result.json``, or None when the step has not finished."""
+    """A workflow step's ``step_result.json``, or None when the step has not finished.
+    Its paths into the step's own directory are read where that directory is now
+    (:func:`rebase_step_paths`)."""
     found = _json(step_dir, STEP_RESULT_FILE) if step_dir else None
-    return found if isinstance(found, dict) else None
+    return rebase_step_paths(found, step_dir) if isinstance(found, dict) else None
+
+
+def rebase_step_paths(result: dict | None, step_dir: str) -> dict | None:
+    """``result`` (a step's ``step_result.json``) with every path into the step directory
+    CA wrote it in moved onto ``step_dir``, where that directory is now.
+
+    CA records absolute paths, so a run directory that was moved, unzipped from a release
+    asset or cloned with a repo would otherwise point its readers at the machine and
+    folder it ran in. The directory CA wrote in is the prefix of a recorded path that ends
+    in the step's id (``.../workflows/<name>/<step>/``); paths outside it (the inputs) are
+    left as they are."""
+    step = str((result or {}).get("step") or "")
+    if not step or not step_dir:
+        return result
+    here = os.path.abspath(step_dir)
+    marker = re.compile(r"^(.*?[\\/]%s)(?=[\\/]|$)" % re.escape(step))
+    written_in = next((m.group(1) for path in _strings(result)
+                       if os.path.isabs(path) and (m := marker.match(path))), None)
+    if written_in is None or written_in == here:
+        return result
+
+    def move(value):
+        if isinstance(value, dict):
+            return {key: move(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [move(item) for item in value]
+        if isinstance(value, str) and (value == written_in or (
+                value.startswith(written_in) and value[len(written_in)] in "\\/")):
+            rest = value[len(written_in):].lstrip("\\/")
+            return os.path.join(here, *re.split(r"[\\/]", rest)) if rest else here
+        return value
+
+    return move(result)
+
+
+def _strings(value):
+    """Every string in a JSON value, depth first."""
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+    elif isinstance(value, str):
+        yield value
 
 
 def step_figures(step_dir: str) -> list[str]:
     """The files a workflow figure step drew (its ``step_result.json``'s ``figures``), as
-    paths relative to ``step_dir``, for those still there. CA records absolute paths, so a
-    run directory moved or opened from a copy is read where it is now: each path is taken
-    relative to the step directory CA wrote it in (``figure_dir``'s parent)."""
-    result = step_result(step_dir) or {}
-    written_in = os.path.dirname(str(result.get("figure_dir") or ""))
+    paths relative to ``step_dir``, for those still there."""
     out = []
-    for path in result.get("figures") or []:
-        rel = os.path.relpath(str(path), written_in) if written_in else ""
-        if rel and not rel.startswith(os.pardir) and not os.path.isabs(rel) \
+    for path in (step_result(step_dir) or {}).get("figures") or []:
+        rel = os.path.relpath(str(path), step_dir)
+        if not rel.startswith(os.pardir) and not os.path.isabs(rel) \
                 and os.path.isfile(os.path.join(step_dir, rel)):
             out.append(rel.replace(os.sep, "/"))
     return out
