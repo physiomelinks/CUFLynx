@@ -73,6 +73,9 @@ dependencies = [
     # so this floor is what ships.
     "libcellml>=0.7.2",
     "scipy>=1.7.0",
+    # libcuflynx checks every input file against its JSON Schema with it, and skips every
+    # check when it does not import; packaging/cuflynx.spec requires it and its data files.
+    "jsonschema>=4.18",
     # circulatory_autogen's *simulation-path* imports. The live engine imports CA
     # in-process, so these have to be present in whatever environment runs the app —
     # including the frozen desktop bundle, whose contents come from a clean install

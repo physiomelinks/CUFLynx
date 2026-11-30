@@ -349,7 +349,19 @@ jobs:
           done
 
           curl -sf http://127.0.0.1:8123/api/health
-          curl -sf http://127.0.0.1:8123/api/config | grep -q '"packaged":true'
+          curl -sf http://127.0.0.1:8123/api/config -o config.json
+          # The bundled libcuflynx checks input files against their schemas: jsonschema
+          # and every data file it reads at import are in the bundle (schema_checks).
+          python - <<'PY'
+          import json, sys
+          d = json.load(open("config.json"))
+          if not d.get("packaged"):
+              sys.exit("not reported as packaged")
+          checks = d.get("schema_checks") or {}
+          if not checks.get("available"):
+              sys.exit(f"input files are not checked against their schemas: {checks.get('reason')}")
+          print("schema checks OK")
+          PY
 
           # Point it at circulatory_autogen, exactly as a user does in Settings.
           # Build the payload with python: on Windows the shell is Git-bash, where

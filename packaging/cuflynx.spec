@@ -33,6 +33,7 @@ silently fails here.
 """
 
 import importlib
+import importlib.util
 import os
 import sys
 import sysconfig
@@ -339,7 +340,7 @@ _FULL = os.environ.get("CUFLYNX_BUNDLE_FULL") == "1"
 _FULL_PKGS = ("autoemulate", "pymc", "arviz", "pytensor")
 
 _REQUIRED = ("libcuflynx", "myokit", "libcellml", "casadi", "webview", "setuptools",
-             "numpy", "scipy", "pandas", "yaml", "rdflib", "pint", "jinja2",
+             "numpy", "scipy", "pandas", "yaml", "rdflib", "pint", "jinja2", "jsonschema",
              *_ANALYSIS_PKGS,
              *(_FULL_PKGS if _FULL else ()))
 # sympy and ruamel.yaml were dropped from this list when circulatory_autogen stopped
@@ -453,6 +454,16 @@ if _FULL:
 # crash. Collect scipy's runtime data files (excluding the bulky tests/data
 # fixtures) so the .npz -- and any sibling runtime data -- is present.
 datas += collect_data_files("scipy", excludes=["**/tests/**"])
+
+# jsonschema's data. libcuflynx checks every input file against its schema with it, and
+# skips every check (one warning) when it does not import. PyInstaller's hooks collect
+# jsonschema's and jsonschema_specifications' data, but nothing collects rfc3987_syntax's
+# grammar (syntax_rfc3987.lark), which jsonschema's format checker imports when installed
+# (the format-nongpl extra): without it `import jsonschema` raises FileNotFoundError in the
+# bundle. Collected only where installed; the smoke test checks /api/config's schema_checks.
+for pkg in ("jsonschema", "jsonschema_specifications", "rfc3987_syntax"):
+    if importlib.util.find_spec(pkg) is not None:
+        datas += collect_data_files(pkg)
 
 # CA imports mpi4py unconditionally, so the MPI runtime must be in the bundle for
 # the app to run analysis with no MPI on the user's machine. On Linux/macOS the
