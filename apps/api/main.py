@@ -5114,11 +5114,16 @@ def _workflow_http(fn, *args, **kwargs):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _open_workflow_file(path: str, outputs_dir: str) -> dict:
+def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False) -> dict:
+    """Open the workflow at ``path``. An ``uploaded`` one is described with
+    ``upload_hint`` while files it names relative to its own folder are not there."""
     loaded = _workflow_http(workflow.load, path, "", list(_module_library_dirs))
     output_dir = workflow_manager.default_output_dir(
         outputs_dir, loaded["name"], str(UPLOAD_DIR))
     workflow.output_dir = output_dir
+    if uploaded:
+        workflow.upload_missing = workflow_manager.missing_relative_files(
+            path, list(_module_library_dirs))
     return _workflow_http(workflow.describe)
 
 
@@ -5161,8 +5166,9 @@ async def workflow_upload(file: UploadFile = File(...), config_outputs_dir: str 
     Kept under ``<working dir>/inputs/workflows/<name>/<stamp>/`` (the uploads directory
     when no working dir is set), where paths relative to the original file mean nothing: an
     uploaded workflow must name its steps' files (and any module library) by absolute
-    path, or be packed with them (an OMEX). Open a workflow by its path to keep relative paths working; library
-    modules are also looked up in the libraries set in Settings.
+    path, or be packed with them (an OMEX). One that names files relative to its own folder
+    still opens, with ``upload_hint`` naming the missing files and saying to open it with
+    Browse instead; library modules are also looked up in the libraries set in Settings.
     """
     blob = await file.read()
     try:
@@ -5175,7 +5181,7 @@ async def workflow_upload(file: UploadFile = File(...), config_outputs_dir: str 
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / workflow_manager.WORKFLOW_FILE_NAME
     path.write_bytes(blob)
-    return _open_workflow_file(str(_keep_workflow(work, stem, path)), work or "")
+    return _open_workflow_file(str(_keep_workflow(work, stem, path)), work or "", uploaded=True)
 
 
 @app.post("/api/workflow/close")
