@@ -22,6 +22,7 @@ import workflow_manager as workflow_mod
 import main
 import omex_import
 import settings_store
+import working_dir
 from conftest import (LV_MODEL_PATH, LV_OBS_DATA_PATH, LV_PARAMS_CSV_PATH, ca_model_name,
                       set_ca_module)
 
@@ -61,7 +62,13 @@ def _fake_ca(monkeypatch, calls=None, plan_error=None, refuse=None, model_error=
         if refuse:
             raise FakeWorkflowError(refuse)
         raw = json.loads(Path(path).read_text())
-        return types.SimpleNamespace(name=raw["workflow_name"])
+        # like CA's parse: each step's file made absolute against the workflow's folder
+        folder = os.path.dirname(os.path.abspath(path))
+        steps = [types.SimpleNamespace(**{k: os.path.normpath(os.path.join(folder, s[k]))
+                                          for k in ("model", "obs_data", "params_for_id")
+                                          if isinstance(s.get(k), str)})
+                 for s in raw.get("steps") or []]
+        return types.SimpleNamespace(name=raw["workflow_name"], steps=steps, raw=raw)
 
     def plan_workflow(path, module_library_dirs=None):
         calls.append(("plan", path, list(module_library_dirs or [])))
@@ -213,6 +220,94 @@ def test_a_workflow_can_be_uploaded(client, monkeypatch):
     assert calls[0][0] == "load"
     r = client.post("/api/workflow/upload", files={"file": ("x.json", "{nope", "application/json")})
     assert r.status_code == 422
+
+
+def test_an_uploaded_workflow_naming_files_by_relative_path_says_to_open_it_with_browse(
+        client, monkeypatch, tmp_path):
+    _fake_ca(monkeypatch)
+    absolute = tmp_path / "rest_obs_data.json"
+    absolute.write_text("{}")
+    fit_a, rest = WORKFLOW["steps"]
+    uploaded = {**WORKFLOW, "steps": [fit_a, {**rest, "obs_data": str(absolute)}]}
+    r = client.post("/api/workflow/upload",
+                    files={"file": ("calibration_workflow.json", json.dumps(uploaded),
+                                    "application/json")})
+    assert r.status_code == 200, r.text
+    assert r.json()["upload_hint"] == (
+        "This workflow names its files relative to its own folder, which an upload does not "
+        "carry, so these are not found: chain_module_array.csv, fit_a_obs_data.json, "
+        "fit_a_params_for_id.json, rest_params_for_id.json. Open it with Browse (the folder "
+        "icon next to Open), or upload an OMEX that packs its files.")
+    stored = r.json()["path"]
+
+    # a file given to a step in the app is no longer named
+    r = client.post("/api/workflow/step_input",
+                    json={"step_id": "fit_a", "role": "obs_data", "content": "{}"})
+    assert r.status_code == 200, r.text
+    hint = client.get("/api/workflow").json()["upload_hint"]
+    assert "fit_a_obs_data.json" not in hint and "fit_a_params_for_id.json" in hint
+
+    # opened by its path, a workflow says nothing of uploads
+    r = client.post("/api/workflow/load", json={"path": stored})
+    assert r.status_code == 200, r.text
+    assert "upload_hint" not in r.json()
+
+
+def test_a_file_given_for_a_step_naming_one_outside_the_upload_goes_beside_it(
+        client, monkeypatch, tmp_path):
+    """An uploaded workflow is a stored version: a step's "../" file is not overwritten
+    outside it (from the scratch copy that climbs to anywhere), but written beside the
+    workflow and named by the step, and the hint stops naming it."""
+    _fake_ca(monkeypatch)
+    work = tmp_path / "work"
+    fit_a, rest = WORKFLOW["steps"]
+    outside = "../../../../../lin_a/fit_a/fit_a_obs_data.json"
+    uploaded = {**WORKFLOW, "steps": [{**fit_a, "obs_data": outside}, rest]}
+    r = client.post(f"/api/workflow/upload?config_outputs_dir={work}",
+                    files={"file": ("calibration_workflow.json", json.dumps(uploaded),
+                                    "application/json")})
+    assert r.status_code == 200, r.text
+    assert os.path.normpath(outside) in r.json()["upload_hint"]
+
+    r = client.post("/api/workflow/step_input",
+                    json={"step_id": "fit_a", "role": "obs_data", "content": '{"a": 1}'})
+    assert r.status_code == 200, r.text
+    described = client.get("/api/workflow").json()
+    folder = Path(described["path"]).parent
+    assert working_dir.is_inside(work, folder)
+    assert (folder / "fit_a_obs_data.json").read_text() == '{"a": 1}'
+    step = described["workflow"]["steps"][0]
+    assert step["obs_data"] == "fit_a_obs_data.json"
+    assert os.path.normpath(outside) not in described["upload_hint"]
+
+
+def test_a_relative_file_climbing_past_the_root_is_still_named(monkeypatch, tmp_path):
+    """From a shallow folder, CA resolves a long "../" path to one that looks absolute; it is
+    still a file named relative to the workflow, and is named."""
+    _fake_ca(monkeypatch)
+    # far past the root, more "../" than the temp dir CUFLynx copies into is deep (CI's /tmp)
+    climb = "../" * (3 * str(tmp_path).count(os.sep) + 10) + "lib/fit_a_obs_data.json"
+    climb = os.path.normpath(climb)
+    fit_a, rest = WORKFLOW["steps"]
+    path = tmp_path / "calibration_workflow.json"
+    path.write_text(json.dumps({**WORKFLOW, "steps": [{**fit_a, "obs_data": climb}, rest]}))
+    named = workflow_mod.missing_relative_files(str(path), [])
+    assert climb in named  # as written, not as it resolves from this folder
+
+
+def test_an_uploaded_workflow_naming_its_files_by_absolute_path_has_no_hint(
+        client, monkeypatch, tmp_path):
+    _fake_ca(monkeypatch)
+    steps = [{**s, **{k: str(tmp_path / s[k]) for k in ("model", "obs_data", "params_for_id")
+                      if isinstance(s.get(k), str)}} for s in WORKFLOW["steps"]]
+    for s in steps:
+        for k in ("obs_data", "params_for_id"):
+            Path(s[k]).write_text("{}")
+    r = client.post("/api/workflow/upload",
+                    files={"file": ("calibration_workflow.json",
+                                    json.dumps({**WORKFLOW, "steps": steps}), "application/json")})
+    assert r.status_code == 200, r.text
+    assert "upload_hint" not in r.json()
 
 
 def test_a_run_directory_reopens_its_workflow_and_results(
@@ -836,6 +931,32 @@ def test_running_needs_an_open_workflow(client):
 # ---------------------------------------------------------------------------
 # integration: CA's own fixture library, for real
 # ---------------------------------------------------------------------------
+@pytest.mark.integration
+def test_a_real_workflow_uploaded_away_from_its_files_names_them(
+        client, requires_simulation, tmp_path):
+    """CA's own parsed workflow decides which strings are files: every one the fixture keeps
+    beside its workflow file is named, and nothing else."""
+    try:
+        from ca_imports import ca_from
+
+        build = ca_from("external_testing.workflow_library", "build_workflow_library")
+    except ImportError:
+        pytest.skip("this circulatory_autogen has no calibration workflows (CA #541)")
+    paths = build(str(tmp_path / "library"))
+    assert client.post("/api/config", json={"module_library_dirs": [paths["modules"]]}
+                       ).status_code == 200
+    source = Path(paths["chain_rest"])
+    r = client.post("/api/workflow/upload",
+                    files={"file": ("calibration_workflow.json", source.read_bytes(),
+                                    "application/json")})
+    assert r.status_code == 200, r.text
+    assert "Open it with Browse" in r.json()["upload_hint"]
+    named = main.workflow.upload_missing
+    assert named and all((source.parent / f).is_file() for f in named)
+    raw = json.loads(source.read_text())
+    assert {s["obs_data"] for s in raw["steps"] if "obs_data" in s} <= set(named)
+
+
 @pytest.mark.integration
 @pytest.mark.slow
 def test_a_real_workflow_runs_and_its_tabs_show_the_fixed_values(
