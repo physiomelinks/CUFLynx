@@ -89,7 +89,7 @@ const slow = computed(() => props.status === 'running' && elapsedMs.value >= SLO
     <span v-else-if="status === 'cancelled'" class="idle" data-testid="status-cancelled">
       Cancelled. The plots show the last finished run.
     </span>
-    <span v-else class="idle">Ready</span>
+    <span v-else-if="status !== 'running'" class="idle">Ready</span>
     <span v-if="info && status !== 'error'" class="idle status-info" data-testid="status-info">
       {{ info }}
     </span>
