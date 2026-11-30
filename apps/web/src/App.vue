@@ -171,6 +171,17 @@ const loadedOutputsSummary = ref('')
 // (the load's `warnings`): named in a banner so a missing panel is explained.
 const loadedOutputsWarnings = ref([])
 
+/** Show the workflow the server opened; returns what to tell the user about it. */
+async function showOpenedWorkflow() {
+  const d = await wf.refresh()
+  if (!d?.loaded) return ''
+  workflowOpen.value = true
+  const steps = Object.values(d.status?.steps ?? {})
+  const done = steps.filter((row) => row?.status === 'done').length
+  const progress = done ? `${done} of ${steps.length} steps done` : 'not run yet'
+  return `Opened calibration workflow ${wf.name.value} (${progress})`
+}
+
 async function loadOutputsFromDirectory(runDir) {
   const dir = workingDir.value.trim()
   if (!dir || loadingOutputs.value) return
@@ -196,9 +207,16 @@ async function loadOutputsFromDirectory(runDir) {
       sim.setError(found.error)
       return
     }
-    // The working dir's study workflow, which the server has opened: its steps are the
-    // runs made from the panels, in the Workflow tab.
-    if (found.study_workflow?.opened) wf.refresh()
+    // The working dir's workflow, which the server has opened: shown in the Workflow view,
+    // whose step tabs load each finished step's results.
+    const workflowNote = found.study_workflow?.opened ? await showOpenedWorkflow() : ''
+    // A workflow with nothing in the panels (not run yet, or run only as workflow steps)
+    // is what the folder holds: say so, and open it on its target.
+    if (workflowNote && !found.found.length) {
+      loadedOutputsSummary.value = workflowNote
+      if (wf.loaded.value && !wf.described.value?.plan_error) await onSelectWorkflowTab('target')
+      return
+    }
     // The study first: installing a model clears the obs_data, the params and
     // every derived store, so results applied before it would be wiped by it.
     const study = await openLoadedStudy(dir, found)
@@ -223,7 +241,9 @@ async function loadOutputsFromDirectory(runDir) {
       ? `. Opened ${study.name || 'the study'}${study.calibrated ? ' (calibrated model)' : ''}`
       : ''
     const studyFailed = study?.error ? `. Could not open the study: ${study.error}` : ''
+    const workflowPart = workflowNote ? `. ${workflowNote}` : ''
     loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + studyFailed
+      + workflowPart
     if (!found.found.length) sim.setError(loadedOutputsSummary.value)
   } catch (e) {
     sim.setError(`Could not read ${dir}: ${errorMessage(e)}`)

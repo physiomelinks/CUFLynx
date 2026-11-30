@@ -434,6 +434,66 @@ describe('App.vue', () => {
     wrapper.unmount()
   })
 
+  describe('a working dir whose workflow holds no panel results', () => {
+    const opened = { path: '/repo/workflow/enterocyte/calibration_workflow.json', opened: true }
+    const described = (status) => ({
+      loaded: true, workflow: { workflow_name: 'enterocyte' }, ...(status ? { status } : {}),
+    })
+    // the target's view, which a workflow with nothing in the panels opens on
+    beforeEach(() => openWorkflowView.mockResolvedValue(
+      { model_id: 'm', model_filename: 'm.cellml', workflow_view: {} }))
+    afterEach(() => openWorkflowView.mockResolvedValue(null))
+
+    it('opens a fresh clone (no runs yet) on its target, with no error', async () => {
+      localStorage.setItem('cuflynx-working-dir', '/repo')
+      loadWorkingDir.mockResolvedValueOnce({
+        found: [], missing: [], warnings: [], study_workflow: opened })
+      const wrapper = shallowMount(App)
+      await flushPromises()
+      getWorkflow.mockResolvedValueOnce(described(null))
+      openWorkflowView.mockClear()
+      wrapper.findComponent({ name: 'FileImport' }).vm.$emit('load-working-dir')
+      await flushPromises()
+      expect(wrapper.vm.sim.status.value).not.toBe('error')
+      expect(wrapper.vm.loadedOutputsSummary).toBe(
+        'Opened calibration workflow enterocyte (not run yet)')
+      expect(wrapper.vm.workflowOpen).toBe(true)
+      expect(openWorkflowView).toHaveBeenCalledWith('target', '/repo', expect.anything())
+      wrapper.unmount()
+    })
+
+    it('says how many steps a finished run has done', async () => {
+      localStorage.setItem('cuflynx-working-dir', '/repo')
+      loadWorkingDir.mockResolvedValueOnce({
+        found: [], missing: [], warnings: [], study_workflow: opened })
+      const wrapper = shallowMount(App)
+      await flushPromises()
+      getWorkflow.mockResolvedValueOnce(described({
+        steps: { a: { status: 'done' }, b: { status: 'done' }, c: { status: 'todo' } } }))
+      wrapper.findComponent({ name: 'FileImport' }).vm.$emit('load-working-dir')
+      await flushPromises()
+      expect(wrapper.vm.sim.status.value).not.toBe('error')
+      expect(wrapper.vm.loadedOutputsSummary).toBe(
+        'Opened calibration workflow enterocyte (2 of 3 steps done)')
+      wrapper.unmount()
+    })
+
+    it('adds the workflow to what the panels loaded', async () => {
+      localStorage.setItem('cuflynx-working-dir', '/repo')
+      loadWorkingDir.mockResolvedValueOnce({
+        found: ['calibration'], missing: [], warnings: [], study_workflow: opened })
+      const wrapper = shallowMount(App)
+      await flushPromises()
+      getWorkflow.mockResolvedValueOnce(described({ steps: { a: { status: 'done' } } }))
+      wrapper.findComponent({ name: 'FileImport' }).vm.$emit('load-working-dir')
+      await flushPromises()
+      expect(wrapper.vm.loadedOutputsSummary).toContain('Loaded calibration')
+      expect(wrapper.vm.loadedOutputsSummary).toContain(
+        'Opened calibration workflow enterocyte (1 of 1 steps done)')
+      wrapper.unmount()
+    })
+  })
+
   describe('resizable RHS import column', () => {
     const dragTo = async (wrapper, clientX) => {
       await wrapper.find('[data-testid="rhs-handle"]').trigger('mousedown')

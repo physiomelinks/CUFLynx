@@ -451,3 +451,23 @@ def test_the_delete_route_asks_before_a_cascade_and_moves_reorder(
     assert [s["id"] for s in r.json()["workflow"]["workflow"]["steps"]] == ["sobol-1"]
     # the results stay where CA wrote them
     assert (work / "workflows" / "study" / "calibration-1").is_dir()
+
+
+def test_a_steps_view_reads_its_results_where_the_run_is_now(tmp_path, monkeypatch):
+    # CA's view copies the step's result and param_id_output_dir as recorded when it ran
+    import main  # noqa: PLC0415
+
+    then, now = tmp_path / "then" / "cal-1", tmp_path / "now" / "cal-1"
+    case = then / "param_id" / "GA_cal-1_obs"
+    view = {"view": "cal-1", "param_id_output_dir": str(case),
+            "result": {"step": "cal-1", "kind": "calibration",
+                       "param_id_output_dir": str(case),
+                       "calibrated_model": str(then / "cal-1_calibrated.cellml")}}
+    monkeypatch.setattr(main.workflow, "output_dir", str(tmp_path / "now"))
+    out = main._rebased_view(view)
+    assert out["param_id_output_dir"] == str(now / "param_id" / "GA_cal-1_obs")
+    assert out["result"]["calibrated_model"] == str(now / "cal-1_calibrated.cellml")
+    # read where it ran, or with no result, the view is CA's as it came
+    monkeypatch.setattr(main.workflow, "output_dir", str(tmp_path / "then"))
+    assert main._rebased_view(view) is view
+    assert main._rebased_view({"view": "target"}) == {"view": "target"}

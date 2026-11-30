@@ -5593,9 +5593,27 @@ def _workflow_view(req: WorkflowViewRequest) -> dict:
         return _generate_view(req, key)
 
 
+def _rebased_view(view: dict) -> dict:
+    """``view`` with its step's result (and the calibration's ``param_id_output_dir``,
+    which CA copies from it) read where the run directory is now: CA hands both over as
+    recorded when the step ran (:func:`ca_run_history.rebase_step_paths`)."""
+    result = view.get("result")
+    if not isinstance(result, dict) or not workflow.output_dir or not result.get("step"):
+        return view
+    step_dir = os.path.join(workflow.output_dir, str(result["step"]))
+    rebased = ca_run_history.rebase_step_paths(result, step_dir)
+    if rebased is result:
+        return view
+    out = {**view, "result": rebased}
+    if view.get("param_id_output_dir") == result.get("param_id_output_dir"):
+        out["param_id_output_dir"] = rebased.get("param_id_output_dir")
+    return out
+
+
 def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     work_dir = UPLOAD_DIR / "workflow_views" / uuid.uuid4().hex
     view = _workflow_http(workflow.view, req.view, str(work_dir))
+    view = _rebased_view(view)
     if not req.inputs:
         view = {**view, "obs_data_path": None, "params_for_id_path": None}
     try:
