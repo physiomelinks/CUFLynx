@@ -48,6 +48,7 @@ import re
 import threading
 
 import ca_run_history
+import settings_store
 from ca_imports import CaImportError, ca_from, ensure_ca_path
 
 WORKFLOW_DIR = "workflow"
@@ -56,6 +57,14 @@ WORKFLOW_FILE_NAME = "calibration_workflow.json"
 #: the same working dir (another model) is ``study-2``, ...
 WORKFLOW_NAME = "study"
 RUNS_DIR = "workflows"
+#: Where circulatory-autogen-modules keeps a model's workflow: in the folder of the
+#: personalisation it calibrates (``parameterisations/default/``, or the personalisation's
+#: name), from a repo root or from the model's own folder, so a working dir set to either
+#: opens it where CAM's tools expect it.
+CAM_WORKFLOW_GLOBS = (
+    os.path.join("system_models", "*", "*", "parameterisations", "*", "*_workflow.json"),
+    os.path.join("parameterisations", "*", "*_workflow.json"),
+)
 #: The reason a set step of slider values carries into the provenance.
 SLIDER_REASON = "slider values in CUFLynx"
 
@@ -127,12 +136,18 @@ def point_steps() -> bool:
 
 def workflow_files(working_dir: str) -> list[str]:
     """Every workflow file of the working dir: ``<W>/workflow/<name>/calibration_workflow.json``
-    for each workflow, and an older layout's ``<W>/workflow/calibration_workflow.json`` and
-    the ``calibration_workflow_<name>.json`` files kept beside it."""
+    for each workflow, an older layout's ``<W>/workflow/calibration_workflow.json`` and
+    the ``calibration_workflow_<name>.json`` files kept beside it, and the workflows kept
+    where circulatory-autogen-modules keeps them (:data:`CAM_WORKFLOW_GLOBS`)."""
+    import glob  # noqa: PLC0415
+
+    out = []
+    if working_dir:
+        for pattern in CAM_WORKFLOW_GLOBS:
+            out.extend(sorted(glob.glob(os.path.join(glob.escape(working_dir), pattern))))
     base = os.path.join(working_dir, WORKFLOW_DIR)
     if not os.path.isdir(base):
-        return []
-    out = []
+        return out
     for entry in sorted(os.listdir(base)):
         path = os.path.join(base, entry)
         if os.path.isfile(os.path.join(path, WORKFLOW_FILE_NAME)):
@@ -148,7 +163,7 @@ def working_dir_of(path: str | None) -> str | None:
     if not path:
         return None
     path = os.path.abspath(path)
-    for up in (2, 3):
+    for up in (6, 3, 2):
         folder = path
         for _ in range(up):
             folder = os.path.dirname(folder)
@@ -175,12 +190,37 @@ def list_workflows(working_dir: str) -> list[dict]:
 
 
 def workflow_path(working_dir: str) -> str:
-    """The working dir's latest workflow (the one written last); where a first one named
-    :data:`WORKFLOW_NAME` goes when it has none."""
+    """The working dir's workflow: the one last chosen there (:func:`chosen_workflow`), else
+    its latest (the one written last); where a first one named :data:`WORKFLOW_NAME` goes
+    when it has none."""
     found = list_workflows(working_dir)
     if found:
-        return found[0]["path"]
+        return chosen_workflow(working_dir, found) or found[0]["path"]
     return os.path.join(working_dir, WORKFLOW_DIR, WORKFLOW_NAME, WORKFLOW_FILE_NAME)
+
+
+#: The persisted setting ``{working dir: workflow file}``: the workflow last opened in each.
+CHOICES_KEY = "workflow_choices"
+
+
+def chosen_workflow(working_dir: str, found: list[dict] | None = None) -> str | None:
+    """The workflow last opened in ``working_dir`` (:func:`remember_workflow`), while it is
+    still one of the folder's; else None."""
+    choices = settings_store.load().get(CHOICES_KEY)
+    path = choices.get(os.path.abspath(working_dir)) if isinstance(choices, dict) else None
+    paths = {w["path"] for w in (list_workflows(working_dir) if found is None else found)}
+    return path if path in paths else None
+
+
+def remember_workflow(working_dir: str, path: str) -> None:
+    """Remember ``path`` as ``working_dir``'s workflow, when it is one of the folder's."""
+    folder, path = os.path.abspath(working_dir or ""), os.path.abspath(path)
+    if not working_dir or path not in (os.path.abspath(f) for f in workflow_files(folder)):
+        return
+    choices = settings_store.load().get(CHOICES_KEY)
+    choices = dict(choices) if isinstance(choices, dict) else {}
+    choices[folder] = path
+    settings_store.save({CHOICES_KEY: choices})
 
 
 def run_dir(working_dir: str, name: str) -> str:

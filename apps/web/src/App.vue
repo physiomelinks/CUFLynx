@@ -89,6 +89,7 @@ import {
 import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
+import WorkflowChoiceDialog from './components/WorkflowChoiceDialog.vue'
 import { requestNotificationPermission } from './lib/notify'
 import { useRunNotifications } from './stores/useRunNotifications'
 import { useSavedRuns } from './stores/useSavedRuns'
@@ -171,13 +172,34 @@ const loadedOutputsSummary = ref('')
 // (the load's `warnings`): named in a banner so a missing panel is explained.
 const loadedOutputsWarnings = ref([])
 
-async function loadOutputsFromDirectory(runDir) {
+/** Show the workflow the server opened; returns what to tell the user about it. */
+async function showOpenedWorkflow() {
+  const d = await wf.refresh()
+  if (!d?.loaded) return ''
+  workflowOpen.value = true
+  const steps = Object.values(d.status?.steps ?? {})
+  const done = steps.filter((row) => row?.status === 'done').length
+  const progress = done ? `${done} of ${steps.length} steps done` : 'not run yet'
+  return `Opened calibration workflow ${wf.name.value} (${progress})`
+}
+
+// A reload of a working dir with several workflows asks which to open
+// ({choices, chosen, dir, runDir}; null when not asking).
+const workflowChoice = ref(null)
+
+function onChooseWorkflow(path) {
+  const { runDir } = workflowChoice.value ?? {}
+  workflowChoice.value = null
+  loadOutputsFromDirectory(runDir, path)
+}
+
+async function loadOutputsFromDirectory(runDir, workflowPath) {
   const dir = workingDir.value.trim()
   if (!dir || loadingOutputs.value) return
   loadingOutputs.value = true
   try {
     const found = await loadWorkingDir(
-      dir, model.filePrefix.value || undefined, runDir)
+      dir, model.filePrefix.value || undefined, runDir, workflowPath)
     loadedOutputs.value = found
     loadedOutputsWarnings.value = found.warnings ?? []
     // A calibration workflow's run directory holds no one study: its steps each
@@ -196,9 +218,23 @@ async function loadOutputsFromDirectory(runDir) {
       sim.setError(found.error)
       return
     }
-    // The working dir's study workflow, which the server has opened: its steps are the
-    // runs made from the panels, in the Workflow tab.
-    if (found.study_workflow?.opened) wf.refresh()
+    if (found.study_workflow?.choices) {
+      workflowChoice.value = { ...found.study_workflow, dir, runDir }
+      return
+    }
+    // The working dir's workflow, which the server has opened: shown in the Workflow view,
+    // whose step tabs load each finished step's results.
+    const workflowNote = found.study_workflow?.opened ? await showOpenedWorkflow() : ''
+    // A workflow whose folder has no model of its own (a repo root, not run yet or run
+    // elsewhere) is what the folder holds: open it on its target, which builds the model,
+    // then fill the panels with what its steps left.
+    if (workflowNote && !found.study?.model) {
+      if (wf.loaded.value && !wf.described.value?.plan_error) await onSelectWorkflowTab('target')
+      if (found.found.length) applyLoadedOutputs(found)
+      loadedOutputsSummary.value = found.found.length
+        ? `Loaded ${found.found.join(', ')}. ${workflowNote}` : workflowNote
+      return
+    }
     // The study first: installing a model clears the obs_data, the params and
     // every derived store, so results applied before it would be wiped by it.
     const study = await openLoadedStudy(dir, found)
@@ -223,7 +259,9 @@ async function loadOutputsFromDirectory(runDir) {
       ? `. Opened ${study.name || 'the study'}${study.calibrated ? ' (calibrated model)' : ''}`
       : ''
     const studyFailed = study?.error ? `. Could not open the study: ${study.error}` : ''
+    const workflowPart = workflowNote ? `. ${workflowNote}` : ''
     loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + studyFailed
+      + workflowPart
     if (!found.found.length) sim.setError(loadedOutputsSummary.value)
   } catch (e) {
     sim.setError(`Could not read ${dir}: ${errorMessage(e)}`)
@@ -4449,6 +4487,11 @@ watch(() => obs.obsData.value, scheduleRun)
       @select="(d) => (workingDir = d)"
     />
 
+    <WorkflowChoiceDialog
+      :ask="workflowChoice"
+      @choose="onChooseWorkflow"
+      @cancel="workflowChoice = null"
+    />
     <!-- Save / load slider values to a file (issue #106). -->
     <SaveParamsDialog
       v-model:visible="saveParamsOpen"

@@ -3598,8 +3598,14 @@ def load_outputs_directory(
     file_prefix: str | None = Query(default=None),
     obs_path: str | None = Query(default=None),
     run_dir: str | None = Query(default=None),
+    workflow_file: str | None = Query(default=None, alias="workflow"),
 ) -> dict:
     """Everything a finished run left in a working dir (#255, #256).
+
+    ``workflow``: which of the folder's workflows to open (and remember there). A folder
+    with several and none named opens none of them: ``study_workflow`` lists them as
+    ``choices`` (``chosen``: the one opened there last, else the latest) for the user to
+    pick, and the pick is loaded with ``workflow``.
 
     The panels are filled by job polls, so today they only fill for a run
     started in this session -- a run produced by cuflynx-param-id, by a
@@ -3610,6 +3616,12 @@ def load_outputs_directory(
     ordinary folder, so what could not be read is returned in ``missing`` rather
     than raising, and ``found`` says which panels have something to show.
     """
+    choices = study_workflow.list_workflows(dir)
+    asked = os.path.abspath(workflow_file) if workflow_file else None
+    if asked not in {w["path"] for w in choices}:
+        asked = None
+    if asked:
+        study_workflow.remember_workflow(dir, asked)
     found = load_outputs.load_outputs(dir, file_prefix, obs_path, run_dir)
     # A calibration workflow run (CA wrote the workflow it ran beside its steps):
     # say so, so the directory can be reopened as the workflow rather than as one
@@ -3619,9 +3631,14 @@ def load_outputs_directory(
     # The working dir's study workflow (every run made from the panels, as steps) opens in
     # the Workflow tab, whose step tabs load each run's results.
     study_path = study_workflow.workflow_path(dir)
-    if os.path.isfile(study_path):
+    if len(choices) > 1 and not asked:
+        found["study_workflow"] = {
+            "path": study_path, "chosen": study_path,
+            "choices": [{key: w[key] for key in ("path", "name", "steps")} for w in choices]}
+    elif os.path.isfile(study_path):
         found["study_workflow"] = {"path": study_path}
-        if not workflow.busy and (study_path == workflow.path or not _stays_open_in(dir)):
+        if not workflow.busy and (study_path in (workflow.path, asked)
+                                  or not _stays_open_in(dir)):
             try:
                 _open_workflow_file(study_path, dir)
                 found["study_workflow"]["opened"] = True
@@ -5159,6 +5176,7 @@ def workflow_load(req: WorkflowLoadRequest) -> dict:
         described = _workflow_http(workflow.describe)
     else:
         described = _open_workflow_file(req.path.strip(), outputs_dir)
+        study_workflow.remember_workflow(outputs_dir, req.path.strip())
     return _with_warm_up(described)
 
 
@@ -5602,9 +5620,27 @@ def _workflow_view(req: WorkflowViewRequest) -> dict:
         return _generate_view(req, key)
 
 
+def _rebased_view(view: dict) -> dict:
+    """``view`` with its step's result (and the calibration's ``param_id_output_dir``,
+    which CA copies from it) read where the run directory is now: CA hands both over as
+    recorded when the step ran (:func:`ca_run_history.rebase_step_paths`)."""
+    result = view.get("result")
+    if not isinstance(result, dict) or not workflow.output_dir or not result.get("step"):
+        return view
+    step_dir = os.path.join(workflow.output_dir, str(result["step"]))
+    rebased = ca_run_history.rebase_step_paths(result, step_dir)
+    if rebased is result:
+        return view
+    out = {**view, "result": rebased}
+    if view.get("param_id_output_dir") == result.get("param_id_output_dir"):
+        out["param_id_output_dir"] = rebased.get("param_id_output_dir")
+    return out
+
+
 def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     work_dir = UPLOAD_DIR / "workflow_views" / uuid.uuid4().hex
     view = _workflow_http(workflow.view, req.view, str(work_dir))
+    view = _rebased_view(view)
     if req.inputs_from:
         # a step run on the target (a sweep with on_target) has no model of its own: the
         # target's, with the step's own obs_data and params_for_id

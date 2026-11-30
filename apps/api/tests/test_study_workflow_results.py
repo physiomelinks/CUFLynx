@@ -241,6 +241,54 @@ def test_reopening_a_working_dir_fills_every_panel_from_its_study_workflow(tmp_p
     assert found["study"]["file_prefix"] == "lv" and "study inputs" in found["found"]
 
 
+def test_a_moved_working_dir_reads_its_steps_where_they_are_now(tmp_path):
+    # CA records absolute paths: a working dir moved, unzipped or cloned elsewhere still
+    # fills every panel, from the step directories where they are now
+    import shutil  # noqa: PLC0415
+
+    _study(tmp_path / "then")
+    work = tmp_path / "now"
+    shutil.move(str(tmp_path / "then"), str(work))
+    run = work / "workflows" / "study"
+    found = load_outputs.load_outputs(str(work))
+
+    assert found["study_steps"] == {"calibration": "calibration-1", "sobol": "sobol-1",
+                                    "local": "local-sa-1", "uq": "mcmc-1"}
+    assert found["calibration"]["best"]["params"] == dict(
+        zip(QNAMES, [2.5, 0.35, 0.45, 1.4]))
+    assert found["calibration"]["calibrated_model"] == str(
+        run / "calibration-1" / "calibration-1_calibrated.cellml")
+    assert found["sensitivity"]["sobol"]["output_names"] == OUTPUTS
+    assert found["sensitivity"]["local"]["indices"]["local"][OUTPUTS[0]][f"{LV}/alpha"] == (
+        pytest.approx(-0.25))
+    assert [p["qname"] for p in found["uq"]["params"]] == QNAMES
+    assert found["uq"]["posterior_predictive"]["available"]
+
+
+def test_a_step_results_paths_into_its_own_directory_follow_it(tmp_path):
+    then, now = tmp_path / "then" / "run" / "cal-1", tmp_path / "now" / "run" / "cal-1"
+    now.mkdir(parents=True)
+    (now / "step_result.json").write_text(json.dumps({
+        "step": "cal-1", "status": "done",
+        "param_id_output_dir": str(then / "param_id" / "ga"),
+        "figures": [str(then / "figure" / "a.png")],
+        "inputs": {"obs_data": {"path": str(tmp_path / "then" / "inputs" / "obs.json")}},
+        "settings": {"working_dir": str(tmp_path / "then"), "label": "cal-1"},
+        "other": str(tmp_path / "then" / "run" / "cal-10" / "x")}))
+    result = ca_run_history.step_result(str(now))
+    assert result["param_id_output_dir"] == str(now / "param_id" / "ga")
+    assert result["figures"] == [str(now / "figure" / "a.png")]
+    # what lies outside the step directory is left as recorded
+    assert result["inputs"]["obs_data"]["path"] == str(tmp_path / "then" / "inputs" / "obs.json")
+    assert result["settings"] == {"working_dir": str(tmp_path / "then"), "label": "cal-1"}
+    assert result["other"] == str(tmp_path / "then" / "run" / "cal-10" / "x")
+    # a step read where it ran is returned as it is
+    then.mkdir(parents=True)
+    (then / "step_result.json").write_text((now / "step_result.json").read_text())
+    assert ca_run_history.step_result(str(then))["param_id_output_dir"] == str(
+        then / "param_id" / "ga")
+
+
 def test_the_latest_done_step_of_a_kind_wins(tmp_path):
     work = tmp_path / "w"
     run = _study(work)
@@ -283,3 +331,30 @@ def test_a_working_dir_without_a_study_workflow_reads_its_direct_runs(tmp_path):
     found = load_outputs.load_outputs(str(work))
     assert "study_steps" not in found
     assert found["calibration"]["best"]["params"][f"{LV}/alpha"] == 7.0
+
+
+def test_inputs_recorded_on_another_machine_come_from_the_workflows_own_step(tmp_path):
+    # a run unzipped on another machine: its step_result names inputs that are not here
+    work = tmp_path / "w"
+    run = _study(work)
+    result = json.loads((run / "calibration-1" / "step_result.json").read_text())
+    elsewhere = tmp_path / "their_machine"
+    result["inputs"] = {k: {"path": str(elsewhere / f"{k}.json")}
+                        for k in ("obs_data", "params_for_id")}
+    (run / "calibration-1" / "step_result.json").write_text(json.dumps(result))
+    # the recorded obs_data is still where it ran: the workflow's own file wins over it
+    elsewhere.mkdir()
+    (elsewhere / "obs_data.json").write_text("{}")
+    workflow_file = work / "workflow" / "calibration_workflow.json"
+    raw = json.loads(workflow_file.read_text())
+    raw["steps"][0]["obs_data"] = "protocols/fit_obs_data.json"
+    workflow_file.write_text(json.dumps(raw))
+    (work / "workflow" / "protocols").mkdir()
+    (work / "workflow" / "protocols" / "fit_obs_data.json").write_text("{}")
+
+    found = load_outputs.load_outputs(str(work))
+    assert found["study"]["obs_data"] == str(work / "workflow" / "protocols" / "fit_obs_data.json")
+    # the workflow names no params_for_id for the step: said, not dropped silently
+    assert found["study"]["params_for_id"] is None
+    assert any("params_for_id of step calibration-1" in w and str(elsewhere) in w
+               for w in found["warnings"]), found["warnings"]

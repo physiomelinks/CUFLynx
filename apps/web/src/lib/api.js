@@ -855,10 +855,12 @@ export async function extractWorkingDirZip(token, dest, overwrite = false) {
   return data
 }
 
-export async function loadWorkingDir(dir, filePrefix, runDir) {
+// `workflow`: which of the folder's workflows to open, when it has several.
+export async function loadWorkingDir(dir, filePrefix, runDir, workflow) {
   const params = new URLSearchParams({ dir })
   if (filePrefix) params.set('file_prefix', filePrefix)
   if (runDir) params.set('run_dir', runDir)
+  if (workflow) params.set('workflow', workflow)
   const { data } = await axios.get(url(`/api/working-dir/load?${params.toString()}`))
   return data
 }
