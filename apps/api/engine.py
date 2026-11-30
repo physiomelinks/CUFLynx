@@ -804,6 +804,10 @@ class SimulationEngine:
 
     def __init__(self):
         self.dt = DEFAULT_DT
+        #: ``{model_id: {"dt", "solver_info"}}``: a model run with its own output step and
+        #: solver settings over the app's (a workflow tab, with its step's). See
+        #: :meth:`set_model_settings`.
+        self.model_settings: dict[str, dict] = {}
         # Backend solver selection (set from /api/config). model_type is CA's
         # generated_model_format; solver must be compatible with it.
         self.model_type = DEFAULT_MODEL_TYPE
@@ -852,13 +856,43 @@ class SimulationEngine:
     def solver_info(self, value) -> None:
         self._solver_info = dict(value or {})
 
+    def set_model_settings(self, model_id: str, dt: float | None = None,
+                           solver_info: dict | None = None) -> None:
+        """Run ``model_id`` with its own output step ``dt`` and ``solver_info`` (laid over
+        the app's settings), as a workflow tab runs with its step's: a step calibrated at
+        1e-6 s has nothing to show at the app's 0.01 s. Neither given: the app's again.
+        What was built with the old ones is dropped."""
+        own = {key: value for key, value in (("dt", dt), ("solver_info", solver_info)) if value}
+        if own == self.model_settings.get(model_id, {}):
+            return
+        if own:
+            self.model_settings[model_id] = own
+        else:
+            self.model_settings.pop(model_id, None)
+        with self._lock:
+            for cache in (self._helpers, self._runners, self._runner_protocol_info):
+                for key in [k for k in cache if k[0] == model_id]:
+                    cache.pop(key)
+
+    def dt_for(self, model_id: str | None) -> float:
+        """The output step ``model_id`` runs with: its own (:meth:`set_model_settings`),
+        else the app's."""
+        return float(self.model_settings.get(model_id or "", {}).get("dt") or self.dt)
+
+    def solver_info_for(self, model_id: str | None) -> dict:
+        """The solver settings with ``model_id``'s own (:meth:`set_model_settings`) over
+        them."""
+        own = self.model_settings.get(model_id or "", {}).get("solver_info") or {}
+        return {**(self.solver_info or {}), **own}
+
     def run_solver_info(self, solver: str, model_id: str | None = None) -> dict:
-        """The solver_info a run of ``solver`` is built with: the settings, over the
-        solver's own declared step defaults, plus where a solver that compiles each
-        model keeps its builds, and ``model_id``'s values file when it has one. Never
-        stored, so the settings stay what the user chose."""
+        """The solver_info a run of ``solver`` is built with: the settings (with
+        ``model_id``'s own over them), over the solver's own declared step defaults, plus
+        where a solver that compiles each model keeps its builds, and ``model_id``'s
+        values file when it has one. Never stored, so the settings stay what the user
+        chose."""
         _ensure_ca_on_path()
-        si = with_declared_step_defaults(solver, self.solver_info)
+        si = with_declared_step_defaults(solver, self.solver_info_for(model_id))
         if solver in BUILD_CACHE_SOLVERS:
             cache = solver_build_cache_dir(solver)
             if cache is not None:
@@ -1004,7 +1038,7 @@ class SimulationEngine:
 
         return worker_settings(
             ca_src=_circulatory_autogen_src(),
-            dt=self.dt,
+            dt=self.dt_for(model_id),
             model_type=self.model_type,
             solver=self.solver,
             solver_info=self.run_solver_info(self.solver, model_id),
@@ -1300,7 +1334,7 @@ class SimulationEngine:
                 try:
                     helper = self.helper_factory(
                         model_path=str(model_path),
-                        dt=self.dt,
+                        dt=self.dt_for(model_id),
                         sim_time=float(sim_time),
                         pre_time=float(pre_time),
                         solver_info=self.run_solver_info(solver, model_id),
@@ -1314,7 +1348,7 @@ class SimulationEngine:
                 self._helpers[cache_key] = helper
 
             helper.reset_and_clear()
-            helper.update_times(self.dt, 0.0, float(sim_time), float(pre_time))
+            helper.update_times(self.dt_for(model_id), 0.0, float(sim_time), float(pre_time))
 
             if params:
                 names = list(params.keys())
@@ -1427,7 +1461,7 @@ class SimulationEngine:
                 try:
                     runner = self.runner_factory(
                         model_path=str(model_path),
-                        dt=self.dt,
+                        dt=self.dt_for(model_id),
                         solver_info=self.run_solver_info(solver, model_id),
                         model_type=model_type,
                         solver=solver,
@@ -1472,7 +1506,8 @@ class SimulationEngine:
                             )
                         else:
                             res_list = join_subexperiments(
-                                results_by_sub, t_list, protocol_info, self.dt
+                                results_by_sub, t_list, protocol_info,
+                                self.dt_for(model_id)
                             )
             except Exception as exc:  # noqa: BLE001 - re-raised with context below
                 raise SimulationError(

@@ -37,6 +37,7 @@ CUFLynx-authored is written there (#210).
 
 from __future__ import annotations
 
+import copy
 import json
 import warnings
 import os
@@ -68,6 +69,8 @@ TARGET_VIEW = "target"
 PROVENANCE_FILES = {"svg": "provenance.svg", "graph": "provenance_graph.json"}
 #: A step's own input files, and the suffix a new one is named with (``<step><suffix>``).
 STEP_INPUTS = {"obs_data": "_obs_data.json", "params_for_id": "_params_for_id.json"}
+#: The user func kinds a workflow names a file for (``<kind>_funcs_external_path``).
+FUNC_KINDS = ("operation", "cost", "modifier")
 #: The columns of the parameters CSV PhLynx reads, in the order PhLynx writes them; any other
 #: key of a parameter (a library's ``sourced``) follows.
 PHLYNX_PARAMETER_COLUMNS = ("variable_name", "units", "value", "data_reference")
@@ -586,6 +589,30 @@ class WorkflowManager:
         return {f"{role}_path": self._resolve(step[role])
                 if isinstance(step.get(role), str) and step[role] else None
                 for role in STEP_INPUTS}
+
+    def step_settings(self, view: str) -> dict:
+        """The settings a tab's runs use: the workflow's with the step's on top, one level
+        of dict merge (CA's ``step_settings``); the workflow's alone for the target.
+        Paths as the file writes them."""
+        raw = self._read_raw()
+        settings = copy.deepcopy(raw.get("settings") or {})
+        step = next((s for s in raw.get("steps") or [] if s.get("id") == view), None)
+        for key, value in ((step or {}).get("settings") or {}).items():
+            if isinstance(value, dict) and isinstance(settings.get(key), dict):
+                settings[key] = {**settings[key], **value}
+            else:
+                settings[key] = value
+        return settings
+
+    def func_paths(self, view: str) -> dict[str, str]:
+        """``{kind: path}`` of the user func files a tab's runs use
+        (``<kind>_funcs_external_path`` in :meth:`step_settings`), resolved. Kinds as in
+        ``user_funcs`` (``operation``, ``cost``, ``modifier``)."""
+        settings = self.step_settings(view)
+        return {kind: self._resolve(settings[f"{kind}_funcs_external_path"])
+                for kind in FUNC_KINDS
+                if isinstance(settings.get(f"{kind}_funcs_external_path"), str)
+                and settings[f"{kind}_funcs_external_path"]}
 
     def write_step_input(self, step_id: str, role: str, content: str) -> str:
         """Write a step's obs_data or params_for_id, and return its path.

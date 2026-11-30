@@ -545,14 +545,23 @@ def _write_user_file(path: Path, text: str, base_dir: str | None,
     return path
 
 
-def external_path(kind: str, base_dir: str | None = None) -> str | None:
+class FuncPaths(dict):
+    """``{kind: path}``: a study's func files named outright rather than looked up in a
+    working dir -- a workflow tab's, which are the files its workflow names. Given where
+    a ``base_dir`` goes, :func:`external_path` answers from it."""
+
+
+def external_path(kind: str, base_dir: str | FuncPaths | None = None) -> str | None:
     """The external func file path for ``kind`` when it exists, else ``None``.
 
     Single source of the path CUFLynx passes to CA — into the analysis run configs
     (forwarded to ``CVS0DParamID`` / ``SensitivityAnalysis``) and to CA's discovery
     builders in ``obs_options`` (CA #303). ``base_dir`` is the working dir the
-    funcs were saved under.
+    funcs were saved under, or a :class:`FuncPaths` naming them.
     """
+    if isinstance(base_dir, FuncPaths):
+        named = base_dir.get(kind)
+        return named if named and Path(named).is_file() else None
     path = _user_file(kind, base_dir)
     return str(path) if path.is_file() else None
 

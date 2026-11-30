@@ -1,6 +1,7 @@
 """A step run on the target opens as the target's model with the step's own obs_data and
 params_for_id (`inputs_from`): such a step has no model of its own (T-0259)."""
 import json
+import types
 
 import pytest
 
@@ -48,7 +49,7 @@ def test_the_target_view_takes_a_step_on_the_targets_inputs(open_workflow, monke
     loaded = []
     monkeypatch.setattr(main, "_load_cellml_view",
                         lambda view, prefix: loaded.append(view) or {"model_id": "m"})
-    monkeypatch.setitem(main._models, "m", object())
+    monkeypatch.setitem(main._models, "m", types.SimpleNamespace())
     monkeypatch.setattr(main, "_workflow_view_models", {})
     monkeypatch.setattr(workflow_manager.workflow, "view_models", {})
     result = main._generate_view(main.WorkflowViewRequest(view="target", inputs_from="fig16_sweep"), None)
