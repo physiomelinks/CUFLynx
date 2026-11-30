@@ -282,6 +282,14 @@ const progressText = computed(() => {
         />
       </div>
       <Message
+        v-if="described.upload_hint"
+        severity="warn"
+        :closable="false"
+        data-testid="workflow-upload-hint"
+      >
+        {{ described.upload_hint }}
+      </Message>
+      <Message
         v-if="described.plan_error"
         severity="error"
         :closable="false"
