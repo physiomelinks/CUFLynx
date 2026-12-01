@@ -540,6 +540,38 @@ describe('WorkflowDiagram', () => {
     expect(box.text()).toContain('alpha, beta')
   })
 
+  it('a Draw figures box goes after the target, and is refused in a column or a gap', async () => {
+    const c = chart()
+    const pan = c.find('[data-testid="workflow-pan"]')
+    const dataTransfer = { types: ['application/x-cuflynx-new-step'],
+      getData: () => JSON.stringify({ action: 'figure' }) }
+    await pan.trigger('drop', { clientX: 5000, clientY: 60, dataTransfer })
+    expect(c.emitted('add-draft')).toEqual([[{ onTarget: true, action: 'figure' }]])
+    const gapX = 8 + 2 * (250 + 96) - 96 / 2
+    const colX = 8 + 1 * (250 + 96) + 100
+    await pan.trigger('drop', { clientX: gapX, clientY: 60, dataTransfer })
+    await pan.trigger('drop', { clientX: colX, clientY: 5, dataTransfer })
+    expect(c.emitted('add-draft')).toHaveLength(1)
+    expect(c.emitted('refused')).toHaveLength(2)
+    expect(c.emitted('refused')[0][0]).toContain('Draw figures goes after the target')
+    // another action box is still refused after the target
+    await pan.trigger('drop', { clientX: 5000, clientY: 60,
+      dataTransfer: { ...dataTransfer, getData: () => JSON.stringify({ action: 'set' }) } })
+    expect(c.emitted('add-draft')).toHaveLength(1)
+    expect(c.emitted('refused')[2][0]).toContain('or Draw figures')
+  })
+
+  it('a Draw figures box after the target opens its own form, not a simulation', async () => {
+    const c = chart({ layout: { positions: {},
+      drafts: [{ id: 'new-3', on_target: true, action: 'figure' }], links: [] } })
+    const box = c.find('[data-testid="workflow-node-new-3"]')
+    expect(box.text()).toContain('Draw figures')
+    expect(box.text()).not.toContain('Simulation')
+    await box.trigger('click')
+    expect(c.emitted('select-draft')).toEqual([['new-3']])
+    expect(c.emitted('setup-sweep')).toBeUndefined()
+  })
+
   it('a box after the target is a simulation, set up in its form', async () => {
     const c = chart({ layout: { positions: {}, drafts: [{ id: 'new-2', on_target: true }], links: [] } })
     const box = c.find('[data-testid="workflow-node-new-2"]')
