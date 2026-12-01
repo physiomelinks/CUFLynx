@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import StatusBar from './StatusBar.vue'
 
@@ -6,6 +6,11 @@ import StatusBar from './StatusBar.vue'
 const stubs = {
   Message: { template: '<div class="msg" v-bind="$attrs"><slot /></div>' },
   ProgressSpinner: true,
+  Button: {
+    props: ['label'],
+    emits: ['click'],
+    template: '<button v-bind="$attrs" @click="$emit(\'click\')">{{ label }}</button>',
+  },
 }
 
 const mountBar = (props) => mount(StatusBar, { props, global: { stubs } })
@@ -14,6 +19,18 @@ describe('StatusBar', () => {
   it('shows Ready when idle and Done when ok', () => {
     expect(mountBar({ status: 'idle' }).text()).toContain('Ready')
     expect(mountBar({ status: 'ok', lastRunMs: 42 }).text()).toContain('Done')
+  })
+
+  it('does not say Ready while a run is in flight', () => {
+    expect(mountBar({ status: 'running', startedAt: Date.now() }).text()).not.toContain('Ready')
+  })
+
+  it('shows what was loaded beside the status, but not over an error that says it', () => {
+    const info = 'Opened calibration workflow enterocyte (31 of 31 steps done)'
+    expect(mountBar({ status: 'idle', info }).find('[data-testid="status-info"]').text())
+      .toBe(info)
+    expect(mountBar({ status: 'error', message: info, info })
+      .find('[data-testid="status-info"]').exists()).toBe(false)
   })
 
   // Issue #138: a simulation failure is now several lines — the solver's reason,
@@ -38,5 +55,34 @@ describe('StatusBar', () => {
     expect(mountBar({ status: 'ok' }).find('[data-testid="status-error"]').exists()).toBe(
       false,
     )
+  })
+})
+
+// A whole-cell model's live run can take minutes: the bar says how long it has
+// been running and offers a way out, but not for a run that ends in a moment.
+describe('StatusBar slow runs', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('shows the elapsed time and Cancel once a run is slow', async () => {
+    vi.useFakeTimers()
+    const bar = mountBar({ status: 'running', startedAt: Date.now() })
+    expect(bar.find('[data-testid="status-cancel"]').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(bar.find('[data-testid="status-running"]').text()).toMatch(/5 s/)
+    await bar.find('[data-testid="status-cancel"]').trigger('click')
+    expect(bar.emitted('cancel')).toHaveLength(1)
+  })
+
+  it('says why a cancel did not stop the run', () => {
+    const bar = mountBar({
+      status: 'running',
+      startedAt: Date.now(),
+      cancelNote: 'Live runs in the app\'s own interpreter cannot be stopped',
+    })
+    expect(bar.find('[data-testid="status-cancel-note"]').text()).toContain('cannot be stopped')
+  })
+
+  it('says a cancelled run was cancelled', () => {
+    expect(mountBar({ status: 'cancelled' }).find('[data-testid="status-cancelled"]').exists()).toBe(true)
   })
 })

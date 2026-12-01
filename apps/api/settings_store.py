@@ -32,6 +32,9 @@ PERSISTED_KEYS = (
     "python_path",
     "seed",
     "phlynx_url",
+    "module_library_dirs",
+    # {working dir: workflow file}: the workflow last opened in each (study_workflow)
+    "workflow_choices",
 )
 
 CONFIG_FILENAME = "config.json"

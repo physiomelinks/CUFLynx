@@ -33,6 +33,7 @@ silently fails here.
 """
 
 import importlib
+import importlib.util
 import os
 import sys
 import sysconfig
@@ -86,6 +87,11 @@ for runner in (
     # The fields the runners read out of CA's parsed dicts. A leaf like ca_imports --
     # stdlib and ca_imports only -- so it ships with them for the same reason.
     "ca_obs.py",
+    # The solver's own step defaults, put under the runners' CVODE defaults (a leaf too).
+    "solver_info_defaults.py",
+    # The working dir's input store (libcuflynx's, through ca_imports): uq_runner stores
+    # the MLE obs_data it writes there.
+    "working_dir.py",
     # The unset calibration budget (one GA population), shared with the export.
     "optimiser_budget.py",
     "local_sensitivity.py",
@@ -93,11 +99,6 @@ for runner in (
     # managers read them back from there (#210); this module is the one place that
     # knows those formats, so both sides need it.
     "ca_run_history.py",
-    # calibration_runner -> calibrated_cellml -> cellml_meta / params_for_id, to
-    # save a calibrated CellML when a run finishes (issue #114).
-    "calibrated_cellml.py",
-    "cellml_meta.py",
-    "params_for_id.py",
     # uq_runner rewrites an obs_data (MLE cost_type) and reads its items through
     # obs_data's helper.
     "obs_data.py",
@@ -107,8 +108,19 @@ for runner in (
     "emulator_config.py",
     # Training the emulator itself.
     "emulator_runner.py",
+    # Calibration workflows: CA's run_calibration_workflow, step by step.
+    "workflow_runner.py",
+    # Reduced-order models (the Surrogate tab's ROM section), through libcuflynx's `cuflynx-rom setup`.
+    "rom_runner.py",
 ):
     datas.append((str(API_DIR / runner), "runners"))
+
+# `obs_extract` is deliberately absent from that list. This subdir exists for
+# modules an *external interpreter* executes as real .py files on disk, and
+# nothing in obs_extract is one: reading recordings and building an obs_data
+# document happens in the API process, on a worker thread, with no MPI and no
+# CA simulation stack to escape. Analysis(pathex=[API_DIR]) already follows
+# main.py's imports into the package and freezes it, so there is nothing to add.
 
 # The bundled example studies the "Start" dialog offers. Their filenames come
 # from apps/api/examples.py -- the same manifest the route serves from -- because
@@ -328,7 +340,7 @@ _FULL = os.environ.get("CUFLYNX_BUNDLE_FULL") == "1"
 _FULL_PKGS = ("autoemulate", "pymc", "arviz", "pytensor")
 
 _REQUIRED = ("libcuflynx", "myokit", "libcellml", "casadi", "webview", "setuptools",
-             "numpy", "scipy", "pandas", "yaml", "rdflib", "pint",
+             "numpy", "scipy", "pandas", "yaml", "rdflib", "pint", "jinja2", "jsonschema",
              *_ANALYSIS_PKGS,
              *(_FULL_PKGS if _FULL else ()))
 # sympy and ruamel.yaml were dropped from this list when circulatory_autogen stopped
@@ -389,6 +401,15 @@ for pkg in ("myokit", "libcellml", "casadi", "webview", "setuptools", "numpy"):
 # hidden imports, no import of a backend at build time.
 datas += collect_data_files("libcuflynx")
 hiddenimports += collect_submodules("libcuflynx")
+# Source files libcuflynx reads at run time, collected as files beside their frozen
+# modules (where a frozen module's __file__ points). BE_batched_c keys its build cache on
+# a digest of its own generator's source (generators.cpp.batched.source_digest), so
+# without these it fails with FileNotFoundError on the first model it builds. Missing
+# paths are skipped: a libcuflynx without BE_batched_c has neither file.
+_SOURCES_READ_AT_RUN_TIME = ("generators/cpp/batched.py", "generators/kernel_ir.py")
+datas += collect_data_files(
+    "libcuflynx", include_py_files=True, includes=list(_SOURCES_READ_AT_RUN_TIME)
+)
 # The .dist-info too, which collect_all would have brought and collect_data_files does
 # not: without it importlib.metadata.version("libcuflynx") raises inside the bundle, and
 # "which engine is this app carrying" is a question worth being able to answer.
@@ -433,6 +454,16 @@ if _FULL:
 # crash. Collect scipy's runtime data files (excluding the bulky tests/data
 # fixtures) so the .npz -- and any sibling runtime data -- is present.
 datas += collect_data_files("scipy", excludes=["**/tests/**"])
+
+# jsonschema's data. libcuflynx checks every input file against its schema with it, and
+# skips every check (one warning) when it does not import. PyInstaller's hooks collect
+# jsonschema's and jsonschema_specifications' data, but nothing collects rfc3987_syntax's
+# grammar (syntax_rfc3987.lark), which jsonschema's format checker imports when installed
+# (the format-nongpl extra): without it `import jsonschema` raises FileNotFoundError in the
+# bundle. Collected only where installed; the smoke test checks /api/config's schema_checks.
+for pkg in ("jsonschema", "jsonschema_specifications", "rfc3987_syntax"):
+    if importlib.util.find_spec(pkg) is not None:
+        datas += collect_data_files(pkg)
 
 # CA imports mpi4py unconditionally, so the MPI runtime must be in the bundle for
 # the app to run analysis with no MPI on the user's machine. On Linux/macOS the
