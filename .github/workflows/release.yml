@@ -1,8 +1,10 @@
 name: Release desktop app
 
-# Builds the double-clickable CUFLynx executable for each OS and attaches it to a
-# GitHub Release. PyInstaller cannot cross-compile, so each artifact is built on
-# its own runner.
+# Builds the CUFLynx app for each OS -- a folder holding the executable, or CUFLynx.app on
+# macOS -- packs it as the download (scripts/package.py --archive) and attaches that to a
+# GitHub Release. PyInstaller cannot cross-compile, so each artifact is built on its own
+# runner. `asset` is the download's file name; `binary` is the executable the smoke test
+# runs, inside dist/.
 #
 # Push a tag to publish:  git tag v0.1.0 && git push origin v0.1.0
 # Or run manually (workflow_dispatch) to get artifacts without cutting a release.
@@ -40,8 +42,8 @@ jobs:
           # OLDEST glibc we want to support; the result runs on that and newer.
           # Bumping this raises the minimum distro users can run the app on.
           - os: ubuntu-22.04
-            asset: CUFLynx-linux-x86_64
-            binary: dist/CUFLynx
+            asset: CUFLynx-linux-x86_64.tar.gz
+            binary: dist/CUFLynx/CUFLynx
           # A SECOND Linux asset, same runner and same spec, differing only in the
           # `full` extra: it adds autoemulate (surrogate emulators) and pymc/arviz
           # (the alternative UQ backend), which are the last two features that
@@ -51,8 +53,8 @@ jobs:
           # autoemulate requires Python <3.13 -- folding it in would make one
           # optional dependency the ceiling for every platform.
           - os: ubuntu-22.04
-            asset: CUFLynx-linux-x86_64-full
-            binary: dist/CUFLynx
+            asset: CUFLynx-linux-x86_64-full.tar.gz
+            binary: dist/CUFLynx/CUFLynx
             full: "1"
           # PyInstaller can't cross-compile, and a macOS arm64 binary won't run on
           # an Intel Mac — so each architecture needs its own runner. macos-latest
@@ -61,19 +63,19 @@ jobs:
           # macos-15-intel is the last Intel image (GitHub drops x86-64 macOS in
           # Fall 2027, after which Intel Macs must build from source).
           - os: macos-latest
-            asset: CUFLynx-macos-arm64
-            binary: dist/CUFLynx
+            asset: CUFLynx-macos-arm64.zip
+            binary: dist/CUFLynx.app/Contents/MacOS/CUFLynx
           - os: macos-15-intel
-            asset: CUFLynx-macos-x86_64
-            binary: dist/CUFLynx
+            asset: CUFLynx-macos-x86_64.zip
+            binary: dist/CUFLynx.app/Contents/MacOS/CUFLynx
           - os: windows-latest
-            asset: CUFLynx-windows-x86_64.exe
-            binary: dist/CUFLynx.exe
+            asset: CUFLynx-windows-x86_64.zip
+            binary: dist/CUFLynx/CUFLynx.exe
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           # Stays on 3.10 on purpose. This job produces the shipped artifact, and moving
           # it is a separate decision with its own risk -- worth doing only after the
@@ -88,9 +90,9 @@ jobs:
           # worth verifying rather than assuming, and it only shows up in a tagged build.
           python-version: "3.10"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
 
       # v0.1.7 was tagged, built and published while the app still reported 0.1.0.
       # Nothing failed, so nobody noticed until a user asked which build they had.
@@ -254,9 +256,11 @@ jobs:
         working-directory: apps/web
         run: yarn install --frozen-lockfile
 
-      - name: Build executable
-        run: python scripts/package.py
+      - name: Build the app and its download
+        shell: bash
+        run: python scripts/package.py --archive "${ASSET%%.*}"
         env:
+          ASSET: ${{ matrix.asset }}
           # Turns on packaging/cuflynx.spec's _FULL tier (autoemulate + pymc/arviz +
           # pytensor). Empty for every other matrix entry, so those four bundles are
           # byte-for-byte what they were before this asset existed.
@@ -316,7 +320,7 @@ jobs:
       # circulatory_autogen isn't bundled (it's picked at runtime), but the smoke
       # test needs it to run a real simulation — see below.
       - name: Check out circulatory_autogen
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: physiomelinks/circulatory_autogen
           path: circulatory_autogen
@@ -349,7 +353,19 @@ jobs:
           done
 
           curl -sf http://127.0.0.1:8123/api/health
-          curl -sf http://127.0.0.1:8123/api/config | grep -q '"packaged":true'
+          curl -sf http://127.0.0.1:8123/api/config -o config.json
+          # The bundled libcuflynx checks input files against their schemas: jsonschema
+          # and every data file it reads at import are in the bundle (schema_checks).
+          python - <<'PY'
+          import json, sys
+          d = json.load(open("config.json"))
+          if not d.get("packaged"):
+              sys.exit("not reported as packaged")
+          checks = d.get("schema_checks") or {}
+          if not checks.get("available"):
+              sys.exit(f"input files are not checked against their schemas: {checks.get('reason')}")
+          print("schema checks OK")
+          PY
 
           # Point it at circulatory_autogen, exactly as a user does in Settings.
           # Build the payload with python: on Windows the shell is Git-bash, where
@@ -416,18 +432,14 @@ jobs:
 
           kill $APP || true
 
-      # `mv`, not `cp`: there is no reason to write a second copy of a ~200-600 MB binary,
-      # and the write is what hangs. On the v0.5.0 build this step stalled for 38 minutes on
-      # Windows -- almost certainly Defender scanning a freshly written executable -- until
-      # the job timeout cancelled the leg, and a cancelled leg skips `Publish release`. Four
-      # good assets were discarded because the fifth could not copy a file.
-      #
-      # The timeout is the other half: three minutes is far beyond a rename and far below the
-      # job budget, so a hang fails here, loudly, instead of consuming the whole build.
-      - name: Rename artifact
+      # `mv`, not `cp`: the write is what hangs. On the v0.5.0 build a copy stalled for 38
+      # minutes on Windows -- almost certainly Defender scanning the freshly written file --
+      # until the job timeout cancelled the leg, and a cancelled leg skips `Publish release`.
+      # The timeout makes a hang fail here, loudly, instead of consuming the whole build.
+      - name: Move the download out of dist/
         shell: bash
         timeout-minutes: 3
-        run: mv "${{ matrix.binary }}" "${{ matrix.asset }}"
+        run: mv "dist/${{ matrix.asset }}" "${{ matrix.asset }}"
 
       # A GitHub release asset is capped at 2 GiB, and the upload is the LAST step of the
       # whole pipeline -- so without this the first thing that tells you the bundle is too
@@ -483,7 +495,8 @@ jobs:
       matrix:
         include:
           - os: ubuntu-22.04
-            asset: CUFLynx-linux-x86_64
+            asset: CUFLynx-linux-x86_64.tar.gz
+            binary: CUFLynx/CUFLynx
           # The full bundle runs the same analyses, and is where a mis-collected
           # torch/pytensor would show up: it is one asset users can download and
           # nothing else exercises it. `full` additionally turns on the probe of the
@@ -498,29 +511,46 @@ jobs:
           # ("Security validation failure: parent process has different executable!",
           # exit 255, no traceback) and nothing here ran multi-core, so it shipped.
           - os: ubuntu-22.04
-            asset: CUFLynx-linux-x86_64-full
+            asset: CUFLynx-linux-x86_64-full.tar.gz
+            binary: CUFLynx/CUFLynx
             full: "1"
           - os: macos-latest
-            asset: CUFLynx-macos-arm64
+            asset: CUFLynx-macos-arm64.zip
+            binary: CUFLynx.app/Contents/MacOS/CUFLynx
           - os: macos-15-intel
-            asset: CUFLynx-macos-x86_64
+            asset: CUFLynx-macos-x86_64.zip
+            binary: CUFLynx.app/Contents/MacOS/CUFLynx
           - os: windows-latest
-            asset: CUFLynx-windows-x86_64.exe
+            asset: CUFLynx-windows-x86_64.zip
+            binary: CUFLynx/CUFLynx.exe
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
 
-      - name: Download the executable
+      - name: Download the app
         uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.asset }}
 
+      # Unpacked the way a user does, so this job runs what they download: tar keeps the
+      # executable bit and symlinks, ditto an app bundle's.
+      - name: Unpack it
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.asset }}" in
+            *.tar.gz) tar xzf "${{ matrix.asset }}" ;;
+            *.zip) if [ "$RUNNER_OS" = macOS ]; then ditto -x -k "${{ matrix.asset }}" .
+                   else python -m zipfile -e "${{ matrix.asset }}" .; fi ;;
+          esac
+          ls -la "${{ matrix.binary }}"
+
       - name: Check out circulatory_autogen
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: physiomelinks/circulatory_autogen
           path: circulatory_autogen
@@ -528,9 +558,8 @@ jobs:
       - name: Run sensitivity + calibration in the built app (bundled interpreter)
         shell: bash
         run: |
-          chmod +x "${{ matrix.asset }}" 2>/dev/null || true
           python scripts/analysis_smoke.py \
-            --binary "$PWD/${{ matrix.asset }}" \
+            --binary "$PWD/${{ matrix.binary }}" \
             --ca-dir "$PWD/circulatory_autogen" \
             --sensitivity-timeout 900 --calibration-timeout 900 \
             ${{ matrix.full == '1' && '--full --num-cores 2' || '' }}
@@ -551,15 +580,17 @@ jobs:
         with:
           files: CUFLynx-*
           body: |
-            Download the file for your OS and double-click it.
+            Download the file for your OS and unpack it: the app is a folder (on macOS,
+            `CUFLynx.app`). Start CUFLynx from inside it; the README's "Run it" says how
+            on each OS.
 
             | Download | For |
             |---|---|
-            | `CUFLynx-linux-x86_64` | Linux |
-            | `CUFLynx-linux-x86_64-full` | Linux, **plus surrogate emulators and the pyMC UQ backend**. ~645 MB rather than ~295 MB, because those pull in torch. Take this one only if you want the Emulator tab or pyMC sampling without installing your own Python. |
-            | `CUFLynx-macos-arm64` | macOS, Apple silicon |
-            | `CUFLynx-macos-x86_64` | macOS, Intel |
-            | `CUFLynx-windows-x86_64.exe` | Windows |
+            | `CUFLynx-linux-x86_64.tar.gz` | Linux |
+            | `CUFLynx-linux-x86_64-full.tar.gz` | Linux, **plus surrogate emulators and the pyMC UQ backend**. Larger, because those pull in torch. Take this one only if you want the Emulator tab or pyMC sampling without installing your own Python. |
+            | `CUFLynx-macos-arm64.zip` | macOS, Apple silicon |
+            | `CUFLynx-macos-x86_64.zip` | macOS, Intel |
+            | `CUFLynx-windows-x86_64.zip` | Windows |
 
             The modelling engine (`libcuflynx`) is bundled, so there is nothing to
             install and no directory to set. **Settings -> CA dir** is still there

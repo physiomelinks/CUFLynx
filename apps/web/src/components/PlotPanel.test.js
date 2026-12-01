@@ -111,6 +111,16 @@ describe('PlotPanel', () => {
       expect(labelFor(2.5, '')).toBe('2.5')
     })
 
+    // T-0312: a per-sub-experiment point names its own data_item, with its std.
+    it('names a point by its data_item and shows its std', () => {
+      const label = optionsOf().plugins.tooltip.callbacks.label({
+        dataset: { label: 'winslow1977oxygen (obs mean)' },
+        raw: { x: 0.5, y: 0.35, name: 'S_winslow_04', std: 0.009 },
+        parsed: { x: 0.5, y: 0.35 },
+      })
+      expect(label).toBe('S_winslow_04: 0.35 ± 9e-3')
+    })
+
     it('formats the hovered x-value in the tooltip title', () => {
       const title = optionsOf().plugins.tooltip.callbacks.title
       expect(title([{ parsed: { x: 1.5e-9, y: 1 } }])).toBe('1.5e-9')

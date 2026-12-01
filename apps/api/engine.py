@@ -19,12 +19,44 @@ import subprocess
 import sys
 import threading
 import warnings as _warnings
+from collections import OrderedDict
 from pathlib import Path
 
 import ca_imports
 from ca_imports import ca_from
 from compiler_check import compiler_hint
-from runtime_paths import is_frozen
+from runtime_paths import is_frozen, solver_build_cache_dir
+from solver_info_defaults import with_declared_step_defaults
+
+
+#: How many compiled models the live tier keeps (helpers and protocol runners, each). A
+#: large module-array model costs ~60 MB compiled, and every workflow tab is its own model.
+MAX_CACHED_MODELS = 8
+
+
+class _ModelLRU(OrderedDict):
+    """A dict of compiled models that keeps the ``max_size`` used last: ``get`` marks a
+    model used, and adding one past the cap drops the oldest and calls ``on_evict(key)``."""
+
+    def __init__(self, max_size: int = MAX_CACHED_MODELS, on_evict=None):
+        super().__init__()
+        self.max_size = max_size
+        self.on_evict = on_evict
+
+    def get(self, key, default=None):
+        if key in self:
+            self.move_to_end(key)
+            return self[key]
+        return default
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.move_to_end(key)
+        while len(self) > self.max_size:
+            old, _ = self.popitem(last=False)
+            if self.on_evict is not None:
+                self.on_evict(old)
+
 
 DEFAULT_DT = 0.01
 DEFAULT_MODEL_TYPE = "cellml"
@@ -56,6 +88,15 @@ def default_solver_info(solver: str = DEFAULT_SOLVER) -> dict:
 
 class SimulationError(RuntimeError):
     """Raised when the underlying solver fails (maps to HTTP 500)."""
+
+
+class LiveRunStopped(RuntimeError):
+    """A live run stopped on purpose (maps to HTTP 409): ``reason`` is
+    ``"superseded"`` (a newer live run took the worker) or ``"cancelled"``."""
+
+    def __init__(self, reason: str):
+        super().__init__(f"the live run was {reason}")
+        self.reason = reason
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +294,64 @@ def bind_protocol(runner, protocol_info):
     runner.variable_names = helper.get_all_variable_names()
 
 
-def _run_protocol_by_sub(runner, protocol_info, names, vals):
+def _unlogged_outputs(var2idx, outputs):
+    """Requested outputs the run does not log, to be read through the helper instead.
+
+    Myokit logs no variable that depends on constants only -- a steady-state feature such as
+    `Hb/S_eq` computed from each sub-experiment's params_to_change. CA's `get_results`
+    evaluates one, which is how a calibration scores it; the live run asks for it the same way.
+    """
+    return [v for v in outputs if v != "time" and _resolve_output_key(var2idx, v) is None]
+
+
+def _evaluated_outputs(extra_by_sub, protocol_info, names):
+    """The `names` read per sub-experiment after `time` (see :func:`_run_protocol_by_sub`).
+
+    Returns ``(by_sub, by_exp)``: ``{(e, s): {name: series}}``, a constant spread over its
+    segment's samples, and one ``{name: series}`` per experiment, its segments joined the way
+    :func:`join_subexperiments` joins them (each later segment's first sample dropped).
+    """
+    import numpy as np  # noqa: PLC0415 - only on the simulation path
+
+    by_sub = {}
+    by_exp = []
+    for exp_idx, n_sub in enumerate(_sub_counts(protocol_info)):
+        joined: dict = {}
+        for sub_idx in range(n_sub):
+            row = (extra_by_sub or {}).get((exp_idx, sub_idx))
+            if not row or len(row) < len(names) + 1:
+                continue
+            n = np.asarray(row[0], dtype=float).ravel().size
+            values = {}
+            for name, entry in zip(names, row[1:]):
+                series = np.asarray(entry, dtype=float).ravel()
+                if series.size == 1 and n > 1:
+                    series = np.full(n, series[0])
+                values[name] = [float(v) for v in series]
+                joined[name] = joined.get(name, []) + (values[name][1:] if name in joined else values[name])
+            by_sub[(exp_idx, sub_idx)] = values
+        by_exp.append(joined)
+    return by_sub, by_exp
+
+
+def _merge_evaluated(experiments, subexperiments, extra_by_sub, protocol_info, names):
+    """Add the `names` read through the helper to a protocol run's two payloads.
+
+    A joined trace whose length is not the experiment's clock is left out rather than drawn
+    against the wrong times.
+    """
+    if not names or not extra_by_sub:
+        return
+    by_sub, by_exp = _evaluated_outputs(extra_by_sub, protocol_info, names)
+    for exp, values in zip(experiments, by_exp):
+        for name, series in values.items():
+            if len(series) == len(exp["time"]):
+                exp["outputs"][name] = series
+    for sub in subexperiments:
+        sub["outputs"].update(by_sub.get((sub["experiment_idx"], sub["subexperiment_idx"]), {}))
+
+
+def _run_protocol_by_sub(runner, protocol_info, names, vals, evaluate=()):
     """Run the protocol through CA's ProtocolExecutor, keeping the segments.
 
     ``ProtocolRunner`` builds one of these internally and then throws the
@@ -277,7 +375,8 @@ def _run_protocol_by_sub(runner, protocol_info, names, vals):
         # takes it from t_list, which is the *joined* clock and would put a
         # segment's window in the wrong place. CA reads it per segment through
         # get_results; extra_result_variables collects it in the same pass.
-        extra_result_variables=["time"],
+        # `evaluate` (see _unlogged_outputs) rides along after it.
+        extra_result_variables=["time", *evaluate],
         id_param_names=names,
         id_param_vals=vals,
     )
@@ -288,44 +387,37 @@ def _run_protocol_by_sub(runner, protocol_info, names, vals):
     return results_by_sub, t_by_exp, extra_by_sub
 
 
+def _run_protocol_evaluating(runner, protocol_info, names, vals, evaluate):
+    """:func:`_run_protocol_by_sub`, reading `evaluate` too when the helper knows them all.
+
+    Returns its result plus the names it read. A name the helper cannot read (a typo in an
+    obs_data operand) fails `get_results`; the run then goes again without them, so one bad
+    name costs its own trace rather than every plot.
+    """
+    if evaluate:
+        try:
+            return (*_run_protocol_by_sub(runner, protocol_info, names, vals, evaluate), list(evaluate))
+        except Exception:  # noqa: BLE001 - CA raises whatever its name lookup raises
+            pass
+    return (*_run_protocol_by_sub(runner, protocol_info, names, vals), [])
+
+
 def join_subexperiments(results_by_sub, t_by_exp, protocol_info, dt):
     """One result vector per experiment, subexperiments joined end to end.
 
-    A port of ``ProtocolRunner.run_protocols``'s join -- scalar results padded to
-    the segment length, and the repeated first sample dropped where segments
-    meet. Ported rather than called because run_protocols returns only the joined
-    form, and the cost needs the segments; ``test_subexperiment_cost`` asserts
-    this agrees with CA's own output so the two cannot drift (CA issue filed to
-    return both, after which this goes).
+    libcuflynx's ``join_segments`` per experiment, the join ``run_protocols`` does:
+    a scalar result padded to its own segment, and the repeated first sample
+    dropped where segments meet. Called here rather than taken from run_protocols
+    because that returns only the joined form, and the cost needs the segments.
     """
-    import numpy as np  # noqa: PLC0415 - only on the simulation path
-
+    join_segments = ca_from("protocol_runners.predictions", "join_segments")
     sim_times = protocol_info.get("sim_times") or []
-    num_sub_per_exp = _sub_counts(protocol_info)
-    res_list = []
-    for exp_idx in range(len(t_by_exp)):
-        res_vec = None
-        for sub_idx in range(num_sub_per_exp[exp_idx]):
-            sub_res = results_by_sub.get((exp_idx, sub_idx))
-            if sub_res is None:
-                continue
-            if res_vec is None:
-                res_vec = list(sub_res)
-                for var_idx in range(len(res_vec)):
-                    if not hasattr(res_vec[var_idx], "__len__"):
-                        n = len(t_by_exp[exp_idx]) if t_by_exp[exp_idx] is not None else 1
-                        res_vec[var_idx] = np.ones(n) * res_vec[var_idx]
-            else:
-                for var_idx in range(len(res_vec)):
-                    new_data = sub_res[var_idx]
-                    if not hasattr(new_data, "__len__"):
-                        n_sub = round(sim_times[exp_idx][sub_idx] / dt)
-                        new_data = np.ones(n_sub) * new_data
-                    else:
-                        new_data = new_data[1:]
-                    res_vec[var_idx] = np.concatenate([res_vec[var_idx], new_data])
-        res_list.append(res_vec)
-    return res_list
+    counts = _sub_counts(protocol_info)
+    return [
+        join_segments([results_by_sub.get((exp_idx, sub)) for sub in range(counts[exp_idx])],
+                      sim_times[exp_idx], dt)
+        for exp_idx in range(len(t_by_exp))
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -466,9 +558,28 @@ def _solver_reason(captured: str) -> str:
 # rather than the prose keeps these stable across Sundials wordings.
 _HINTS = (
     (
-        # FIRST, because it must win: this message is long, quotes a compiler
-        # command line and a whole traceback, and so is wide open to matching a
-        # later entry's needles by accident -- a temp path containing "inf", say.
+        # BE_batched_c builds each model with CMake and a C compiler when it first
+        # runs it. Ahead of the Myokit entry, whose needles a CMake log can also hit.
+        ("cmake not found", "batchedbuilderror", "cmake --build", "cmake -s"),
+        "The BE_batched_c solver builds each model with CMake and a C compiler when "
+        "it first runs it, and that build failed or could not start — a toolchain "
+        "problem on this machine, not a solver setting. Switch the solver to "
+        "CVODE_myokit, or install CMake and a C compiler:\n"
+        + compiler_hint(),
+    ),
+    (
+        # BE_batched_c counts MaximumNumberOfSteps per block over the whole run, so
+        # this is the setting to raise -- unlike CVODE_myokit, which has none.
+        ("too many steps (maximumnumberofsteps)",),
+        "The BE_batched_c solver used up its step budget (MaximumNumberOfSteps, "
+        "counted per block over the whole run) — raise MaximumNumberOfSteps or "
+        "loosen rtol in Settings, or remove a small MaximumStep.",
+    ),
+    (
+        # Before every later entry, because it must win: this message is long,
+        # quotes a compiler command line and a whole traceback, and so is wide open
+        # to matching a later entry's needles by accident -- a temp path containing
+        # "inf", say.
         #
         # CVODE_myokit compiles each model to a native extension *when it runs*, so
         # a failed compile is a toolchain problem and no solver setting can touch
@@ -547,12 +658,13 @@ _HINTS = (
     ),
     (
         # circulatory_autogen refuses a time-varying protocol input on the CasADi,
-        # AADC and solve_ivp backends; only CVODE_myokit can drive a variable from
-        # a trace. Without this the generic tail advised tightening tolerances,
-        # which cannot possibly help and sends the user to the wrong dial.
+        # AADC and solve_ivp backends; only the cellml solvers (CVODE_myokit,
+        # BE_batched_c) can drive a variable from a trace. Without this the generic
+        # tail advised tightening tolerances, which cannot possibly help and sends
+        # the user to the wrong dial.
         ("cannot drive a variable from a time series", "protocol trace name"),
-        "This protocol drives a variable over time, which only the CVODE_myokit "
-        "solver can do — switch the backend to cellml / CVODE_myokit in "
+        "This protocol drives a variable over time, which only the cellml solvers "
+        "(CVODE_myokit, BE_batched_c) can do — switch the backend to cellml in "
         "Settings, or replace the time-varying input with a constant per "
         "sub-experiment in the obs_data protocol.",
     ),
@@ -620,7 +732,7 @@ def model_stamp(model_path) -> tuple:
 
     The path is part of the stamp, not only its mtime: an external_python study
     moves from the uploaded temp copy to the study's own copy the moment an
-    outputs directory exists, and that is a different file under an unchanged
+    working dir exists, and that is a different file under an unchanged
     cache key. A file that cannot be stat'd stamps as size ``-1`` rather than
     raising: an unreadable model is the run's problem to report, not the cache's.
     """
@@ -733,11 +845,20 @@ def _resolve_output_key(var2idx, name):
     return None
 
 
+#: Solvers that build each model with CMake and a C compiler when they first run it,
+#: and take the folder to keep those builds in as solver_info ``build_dir``.
+BUILD_CACHE_SOLVERS = ("BE_batched_c",)
+
+
 class SimulationEngine:
     """Caches one compiled helper and one ProtocolRunner per ``model_id``."""
 
     def __init__(self):
         self.dt = DEFAULT_DT
+        #: ``{model_id: {"dt", "solver_info"}}``: a model run with its own output step and
+        #: solver settings over the app's (a workflow tab, with its step's). See
+        #: :meth:`set_model_settings`.
+        self.model_settings: dict[str, dict] = {}
         # Backend solver selection (set from /api/config). model_type is CA's
         # generated_model_format; solver must be compatible with it.
         self.model_type = DEFAULT_MODEL_TYPE
@@ -753,14 +874,22 @@ class SimulationEngine:
         # who never opens Settings gets.
         self.worker_python: str | None = None
         self._worker = None
-        self._helpers: dict[str, object] = {}
-        self._runners: dict[str, object] = {}
+        self._helpers: dict[str, object] = _ModelLRU()
+        # A runner built again must be bound to its protocol again.
+        self._runners: dict[str, object] = _ModelLRU(
+            on_evict=lambda key: self._runner_protocol_info.pop(key, None))
         # model_id -> last protocol_info object whose pace binding is active on
         # the cached runner's helper (avoids re-binding/recreating every run).
         self._runner_protocol_info: dict[str, object] = {}
         # cache key -> the model_stamp() the cached helper/runner was built from.
         self._model_stamps: dict[tuple, tuple] = {}
+        # model_id -> the values file (``external_parameters_file``) an external_python
+        # model runs with: a calibration workflow step's values (set_external_parameters).
+        self.external_parameters: dict[str, str] = {}
         self._lock = threading.Lock()
+        # Starting a worker is serialised apart from running one: two requests
+        # that both find the worker stopped must not start two.
+        self._worker_start_lock = threading.Lock()
 
     @property
     def solver_info(self) -> dict:
@@ -777,6 +906,66 @@ class SimulationEngine:
     @solver_info.setter
     def solver_info(self, value) -> None:
         self._solver_info = dict(value or {})
+
+    def set_model_settings(self, model_id: str, dt: float | None = None,
+                           solver_info: dict | None = None) -> None:
+        """Run ``model_id`` with its own output step ``dt`` and ``solver_info`` (laid over
+        the app's settings), as a workflow tab runs with its step's: a step calibrated at
+        1e-6 s has nothing to show at the app's 0.01 s. Neither given: the app's again.
+        What was built with the old ones is dropped."""
+        own = {key: value for key, value in (("dt", dt), ("solver_info", solver_info)) if value}
+        if own == self.model_settings.get(model_id, {}):
+            return
+        if own:
+            self.model_settings[model_id] = own
+        else:
+            self.model_settings.pop(model_id, None)
+        with self._lock:
+            for cache in (self._helpers, self._runners, self._runner_protocol_info):
+                for key in [k for k in cache if k[0] == model_id]:
+                    cache.pop(key)
+
+    def dt_for(self, model_id: str | None) -> float:
+        """The output step ``model_id`` runs with: its own (:meth:`set_model_settings`),
+        else the app's."""
+        return float(self.model_settings.get(model_id or "", {}).get("dt") or self.dt)
+
+    def solver_info_for(self, model_id: str | None) -> dict:
+        """The solver settings with ``model_id``'s own (:meth:`set_model_settings`) over
+        them."""
+        own = self.model_settings.get(model_id or "", {}).get("solver_info") or {}
+        return {**(self.solver_info or {}), **own}
+
+    def run_solver_info(self, solver: str, model_id: str | None = None) -> dict:
+        """The solver_info a run of ``solver`` is built with: the settings (with
+        ``model_id``'s own over them), over the solver's own declared step defaults, plus
+        where a solver that compiles each model keeps its builds, and ``model_id``'s
+        values file when it has one. Never stored, so the settings stay what the user
+        chose."""
+        _ensure_ca_on_path()
+        si = with_declared_step_defaults(solver, self.solver_info_for(model_id))
+        if solver in BUILD_CACHE_SOLVERS:
+            cache = solver_build_cache_dir(solver)
+            if cache is not None:
+                si.setdefault("build_dir", str(cache))
+        return self.with_external_parameters(si, model_id)
+
+    def set_external_parameters(self, model_id: str, path: str | None) -> None:
+        """Run ``model_id`` (an external_python model) with the values in ``path`` (CA's
+        ``external_parameters_file``) in place of its class defaults; None to stop."""
+        if path:
+            self.external_parameters[model_id] = str(path)
+        else:
+            self.external_parameters.pop(model_id, None)
+
+    def with_external_parameters(self, solver_info: dict, model_id: str | None) -> dict:
+        """``solver_info`` with ``model_id``'s ``external_parameters_file``, when it has one
+        and the backend is external_python: what the live engine and every run of that
+        model are given."""
+        path = self.external_parameters.get(model_id or "")
+        if not path or self.model_type != EXTERNAL_MODEL_TYPE:
+            return dict(solver_info)
+        return {**solver_info, "external_parameters_file": path}
 
     def live_backend(self) -> tuple:
         """``(model_type, solver, fell_back_from)`` for a live simulation.
@@ -895,18 +1084,22 @@ class SimulationEngine:
     # ------------------------------------------------------------------
     # Worker delegation (#167)
     # ------------------------------------------------------------------
-    def _worker_settings(self) -> dict:
+    def _worker_settings(self, model_id: str | None = None) -> dict:
         from sim_worker import worker_settings  # noqa: PLC0415 - optional path
 
         return worker_settings(
             ca_src=_circulatory_autogen_src(),
-            dt=self.dt,
+            dt=self.dt_for(model_id),
             model_type=self.model_type,
             solver=self.solver,
-            solver_info=self.solver_info,
+            solver_info=self.run_solver_info(self.solver, model_id),
         )
 
-    def _acquire_worker(self):
+    def _acquire_worker(self, model_id: str | None = None):
+        with self._worker_start_lock:
+            return self._acquire_worker_locked(model_id)
+
+    def _acquire_worker_locked(self, model_id: str | None = None):
         """The live worker for the current settings, starting it if needed.
 
         Returns None when live simulation should stay in-process: no interpreter
@@ -925,7 +1118,7 @@ class SimulationEngine:
 
         from sim_worker import SimWorker, WorkerError  # noqa: PLC0415
 
-        settings = self._worker_settings()
+        settings = self._worker_settings(model_id)
         worker = self._worker
         if worker is not None and (not worker.alive or not worker.matches(python, settings)):
             worker.stop()
@@ -951,23 +1144,36 @@ class SimulationEngine:
             self._worker = worker
         return worker
 
-    def _worker_call(self, op: str, extra: dict, **payload) -> dict:
+    def _worker_call(self, op: str, extra: dict, live: bool = False, **payload) -> dict:
         """One request, with the reply turned back into today's error text.
 
         The worker returns the captured solver output and a fallback reason and
         leaves the wording here, so the issue #138 error quality lives in one
         place rather than being reimplemented on the far side of a pipe.
-        """
-        from sim_worker import WorkerError  # noqa: PLC0415
 
-        worker = self._acquire_worker()
-        if worker is None:
-            return {}
-        try:
-            reply = worker.call(op, **payload)
-        except WorkerError as exc:
-            self._worker = None
-            raise SimulationError(self.failure_message(str(exc), **extra)) from exc
+        ``live`` marks the plots' own run: a newer one may stop it, and so may
+        ``cancel_live`` (``LiveRunStopped``).
+        """
+        from sim_worker import WorkerError, WorkerGone, WorkerStopped  # noqa: PLC0415
+
+        for attempt in (0, 1):
+            worker = self._acquire_worker(payload.get("model_id"))
+            if worker is None:
+                return {}
+            try:
+                reply = worker.call(op, live=live, **payload)
+                break
+            except WorkerStopped as exc:
+                self._forget_worker(worker)
+                raise LiveRunStopped(exc.reason) from exc
+            except WorkerGone as exc:
+                # Stopped under the run this one waited behind: start anew.
+                self._forget_worker(worker)
+                if attempt:
+                    raise SimulationError(self.failure_message(str(exc), **extra)) from exc
+            except WorkerError as exc:
+                self._forget_worker(worker)
+                raise SimulationError(self.failure_message(str(exc), **extra)) from exc
 
         if reply.get("ok"):
             return {
@@ -976,6 +1182,20 @@ class SimulationEngine:
             }
         reason = _solver_reason(reply.get("captured") or "") or (reply.get("reason") or "")
         raise SimulationError(self.failure_message(reason, **extra))
+
+    def _forget_worker(self, worker) -> None:
+        # Only this worker: another request may already have started its successor.
+        if self._worker is worker:
+            self._worker = None
+
+    def cancel_live(self) -> bool:
+        """Stop the live run in flight, if the worker is running one.
+
+        Only a worker can be stopped: an in-process run holds this process, so
+        with no interpreter chosen in Settings this returns False.
+        """
+        worker = self._worker
+        return bool(worker is not None and worker.interrupt("cancelled"))
 
     # ------------------------------------------------------------------
     # Failure reporting (issue #138)
@@ -1124,6 +1344,7 @@ class SimulationEngine:
         pre_time: float,
         outputs: list[str],
         best_effort_outputs: bool = False,
+        live: bool = False,
     ) -> dict:
         # The worker first, and without live_backend(): its fallback answers
         # "what can *this* process import", which is the wrong question once the
@@ -1134,6 +1355,7 @@ class SimulationEngine:
         remote = self._worker_call(
             "simulate",
             {"sim_time": sim_time, "pre_time": pre_time},
+            live=live,
             model_id=model_id,
             model_path=str(model_path),
             params=params or {},
@@ -1163,10 +1385,10 @@ class SimulationEngine:
                 try:
                     helper = self.helper_factory(
                         model_path=str(model_path),
-                        dt=self.dt,
+                        dt=self.dt_for(model_id),
                         sim_time=float(sim_time),
                         pre_time=float(pre_time),
-                        solver_info=self.solver_info,
+                        solver_info=self.run_solver_info(solver, model_id),
                         model_type=model_type,
                         solver=solver,
                     )
@@ -1177,7 +1399,7 @@ class SimulationEngine:
                 self._helpers[cache_key] = helper
 
             helper.reset_and_clear()
-            helper.update_times(self.dt, 0.0, float(sim_time), float(pre_time))
+            helper.update_times(self.dt_for(model_id), 0.0, float(sim_time), float(pre_time))
 
             if params:
                 names = list(params.keys())
@@ -1256,6 +1478,7 @@ class SimulationEngine:
         protocol_info: dict,
         params: dict[str, float],
         outputs: list[str],
+        live: bool = False,
     ) -> dict:
         # See simulate(): the worker runs the configured backend, and the
         # in-process fallback below is for when there is no worker.
@@ -1263,6 +1486,7 @@ class SimulationEngine:
         remote = self._worker_call(
             "run_protocol",
             {"experiments": _n_experiments(protocol_info)},
+            live=live,
             model_id=model_id,
             model_path=str(model_path),
             protocol_info=protocol_info,
@@ -1288,8 +1512,8 @@ class SimulationEngine:
                 try:
                     runner = self.runner_factory(
                         model_path=str(model_path),
-                        dt=self.dt,
-                        solver_info=self.solver_info,
+                        dt=self.dt_for(model_id),
+                        solver_info=self.run_solver_info(solver, model_id),
                         model_type=model_type,
                         solver=solver,
                     )
@@ -1308,6 +1532,8 @@ class SimulationEngine:
 
             names = list(params.keys()) if params else None
             vals = [params[n] for n in names] if names else None
+            evaluate = _unlogged_outputs(runner.get_var2idx_dict(), outputs)
+            evaluated: list = []
 
             # run_protocols raises a bare "Protocol simulation failed." while the
             # helper prints the actual solver error, so without capturing stdout
@@ -1321,8 +1547,8 @@ class SimulationEngine:
                         # CA's own executor rather than run_protocols: it is what
                         # paramID scores from, and it keeps the subexperiments
                         # apart instead of joining them (#181).
-                        results_by_sub, t_list, time_by_sub = _run_protocol_by_sub(
-                            runner, protocol_info, names, vals
+                        results_by_sub, t_list, time_by_sub, evaluated = _run_protocol_evaluating(
+                            runner, protocol_info, names, vals, evaluate
                         )
                         if results_by_sub is None:
                             t_list, res_list, _sim_times = runner.run_protocols(
@@ -1333,7 +1559,8 @@ class SimulationEngine:
                             )
                         else:
                             res_list = join_subexperiments(
-                                results_by_sub, t_list, protocol_info, self.dt
+                                results_by_sub, t_list, protocol_info,
+                                self.dt_for(model_id)
                             )
             except Exception as exc:  # noqa: BLE001 - re-raised with context below
                 raise SimulationError(
@@ -1370,6 +1597,7 @@ class SimulationEngine:
             if results_by_sub is not None
             else []
         )
+        _merge_evaluated(experiments, subexperiments, time_by_sub, protocol_info, evaluated)
 
         out: dict = {"experiments": experiments}
         if subexperiments:

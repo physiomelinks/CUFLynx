@@ -42,6 +42,7 @@ import os
 import sys
 import traceback
 import warnings
+from collections import OrderedDict
 
 # stdout is the wire. Anything that writes to it -- CA's own prints, a library's
 # banner -- would corrupt a response, so the real stdout is claimed here and
@@ -85,6 +86,7 @@ sys.stdout = sys.stderr
 _CA_NAMESPACE = "libcuflynx"
 
 _CA_PACKAGES = frozenset({
+    "calibration_workflow",
     "checks",
     "coupler",
     "emulators",
@@ -95,6 +97,8 @@ _CA_PACKAGES = frozenset({
     "param_id",
     "parsers",
     "protocol_runners",
+    "reporting",
+    "schemas",
     "scripts",
     "sensitivity_analysis",
     "solver1d",
@@ -302,7 +306,7 @@ def _model_stamp(model_path):
 
     Kept identical in shape and in meaning: the path is part of it because an
     external_python study's model moves from the uploaded copy to the study's own
-    copy the moment an outputs directory exists, and that is a different file
+    copy the moment a working dir exists, and that is a different file
     under an unchanged model_id.
     """
     path = str(model_path)
@@ -313,6 +317,36 @@ def _model_stamp(model_path):
     return (path, st.st_mtime_ns, st.st_size)
 
 
+#: How many compiled models the live tier keeps (helpers and protocol runners, each). A
+#: large module-array model costs ~60 MB compiled, and every workflow tab is its own model.
+MAX_CACHED_MODELS = 8
+
+
+class _ModelLRU(OrderedDict):
+    """A dict of compiled models that keeps the ``max_size`` used last: ``get`` marks a
+    model used, and adding one past the cap drops the oldest and calls ``on_evict(key)``.
+    The same as ``engine._ModelLRU``: this script imports nothing from the app."""
+
+    def __init__(self, max_size: int = MAX_CACHED_MODELS, on_evict=None):
+        super().__init__()
+        self.max_size = max_size
+        self.on_evict = on_evict
+
+    def get(self, key, default=None):
+        if key in self:
+            self.move_to_end(key)
+            return self[key]
+        return default
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.move_to_end(key)
+        while len(self) > self.max_size:
+            old, _ = self.popitem(last=False)
+            if self.on_evict is not None:
+                self.on_evict(old)
+
+
 class Worker:
     def __init__(self):
         self.ca_src = ""
@@ -320,8 +354,10 @@ class Worker:
         self.model_type = "cellml"
         self.solver = "CVODE_myokit"
         self.solver_info: dict = {}
-        self._helpers: dict = {}
-        self._runners: dict = {}
+        self._helpers: dict = _ModelLRU()
+        # A runner built again must be bound to its protocol again.
+        self._runners: dict = _ModelLRU(
+            on_evict=lambda key: self._runner_protocol_info.pop(key, None))
         self._runner_protocol_info: dict = {}
         # model_id -> the _model_stamp() the cached helper/runner was built from.
         self._model_stamps: dict = {}
@@ -471,9 +507,11 @@ class Worker:
         names = list(params.keys()) if params else None
         vals = [params[n] for n in names] if names else None
 
+        outputs = msg.get("outputs") or []
+        evaluate = _unlogged_outputs(runner.get_var2idx_dict(), outputs)
         with contextlib.redirect_stdout(tee):
-            results_by_sub, t_list, time_by_sub = _run_protocol_by_sub(
-                runner, protocol_info, names, vals
+            results_by_sub, t_list, time_by_sub, evaluated = _run_protocol_evaluating(
+                runner, protocol_info, names, vals, evaluate
             )
             if results_by_sub is None:
                 t_list, res_list, _sim_times = runner.run_protocols(
@@ -488,7 +526,6 @@ class Worker:
                 )
         var2idx = runner.get_var2idx_dict()
 
-        outputs = msg.get("outputs") or []
         key_for = {var: _resolve_output_key(var2idx, var) for var in outputs}
         experiments = []
         for exp_idx, t in enumerate(t_list):
@@ -506,10 +543,13 @@ class Worker:
                 {"time": [float(v) for v in t] if t is not None else [], "outputs": exp_outputs}
             )
         result = {"experiments": experiments}
+        subexperiments = []
         if results_by_sub is not None:
-            result["subexperiments"] = _subexperiment_outputs(
+            subexperiments = _subexperiment_outputs(
                 results_by_sub, protocol_info, outputs, key_for, var2idx, time_by_sub
             )
+            result["subexperiments"] = subexperiments
+        _merge_evaluated(experiments, subexperiments, time_by_sub, protocol_info, evaluated)
         # The protocol runner drives the same helper the single-run path uses.
         self._add_extra_figures(result, getattr(runner, "sim_helper", None), msg, tee)
         return result
@@ -546,7 +586,7 @@ def _bind_protocol(runner, protocol_info):
     runner.variable_names = helper.get_all_variable_names()
 
 
-def _run_protocol_by_sub(runner, protocol_info, names, vals):
+def _run_protocol_by_sub(runner, protocol_info, names, vals, evaluate=()):
     """CA's ProtocolExecutor, which keeps the segments run_protocols joins."""
     # The runner's own executor, never a fresh one -- a second executor over the
     # same helper made repeated runs non-reproducible. Absent means a CA too old
@@ -562,7 +602,8 @@ def _run_protocol_by_sub(runner, protocol_info, names, vals):
         # takes it from t_list, which is the *joined* clock and would put a
         # segment's window in the wrong place. CA reads it per segment through
         # get_results; extra_result_variables collects it in the same pass.
-        extra_result_variables=["time"],
+        # `evaluate` (see _unlogged_outputs) rides along after it.
+        extra_result_variables=["time", *evaluate],
         id_param_names=names,
         id_param_vals=vals,
     )
@@ -571,34 +612,88 @@ def _run_protocol_by_sub(runner, protocol_info, names, vals):
     return results_by_sub, t_by_exp, extra_by_sub
 
 
-def _join_subexperiments(results_by_sub, t_by_exp, protocol_info, dt):
-    import numpy as np
+def _unlogged_outputs(var2idx, outputs):
+    """Requested outputs the run does not log, to be read through the helper instead.
 
-    sim_times = protocol_info.get("sim_times") or []
-    num_sub_per_exp = _sub_counts(protocol_info)
-    res_list = []
-    for exp_idx in range(len(t_by_exp)):
-        res_vec = None
-        for sub_idx in range(num_sub_per_exp[exp_idx]):
-            sub_res = results_by_sub.get((exp_idx, sub_idx))
-            if sub_res is None:
+    Myokit logs no variable that depends on constants only -- a steady-state feature such as
+    `Hb/S_eq` computed from each sub-experiment's params_to_change. CA's `get_results`
+    evaluates one, which is how a calibration scores it; the live run asks for it the same way.
+    """
+    return [v for v in outputs if v != "time" and _resolve_output_key(var2idx, v) is None]
+
+
+def _evaluated_outputs(extra_by_sub, protocol_info, names):
+    """The `names` read per sub-experiment after `time` (see :func:`_run_protocol_by_sub`).
+
+    Returns ``(by_sub, by_exp)``: ``{(e, s): {name: series}}``, a constant spread over its
+    segment's samples, and one ``{name: series}`` per experiment, its segments joined the way
+    :func:`_join_subexperiments` joins them (each later segment's first sample dropped).
+    """
+    import numpy as np  # noqa: PLC0415 - only on the simulation path
+
+    by_sub = {}
+    by_exp = []
+    for exp_idx, n_sub in enumerate(_sub_counts(protocol_info)):
+        joined: dict = {}
+        for sub_idx in range(n_sub):
+            row = (extra_by_sub or {}).get((exp_idx, sub_idx))
+            if not row or len(row) < len(names) + 1:
                 continue
-            if res_vec is None:
-                res_vec = list(sub_res)
-                for var_idx in range(len(res_vec)):
-                    if not hasattr(res_vec[var_idx], "__len__"):
-                        n = len(t_by_exp[exp_idx]) if t_by_exp[exp_idx] is not None else 1
-                        res_vec[var_idx] = np.ones(n) * res_vec[var_idx]
-            else:
-                for var_idx in range(len(res_vec)):
-                    new_data = sub_res[var_idx]
-                    if not hasattr(new_data, "__len__"):
-                        new_data = np.ones(round(sim_times[exp_idx][sub_idx] / dt)) * new_data
-                    else:
-                        new_data = new_data[1:]
-                    res_vec[var_idx] = np.concatenate([res_vec[var_idx], new_data])
-        res_list.append(res_vec)
-    return res_list
+            n = np.asarray(row[0], dtype=float).ravel().size
+            values = {}
+            for name, entry in zip(names, row[1:]):
+                series = np.asarray(entry, dtype=float).ravel()
+                if series.size == 1 and n > 1:
+                    series = np.full(n, series[0])
+                values[name] = [float(v) for v in series]
+                joined[name] = joined.get(name, []) + (values[name][1:] if name in joined else values[name])
+            by_sub[(exp_idx, sub_idx)] = values
+        by_exp.append(joined)
+    return by_sub, by_exp
+
+
+def _merge_evaluated(experiments, subexperiments, extra_by_sub, protocol_info, names):
+    """Add the `names` read through the helper to a protocol run's two payloads.
+
+    A joined trace whose length is not the experiment's clock is left out rather than drawn
+    against the wrong times.
+    """
+    if not names or not extra_by_sub:
+        return
+    by_sub, by_exp = _evaluated_outputs(extra_by_sub, protocol_info, names)
+    for exp, values in zip(experiments, by_exp):
+        for name, series in values.items():
+            if len(series) == len(exp["time"]):
+                exp["outputs"][name] = series
+    for sub in subexperiments:
+        sub["outputs"].update(by_sub.get((sub["experiment_idx"], sub["subexperiment_idx"]), {}))
+
+
+def _run_protocol_evaluating(runner, protocol_info, names, vals, evaluate):
+    """:func:`_run_protocol_by_sub`, reading `evaluate` too when the helper knows them all.
+
+    Returns its result plus the names it read. A name the helper cannot read (a typo in an
+    obs_data operand) fails `get_results`; the run then goes again without them, so one bad
+    name costs its own trace rather than every plot.
+    """
+    if evaluate:
+        try:
+            return (*_run_protocol_by_sub(runner, protocol_info, names, vals, evaluate), list(evaluate))
+        except Exception:  # noqa: BLE001 - CA raises whatever its name lookup raises
+            pass
+    return (*_run_protocol_by_sub(runner, protocol_info, names, vals), [])
+
+
+def _join_subexperiments(results_by_sub, t_by_exp, protocol_info, dt):
+    """``engine.join_subexperiments``, duplicated: this file imports nothing from the app."""
+    join_segments = _ca_from("protocol_runners.predictions", "join_segments")
+    sim_times = protocol_info.get("sim_times") or []
+    counts = _sub_counts(protocol_info)
+    return [
+        join_segments([results_by_sub.get((exp_idx, sub)) for sub in range(counts[exp_idx])],
+                      sim_times[exp_idx], dt)
+        for exp_idx in range(len(t_by_exp))
+    ]
 
 
 def _subexperiment_outputs(results_by_sub, protocol_info, outputs, key_for, var2idx, time_by_sub=None):

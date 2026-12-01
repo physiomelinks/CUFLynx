@@ -33,6 +33,7 @@ silently fails here.
 """
 
 import importlib
+import importlib.util
 import os
 import sys
 import sysconfig
@@ -45,6 +46,16 @@ ROOT = Path(SPECPATH).parent  # noqa: F821 - SPECPATH is injected by PyInstaller
 API_DIR = ROOT / "apps" / "api"
 WEB_DIST = ROOT / "apps" / "web" / "dist"
 ENTRY = ROOT / "apps" / "desktop" / "app.py"
+
+def _not_a_test(name: str) -> bool:
+    return not {"tests", "test"} & set(name.split("."))
+
+
+def _collect(pkg):
+    """collect_all without the package's own test suite (modules and their data files)."""
+    return collect_all(pkg, filter_submodules=_not_a_test,
+                       exclude_datas=["**/tests/**", "**/test/**"])
+
 
 if not WEB_DIST.is_dir():
     raise SystemExit(
@@ -86,6 +97,11 @@ for runner in (
     # The fields the runners read out of CA's parsed dicts. A leaf like ca_imports --
     # stdlib and ca_imports only -- so it ships with them for the same reason.
     "ca_obs.py",
+    # The solver's own step defaults, put under the runners' CVODE defaults (a leaf too).
+    "solver_info_defaults.py",
+    # The working dir's input store (libcuflynx's, through ca_imports): uq_runner stores
+    # the MLE obs_data it writes there.
+    "working_dir.py",
     # The unset calibration budget (one GA population), shared with the export.
     "optimiser_budget.py",
     "local_sensitivity.py",
@@ -93,11 +109,6 @@ for runner in (
     # managers read them back from there (#210); this module is the one place that
     # knows those formats, so both sides need it.
     "ca_run_history.py",
-    # calibration_runner -> calibrated_cellml -> cellml_meta / params_for_id, to
-    # save a calibrated CellML when a run finishes (issue #114).
-    "calibrated_cellml.py",
-    "cellml_meta.py",
-    "params_for_id.py",
     # uq_runner rewrites an obs_data (MLE cost_type) and reads its items through
     # obs_data's helper.
     "obs_data.py",
@@ -107,8 +118,19 @@ for runner in (
     "emulator_config.py",
     # Training the emulator itself.
     "emulator_runner.py",
+    # Calibration workflows: CA's run_calibration_workflow, step by step.
+    "workflow_runner.py",
+    # Reduced-order models (the Surrogate tab's ROM section), through libcuflynx's `cuflynx-rom setup`.
+    "rom_runner.py",
 ):
     datas.append((str(API_DIR / runner), "runners"))
+
+# `obs_extract` is deliberately absent from that list. This subdir exists for
+# modules an *external interpreter* executes as real .py files on disk, and
+# nothing in obs_extract is one: reading recordings and building an obs_data
+# document happens in the API process, on a worker thread, with no MPI and no
+# CA simulation stack to escape. Analysis(pathex=[API_DIR]) already follows
+# main.py's imports into the package and freezes it, so there is nothing to add.
 
 # The bundled example studies the "Start" dialog offers. Their filenames come
 # from apps/api/examples.py -- the same manifest the route serves from -- because
@@ -328,7 +350,7 @@ _FULL = os.environ.get("CUFLYNX_BUNDLE_FULL") == "1"
 _FULL_PKGS = ("autoemulate", "pymc", "arviz", "pytensor")
 
 _REQUIRED = ("libcuflynx", "myokit", "libcellml", "casadi", "webview", "setuptools",
-             "numpy", "scipy", "pandas", "yaml", "rdflib", "pint",
+             "numpy", "scipy", "pandas", "yaml", "rdflib", "pint", "jinja2", "jsonschema",
              *_ANALYSIS_PKGS,
              *(_FULL_PKGS if _FULL else ()))
 # sympy and ruamel.yaml were dropped from this list when circulatory_autogen stopped
@@ -354,7 +376,7 @@ if _missing:
     )
 
 for pkg in ("myokit", "libcellml", "casadi", "webview", "setuptools", "numpy"):
-    pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+    pkg_datas, pkg_binaries, pkg_hidden = _collect(pkg)
     datas += pkg_datas
     binaries += pkg_binaries
     hiddenimports += pkg_hidden
@@ -389,6 +411,15 @@ for pkg in ("myokit", "libcellml", "casadi", "webview", "setuptools", "numpy"):
 # hidden imports, no import of a backend at build time.
 datas += collect_data_files("libcuflynx")
 hiddenimports += collect_submodules("libcuflynx")
+# Source files libcuflynx reads at run time, collected as files beside their frozen
+# modules (where a frozen module's __file__ points). BE_batched_c keys its build cache on
+# a digest of its own generator's source (generators.cpp.batched.source_digest), so
+# without these it fails with FileNotFoundError on the first model it builds. Missing
+# paths are skipped: a libcuflynx without BE_batched_c has neither file.
+_SOURCES_READ_AT_RUN_TIME = ("generators/cpp/batched.py", "generators/kernel_ir.py")
+datas += collect_data_files(
+    "libcuflynx", include_py_files=True, includes=list(_SOURCES_READ_AT_RUN_TIME)
+)
 # The .dist-info too, which collect_all would have brought and collect_data_files does
 # not: without it importlib.metadata.version("libcuflynx") raises inside the bundle, and
 # "which engine is this app carrying" is a question worth being able to answer.
@@ -403,7 +434,7 @@ datas += copy_metadata("libcuflynx")
 # mpi4py's MPI extension). Several resolve submodules dynamically, so collecting
 # submodules explicitly avoids "module not found" at runtime.
 for pkg in _ANALYSIS_PKGS:
-    pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+    pkg_datas, pkg_binaries, pkg_hidden = _collect(pkg)
     datas += pkg_datas
     binaries += pkg_binaries
     hiddenimports += pkg_hidden
@@ -416,7 +447,7 @@ for pkg in _ANALYSIS_PKGS:
 # packages named here.
 if _FULL:
     for pkg in _FULL_PKGS:
-        pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+        pkg_datas, pkg_binaries, pkg_hidden = _collect(pkg)
         datas += pkg_datas
         binaries += pkg_binaries
         hiddenimports += pkg_hidden
@@ -433,6 +464,16 @@ if _FULL:
 # crash. Collect scipy's runtime data files (excluding the bulky tests/data
 # fixtures) so the .npz -- and any sibling runtime data -- is present.
 datas += collect_data_files("scipy", excludes=["**/tests/**"])
+
+# jsonschema's data. libcuflynx checks every input file against its schema with it, and
+# skips every check (one warning) when it does not import. PyInstaller's hooks collect
+# jsonschema's and jsonschema_specifications' data, but nothing collects rfc3987_syntax's
+# grammar (syntax_rfc3987.lark), which jsonschema's format checker imports when installed
+# (the format-nongpl extra): without it `import jsonschema` raises FileNotFoundError in the
+# bundle. Collected only where installed; the smoke test checks /api/config's schema_checks.
+for pkg in ("jsonschema", "jsonschema_specifications", "rfc3987_syntax"):
+    if importlib.util.find_spec(pkg) is not None:
+        datas += collect_data_files(pkg)
 
 # CA imports mpi4py unconditionally, so the MPI runtime must be in the bundle for
 # the app to run analysis with no MPI on the user's machine. On Linux/macOS the
@@ -609,6 +650,8 @@ hiddenimports += [
 # interpreter (the exe re-invokes itself as the runner). Only genuine dead weight
 # is excluded. tkinter is dropped because matplotlib defaults to the headless Agg
 # backend here (MPLBACKEND=Agg is set before any pyplot import).
+_JAX_STACK = ("harmonic", "jax", "jaxlib", "flax", "optax", "chex", "distrax", "orbax",
+              "tensorstore", "tensorflow_probability", "treescope", "etils")
 _BASE_EXCLUDES = (
     "tkinter",
     "pytest",
@@ -646,6 +689,11 @@ _BASE_EXCLUDES = (
     # PyInstaller trace those imports, so a build machine with them installed would ship them.
     "aadc",
     "aadc_ode",
+    # The jax stack (~420 MB unpacked): autoemulate requires `harmonic` and harmonic requires
+    # these, but only autoemulate.calibration.evidence imports harmonic, and neither
+    # libcuflynx's emulator nor AutoEmulate reaches it. Nothing else here needs them.
+    # analysis_smoke.py --full trains an emulator in the full bundle to keep that true.
+    *_JAX_STACK,
 )
 
 # ...except that one of them is dead weight only in the ordinary bundles. autoemulate's
@@ -675,32 +723,27 @@ a = Analysis(  # noqa: F821
 )
 pyz = PYZ(a.pure)  # noqa: F821
 
+# A folder, not one file (T-0315, Q-0167). A onefile executable unpacks itself (2.1 GB for
+# the full bundle) into a temp folder on every launch: 12-21 s of a 13.6 s start. From a
+# folder the app starts in about a second, and so does each MPI rank. Users download the
+# folder as one archive (scripts/package.py --archive): a .zip on Windows, a .tar.gz on
+# Linux (it keeps the executable bit and symlinks), and on macOS CUFLynx.app, zipped.
 exe = EXE(  # noqa: F821
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="CUFLynx",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    # Left as None deliberately (issue #67). A per-user cache dir cannot be baked
-    # here: PyInstaller 6.x does NOT expand ~/$VAR in runtime_tmpdir on POSIX, and
-    # this spec runs on the *build* machine, so any absolute path would point at
-    # the CI runner's home, not the user's. The onefile extraction is therefore
-    # *relocated* at launch time (TMPDIR/TMP/TEMP) onto a per-build user-cache dir
-    # in runtime_paths.runner_launch_env(), where a real per-user path is available,
-    # so N MPI ranks don't exhaust the system temp. (There is no cross-rank
-    # extraction sharing to bake either: 6.x has no env-triggerable reuse for
-    # independent mpiexec processes -- see runtime_paths / packaging/README.md.)
-    runtime_tmpdir=None,
-    # One file, double-click. console=False would hide the terminal, but it also
-    # hides startup errors (e.g. the missing-C-compiler warning) and breaks the
-    # `--browser` mode's output, so keep a console on Windows for now.
-    console=True,
+    # A console on Linux and Windows: hiding it would also hide startup errors (e.g. the
+    # missing-C-compiler warning) and the `--browser` mode's output. A macOS .app opens
+    # with no terminal.
+    console=sys.platform != "darwin",
     disable_windowed_traceback=False,
+    # cuflynx:// links reach the app as argv, through the applet url_scheme.py registers.
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
@@ -716,3 +759,23 @@ exe = EXE(  # noqa: F821
     # .icns is a follow-up, not a silent maybe.
     icon=(str(ROOT / "apps" / "web" / "public" / "favicon.ico") if sys.platform == "win32" else None),
 )
+
+coll = COLLECT(  # noqa: F821
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="CUFLynx",
+)
+
+if sys.platform == "darwin":
+    import version  # noqa: E402 - apps/api/version.py, on sys.path since `import examples`
+
+    app = BUNDLE(  # noqa: F821
+        coll,
+        name="CUFLynx.app",
+        bundle_identifier="org.physiomelinks.cuflynx",
+        version=version.__version__,
+        info_plist={"NSHighResolutionCapable": True},
+    )

@@ -88,9 +88,9 @@ jobs:
         os: [macos-latest, macos-15-intel]
         state: [xcode, clt-only, no-toolchain, stale-sdk]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           # The interpreter the release build freezes. Its _sysconfigdata is what
           # ends up inside the executable, so probing any other version would
@@ -211,15 +211,15 @@ jobs:
           - os: macos-15-intel
             asset: CUFLynx-macos-x86_64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
 
       # NOT `brew install sundials`: Homebrew's build is MPI-enabled and aborts at
       # run time with "MPI_Comm_dup() called before MPI_INIT" even for a serial
@@ -292,7 +292,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          BIN="dist/CUFLynx"
+          BIN="dist/CUFLynx.app/Contents/MacOS/CUFLynx"
           mkdir -p mac-logs
           FAILURES=0
 
