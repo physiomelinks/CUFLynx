@@ -59,6 +59,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - `CVODE_libopencor` is listed only when libOpenCOR is importable. (#408)
 - The top bar shows the selected solver; hovering shows its settings and clicking opens Settings. (#420)
 - A newer live run stops a long one in flight, and the status bar has a Cancel button. (#421)
+- A protocol whose sub-experiments return a constant output plots it against the right times: sub-experiments are joined by libcuflynx's `join_segments`, so every output is as long as the time. (#453)
 
 ### Desktop app and packaging
 - The desktop bundle excludes the proprietary AADC and aadc-ode packages. (#392)
