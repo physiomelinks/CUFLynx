@@ -367,6 +367,23 @@ def test_progress_parses_a_case_subdir_and_tolerates_a_torn_row(tmp_path):
     assert hist["param_history"] == [[0.75, 0.30], [1.00, 0.29]]
 
 
+def test_progress_of_a_cmaes_run_has_its_cost_per_generation(tmp_path):
+    """libcuflynx's CMA-ES writes a cost row per generation (CA #736): the best so far, then
+    that generation's lowest costs. Progress shows it on the cost chart as a GA's, best first,
+    rather than the note that the method records no cost."""
+    sub = tmp_path / "CMA-ES_model_obs"
+    sub.mkdir()
+    (sub / "best_cost_history.csv").write_text(
+        "1.447598666, 1.447598666, 1.515077967, 2.572798851, 2.862219021\n"
+        "1.269048008, 1.269048008, 1.426439076, 2.018208250, 2.100000000\n"
+        "1.269048008, 1.300000000, 1.500000000, 1.700000000, 1.900000000\n")
+    (sub / "best_param_vals_history.csv").write_text(
+        "5.96096e-01, 1.41007e-01\n5.26513e-01, 2.33556e-01\n5.26513e-01, 2.33556e-01\n")
+    hist = crh.progress_history(str(tmp_path))
+    assert [row[0] for row in hist["cost_history"]] == [1.447598666, 1.269048008, 1.269048008]
+    assert all(len(row) == 5 for row in hist["cost_history"])
+
+
 def test_progress_of_an_empty_directory_is_the_empty_payload(tmp_path):
     assert crh.progress_history(str(tmp_path)) == {
         "param_names": [],
