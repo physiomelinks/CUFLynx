@@ -5596,9 +5596,17 @@ def workflow_view(req: WorkflowViewRequest) -> dict:
 #: One tab's model is generated at a time: Myokit changes the process's directory while it
 #: compiles, and the background warm-up (:func:`_warm_views`) and a click share it.
 _view_lock = threading.Lock()
+#: Clicks waiting for :data:`_view_lock`: the warm-up starts no box while one waits, so a
+#: click waits at most for the box being built.
+_clicks_waiting = 0
+_clicks_lock = threading.Lock()
+#: CA's model of each tab (``workflow.view``) and the folder holding its files, by
+#: :func:`_view_key` less whose inputs come with it: the target and every step run on it
+#: (``inputs_from``) share one model and differ only in their obs_data and params_for_id.
+_workflow_ca_views: dict[tuple, tuple[dict, Path]] = {}
 
 
-def _workflow_view(req: WorkflowViewRequest) -> dict:
+def _workflow_view(req: WorkflowViewRequest, background: bool = False) -> dict:
     """Load one tab of the workflow -- a step, or the target -- as the current study.
 
     CA builds the model (``workflow_model``): a step's own model with the values its
@@ -5608,16 +5616,29 @@ def _workflow_view(req: WorkflowViewRequest) -> dict:
     like a dropped study; an external Python model is loaded as an uploaded ``.py`` is
     (:func:`_load_external_view`), with the values CA wrote for it.
     """
+    global _clicks_waiting
     key = _view_key(req)
     cached = _workflow_view_cache.get(key) if key else None
     if cached and cached["model_id"] in _models:
         return copy.deepcopy(cached)
-    with _view_lock:
-        # the warm-up may have built it while this waited
-        cached = _workflow_view_cache.get(key) if key else None
-        if cached and cached["model_id"] in _models:
-            return copy.deepcopy(cached)
+    if _ca_view_kept(key):
+        # CA's model is kept: loading it with this tab's inputs compiles nothing (it is a
+        # dropped archive's import), so it does not wait for the box the warm-up is building
         return _generate_view(req, key)
+    if not background:
+        with _clicks_lock:
+            _clicks_waiting += 1
+    try:
+        with _view_lock:
+            # the warm-up may have built it while this waited
+            cached = _workflow_view_cache.get(key) if key else None
+            if cached and cached["model_id"] in _models:
+                return copy.deepcopy(cached)
+            return _generate_view(req, key)
+    finally:
+        if not background:
+            with _clicks_lock:
+                _clicks_waiting -= 1
 
 
 def _rebased_view(view: dict) -> dict:
@@ -5637,10 +5658,31 @@ def _rebased_view(view: dict) -> dict:
     return out
 
 
-def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
+def _ca_view_kept(key: tuple | None) -> bool:
+    """Whether CA's model of the tab ``key`` is kept, its folder still there."""
+    kept = _workflow_ca_views.get(key[:-2]) if key else None
+    return bool(kept and kept[1].is_dir())
+
+
+def _ca_view(req: WorkflowViewRequest, key: tuple | None) -> tuple[dict, Path | None]:
+    """``(view, scratch)``: CA's model of the tab, the one kept for it
+    (:data:`_workflow_ca_views`, :func:`_ca_view_kept`), else generated now. ``scratch`` is a
+    folder to delete once the tab is loaded (a model not kept), or None."""
+    base = key[:-2] if key else None
+    if _ca_view_kept(key):
+        return copy.deepcopy(_workflow_ca_views[base][0]), None
     work_dir = UPLOAD_DIR / "workflow_views" / uuid.uuid4().hex
-    view = _workflow_http(workflow.view, req.view, str(work_dir))
-    view = _rebased_view(view)
+    view = _rebased_view(_workflow_http(workflow.view, req.view, str(work_dir)))
+    if base is None:
+        return view, work_dir
+    if len(_workflow_ca_views) > 64:
+        _workflow_ca_views.clear()
+    _workflow_ca_views[base] = (copy.deepcopy(view), work_dir)
+    return view, None
+
+
+def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
+    view, work_dir = _ca_view(req, key)
     if req.inputs_from:
         # a step run on the target (a sweep with on_target) has no model of its own: the
         # target's, with the step's own obs_data and params_for_id
@@ -5653,7 +5695,8 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
         else:
             result = _load_cellml_view(view, req.view)
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if work_dir is not None:
+            shutil.rmtree(work_dir, ignore_errors=True)
     _workflow_view_models[result["model_id"]] = workflow.path
     workflow.view_models[result["model_id"]] = req.view
     result["name"] = _view_model_name(view, req.view)
@@ -5772,6 +5815,8 @@ def _warm_views(everything: bool = False) -> dict | None:
             return
         times: list[float] = []
         for i, view in enumerate(views):
+            while _clicks_waiting and workflow.path == path:
+                time.sleep(0.05)  # a click goes first
             if workflow.path != path:
                 return
             if _view_built(view):
@@ -5783,7 +5828,7 @@ def _warm_views(everything: bool = False) -> dict | None:
                     return
             started = time.monotonic()
             try:
-                _workflow_view(WorkflowViewRequest(view=view))
+                _workflow_view(WorkflowViewRequest(view=view), background=True)
             except Exception:  # noqa: BLE001  (a box that cannot load says so when clicked)
                 continue
             times.append(time.monotonic() - started)

@@ -2645,6 +2645,31 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.loadedObsFilename).toBe('fig16_obs_data.json')
   })
 
+  it('Imports name the clicked box while its study is on its way (T-0322)', async () => {
+    const { openWorkflowView } = await import('./lib/api')
+    const wrapper = await mountApp()
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: '/p/enterocyte_calibration_workflow.json',
+      workflow: { workflow_name: 'enterocyte', target: { module_array: 'a.json' },
+                  steps: [{ id: 'whole_cell' },
+                          { id: 'fig16_sweep', kind: 'sweep', on_target: true,
+                            obs_data: 'protocols/fig16_obs_data.json' }] },
+    }
+    let answer
+    openWorkflowView.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+    const click = wrapper.vm.onSelectWorkflowStep('fig16_sweep')
+    await flushPromises()
+    const importer = () => wrapper.findComponent({ name: 'FileImport' })
+    expect(importer().props('loading')).toBe('fig16_sweep')
+    answer({ model_id: 'target-m', model_filename: 'target.cellml',
+             obs_data: { filename: 'fig16_obs_data.json', protocol_info: {}, data_items: [] },
+             workflow_view: { view: 'target' } })
+    await click
+    await flushPromises()
+    expect(importer().props('loading')).toBe('')
+    expect(wrapper.vm.loadedObsFilename).toBe('fig16_obs_data.json')
+  })
+
   it('a clicked step no panel makes opens its view, with no error', async () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await mountApp()

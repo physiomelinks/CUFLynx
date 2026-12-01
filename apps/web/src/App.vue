@@ -790,10 +790,19 @@ const needsObsData = ref(false)
  * params_for_id (a new step on that model brings its own). */
 // The latest tab asked for: a slower load of an earlier click is not applied over it.
 let selectSeq = 0
+// The workflow box whose study is loading, named in Imports until it arrives.
+const loadingStudy = ref('')
 async function onSelectWorkflowTab(tabId, options = {}) {
   needsObsData.value = false
   const mine = ++selectSeq
-  const opened = await wf.select(tabId, workingDir.value.trim(), options)
+  const box = options.inputsFrom || tabId
+  loadingStudy.value = box === 'target' ? 'the target' : box
+  let opened
+  try {
+    opened = await wf.select(tabId, workingDir.value.trim(), options)
+  } finally {
+    if (mine === selectSeq) loadingStudy.value = ''
+  }
   if (mine !== selectSeq) return false
   if (!opened) {
     if (wf.error.value) sim.setError(wf.error.value)
@@ -4040,6 +4049,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :model-name="model.name.value"
           :needs-obs-data="needsObsData"
           :needs-params="needsParams"
+          :loading="loadingStudy"
           :loaded-filename="loadedParamsFilename"
           :loaded-obs-filename="loadedObsFilename"
           :can-export="model.hasModel.value"
