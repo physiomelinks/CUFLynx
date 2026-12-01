@@ -54,7 +54,14 @@ def compute_output_series(
     called: set[tuple] = set()
     # operand keys -> series already emitted for them, so a repeat is recognised.
     emitted: dict[tuple, list] = {}
-    for i, item in enumerate(data_items):
+    # Series items first: when a constant and a series item reduce the same operands
+    # through the same transform (a time constant fitted to the normalised curve, and
+    # the normalised curve itself), the series item is the one drawn against data, so
+    # it is the one that keeps the curve; the constant's repeat is dropped.
+    order = sorted(range(len(data_items)), key=lambda i: not (
+        isinstance(data_items[i], dict) and data_items[i].get("data_type") == "series"))
+    for i in order:
+        item = data_items[i]
         if not isinstance(item, dict):
             continue
         op = item.get("operation")

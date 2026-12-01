@@ -615,20 +615,21 @@ function onDropNew(event) {
   }
   const box = { ...(what.model ? { model: what.model } : {}), ...(what.action ? { action: what.action } : {}) }
   // a Draw figures box draws from the steps' results, so it runs after all of them: it goes
-  // after the target, and only there
+  // after the target, wherever it is dropped (dropped elsewhere, it says so)
   const figure = what.action === 'figure'
-  if (zone.kind === 'after') {
-    if (figure) {
-      emit('add-draft', { onTarget: true, action: 'figure' })
-      return
+  if (figure) {
+    emit('add-draft', { onTarget: true, action: 'figure' })
+    if (zone.kind !== 'after') {
+      emit('notice', 'Draw figures goes after the target, so it was put there: it draws from the steps\' results once they have run.')
     }
+    return
+  }
+  if (zone.kind === 'after') {
     if (Object.keys(box).length) {
       emit('refused', 'After the target goes a simulation of the merged target, or Draw figures: drop a model or other action box into a column, or a gap between columns.')
       return
     }
     emit('add-draft', { onTarget: true })
-  } else if (figure) {
-    emit('refused', 'Draw figures goes after the target: it draws from the steps\' results once they have run. Drop it right of the target.')
   } else if (zone.kind === 'gap') {
     emit('add-draft', { col: rawCol(zone.g), row: 0, shift: shiftFrom(zone.g), ...box })
   } else {
