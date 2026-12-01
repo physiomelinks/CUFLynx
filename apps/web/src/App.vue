@@ -725,7 +725,13 @@ async function onNewWorkflowStep() {
  * chosen tab opens on the left, and its next run makes the box that step.
  */
 async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation = false,
-  chooseParams = false }) {
+  chooseParams = false, sweep = false }) {
+  if (sweep) {
+    // a Sweep box runs the merged target over the study's obs_data, set up in its own form in
+    // the Workflow view: Imports ask for the obs_data when there is none
+    needsObsData.value = !loadedObsFilename.value
+    return
+  }
   const same = (m) => JSON.stringify(m ?? null) === JSON.stringify(boxModel ?? null)
   const step = boxModel ? workflowFileSteps.value.find((s) => s.model && same(s.model)) : null
   const target = wf.described.value?.workflow?.target
@@ -760,6 +766,12 @@ function onReductionMade() {
 
 // The Simulation box waiting for its obs_data (Add simulation in the Workflow view), or null.
 const simulationDraft = ref(null)
+/** The study's obs_data in its editor (a Simulate or Sweep box's protocol), the import panel
+ * shown if it was hidden. */
+function openObsDataEditor() {
+  if (rhsCollapsed.value) restoreRhs()
+  fileImport.value?.openObsEditor()
+}
 function onSimulationMade() {
   simulationDraft.value = null
   needsObsData.value = false
@@ -3666,6 +3678,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :study-has-params="!!loadedParamsFilename"
           :manual-reduction="!!wf.described.value?.manual_reduction"
           :study-has-obs="!!loadedObsFilename"
+          :study-obs-data="loadedObsFilename ?? ''"
           :parameters-offered="model.variables.value.params ?? []"
           :editing="workflowSummary.mode !== 'new_workflow' ? workflowSummary.step : null"
           :pending-delete="wf.pendingDelete.value"
@@ -3692,6 +3705,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @new-step="onNewWorkflowStep"
           @draft-action="onWorkflowDraftAction"
           @simulation-made="onSimulationMade"
+          @edit-obs-data="openObsDataEditor"
           @reduction-made="onReductionMade"
           @select-step="onSelectWorkflowStep"
           @delete-step="(id) => wf.deleteStep(id)"

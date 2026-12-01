@@ -1,0 +1,280 @@
+<script setup>
+/**
+ * The form of a Sweep action box: the merged target run over the protocol of the study's
+ * obs_data, once per point of the parameters swept. Each parameter is swept over a range
+ * (min to max, a number of points, evenly or by ratio; the bounds of the study's params_for_id
+ * filled in when it names the parameter) or over multiples of its own value. All
+ * combinations, or one parameter at a time. Saving makes the box CA's sweep step
+ * (POST /api/workflow/sweep), checked by CA.
+ */
+import Button from 'primevue/button'
+import Dialog from 'primevue/dialog'
+import { computed, ref, watch } from 'vue'
+
+const props = defineProps({
+  // The action box being set up, or null.
+  draft: { type: String, default: null },
+  // async () => {candidates: [{name, min, max}]} from the study's params_for_id, or throws.
+  load: { type: Function, default: null },
+  // Constants of the model: component/name.
+  parametersOffered: { type: Array, default: () => [] },
+  // The study's obs_data file, whose protocol the sweep runs, or '' when it has none.
+  obsData: { type: String, default: '' },
+  // async ({draft, parameters, design}) => '' when done, else why not.
+  save: { type: Function, required: true },
+  busy: { type: Boolean, default: false },
+})
+const emit = defineEmits(['close', 'edit-obs-data'])
+
+const DEFAULT_FACTORS = '0.5, 1, 2'
+
+const candidates = ref([])
+const rows = ref([])
+const design = ref('grid')
+const why = ref('')
+const saving = ref(false)
+
+function newRow() {
+  return { parameter: '', mode: 'factors', min: null, max: null, points: 5, scale: 'linear',
+           factors: DEFAULT_FACTORS }
+}
+
+watch(() => props.draft, async (draft) => {
+  rows.value = [newRow()]
+  design.value = 'grid'
+  why.value = ''
+  candidates.value = []
+  if (!draft || !props.load) return
+  try {
+    candidates.value = (await props.load())?.candidates ?? []
+  } catch {
+    // no params_for_id: names come from the model, with no bounds
+  }
+}, { immediate: true })
+
+/** Names offered: the params_for_id's single-name entries first (they have bounds), then the
+ * model's other constants. */
+const offered = computed(() => {
+  const named = candidates.value.map((c) => c.name).filter((n) => !n.includes('+'))
+  return [...named, ...props.parametersOffered.filter((p) => !named.includes(p))]
+})
+
+/** A parameter the params_for_id bounds: sweep it over that range. */
+function onName(row) {
+  const c = candidates.value.find((x) => x.name === row.parameter.trim())
+  if (c && Number.isFinite(c.min) && Number.isFinite(c.max)) {
+    row.mode = 'range'
+    row.min = c.min
+    row.max = c.max
+    row.scale = c.min > 0 && c.max / c.min >= 100 ? 'log' : 'linear'
+  }
+}
+
+function factorList(text) {
+  return String(text ?? '').split(/[\s,;]+/).filter(Boolean).map(Number)
+}
+
+function pointsOf(row) {
+  return row.mode === 'range' ? Number(row.points) || 0 : factorList(row.factors).length
+}
+
+const filled = computed(() => rows.value.filter((r) => r.parameter.trim()))
+/** How many runs the sweep makes: every combination, or each parameter's points in turn. */
+const runs = computed(() => {
+  const counts = filled.value.map(pointsOf)
+  if (!counts.length) return 0
+  return design.value === 'grid' ? counts.reduce((a, b) => a * b, 1) : counts.reduce((a, b) => a + b, 0)
+})
+
+/** The rows as CA's sweep parameters, or why they are not ready. */
+function parameters() {
+  if (!filled.value.length) return [null, 'Choose at least one parameter to sweep.']
+  const out = {}
+  for (const r of filled.value) {
+    const name = r.parameter.trim()
+    if (out[name]) return [null, `${name} is in the sweep twice.`]
+    if (r.mode === 'range') {
+      if (!Number.isFinite(r.min) || !Number.isFinite(r.max) || r.min >= r.max) {
+        return [null, `${name}: give a min below its max.`]
+      }
+      if (!Number.isInteger(r.points) || r.points < 2) return [null, `${name}: give at least 2 points.`]
+      if (r.scale === 'log' && r.min <= 0) return [null, `${name}: a log range needs a min above 0.`]
+      out[name] = { min: r.min, max: r.max, points: r.points, scale: r.scale }
+    } else {
+      const factors = factorList(r.factors)
+      if (!factors.length || !factors.every(Number.isFinite)) {
+        return [null, `${name}: give the multiples as numbers, e.g. ${DEFAULT_FACTORS}.`]
+      }
+      out[name] = { factors }
+    }
+  }
+  return [out, '']
+}
+
+async function onSave() {
+  const [swept, wrong] = parameters()
+  why.value = wrong
+  if (!swept) return
+  saving.value = true
+  why.value = await props.save({ draft: props.draft, parameters: swept, design: design.value })
+  saving.value = false
+  if (!why.value) emit('close')
+}
+</script>
+
+<template>
+  <Dialog
+    :visible="!!draft"
+    modal
+    :header="draft ? `Sweep: ${draft}` : ''"
+    :style="{ width: 'min(1040px, 95vw)' }"
+    data-testid="workflow-sweep-form"
+    @update:visible="(v) => !v && emit('close')"
+  >
+    <template v-if="draft">
+      <p class="sw-hint">
+        Runs the target, with every calibrated and set value merged, once per point below.
+      </p>
+      <div class="sw-obs" :class="{ missing: !obsData }" data-testid="workflow-sweep-obs">
+        <template v-if="obsData">
+          Each run follows the protocol of <code>{{ obsData }}</code> and records the variables
+          its items name.
+        </template>
+        <template v-else>
+          A sweep needs an obs_data: its protocol says how long each run is and what it records.
+        </template>
+        <Button
+          :label="obsData ? 'Open the obs_data' : 'Write its obs_data'"
+          icon="pi pi-file-edit"
+          size="small"
+          text
+          data-testid="workflow-sweep-edit-obs"
+          @click="emit('edit-obs-data')"
+        />
+      </div>
+      <datalist id="sw-params"><option v-for="p in offered" :key="p" :value="p" /></datalist>
+      <div v-for="(r, i) in rows" :key="i" class="sw-row" :data-testid="`workflow-sweep-row-${i}`">
+        <input
+          v-model="r.parameter"
+          list="sw-params"
+          class="sw-name"
+          placeholder="component/parameter"
+          data-testid="workflow-sweep-name"
+          @change="onName(r)"
+        />
+        <select v-model="r.mode" class="sw-mode" data-testid="workflow-sweep-mode">
+          <option value="range">from … to</option>
+          <option value="factors">times its value</option>
+        </select>
+        <template v-if="r.mode === 'range'">
+          <input v-model.number="r.min" type="number" step="any" class="sw-num" placeholder="min" />
+          <input v-model.number="r.max" type="number" step="any" class="sw-num" placeholder="max" />
+          <input v-model.number="r.points" type="number" min="2" step="1" class="sw-pts" title="points" />
+          <span class="sw-unit">points</span>
+          <select v-model="r.scale" class="sw-scale">
+            <option value="linear">evenly</option>
+            <option value="log">by ratio (log)</option>
+          </select>
+        </template>
+        <input
+          v-else
+          v-model="r.factors"
+          class="sw-factors"
+          placeholder="0.5, 1, 2"
+          data-testid="workflow-sweep-factors"
+        />
+        <Button icon="pi pi-times" text size="small" title="Remove" @click="rows.splice(i, 1)" />
+      </div>
+      <Button label="Add a parameter" icon="pi pi-plus" text size="small" data-testid="workflow-sweep-add"
+              @click="rows.push(newRow())" />
+      <div v-if="filled.length > 1" class="sw-design">
+        <label><input v-model="design" type="radio" value="grid" /> every combination</label>
+        <label><input v-model="design" type="radio" value="one_at_a_time" /> one parameter at a time</label>
+      </div>
+      <p class="sw-runs" data-testid="workflow-sweep-runs">
+        {{ runs }} run{{ runs === 1 ? '' : 's' }}
+      </p>
+      <p v-if="why" class="sw-error" data-testid="workflow-sweep-error">{{ why }}</p>
+    </template>
+    <template #footer>
+      <Button label="Cancel" text :disabled="saving" @click="emit('close')" />
+      <Button
+        label="Add sweep"
+        :disabled="busy || saving || !obsData"
+        :title="obsData ? '' : 'Give the study an obs_data first'"
+        data-testid="workflow-sweep-save"
+        @click="onSave"
+      />
+    </template>
+  </Dialog>
+</template>
+
+<style scoped>
+input,
+select {
+  font: inherit;
+  padding: 0.2rem 0.4rem;
+  border: 1px solid var(--p-content-border-color, #555);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+}
+select option {
+  background: var(--p-content-background, #1e1e1e);
+}
+input[type='radio'] {
+  padding: 0;
+}
+.sw-hint {
+  margin: 0 0 0.4rem;
+  opacity: 0.85;
+}
+.sw-obs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.6rem;
+  align-items: center;
+  margin-bottom: 0.6rem;
+  font-size: 0.9em;
+}
+.sw-obs.missing {
+  color: #e0a040;
+}
+.sw-row {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  margin-bottom: 0.3rem;
+}
+.sw-name {
+  width: 13rem;
+}
+.sw-num {
+  width: 7.5rem;
+}
+.sw-pts {
+  width: 4rem;
+}
+.sw-unit {
+  font-size: 0.85em;
+  opacity: 0.75;
+}
+.sw-factors {
+  flex: 1;
+}
+.sw-design {
+  display: flex;
+  gap: 1rem;
+  margin-top: 0.5rem;
+  font-size: 0.9em;
+}
+.sw-runs {
+  margin: 0.5rem 0 0;
+  font-size: 0.9em;
+  opacity: 0.8;
+}
+.sw-error {
+  color: #e84a5f;
+  font-size: 0.9em;
+}
+</style>

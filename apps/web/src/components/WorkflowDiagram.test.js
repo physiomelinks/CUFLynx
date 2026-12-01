@@ -564,6 +564,45 @@ describe('WorkflowDiagram', () => {
     expect(c.emitted('refused')[0][0]).toContain('or Draw figures')
   })
 
+  it('a sweep step names what it varies and its runs; a simulate step is a simulation', () => {
+    const c = chart({ steps: [
+      { id: 'scan', kind: 'sweep', on_target: true, sweep: { design: 'grid', parameters: {
+        'global/E_lv_A': { min: 1e8, max: 5e8, points: 5 }, 'aortic_root/C': { factors: [0.5, 1, 2] } } } },
+      { id: 'once', kind: 'simulate', on_target: true }], details: {}, states: {}, results: {} })
+    const scan = c.find('[data-testid="workflow-node-scan"]').text()
+    expect(scan).toContain('sweep · 15 runs')
+    expect(scan).toContain('varies E_lv_A, C')
+    expect(c.find('[data-testid="workflow-node-once"]').text()).toContain('simulation')
+  })
+
+  it('Simulate and Sweep boxes go after the target, saying so when dropped elsewhere', async () => {
+    const c = chart()
+    const pan = c.find('[data-testid="workflow-pan"]')
+    const drop = (action, clientX) => pan.trigger('drop', { clientX, clientY: 60, dataTransfer: {
+      types: ['application/x-cuflynx-new-step'], getData: () => JSON.stringify({ action }) } })
+    await drop('simulate', 5000)
+    await drop('sweep', 8 + 2 * (250 + 96) - 96 / 2)
+    expect(c.emitted('add-draft')).toEqual([[{ onTarget: true, action: 'simulate' }],
+      [{ onTarget: true, action: 'sweep' }]])
+    expect(c.emitted('notice')).toHaveLength(1)
+    expect(c.emitted('notice')[0][0]).toContain('Sweep goes after the target')
+    expect(c.emitted('refused')).toBeUndefined()
+  })
+
+  it('a Simulate or Sweep box opens its own form on a click; a double-click is not a simulation', async () => {
+    const c = chart({ layout: { positions: {}, links: [], drafts: [
+      { id: 'new-3', on_target: true, action: 'simulate' }, { id: 'new-4', on_target: true, action: 'sweep' }] } })
+    const sim = c.find('[data-testid="workflow-node-new-3"]')
+    const sweep = c.find('[data-testid="workflow-node-new-4"]')
+    expect(sim.text()).toContain('Simulate: click, then give its obs_data')
+    expect(sweep.text()).toContain('Sweep: click to choose what varies')
+    await sim.trigger('click')
+    await sweep.trigger('click')
+    await sweep.trigger('dblclick')
+    expect(c.emitted('select-draft')).toEqual([['new-3'], ['new-4']])
+    expect(c.emitted('setup-sweep')).toBeUndefined()
+  })
+
   it('a Draw figures box after the target opens its own form, not a simulation', async () => {
     const c = chart({ layout: { positions: {},
       drafts: [{ id: 'new-3', on_target: true, action: 'figure' }], links: [] } })

@@ -15,6 +15,7 @@ const stubs = {
   WorkflowLinkEditor: true,
   WorkflowDraftChoice: true,
   WorkflowSetValuesForm: true,
+  WorkflowSweepForm: true,
   WorkflowStepPrep: true,
   Select: true,
   Message: { template: '<div v-bind="$attrs"><slot /></div>' },
@@ -48,6 +49,57 @@ describe('WorkflowView: a simulation waiting for its obs_data', () => {
     await flushPromises()
     expect(v.find('[data-testid="workflow-edit-error"]').text()).toContain('needs a protocol')
     expect(v.emitted('simulation-made')).toBeUndefined()
+  })
+})
+
+describe('WorkflowView: Simulate and Sweep boxes', () => {
+  const sweepForm = (v) => v.findComponent({ name: 'WorkflowSweepForm' })
+
+  it('a Simulate box dropped or clicked waits for its obs_data; a Sweep box opens its form', async () => {
+    const addDraft = vi.fn().mockResolvedValueOnce('new-4').mockResolvedValueOnce('new-5')
+    const makeSweep = vi.fn().mockResolvedValue('')
+    const reductionCandidates = vi.fn().mockResolvedValue({ candidates: [] })
+    const v = view({ editor: { addDraft, makeSweep, reductionCandidates }, studyHasParams: true,
+      studyObsData: 'lv_obs_data.json', layout: { positions: {}, links: [], drafts: [
+        { id: 'new-4', on_target: true, action: 'simulate' },
+        { id: 'new-5', on_target: true, action: 'sweep' }] } })
+    const chart = v.findComponent({ name: 'WorkflowDiagram' })
+    chart.vm.$emit('add-draft', { onTarget: true, action: 'simulate' })
+    await flushPromises()
+    expect(v.emitted('draft-action')).toEqual([[{ draft: 'new-4', model: null, simulation: true }]])
+    chart.vm.$emit('add-draft', { onTarget: true, action: 'sweep' })
+    await flushPromises()
+    expect(v.emitted('draft-action')[1]).toEqual([{ draft: 'new-5', model: null, sweep: true }])
+    expect(sweepForm(v).props('draft')).toBe('new-5')
+    expect(sweepForm(v).props('obsData')).toBe('lv_obs_data.json')
+    // the form takes the params_for_id's bounds, and makes the step through the editor
+    await sweepForm(v).props('load')()
+    expect(reductionCandidates).toHaveBeenCalled()
+    await sweepForm(v).props('save')({ draft: 'new-5', parameters: { 'm/a': { factors: [1, 2] } } })
+    expect(makeSweep).toHaveBeenCalledWith({ draft: 'new-5', parameters: { 'm/a': { factors: [1, 2] } } })
+    // its obs_data button opens the study's obs_data
+    sweepForm(v).vm.$emit('edit-obs-data')
+    expect(v.emitted('edit-obs-data')).toHaveLength(1)
+    sweepForm(v).vm.$emit('close')
+    await flushPromises()
+    expect(sweepForm(v).props('draft')).toBe(null)
+    // clicked later, each opens again
+    chart.vm.$emit('select-draft', 'new-4')
+    chart.vm.$emit('select-draft', 'new-5')
+    await flushPromises()
+    expect(v.emitted('draft-action').slice(2)).toEqual([
+      [{ draft: 'new-4', model: null, simulation: true }], [{ draft: 'new-5', model: null, sweep: true }]])
+    expect(sweepForm(v).props('draft')).toBe('new-5')
+  })
+
+  it('the waiting simulation opens the obs_data, or asks for one to be written', async () => {
+    const v = view({ simulationDraft: 'new-2', studyHasObs: false })
+    const button = v.find('[data-testid="workflow-simulation-edit-obs"]')
+    expect(button.text()).toBe('Write its obs_data')
+    await button.trigger('click')
+    expect(v.emitted('edit-obs-data')).toHaveLength(1)
+    await v.setProps({ studyHasObs: true })
+    expect(v.find('[data-testid="workflow-simulation-edit-obs"]').text()).toBe('Open the obs_data')
   })
 })
 

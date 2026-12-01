@@ -4417,7 +4417,7 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
         if any(d.get("id") == plan.draft and d.get("on_target") for d in drafts):
             raise HTTPException(status_code=422, detail=(
                 f"{plan.draft} is after the target, where a step is a simulation of the merged "
-                f"model: fill in its Simulation form (double-click it), or choose another new "
+                f"model: fill in its form (click it), or choose another new "
                 f"step for this {flavour} run"))
     return plan, notes
 
@@ -5415,13 +5415,13 @@ class WorkflowChooseParametersRequest(BaseModel):
 
 
 class WorkflowSweepRequest(BaseModel):
-    #: The after-target new step this makes a sweep.
+    #: The new step (a Simulate or Sweep box, or a model box's Simulation) this makes.
     draft: str
     #: The protocol's obs_data file; absent: the study's (``model_id``) current obs_data.
     obs_data: str | None = None
     model_id: str | None = None
     outputs: list[str] = []
-    #: {"<vessel>/<param>": CA's sweep_range}; empty: one run of the merged target.
+    #: {"<vessel>/<param>": CA's sweep_range}; empty: one run (CA's simulate step).
     parameters: dict = {}
     design: str | None = None
     zip: list[list[str]] | None = None
@@ -5535,8 +5535,9 @@ def workflow_positions(req: WorkflowPositionsRequest) -> dict:
 
 @app.post("/api/workflow/sweep")
 def workflow_sweep(req: WorkflowSweepRequest) -> dict:
-    """Make a new step dropped after the target a sweep on the merged target (its Simulation
-    form): CA's ``kind: sweep, on_target: true``, checked by CA. The workflow's Run runs it."""
+    """Make a Simulate or Sweep box (after the target, or a model box's Simulation) a step:
+    CA's ``simulate`` step when no parameter is swept, else its ``sweep`` step
+    (``workflow_layout.make_sweep``), checked by CA. The workflow's Run runs it."""
     obs = req.obs_data
     if not obs and req.model_id:
         record = _get_model(req.model_id)

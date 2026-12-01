@@ -112,9 +112,11 @@ def set_positions(workflow_path: str, positions: dict) -> dict:
 
 #: The boxes of the step prep box's Actions: steps on no model, each made by its own form.
 #: ``set``: values set by hand; ``combine``: a parameter set chosen from several
-#: calibrations by cost; ``figure``: figures drawn from other steps' results (the last two
-#: only where CA has the kind).
-ACTIONS = ("set", "combine", "figure")
+#: calibrations by cost; ``figure``: figures drawn from other steps' results; ``simulate``:
+#: one run of the merged target through its obs_data's protocol; ``sweep``: runs of the
+#: merged target over ranges of parameters (all but ``set`` only where CA has the kind).
+#: ``figure``, ``simulate`` and ``sweep`` run on the merged target, so they go after it.
+ACTIONS = ("set", "combine", "figure", "simulate", "sweep")
 
 
 def add_draft(workflow_path: str, col: int | None = None, row: float | None = None,
@@ -124,7 +126,7 @@ def add_draft(workflow_path: str, col: int | None = None, row: float | None = No
     ``model``: a model box (a step's model as the workflow file writes it): what it becomes
     is what is chosen for it (a panel's run, or its Simulation form). ``action``: an action
     box (:data:`ACTIONS`), made by its own form. ``on_target``: dropped after the target, a
-    sweep run on the merged target, made from its Simulation form (:func:`make_sweep`)."""
+    simulation or sweep of the merged target, made from its form (:func:`make_sweep`)."""
     if action is not None and action not in ACTIONS:
         raise StudyWorkflowError(f"an action box is one of {ACTIONS}")
     layout = read(workflow_path)
@@ -241,29 +243,39 @@ def obs_data_variables(obs_data_path: str) -> list:
 def make_sweep(workflow_path: str, draft: str, *, obs_data: str | None, outputs: list,
                parameters: dict | None = None, design: str | None = None,
                zip_groups: list | None = None, settings: dict | None = None) -> str:
-    """Make the after-target draft ``draft`` a sweep step run on the merged target (CA's
-    ``kind: sweep, on_target: true``): the protocol of ``obs_data`` (a path, written relative
-    to the workflow file), the variables ``outputs`` recorded over time, and the parameters
-    swept (``{"<vessel>/<param>": range}``, CA's sweep_range; none: one run as merged).
-    Checked by CA. Returns the step id (the draft's)."""
+    """Make the draft ``draft`` (after the target, or a model box) a run of its model through
+    the protocol of ``obs_data`` (a path, written relative to the workflow file), recording
+    the variables ``outputs`` over time: with ``parameters`` swept
+    (``{"<vessel>/<param>": range}``, CA's sweep_range) a sweep step, else CA's simulate step
+    (one run; a sweep of no parameters where CA has no simulate kind). A Sweep action box
+    needs a parameter. Checked by CA. Returns the step id (the draft's)."""
     layout = read(workflow_path)
     entry = next((d for d in layout["drafts"] if d.get("id") == draft), None)
     if entry is None:
         raise StudyWorkflowError(f"there is no new step {draft!r}")
+    if entry.get("action") == "sweep" and not parameters:
+        raise StudyWorkflowError("a sweep varies at least one parameter: choose one, with its "
+                                 "range")
     raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
-    sweep: dict = {"parameters": dict(parameters or {})}
     if not outputs and obs_data:
         outputs = obs_data_variables(obs_data)
-    if outputs:
-        sweep["outputs"] = [str(o) for o in outputs]
-    if design:
-        if design not in SWEEP_DESIGNS:
-            raise StudyWorkflowError(f"a sweep's design is one of {SWEEP_DESIGNS}")
-        sweep["design"] = design
-    if zip_groups:
-        sweep["zip"] = zip_groups
+    outputs = [str(o) for o in outputs or []]
+    if not parameters and "simulate" in step_kinds():
+        step = {"id": draft, "kind": "simulate"}
+        if outputs:
+            step["simulate"] = {"outputs": outputs}
+    else:
+        sweep: dict = {"parameters": dict(parameters or {})}
+        if outputs:
+            sweep["outputs"] = outputs
+        if design:
+            if design not in SWEEP_DESIGNS:
+                raise StudyWorkflowError(f"a sweep's design is one of {SWEEP_DESIGNS}")
+            sweep["design"] = design
+        if zip_groups:
+            sweep["zip"] = zip_groups
+        step = {"id": draft, "kind": "sweep", "sweep": sweep}
     # after the target it runs on the merged target; a model box runs on its own model
-    step = {"id": draft, "kind": "sweep", "sweep": sweep}
     if entry.get("model"):
         step["model"] = copy.deepcopy(entry["model"])
     else:
