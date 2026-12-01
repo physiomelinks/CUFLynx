@@ -16,9 +16,10 @@ describe('AnalysisPanel sections fold', () => {
   })
 
   it('lists its sections in the order of the left tabs (Finbar, 2026-11-20)', () => {
-    // Surrogate (Emulator), Identifiability (Parameter reduction), Sensitivity, Calibration, UQ
+    // Surrogate (Emulator), Identifiability (Parameter reduction, Identifiability),
+    // Sensitivity, Calibration, UQ
     expect(sections(mount(AnalysisPanel)).map((s) => s.title)).toEqual(
-      ['Emulator', 'Parameter', 'Sensitivity', 'Calibration', 'UQ'])
+      ['Emulator', 'Parameter', 'Identifiability', 'Sensitivity', 'Calibration', 'UQ'])
   })
 
   it("opens only the selected step's section", async () => {
@@ -27,6 +28,37 @@ describe('AnalysisPanel sections fold', () => {
     expect(open).toEqual(['UQ'])
     await w.setProps({ focus: 'calibration' })
     expect(sections(w).filter((s) => !s.folded).map((s) => s.title)).toEqual(['Calibration'])
+  })
+
+  it("plots each profile of a profile-likelihood run, opened for an identifiability step", () => {
+    const iaProfiles = [
+      { param_name: 'Hb/kappa_R_state', best_val: 50.6, best_cost: 0.907,
+        param_values: [47.6, 50.6, 53.6], costs: [2.7, 0.907, 2.1],
+        ci_95: { lower: 49.2, upper: 51.6, cost_threshold: 1.15 } },
+      // never crossed the threshold above the best fit: unbounded there
+      { param_name: 'Hb/kappa_T_state', best_val: 5.8e9, param_values: [5e9, 5.8e9, 6.6e9],
+        costs: [1.4, 0.907, 1.0], ci_95: { lower: 5.3e9, upper: null, cost_threshold: 1.15 } },
+    ]
+    const w = mount(AnalysisPanel, { props: { focus: 'identifiability', iaProfiles } })
+    expect(sections(w).filter((s) => !s.folded).map((s) => s.title)).toEqual(['Identifiability'])
+    const plots = w.findAll('[data-testid="profile-plot"]')
+    expect(plots).toHaveLength(2)
+    expect(plots[0].text()).toContain('Hb/kappa_R_state')
+    expect(plots[0].find('[data-testid="profile-interval"]').text()).toContain('95% [49.2, 51.6]')
+    expect(plots[0].text()).not.toContain('not bounded')
+    expect(plots[0].findAll('.parity-point')).toHaveLength(3)
+    // CA's 95% cost threshold, drawn across the plot
+    const guide = plots[0].find('[data-testid="chart-guide"]')
+    expect(guide.attributes('y1')).toBe(guide.attributes('y2'))
+    expect(plots[1].find('[data-testid="profile-interval"]').text()).toContain('unbounded]')
+    expect(plots[1].text()).toContain('not bounded on both sides')
+  })
+
+  it('says how to get profiles when there are none', () => {
+    const w = mount(AnalysisPanel, { props: { focus: 'identifiability' } })
+    expect(w.find('[data-testid="identifiability-section"]').text())
+      .toContain('Run a profile likelihood')
+    expect(w.find('[data-testid="profile-plot"]').exists()).toBe(false)
   })
 
   it("shows the workflow's figures last, only when a figure step has drawn", async () => {
