@@ -88,7 +88,7 @@ def test_steps_on_the_target_share_the_targets_model_from_ca(open_workflow, monk
     for inputs_from in ("", "fig16_sweep", "whole_cell"):
         main._workflow_view(main.WorkflowViewRequest(view="target", inputs_from=inputs_from))
     assert open_workflow["views"] == ["target"]
-    assert [v["obs_data_path"].rsplit("/", 1)[-1] for v in loaded] == [
+    assert [os.path.basename(v["obs_data_path"]) for v in loaded] == [
         "target_obs_data.json", "fig16_obs_data.json", "target_obs_data.json"]
 
 
