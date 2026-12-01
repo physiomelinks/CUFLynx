@@ -23,7 +23,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - An OMEX carries a whole calibration workflow, packed on export and unpacked on import. (#386)
 
 ### PhLynx exchange
-- A study sent back as imported keeps its model's line endings, so the archive is unchanged on Windows too. (#343)
+- A study sent back as imported keeps its model's line endings, so the archive is unchanged on Windows too. (#455)
 - A modular PhLynx OMEX opens: the SED-ML master is followed and archive paths are kept. (#428)
 - A modular study is sent back as PhLynx's own files, with the new values written into the model that holds the parameter components. (#429)
 - PhLynx's generated components are found by their ids, so a modeller's component with the same name is not mistaken for PhLynx's. (#426)
