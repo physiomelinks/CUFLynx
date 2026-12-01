@@ -64,6 +64,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - The desktop bundle excludes the proprietary AADC and aadc-ode packages. (#392)
 
 ### CI and tests
+- The workflows use actions/checkout, setup-node and setup-python v7 (Node 24). (#435)
 - CI pins ubuntu-24.04, runs on push for `main` only, and checks the libcuflynx pin on pull requests. (#357, #381, #403, #425)
 - A runner's config is cleared before the job reports it finished, which removes a test race. (#358)
 - Tests check that CUFLynx and the notebook route give the same results. (#411)

@@ -30,8 +30,8 @@ jobs:
       run:
         working-directory: apps/api
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
       - name: Install from source, as a user would
@@ -81,8 +81,8 @@ jobs:
       # bumped deliberately -- upstream drift must not break CUFLynx CI.
       CIRCULATORY_AUTOGEN_SRC: ${{ github.workspace }}/circulatory_autogen/src
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: physiomelinks/circulatory_autogen
           # A commit on master, bumped deliberately -- upstream drift must not break
@@ -108,7 +108,7 @@ jobs:
           # integration tier resolves the release from PyPI.
           ref: e8fd03a8a3ad59dc8aa0cec45f5e0daf48e49cf1  # libcuflynx v0.8.0
           path: circulatory_autogen
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       # Install only the light deps needed by the unit tier; myokit and the
@@ -143,8 +143,8 @@ jobs:
       run:
         working-directory: apps/web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Install
@@ -183,8 +183,8 @@ jobs:
         # no-toolchain: the reported bug, which the shipped code fails.
         state: [xcode, no-toolchain]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           # The interpreter the release build freezes.
           python-version: "3.10"
@@ -226,8 +226,8 @@ jobs:
       run:
         working-directory: apps/web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Install

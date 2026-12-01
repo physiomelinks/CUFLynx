@@ -71,9 +71,9 @@ jobs:
             binary: dist/CUFLynx.exe
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           # Stays on 3.10 on purpose. This job produces the shipped artifact, and moving
           # it is a separate decision with its own risk -- worth doing only after the
@@ -88,7 +88,7 @@ jobs:
           # worth verifying rather than assuming, and it only shows up in a tagged build.
           python-version: "3.10"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -316,7 +316,7 @@ jobs:
       # circulatory_autogen isn't bundled (it's picked at runtime), but the smoke
       # test needs it to run a real simulation — see below.
       - name: Check out circulatory_autogen
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: physiomelinks/circulatory_autogen
           path: circulatory_autogen
@@ -520,9 +520,9 @@ jobs:
             asset: CUFLynx-windows-x86_64.exe
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
 
@@ -532,7 +532,7 @@ jobs:
           name: ${{ matrix.asset }}
 
       - name: Check out circulatory_autogen
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: physiomelinks/circulatory_autogen
           path: circulatory_autogen
