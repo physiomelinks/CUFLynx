@@ -540,25 +540,28 @@ describe('WorkflowDiagram', () => {
     expect(box.text()).toContain('alpha, beta')
   })
 
-  it('a Draw figures box goes after the target, and is refused in a column or a gap', async () => {
+  it('a Draw figures box goes after the target; dropped in a column or a gap it is put there, saying so', async () => {
     const c = chart()
     const pan = c.find('[data-testid="workflow-pan"]')
     const dataTransfer = { types: ['application/x-cuflynx-new-step'],
       getData: () => JSON.stringify({ action: 'figure' }) }
+    const afterTarget = [{ onTarget: true, action: 'figure' }]
     await pan.trigger('drop', { clientX: 5000, clientY: 60, dataTransfer })
-    expect(c.emitted('add-draft')).toEqual([[{ onTarget: true, action: 'figure' }]])
+    expect(c.emitted('add-draft')).toEqual([afterTarget])
+    expect(c.emitted('notice')).toBeUndefined()
     const gapX = 8 + 2 * (250 + 96) - 96 / 2
     const colX = 8 + 1 * (250 + 96) + 100
     await pan.trigger('drop', { clientX: gapX, clientY: 60, dataTransfer })
     await pan.trigger('drop', { clientX: colX, clientY: 5, dataTransfer })
-    expect(c.emitted('add-draft')).toHaveLength(1)
-    expect(c.emitted('refused')).toHaveLength(2)
-    expect(c.emitted('refused')[0][0]).toContain('Draw figures goes after the target')
+    expect(c.emitted('add-draft')).toEqual([afterTarget, afterTarget, afterTarget])
+    expect(c.emitted('notice')).toHaveLength(2)
+    expect(c.emitted('notice')[0][0]).toContain('Draw figures goes after the target, so it was put there')
+    expect(c.emitted('refused')).toBeUndefined()
     // another action box is still refused after the target
     await pan.trigger('drop', { clientX: 5000, clientY: 60,
       dataTransfer: { ...dataTransfer, getData: () => JSON.stringify({ action: 'set' }) } })
-    expect(c.emitted('add-draft')).toHaveLength(1)
-    expect(c.emitted('refused')[2][0]).toContain('or Draw figures')
+    expect(c.emitted('add-draft')).toHaveLength(3)
+    expect(c.emitted('refused')[0][0]).toContain('or Draw figures')
   })
 
   it('a Draw figures box after the target opens its own form, not a simulation', async () => {

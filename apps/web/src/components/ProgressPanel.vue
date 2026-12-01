@@ -129,9 +129,9 @@ const hasAnything = computed(
     !!props.sensitivityProgress,
 )
 
-// Something to draw on the cost chart. CMA-ES and Bayesian optimisation record no cost per
-// generation (libcuflynx writes only their best parameters as they improve), so a run of
-// theirs has a parameter history and no cost one.
+// Something to draw on the cost chart. Bayesian optimisation records no cost per generation
+// (libcuflynx writes only its best parameters as they improve), nor does CMA-ES in a
+// libcuflynx before CA #736, so such a run has a parameter history and no cost one.
 const hasCost = computed(
   () => props.costHistory.length > 0 || multiStart.value || hasGradient.value,
 )
