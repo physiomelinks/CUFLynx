@@ -14,7 +14,7 @@ fixture, then runs a short **local sensitivity** and a short **calibration** to
 completion — asserting each reaches state ``done`` with sane results.
 
     python scripts/analysis_smoke.py \
-        --binary dist/CUFLynx \
+        --binary dist/CUFLynx/CUFLynx \
         --ca-dir ../circulatory_autogen \
         --runner-python /path/to/python-with-CA-deps
 

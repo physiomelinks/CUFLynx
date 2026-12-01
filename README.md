@@ -38,17 +38,20 @@ The backend (libcuflynx) is located at [Circulatory Autogen](https://github.com/
 
 | OS | Download |
 |----|----------|
-| **Linux** (x86-64, glibc 2.35+ / Ubuntu 22.04+) | [**CUFLynx-linux-x86_64**](https://github.com/physiomelinks/CUFLynx/releases/latest/download/CUFLynx-linux-x86_64) |
-| **Linux** — same, plus emulators and pyMC | [**CUFLynx-linux-x86_64-full**](https://github.com/physiomelinks/CUFLynx/releases/latest/download/CUFLynx-linux-x86_64-full) |
-| **macOS** — Apple silicon (any M-series; macOS 11+) | [**CUFLynx-macos-arm64**](https://github.com/physiomelinks/CUFLynx/releases/latest/download/CUFLynx-macos-arm64) |
-| **macOS** — Intel (macOS 11+) | [**CUFLynx-macos-x86_64**](https://github.com/physiomelinks/CUFLynx/releases/latest/download/CUFLynx-macos-x86_64) |
-| **Windows** (x86-64) | [**CUFLynx-windows-x86_64.exe**](https://github.com/physiomelinks/CUFLynx/releases/latest/download/CUFLynx-windows-x86_64.exe) |
+| **Linux** (x86-64, glibc 2.35+ / Ubuntu 22.04+) | [**CUFLynx-linux-x86_64.tar.gz**](https://github.com/physiomelinks/CUFLynx/releases/latest/download/CUFLynx-linux-x86_64.tar.gz) |
+| **Linux** — same, plus emulators and pyMC | [**CUFLynx-linux-x86_64-full.tar.gz**](https://github.com/physiomelinks/CUFLynx/releases/latest/download/CUFLynx-linux-x86_64-full.tar.gz) |
+| **macOS** — Apple silicon (any M-series; macOS 11+) | [**CUFLynx-macos-arm64.zip**](https://github.com/physiomelinks/CUFLynx/releases/latest/download/CUFLynx-macos-arm64.zip) |
+| **macOS** — Intel (macOS 11+) | [**CUFLynx-macos-x86_64.zip**](https://github.com/physiomelinks/CUFLynx/releases/latest/download/CUFLynx-macos-x86_64.zip) |
+| **Windows** (x86-64) | [**CUFLynx-windows-x86_64.zip**](https://github.com/physiomelinks/CUFLynx/releases/latest/download/CUFLynx-windows-x86_64.zip) |
+
+Each download is the app as a folder (on macOS, `CUFLynx.app`): unpack it once, then
+start CUFLynx from inside it. It opens in a second or two.
 
 Not sure which Mac? **Apple menu -> About This Mac**: "Apple M…" is Apple silicon,
 "Intel…" is Intel. Every M-series chip runs the same `arm64` build.
 
 Take the plain Linux build unless you want the **Surrogate** tab or **pyMC** sampling:
-those need torch, which is why they are a separate 645 MB download. 
+those need torch, which is why they are a separate download (about 490 MB rather than 250 MB). 
 The two are otherwise identical, and there is no full build for macOS or
 Windows yet. To run with full emulator functionality on mac or windows 
 see [Using your own Python](#using-your-own-python).
@@ -61,15 +64,15 @@ needs, so simulation **and** analysis run without any Python setup.
 <details open>
 <summary><b>macOS</b></summary>
 
+Double-click the zip in Finder (it unpacks to `CUFLynx.app`), move `CUFLynx.app` to
+**Applications** if you like, then clear the quarantine flag once:
+
 ```bash
-cd ~/Downloads
-chmod +x CUFLynx-macos-arm64          # or CUFLynx-macos-x86_64 on Intel
-xattr -d com.apple.quarantine CUFLynx-macos-arm64
-./CUFLynx-macos-arm64
+xattr -dr com.apple.quarantine ~/Downloads/CUFLynx.app   # or /Applications/CUFLynx.app
 ```
 
-The app is not notarised yet, so macOS blocks it until the quarantine flag is
-cleared — that's what the `xattr` line does (or right-click -> **Open** -> **Open**).
+and double-click `CUFLynx.app`. The app is not notarised yet, so macOS blocks it until the
+flag is cleared (or right-click -> **Open** -> **Open**).
 
 </details>
 
@@ -78,17 +81,20 @@ cleared — that's what the `xattr` line does (or right-click -> **Open** -> **O
 
 ```bash
 cd ~/Downloads
-chmod +x CUFLynx-linux-x86_64          # or CUFLynx-linux-x86_64-full
-./CUFLynx-linux-x86_64
+tar xzf CUFLynx-linux-x86_64.tar.gz     # or CUFLynx-linux-x86_64-full.tar.gz
+./CUFLynx/CUFLynx
 ```
+
+Keep the `CUFLynx` folder together: the executable runs from the files beside it.
 
 </details>
 
 <details>
 <summary><b>Windows</b></summary>
 
-Double-click `CUFLynx-windows-x86_64.exe`. If SmartScreen warns, choose
-**More info** -> **Run anyway**.
+Right-click `CUFLynx-windows-x86_64.zip` -> **Extract All**, open the extracted
+`CUFLynx` folder and double-click `CUFLynx.exe` (running it from inside the zip does not
+work). If SmartScreen warns, choose **More info** -> **Run anyway**.
 
 Antivirus may flag it as a threat. This is a **false positive**, a known quirk of
 PyInstaller packaging, not malware. Restore it and allow it, or download again.
@@ -176,7 +182,7 @@ pip install "libcuflynx[emulation]"
 
 None of that applies if you take the **`CUFLynx-linux-x86_64-full`** download listed
 above: it has both built in, so the Surrogate tab and pyMC sampling work with no
-interpreter to pick and nothing to install. It is about 645 MB rather than 295 MB,
+interpreter to pick and nothing to install. It is about 490 MB rather than 250 MB,
 which is why it is a separate file rather than the default. Everything else is
 identical to `CUFLynx-linux-x86_64`; there is no full build for macOS or Windows.
 

@@ -228,7 +228,7 @@ def test_pythons_route_default_is_null_when_packaged(client, frozen, monkeypatch
 
 
 # ---------------------------------------------------------------------------
-# Onefile extraction reuse / relocation (issue #67)
+# Per-user cache, and the runner's environment
 # ---------------------------------------------------------------------------
 def test_user_cache_base_per_platform():
     env = {"XDG_CACHE_HOME": "", "LOCALAPPDATA": r"C:\Users\me\AppData\Local"}
@@ -248,99 +248,15 @@ def test_user_cache_base_is_none_without_a_home():
     assert runtime_paths.user_cache_base("linux", {}, "") is None
 
 
-def test_extraction_cache_key_is_stable_and_build_sensitive():
-    a = runtime_paths.extraction_cache_key("/app/CUFLynx", 305_000_000, 1700.0)
-    # Same identity -> same key (so all ranks of one launch agree).
-    assert a == runtime_paths.extraction_cache_key("/app/CUFLynx", 305_000_000, 1700.9)
-    # A rebuild (different size) -> different key, so no stale reuse across versions.
-    assert a != runtime_paths.extraction_cache_key("/app/CUFLynx", 305_000_001, 1700.0)
-
-
-def test_extraction_cache_dir_is_versioned_under_the_app_cache():
-    from pathlib import Path
-
-    d = runtime_paths.extraction_cache_dir(Path("/home/me/.cache"), "deadbeef")
-    assert d == Path("/home/me/.cache/CUFLynx/onefile-cache/deadbeef")
-
-
-def test_runner_launch_env_is_plain_subprocess_env_from_source():
-    """Not frozen -> no relocation.
-
-    Was exact equality with subprocess_env(); the launcher now also pins
-    libfabric to loopback for these single-node MPI runs (see
-    test_mpi_teardown.py), so the property to hold is that nothing *else*
-    changes and no extraction relocation happens.
-    """
-    env = runtime_paths.runner_launch_env(None)
-    base = runtime_paths.subprocess_env()
-
-    assert {k: v for k, v in env.items() if k not in ("FI_PROVIDER", "FI_TCP_IFACE")} == {
-        k: v for k, v in base.items() if k not in ("FI_PROVIDER", "FI_TCP_IFACE")
-    }
-    assert "onefile-cache" not in env.get("TMPDIR", "")
-
-
-def test_runner_launch_env_skips_relocation_for_external_python(frozen, monkeypatch):
-    """An external interpreter isn't the bundle, so no extraction relocation."""
-    monkeypatch.setenv("XDG_CACHE_HOME", str(frozen / "cache"))
-    env = runtime_paths.runner_launch_env("/opt/ca-venv/bin/python")
-    assert "onefile-cache" not in env.get("TMPDIR", "")
-
-
-def test_runner_launch_env_relocates_extraction_for_the_bundle(frozen, monkeypatch, tmp_path):
-    """Frozen bundle re-invocation -> relocate each rank's extraction onto the
-    roomy per-build cache dir (TMPDIR/TMP/TEMP), off the volatile system temp.
-
-    Note: PyInstaller 6.x has no cross-rank extraction *sharing* we can trigger from
-    the environment (see runtime_paths / packaging/README.md), so this only moves
-    where the ranks extract; it does not de-duplicate. No _MEIPASS2 is set."""
-    cache = tmp_path / "cache"
-    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
-    monkeypatch.setattr(sys, "platform", "linux")
-    # sys.executable must exist for os.stat; point it at a real file.
-    exe = tmp_path / "CUFLynx"
-    exe.write_bytes(b"x" * 16)
-    monkeypatch.setattr(sys, "executable", str(exe))
-
-    env = runtime_paths.runner_launch_env(None)
-
-    # The dead _MEIPASS2 signal is gone.
-    assert "_MEIPASS2" not in env
-    extraction = env["TMPDIR"]
-    assert extraction == env["TMP"] == env["TEMP"]
-    assert str(cache) in extraction and "onefile-cache" in extraction
-    assert os.path.isdir(extraction)  # created, so the ranks can extract there
-
-
-def test_runner_launch_env_does_not_relocate_on_windows(frozen, monkeypatch, tmp_path):
-    """On Windows the extraction temp is left as the default %TEMP%: relocating it
-    to the long per-build cache path makes Myokit's MSVC link blow past MAX_PATH
-    (LNK1104), breaking calibration/sensitivity in the packaged app. The
-    $TMPDIR-exhaustion crash the relocation guards against is POSIX-only."""
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "cache"))
-    exe = tmp_path / "CUFLynx.exe"
-    exe.write_bytes(b"x" * 16)
-    monkeypatch.setattr(sys, "executable", str(exe))
-    base = runtime_paths.subprocess_env()
-
-    env = runtime_paths.runner_launch_env(None)
-
-    # No onefile-cache TMPDIR/TMP/TEMP forced — the bundle keeps the default temp.
-    for var in ("TMPDIR", "TMP", "TEMP"):
-        assert "onefile-cache" not in env.get(var, "")
-        assert env.get(var) == base.get(var)
-
-
-def test_runner_launch_env_survives_an_uncreatable_cache(frozen, monkeypatch):
-    """If the cache dir can't be made, leave the env untouched (no regression):
-    no bogus TMPDIR is forced, and the bundle falls back to its default temp."""
-    monkeypatch.setattr(runtime_paths, "_ensure_extraction_cache_dir", lambda: None)
-    base = runtime_paths.subprocess_env()
-    env = runtime_paths.runner_launch_env(None)
-    # Relocation cleanly skipped -> TMPDIR is whatever subprocess_env already had.
-    assert env.get("TMPDIR") == base.get("TMPDIR")
-    assert "onefile-cache" not in env.get("TMPDIR", "")
+def test_runner_launch_env_leaves_the_temp_folder_alone(frozen, monkeypatch):
+    """The app is a folder build: nothing unpacks at launch, so a runner (the bundle
+    itself or an external Python) keeps the user's temp folder, where Myokit compiles."""
+    monkeypatch.setenv("TMPDIR", "/users/own/tmp")
+    for python in (None, "/opt/ca-venv/bin/python"):
+        env = runtime_paths.runner_launch_env(python)
+        assert env["TMPDIR"] == "/users/own/tmp"
+        assert env.get("TMP") == os.environ.get("TMP")
+        assert env.get("TEMP") == os.environ.get("TEMP")
 
 
 # --- launching the bundle as its own analysis runner (multi-core) --------------------
@@ -359,7 +275,6 @@ def test_the_bundles_own_ranks_do_not_inherit_its_pyinstaller_parent_state(monke
     import runtime_paths
 
     monkeypatch.setattr(runtime_paths, "is_frozen", lambda: True)
-    monkeypatch.setattr(runtime_paths, "_relocate_bundle_extraction_env", lambda env: None)
     for var in runtime_paths._PYI_STATE_VARS:
         monkeypatch.setenv(var, "inherited-from-this-process")
 

@@ -20,7 +20,7 @@ interactive calibration for computational models: sliders change constants, simu
 apps/web/          Vue 3 + Vite + PrimeVue
 apps/api/          FastAPI, depends on sibling circulatory_autogen
 apps/desktop/      pywebview shell (native window around the same server)
-packaging/         PyInstaller spec + runtime hooks (single-file executable)
+packaging/         PyInstaller spec + runtime hooks (a folder build per OS)
 ```
 
 **Backend engine (target):** [circulatory_autogen](https://github.com/...) `protocol_runners.ProtocolRunner` + `solver_wrappers.get_simulation_helper` (**Myokit** CVODE). Not the in-browser RK4.
@@ -105,7 +105,7 @@ two in step. The exported `run_pipeline.py` is CA's own
   obs_data rather than in the CellML. `/api/models/upload` returns it as
   `protocol_obs_data`; `FileImport.vue` adopts it only when the user has no
   obs_data of their own, so a hand-written one is never replaced by a derived one
-- `scripts/package.py` — build the single-file desktop executable (see below)
+- `scripts/package.py` — build the desktop app, a folder per OS (see below)
 - `apps/desktop/app.py` — pywebview shell; `packaging/cuflynx.spec` — PyInstaller spec
 - `README.md` — user-facing quick start
 
@@ -559,8 +559,8 @@ where truncation bites in the low thousands of characters. What is load-bearing:
   in `X-CUFLynx-Token` and exits. The route is off unless the shell set a token,
   and a page cannot read the token, so the app cannot be used to fetch URLs for a
   page. A stale file (nothing answering, or a different token) means start anew.
-- **Every platform runs `<exe> --open-url <link>`.** The release is a bare
-  executable per OS with no installer, so the app registers itself per user on a
+- **Every platform runs `<exe> --open-url <link>`.** The release is a folder
+  per OS (a .app on macOS) with no installer, so the app registers itself per user on a
   frozen launch (`register_if_needed`, redone when the executable moves): a
   `.desktop` + `xdg-mime` on Linux, `HKCU\Software\Classes\cuflynx` on Windows,
   and on macOS an AppleScript applet in `~/Applications` whose Info.plist declares
@@ -623,9 +623,14 @@ the analysis panels therefore send none; a literal there overrode the adopted st
 
 ## Desktop packaging (pywebview + PyInstaller)
 
-**Current shipping model:** one double-clickable executable per OS, built by
-`python scripts/package.py` → `dist/CUFLynx[.exe]` (~420 MB), published by
-`.github/workflows/release.yml` on a `v*` tag.
+**Current shipping model:** one folder per OS, built by `python scripts/package.py`
+→ `dist/CUFLynx/CUFLynx[.exe]` (`dist/CUFLynx.app` on macOS), downloaded as one
+archive (`--archive`: `.tar.gz` on Linux, `.zip` on Windows and macOS), published by
+`.github/workflows/release.yml` on a `v*` tag. **Not onefile**: a onefile build
+unpacks the whole bundle (2.1 GB for the full one) into a temp folder on every
+launch and every MPI rank, which was most of a 13.6 s start (T-0315). The spec also
+leaves out packages' `tests` and the jax stack only autoemulate's unused `harmonic`
+needs (`_JAX_STACK`); see `packaging/README.md`.
 
 **This is deliberately a thin shell, not a second frontend.** `apps/desktop/app.py`
 starts the *same* uvicorn + `main:app` and points a pywebview window at
@@ -788,8 +793,8 @@ an empty pipe.
 - **The browser fallback must still end the process.** A Linux build has no
   GTK/Qt bindings, so pywebview cannot open a window and the shell opens the
   system browser instead. Closing a tab ends no process and a file-manager launch
-  has no terminal to Ctrl+C, so the shell must stop itself, or the server and its
-  `/tmp/_MEI*` dir live until logout. Tabs report through
+  has no terminal to Ctrl+C, so the shell must stop itself, or the server would
+  live until logout. Tabs report through
   `/api/presence/{beat,leave}` (`lib/presence.js` → `apps/api/presence.py`) and
   `wait_until_abandoned` stops the server once the last one has gone. Never wait
   on an Event nothing sets (`test_no_browser_mode_waits_forever` checks). Keep
