@@ -74,6 +74,15 @@ describe('ScatterChart', () => {
     expect(excludes.find('[data-testid="chart-guide"]').exists()).toBe(false)
   })
 
+  it('draws a level across the plot at guideY, and omits it off-scale', () => {
+    const w = mountChart({ yDomain: [0, 4], points: [{ x: 5, y: 3 }], guideY: 1 })
+    const guide = w.find('[data-testid="chart-guide"]')
+    expect(guide.attributes('y1')).toBe(guide.attributes('y2'))
+    expect(guide.attributes('x1')).not.toBe(guide.attributes('x2'))
+    const off = mountChart({ yDomain: [2, 4], points: [{ x: 5, y: 3 }], guideY: 1 })
+    expect(off.find('[data-testid="chart-guide"]').exists()).toBe(false)
+  })
+
   it('still plots a constant column instead of dividing by a zero span', () => {
     // Every held-out point predicting the same value is a degenerate but real
     // case -- it must not render NaN coordinates.

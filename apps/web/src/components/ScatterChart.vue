@@ -23,6 +23,8 @@ const props = defineProps({
   yLabel: { type: String, default: '' },
   /** 'diagonal' draws y = x, 'zero' draws y = 0. Both in data coordinates. */
   guide: { type: String, default: '' },
+  /** A level drawn across the plot, y = guideY in data coordinates (a threshold). */
+  guideY: { type: Number, default: null },
   /** Square for parity plots, where a 45 degree line is the point of the plot. */
   square: { type: Boolean, default: false },
 })
@@ -92,11 +94,10 @@ const guideLine = computed(() => {
     if (!(hi > lo)) return null
     return { x1: sx(lo), y1: sy(lo), x2: sx(hi), y2: sy(hi) }
   }
-  if (props.guide === 'zero') {
-    if (yd.value[0] > 0 || yd.value[1] < 0) return null
-    return { x1: plot.value.x0, y1: sy(0), x2: plot.value.x1, y2: sy(0) }
-  }
-  return null
+  const level = props.guide === 'zero' ? 0 : props.guideY
+  if (level === null || !Number.isFinite(level)) return null
+  if (yd.value[0] > level || yd.value[1] < level) return null
+  return { x1: plot.value.x0, y1: sy(level), x2: plot.value.x1, y2: sy(level) }
 })
 </script>
 

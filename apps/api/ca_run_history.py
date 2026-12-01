@@ -905,7 +905,8 @@ def profile_likelihood(output_dir: str) -> list | None:
     """The profiles CA's profile-likelihood analysis wrote, or None.
 
     One ``{param_name, best_val, ci_95, param_values, costs}`` per profiled entry,
-    in the order of CA's ``summary.json``.
+    in the order of CA's ``summary.json``. ``param_name`` is the entry's name: CA
+    writes an entry as the list of names it sets, joined here with ", ".
     """
     results = os.path.join(output_dir or "", PROFILE_LIKELIHOOD_SUBDIR)
     summary = _json(results, "summary.json")
@@ -920,10 +921,17 @@ def profile_likelihood(output_dir: str) -> list | None:
             continue
         profiles.append({key: profile.get(key) for key in (
             "param_name", "best_val", "best_cost", "ci_95", "param_values", "costs")})
-    order = [str(p) for p in summary.get("parameters") or []]
-    profiles.sort(key=lambda p: order.index(str(p["param_name"]))
-                  if str(p["param_name"]) in order else len(order))
+        profiles[-1]["param_name"] = _entry_name(profile["param_name"])
+    order = [_entry_name(p) for p in summary.get("parameters") or []]
+    profiles.sort(key=lambda p: order.index(p["param_name"])
+                  if p["param_name"] in order else len(order))
     return profiles
+
+
+def _entry_name(name) -> str:
+    """A params_for_id entry's name as CA's profile files give it (a name, or the list
+    of names the entry sets) as one string."""
+    return ", ".join(map(str, name)) if isinstance(name, (list, tuple)) else str(name)
 
 
 # ---------------------------------------------------------------------------

@@ -3447,6 +3447,28 @@ describe('App.vue reopening a working dir', () => {
     expect(wrapper.vm.sa.results.value).toHaveLength(1)
   })
 
+  it("fills the Analysis tab's per-observable errors from the run's error vectors", async () => {
+    // CA's reader names them percent_error / std_error / error_labels, as a live run does.
+    const wrapper = await load(FOUND({
+      calibration: {
+        best: { params: { 'a/alpha': 2 }, cost: 0.5 }, modifiers: [],
+        error_vectors: { percent_error: [-4.5, 15.9], std_error: [-1, 1.6],
+          error_labels: ['\\tau_{T0}', 'T0'] },
+      },
+    }))
+    expect(wrapper.vm.calib.percentError.value).toEqual([-4.5, 15.9])
+    expect(wrapper.vm.calib.stdError.value).toEqual([-1, 1.6])
+    expect(wrapper.vm.calib.errorLabels.value).toEqual(['\\tau_{T0}', 'T0'])
+  })
+
+  it("shows a profile-likelihood run's profiles in the Analysis tab", async () => {
+    const profiles = [{ param_name: 'a/alpha', best_val: 2, param_values: [1, 2, 3],
+      costs: [3, 0.5, 2], ci_95: { lower: 1.5, upper: 2.6, cost_threshold: 1.2 } }]
+    const wrapper = await load(FOUND({
+      identifiability: { method: 'profile_likelihood', profiles } }))
+    expect(wrapper.vm.iaJob.profiles.value).toEqual(profiles)
+  })
+
   it('fills the UQ Progress tab from the chain behind the posterior', async () => {
     // The posterior says where the sampler ended up; these are the trace,
     // cumulative-mean and autocorrelation views of the run that got there.

@@ -3,7 +3,7 @@ import { vFold } from '../lib/vFold'
 import ReductionResults from './ReductionResults.vue'
 import { ref, computed, watch } from 'vue'
 import { renderMath, renderOutputLabel } from '../lib/math'
-import { fmtSci } from '../lib/format'
+import { fmtSci, fmtSigFigs } from '../lib/format'
 import { niceTicks, fmtTick } from '../lib/plot'
 import ScatterChart from './ScatterChart.vue'
 import { emulatorPredictionFlags } from '../lib/obsDataJson'
@@ -84,6 +84,10 @@ const props = defineProps({
   // The open workflow's figure steps that have drawn (lib/workflowFigures.workflowFigures):
   // [{step, function, files: [{name, url, image}]}]. None: the section is not shown.
   workflowFigures: { type: Array, default: () => [] },
+  // A profile-likelihood run's profiles (ca_run_history.profile_likelihood): one
+  // {param_name, best_val, best_cost, ci_95: {lower, upper, cost_threshold}, param_values,
+  // costs} per entry. None: no such run.
+  iaProfiles: { type: Array, default: null },
 })
 
 const emit = defineEmits(['adopt-reduction', 'select-result', 'remove-result', 'clear-results'])
@@ -745,6 +749,35 @@ const predictiveBandLeft = computed(
 )
 const predictiveBandWidth = computed(() => `${(2 / (2 * PREDICTIVE_LIMIT)) * 100}%`)
 
+/**
+ * Each profile as a plot: cost against the profiled value, CA's 95% cost threshold across
+ * it, and the interval where the profile stays under it. A side with no bound (the
+ * profile never crossed the threshold there) is reported as unbounded: on that side the
+ * data do not pin the parameter down.
+ */
+const profilePlots = computed(() =>
+  (props.iaProfiles ?? []).map((p) => {
+    const xs = (p.param_values ?? []).map(Number)
+    const ys = (p.costs ?? []).map(Number)
+    const pairs = xs.map((x, i) => ({ x, y: ys[i] }))
+      .filter((q) => Number.isFinite(q.x) && Number.isFinite(q.y))
+    const ci = p.ci_95 ?? {}
+    const threshold = Number.isFinite(ci.cost_threshold) ? ci.cost_threshold : null
+    const yValues = [...pairs.map((q) => q.y), ...(threshold === null ? [] : [threshold])]
+    const bound = (v) => (v === null || v === undefined ? 'unbounded' : fmtSigFigs(v, 3))
+    return {
+      name: p.param_name,
+      best: fmtSigFigs(p.best_val, 3),
+      interval: `[${bound(ci.lower)}, ${bound(ci.upper)}]`,
+      identifiable: ci.lower != null && ci.upper != null,
+      points: pairs,
+      threshold,
+      xDomain: [Math.min(...pairs.map((q) => q.x)), Math.max(...pairs.map((q) => q.x))],
+      yDomain: [Math.min(...yValues), Math.max(...yValues)],
+    }
+  }),
+)
+
 /** Whether a section starts open: all of them, or only the selected step's. */
 function sectionOpen(key) {
   return !props.focus || props.focus === key
@@ -867,6 +900,40 @@ function sectionOpen(key) {
         Run a parameter reduction in the Identifiability tab to see the parameters it keeps.
       </p>
       <ReductionResults v-else :reduction="reduction" @adopt="(dir) => emit('adopt-reduction', dir)" />
+    </section>
+
+    <section class="analysis-section" v-fold="sectionOpen('identifiability')"
+             data-testid="identifiability-section">
+      <h2>Identifiability<span v-if="profilePlots.length" class="uq-method"> · profile likelihood</span></h2>
+      <p v-if="!profilePlots.length" class="empty-hint">
+        Run a profile likelihood to see how well the data pin down each parameter
+        (a Laplace analysis is shown under UQ).
+      </p>
+      <template v-else>
+        <p class="empty-hint">
+          Each parameter is moved through a range and the others refitted at every value.
+          Where the cost stays under the dashed line is its 95% interval.
+        </p>
+        <section v-for="plot in profilePlots" :key="plot.name" v-fold class="error-chart"
+                 data-testid="profile-plot">
+          <h3>
+            {{ plot.name }}
+            <span class="empty-hint" data-testid="profile-interval">
+              · best {{ plot.best }} · 95% {{ plot.interval }}<template
+                v-if="!plot.identifiable"> · not bounded on both sides</template>
+            </span>
+          </h3>
+          <ScatterChart
+            :points="plot.points"
+            :line="plot.points"
+            :x-domain="plot.xDomain"
+            :y-domain="plot.yDomain"
+            :x-label="plot.name"
+            y-label="cost"
+            :guide-y="plot.threshold"
+          />
+        </section>
+      </template>
     </section>
 
     <section class="analysis-section" v-fold="sectionOpen('sensitivity')">

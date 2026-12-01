@@ -329,6 +329,45 @@ def test_step_outputs_read_an_identifiability_and_an_emulation_step(tmp_path):
     assert found["found"] == ["emulator"]
 
 
+def _profiles(param_id_dir, names):
+    """CA's profile-likelihood files, as its ``ProfileLikelihood`` writes them: each entry
+    named by the list of names it sets."""
+    results = param_id_dir / ca_run_history.PROFILE_LIKELIHOOD_SUBDIR
+    results.mkdir(parents=True)
+    (results / "summary.json").write_text(json.dumps(
+        {"num_params": len(names), "nll_threshold_95": 1.92,
+         "parameters": [[name] for name in names]}))
+    for i, name in enumerate(names):
+        (results / f"param_{i}_{name.replace('/', '_')}.json").write_text(json.dumps({
+            "param_name": [name], "best_val": 50.6, "best_cost": 0.907,
+            "param_values": [47.6, 50.6, 53.6], "costs": [2.7, 0.907, 2.1],
+            "ci_95": {"lower": 49.2, "upper": 51.6, "cost_threshold": 1.15},
+            "other_param_names": [], "optima": []}))
+    return str(results)
+
+
+def test_step_outputs_read_a_profile_likelihood_step(tmp_path):
+    profile_dir = _profiles(tmp_path / "param_id", ["Hb/kappa_R_state", "Hb/kappa_RT_raw"])
+    found = load_outputs.step_outputs({
+        "step": "kinetics_identifiability", "kind": "identifiability",
+        "method": "profile_likelihood", "profile_likelihood_dir": profile_dir})
+    assert found["identifiability"]["method"] == "profile_likelihood"
+    profiles = found["identifiability"]["profiles"]
+    assert [p["param_name"] for p in profiles] == ["Hb/kappa_R_state", "Hb/kappa_RT_raw"]
+    assert profiles[0]["ci_95"]["cost_threshold"] == 1.15
+    assert profiles[0]["costs"] == [2.7, 0.907, 2.1]
+    assert found["found"] == ["profile likelihood"]
+
+
+def test_a_profile_of_a_grouped_entry_is_named_by_all_its_names(tmp_path):
+    results = tmp_path / ca_run_history.PROFILE_LIKELIHOOD_SUBDIR
+    results.mkdir()
+    (results / "summary.json").write_text(json.dumps({"parameters": [["a/k", "b/k"]]}))
+    (results / "param_0_a_k.json").write_text(json.dumps(
+        {"param_name": ["a/k", "b/k"], "best_val": 1.0}))
+    assert ca_run_history.profile_likelihood(str(tmp_path))[0]["param_name"] == "a/k, b/k"
+
+
 def test_a_sensitivity_step_s_indices_are_read_from_its_dir(tmp_path):
     directory = tmp_path / "sensitivity"
     directory.mkdir()
