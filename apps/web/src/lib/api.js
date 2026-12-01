@@ -1017,6 +1017,28 @@ export async function workflowFigureFunctions() {
   return data
 }
 
+/** A figure script beside the workflow to edit, `figures/<name>.py`: {script, path, text,
+ * exists}, the text a template taking `inputs` ({param: {kind, step}}) when it is new. */
+export async function openWorkflowFigureScript({ name, inputs = {}, description = '' }) {
+  const { data } = await axios.post(url('/api/workflow/figure_script/open'),
+    { name, inputs, description })
+  return data
+}
+
+/** Save a figure script beside the workflow: {script, path, functions}. */
+export async function writeWorkflowFigureScript({ name, text }) {
+  const { data } = await axios.post(url('/api/workflow/figure_script'), { name, text })
+  return data
+}
+
+/** Save a figure script and draw `function` of it from the workflow's run: {script, path,
+ * functions, files}, each file served at `workflowFigurePreviewUrl`. */
+export async function plotWorkflowFigure({ name, text, function: fn, inputs }) {
+  const { data } = await axios.post(url('/api/workflow/figure_preview'),
+    { name, text, function: fn, inputs })
+  return data
+}
+
 /** Make a figure action box CA's figure step: `function` (`<script>:<name>`) and per
  * parameter the step it reads and the input kind ({param: {kind, step}}). */
 export async function makeWorkflowFigure({ draft, function: fn, inputs, description = '' }) {

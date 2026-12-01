@@ -14,6 +14,14 @@ export function figureUrl(step, name, version = '') {
   return `/api/workflow/figure?${q}`
 }
 
+/** The URL of the file `name` the Draw figures form's last Plot drew; `version` makes a
+ * plot drawn again load anew. */
+export function previewUrl(name, version = '') {
+  const q = new URLSearchParams({ name })
+  if (version) q.set('v', version)
+  return `/api/workflow/figure_preview?${q}`
+}
+
 /**
  * The function a figure step draws with, `<script>:<function>`, as its name alone
  * (`sweep_traces`): the file's `function`, else CA's plan's `figure.function`.

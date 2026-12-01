@@ -61,7 +61,8 @@ const props = defineProps({
   fixedParameters: { type: Boolean, default: false },
   // The chart's edits (useWorkflow): {link, unlink, place, placeMany, addDraft, makeSweep,
   // makeFigure, chooseDraft, deleteDraft, ...}, each async; '' when done, else why not
-  // (addDraft: the id); figureFunctions: what a figure box can draw.
+  // (addDraft: the id); figureFunctions: what a figure box can draw; openFigureScript,
+  // writeFigureScript, plotFigure: a figure script of the user's own (they throw on failure).
   editor: { type: Object, default: null },
   // The model's constants (component/name), offered when setting values by hand.
   parametersOffered: { type: Array, default: () => [] },
@@ -471,6 +472,9 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :steps="steps"
           :load="() => editor ? editor.figureFunctions() : Promise.reject(new Error('editing is not available'))"
           :save="(form) => editor ? editor.makeFigure(form) : Promise.resolve('editing is not available')"
+          :open-script="(form) => editor ? editor.openFigureScript(form) : Promise.reject(new Error('editing is not available'))"
+          :write-script="(form) => editor ? editor.writeFigureScript(form) : Promise.reject(new Error('editing is not available'))"
+          :plot="(form) => editor ? editor.plotFigure(form) : Promise.reject(new Error('editing is not available'))"
           :busy="busy || running"
           @close="figureDraft = null"
         />
