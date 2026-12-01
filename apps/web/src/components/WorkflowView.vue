@@ -26,6 +26,7 @@ import WorkflowStepPrep from './WorkflowStepPrep.vue'
 import WorkflowSetValuesForm from './WorkflowSetValuesForm.vue'
 import WorkflowCombineForm from './WorkflowCombineForm.vue'
 import WorkflowFigureForm from './WorkflowFigureForm.vue'
+import WorkflowSweepForm from './WorkflowSweepForm.vue'
 import WorkflowChooseParamsForm from './WorkflowChooseParamsForm.vue'
 import WorkflowDraftChoice from './WorkflowDraftChoice.vue'
 import { modelShort } from '../lib/workflowTarget'
@@ -66,9 +67,11 @@ const props = defineProps({
   editor: { type: Object, default: null },
   // The model's constants (component/name), offered when setting values by hand.
   parametersOffered: { type: Array, default: () => [] },
-  // The Simulation box waiting for its obs_data, or null; whether the study has one.
+  // The Simulation box waiting for its obs_data, or null; whether the study has one, and its
+  // file (a Sweep box's protocol).
   simulationDraft: { type: String, default: null },
   studyHasObs: { type: Boolean, default: false },
+  studyObsData: { type: String, default: '' },
   // The Choose parameters box waiting for the study's params_for_id, or null; whether the
   // study has one; whether this CA has a reduction chosen by hand (CA #686).
   reductionDraft: { type: String, default: null },
@@ -96,8 +99,11 @@ const emit = defineEmits([
   // a step's model, opened as the current study (the bar's tab does the same)
   'open-step-view',
   // a model box's choice: {draft, model, panel} (that tab opens) or {draft, model,
-  // simulation: true}: its model as the study, alone, asking for its obs_data
+  // simulation: true}: its model as the study, alone, asking for its obs_data; {draft,
+  // sweep: true}: a Sweep box, whose form is open here, asking for the study's obs_data
   'draft-action',
+  // open the study's obs_data in its editor (a Simulate or Sweep box's protocol)
+  'edit-obs-data',
   // the waiting simulation was made (or put off: true)
   'simulation-made',
   // the waiting Choose parameters box was made (or put off: true)
@@ -168,10 +174,17 @@ const combineInputs = computed(() => (props.layout?.links ?? [])
   .filter((l) => l.target === combineDraft.value && l.key === 'combine_from').map((l) => l.source))
 // the Draw figures box whose form is open
 const figureDraft = ref(null)
+// the Sweep box whose form is open
+const sweepDraft = ref(null)
+function openSweep(id) {
+  sweepDraft.value = id
+  emit('draft-action', { draft: id, model: null, sweep: true })
+}
 
 /** New step dropped on the chart: a box there (a new column in a gap, moving the boxes right
- * of it on); after the target, a simulation, whose form opens, or a Draw figures box. A model
- * box or an action box from the step prep box carries its model or action. */
+ * of it on); after the target, a simulation or a Simulate or Sweep box, whose form opens, or
+ * a Draw figures box. A model box or an action box from the step prep box carries its model
+ * or action. */
 async function onAddDraft({ col = null, row = null, shift = null, onTarget = false, model = null,
   action = null }) {
   if (!props.editor) return
@@ -179,7 +192,8 @@ async function onAddDraft({ col = null, row = null, shift = null, onTarget = fal
   const draft = await props.editor.addDraft(col, row, onTarget, model, action)
   if (!draft) return
   if (shift && Object.keys(shift).length) editError.value = await props.editor.placeMany(shift)
-  if (onTarget && !action) simulate({ id: draft })
+  if (onTarget && (!action || action === 'simulate')) simulate({ id: draft })
+  else if (action === 'sweep') openSweep(draft)
   prepOpen.value = false
 }
 
@@ -192,6 +206,8 @@ function onSelectDraft(id) {
   else if (d.action === 'set') setDraft.value = id
   else if (d.action === 'combine') combineDraft.value = id
   else if (d.action === 'figure') figureDraft.value = id
+  else if (d.action === 'simulate') simulate(d)
+  else if (d.action === 'sweep') openSweep(id)
   else props.editor?.chooseDraft(id)
 }
 
@@ -358,6 +374,14 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           <template v-if="!studyHasObs"> Give it an obs_data in Imports first.</template>
           <div class="wv-confirm">
             <Button
+              :label="studyHasObs ? 'Open the obs_data' : 'Write its obs_data'"
+              icon="pi pi-file-edit"
+              size="small"
+              text
+              data-testid="workflow-simulation-edit-obs"
+              @click="emit('edit-obs-data')"
+            />
+            <Button
               label="Add simulation"
               size="small"
               :disabled="!studyHasObs || busy || running"
@@ -477,6 +501,16 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :plot="(form) => editor ? editor.plotFigure(form) : Promise.reject(new Error('editing is not available'))"
           :busy="busy || running"
           @close="figureDraft = null"
+        />
+        <WorkflowSweepForm
+          :draft="sweepDraft"
+          :load="studyHasParams && editor ? () => editor.reductionCandidates() : null"
+          :parameters-offered="parametersOffered"
+          :obs-data="studyObsData"
+          :save="(form) => editor ? editor.makeSweep(form) : Promise.resolve('editing is not available')"
+          :busy="busy || running"
+          @edit-obs-data="emit('edit-obs-data')"
+          @close="sweepDraft = null"
         />
         <WorkflowLinkEditor
           :arrow="editedArrow"

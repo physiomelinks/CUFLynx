@@ -92,6 +92,27 @@ describe('WorkflowStepPrep', () => {
     expect(prep.emitted('place')).toEqual([[{ action: 'figure' }]])
     prep.unmount()
   })
+
+  it('offers Simulate and Sweep boxes where CA has those steps', async () => {
+    const mountWith = (stepKinds) => mount(WorkflowStepPrep, { props: {
+      workflow: { target: 'm.cellml', steps: [] }, stepKinds }, attachTo: document.body })
+    const old = mountWith(['calibration'])
+    await old.find('[data-testid="workflow-prep-actions"]').trigger('click')
+    for (const a of ['simulate', 'sweep']) {
+      expect(old.find(`[data-testid="workflow-prep-option-action:${a}"]`).classes()).toContain('off')
+    }
+    old.unmount()
+    const prep = mountWith(['calibration', 'sweep', 'simulate'])
+    await prep.find('[data-testid="workflow-prep-actions"]').trigger('click')
+    const sweep = prep.find('[data-testid="workflow-prep-option-action:sweep"]')
+    expect(prep.find('[data-testid="workflow-prep-option-action:simulate"]').text()).toContain('Simulate')
+    expect(sweep.classes()).not.toContain('off')
+    expect(sweep.text()).toContain('after the target')
+    const drag = { setData: vi.fn(), effectAllowed: '' }
+    await sweep.trigger('dragstart', { dataTransfer: drag })
+    expect(drag.setData).toHaveBeenCalledWith('application/x-cuflynx-new-step', JSON.stringify({ action: 'sweep' }))
+    prep.unmount()
+  })
 })
 
 describe('WorkflowDraftChoice', () => {
