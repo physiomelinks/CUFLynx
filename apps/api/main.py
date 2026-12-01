@@ -4909,7 +4909,9 @@ def _study_emulation(record, config: dict, configured: str) -> list:
         plan, notes = _study_plan(record, configured, config, flavour="emulation")
         if plan is None:
             return notes
-        emu = _emulator_settings(study_workflow.options(settings), "", _analysis_seed)
+        emu = _emulator_settings(
+            study_workflow.options(settings, keep=study_workflow.EMULATOR_USE_SETTINGS), "",
+            _analysis_seed)
         emu.pop("emulator_dir", None)     # CA trains a step's emulator in its step dir
         inputs = _study_inputs(config)
         inputs.pop("emulator_dir", None)

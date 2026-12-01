@@ -80,9 +80,15 @@ LABELS = {"calibration": "calibration", "sobol": "sobol", "local": "local-sa",
 #: Settings keys of a panel that are CUFLynx's own and never reach CA's option dicts. A uq
 #: step's ``posterior_predictive`` / ``posterior_predictive_samples`` do: they are its
 #: ``UQ_options``.
+#: ``working_dir`` / ``output_dir`` / ``outputs_dir`` are ``config_outputs_dir`` under its
+#: wire names (``wire_aliases``): the run's folder, never an option.
 _PANEL_ONLY = {"start_from", "start_from_current", "use_emulator", "emulator_dir", "min_r2",
-               "out_of_bounds", "fd_rel_step", "config_outputs_dir", "python_path",
-               "num_cores"}
+               "out_of_bounds", "fd_rel_step", "config_outputs_dir", "working_dir",
+               "output_dir", "outputs_dir", "python_path", "num_cores"}
+
+#: Settings of a run on the emulator that an emulation step trains with: libcuflynx saves
+#: them in the bundle, and a run on it reads them there unless it sets its own.
+EMULATOR_USE_SETTINGS = ("min_r2", "out_of_bounds", "fd_rel_step")
 
 _lock = threading.Lock()
 
@@ -557,10 +563,10 @@ def step_settings(*, model_type: str, solver: str | None, solver_info: dict | No
     return out
 
 
-def options(settings: dict, reserved=()) -> dict:
-    """A panel's settings without the keys that are CUFLynx's own."""
+def options(settings: dict, reserved=(), keep=()) -> dict:
+    """A panel's settings without the keys that are CUFLynx's own (except those in ``keep``)."""
     return {k: v for k, v in (settings or {}).items()
-            if k not in _PANEL_ONLY and k not in reserved and v is not None}
+            if (k in keep or k not in _PANEL_ONLY) and k not in reserved and v is not None}
 
 
 def first_description(step_id: str) -> str:
