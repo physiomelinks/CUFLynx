@@ -4749,7 +4749,7 @@ def _study_reduction(record, config: dict, configured: str, options: dict, *,
         return config["log_preamble"]
 
     sensitivity_dir = options.get("sensitivity_dir") or ""
-    workflows = [(w["path"], study_workflow.run_dir(configured, w["name"]))
+    workflows = [(w["path"], study_workflow.run_dir(w["path"], w["name"], configured))
                  for w in (study_workflow.list_workflows(configured) if configured else [])]
     if workflow.loaded and workflow.path and workflow.output_dir:
         workflows.append((workflow.path, workflow.output_dir))
@@ -5036,8 +5036,8 @@ class WorkflowLoadRequest(BaseModel):
     # calibration_workflow.json CA ran). Exactly one.
     path: str = ""
     run_dir: str = ""
-    # The user's working dir; the run goes to <working dir>/workflows/<name>
-    # unless run_dir names one.
+    # The user's working dir; the run goes to study_workflow.run_dir (workflow_output/<name>
+    # beside the workflow file, inside the working dir) unless run_dir names one.
     config_outputs_dir: str = ""
 
 
@@ -5139,7 +5139,7 @@ def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False) -> 
     ``upload_hint`` while files it names relative to its own folder are not there."""
     loaded = _workflow_http(workflow.load, path, "", list(_module_library_dirs))
     output_dir = workflow_manager.default_output_dir(
-        outputs_dir, loaded["name"], str(UPLOAD_DIR))
+        path, outputs_dir, loaded["name"], str(UPLOAD_DIR))
     workflow.output_dir = output_dir
     if uploaded:
         workflow.upload_missing = workflow_manager.missing_relative_files(
@@ -5289,7 +5289,7 @@ def _reopen_edited(path: str) -> dict:
     output_dir = workflow.output_dir
     loaded = _workflow_http(workflow.load, path, "", list(_module_library_dirs))
     workflow.output_dir = output_dir or workflow_manager.default_output_dir(
-        study_workflow.working_dir_of(path) or "", loaded["name"], str(UPLOAD_DIR))
+        path, study_workflow.working_dir_of(path) or "", loaded["name"], str(UPLOAD_DIR))
     return _with_warm_up(_workflow_http(workflow.describe))
 
 
