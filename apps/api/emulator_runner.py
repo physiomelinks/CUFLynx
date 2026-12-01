@@ -49,6 +49,8 @@ _EMULATOR_RESERVED = {
     "dt", "DEBUG", "num_cores", "solver", "solver_info", "python_path",
     "sim_time", "pre_time", "cost_type", "generated_model_format",
     "config_outputs_dir", "use_emulator",
+    # config_outputs_dir under its wire names (wire_aliases): the run's folder.
+    "working_dir", "output_dir", "outputs_dir",
     # Forwarded by _emulator_settings only when this libcuflynx supports it.
     "include_prediction_items",
 }

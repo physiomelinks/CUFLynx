@@ -1209,3 +1209,28 @@ def test_the_run_folder_is_cas_default_for_the_workflow(tmp_path):
     path = _workflow_at(work / "workflow" / "study" / "calibration_workflow.json", "study")
     assert study_workflow.run_dir(path, "study", str(work)) == default_output_dir(
         SimpleNamespace(path=path, name="study"))
+
+
+def test_an_emulation_step_keeps_the_quality_the_user_accepts(
+        client, fake_runs, tmp_path, monkeypatch):
+    """`min_r2` is an emulator setting: libcuflynx saves it in the bundle, and a run on the
+    emulator reads it there. Dropping it trained every emulator at the default 0.9, so a run
+    on one the user had accepted at a lower R2 was refused. The run's folder, under any of
+    its wire names, is no emulator setting."""
+    monkeypatch.setattr(main.emulator, "study_runner_path",
+                        sensitivity_mod.sensitivity.study_runner_path)
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    r = client.post("/api/emulator/train", json={"model_id": model_id, "settings": {
+        "working_dir": str(work), "num_train_samples": 16, "min_r2": 0.5}})
+    assert r.status_code == 200, r.text
+    deadline = time.time() + 30
+    while client.get(f"/api/emulator/{r.json()['job_id']}/status").json()["state"] == "running":
+        assert time.time() < deadline, "emulator training did not finish"
+        time.sleep(0.05)
+
+    (step,) = _steps(work).values()
+    assert step["kind"] == "emulation"
+    emu = step["settings"]["emulator_settings"]
+    assert emu["min_r2"] == 0.5 and emu["num_train_samples"] == 16
+    assert not {"working_dir", "output_dir", "outputs_dir", "config_outputs_dir"} & set(emu)
