@@ -21,6 +21,8 @@ import {
   emulatorFeatureFor,
   constantLineRange,
   sliceByTime,
+  overlayPlotType,
+  POINTS_FROM,
 } from './plot'
 
 // Mirrors the SN_simple obs_data shape (3 experiments, predictions + overlays).
@@ -1171,5 +1173,96 @@ describe('sliceByTime', () => {
 
   it('passes mismatched inputs through untouched', () => {
     expect(sliceByTime([0, 1], [5], 0, 1)).toEqual({ time: [0, 1], values: [5] })
+  })
+})
+
+// T-0312: a steady-state study measures one constant per sub-experiment (the
+// oxyhaemoglobin one: 188 subs, mean(Hb/S_eq) each, no plot_type). libcuflynx draws
+// a constant with no plot_type as horizontal; CUFLynx skipped them, so the cell
+// never appeared.
+describe('constants with no plot_type, one per sub-experiment (T-0312)', () => {
+  it("takes libcuflynx's default: no plot_type is horizontal, an empty one draws nothing", () => {
+    expect(overlayPlotType({ data_type: 'constant' })).toBe('horizontal')
+    expect(isPlottableOverlay({ data_type: 'constant' })).toBe(true)
+    expect(isPlottableOverlay({ data_type: 'constant', plot_type: '' })).toBe(false)
+    expect(isPlottableOverlay({ data_type: 'constant', plot_type: null })).toBe(false)
+    expect(isPlottableOverlay({ data_type: 'constant', plot_type: 'none' })).toBe(false)
+    expect(overlayPlotType({ data_type: 'constant', plot_type: 'vertical' })).toBe('vertical')
+  })
+
+  const N = 8
+  const TIME = [0]
+  const S = [0]
+  // Sub-experiment s (1 s long) holds S = s / 10 throughout; no sample sits on a
+  // boundary, which the inclusive windows would share with the next one.
+  for (let s = 0; s < N; s++) {
+    TIME.push(s + 0.1, s + 0.5, s + 0.9)
+    S.push(s / 10, s / 10, s / 10)
+  }
+  TIME.push(N)
+  S.push((N - 1) / 10)
+  const SIM = { time: TIME, outputs: { 'Hb/S_eq': S } }
+  const SUBEXP = Array(N).fill(1)
+  const item = (s, ref = 'winslow1977oxygen; Table II') => ({
+    data_item_name: `S_${ref.slice(0, 3)}_${s}`,
+    data_type: 'constant',
+    operands: ['Hb/S_eq'],
+    operation: 'mean',
+    value: s / 10 + 0.05,
+    std: 0.01,
+    experiment_idx: 0,
+    subexperiment_idx: s,
+    data_reference: ref,
+  })
+  const items = Array.from({ length: N }, (_, s) => item(s))
+
+  it('gives the variable a plot cell carrying every item', () => {
+    const obsData = { protocol_info: {}, data_items: items }
+    expect(derivePlotVariables(obsData).map((v) => v.qname)).toEqual(['Hb/S_eq'])
+    expect(overlayItemsFor(obsData, 0, 'Hb/S_eq')).toHaveLength(N)
+  })
+
+  it('draws a dataset as data and model points, one per sub-experiment, not as lines', () => {
+    expect(N).toBeGreaterThanOrEqual(POINTS_FROM)
+    const { datasets } = buildChartData(SIM, { dataItems: items, subexpTimes: SUBEXP })
+    expect(datasets.filter((d) => d.kind === 'obs-constant')).toEqual([])
+    const obs = datasets.find((d) => d.kind === 'obs-points')
+    const calc = datasets.find((d) => d.kind === 'calc-points')
+    expect(obs.mathLabel).toBe('winslow1977oxygen')
+    expect(obs.data.map((p) => p.x)).toEqual(SUBEXP.map((_, s) => s + 0.5))
+    expect(obs.data[3]).toMatchObject({ y: 0.35, std: 0.01, name: 'S_win_3' })
+    // The model's mean over each sub-experiment's own window.
+    calc.data.forEach((p, s) => expect(p.y).toBeCloseTo(s / 10))
+    expect(obs.borderColor).toBe(calc.borderColor)
+    expect([obs.legendStyle, calc.legendStyle]).toEqual(['point', 'ring'])
+  })
+
+  it('gives each dataset its own colour', () => {
+    const other = Array.from({ length: N }, (_, s) => item(s, 'joels1958carbon; Fig 2'))
+    const { datasets } = buildChartData(SIM, { dataItems: [...items, ...other], subexpTimes: SUBEXP })
+    const obs = datasets.filter((d) => d.kind === 'obs-points')
+    expect(obs.map((d) => d.mathLabel)).toEqual(['winslow1977oxygen', 'joels1958carbon'])
+    expect(obs[0].borderColor).not.toBe(obs[1].borderColor)
+  })
+
+  it('adds the emulator prediction as a third point per sub-experiment', () => {
+    const emulatorFeatures = Object.fromEntries(items.map((it) => [it.data_item_name, 0.5]))
+    const { datasets } = buildChartData(SIM, { dataItems: items, subexpTimes: SUBEXP, emulatorFeatures })
+    const emu = datasets.find((d) => d.kind === 'emu-points')
+    expect(emu.data).toHaveLength(N)
+    expect(emu.legendStyle).toBe('cross')
+  })
+
+  it('keeps reference lines below POINTS_FROM items', () => {
+    const few = items.slice(0, POINTS_FROM - 1)
+    const { datasets } = buildChartData(SIM, { dataItems: few, subexpTimes: SUBEXP })
+    expect(datasets.filter((d) => d.kind === 'obs-constant')).toHaveLength(few.length)
+    expect(datasets.find((d) => d.kind === 'obs-points')).toBeUndefined()
+  })
+
+  it('names a line with no plotting name by its data_item, not "obs"', () => {
+    const guard = { ...item(0), data_item_name: 'bohr_guard', operation: 'bohr_guard', data_reference: '' }
+    const { datasets } = buildChartData(SIM, { dataItems: [guard], subexpTimes: SUBEXP })
+    expect(datasets.find((d) => d.kind === 'obs-constant').mathLabel).toBe('bohr_guard')
   })
 })

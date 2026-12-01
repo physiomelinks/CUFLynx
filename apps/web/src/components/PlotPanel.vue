@@ -168,7 +168,12 @@ const displayData = computed(() => {
     ...base,
     datasets: base.datasets.map((d) => ({
       ...d,
-      data: d.data.map((p) => ({ ...p, x: p.x * fx, y: p.y * fy })),
+      data: d.data.map((p) => ({
+        ...p,
+        x: p.x * fx,
+        y: p.y * fy,
+        ...(p.std != null ? { std: p.std * Math.abs(fy) } : {}),
+      })),
     })),
   }
 })
@@ -276,9 +281,11 @@ const chartOptions = computed(() => ({
         // same brief 3 s.f. treatment either way.
         title: (items) => (items.length ? fmtSigFigs(items[0].parsed.x, 3) : ''),
         // The canvas tooltip can't render LaTeX, so use the plain `label`.
+        // A per-sub-experiment point names its own data_item (and std).
         label: (ctx) => {
-          const value = fmtSci(ctx.parsed.y)
-          const name = ctx.dataset?.label
+          const std = ctx.raw?.std
+          const value = fmtSci(ctx.parsed.y) + (std != null ? ` ± ${fmtSci(std)}` : '')
+          const name = ctx.raw?.name ?? ctx.dataset?.label
           return name ? `${name}: ${value}` : value
         },
       },
@@ -499,6 +506,21 @@ defineExpose({
             cy="5"
             r="3.5"
             :fill="d.borderColor"
+          />
+          <circle
+            v-else-if="d.legendStyle === 'ring'"
+            cx="11"
+            cy="5"
+            r="3.5"
+            fill="none"
+            :stroke="d.borderColor"
+            stroke-width="1.5"
+          />
+          <path
+            v-else-if="d.legendStyle === 'cross'"
+            d="M8 2 L14 8 M14 2 L8 8"
+            :stroke="d.borderColor"
+            stroke-width="1.5"
           />
           <line
             v-else

@@ -130,6 +130,23 @@ export function emulatorFeatureFor(features, item) {
   return null
 }
 
+/**
+ * The `plot_type` libcuflynx draws a data_item with (its obs_data parser's rule):
+ * a missing key takes the data_type's default -- `horizontal` for a constant --
+ * while a key set to `""`, `null` or `"none"` means "draw no marker" (null here).
+ */
+export function overlayPlotType(item) {
+  if (item && 'plot_type' in item) {
+    const pt = item.plot_type
+    if (pt == null || ['', 'none', 'null'].includes(String(pt).toLowerCase())) return null
+    return String(pt)
+  }
+  const dt = item?.data_type
+  if (dt === 'constant' || dt === 'plot_dist') return 'horizontal'
+  if (dt === 'series' || dt === 'frequency') return dt
+  return null
+}
+
 /** A data_item that renders as a reference line (horizontal or vertical). */
 export function isPlottableOverlay(item) {
   if (item.data_type === 'frequency') return false // frequency overlays: future work
@@ -139,7 +156,7 @@ export function isPlottableOverlay(item) {
   // a trace (typically at weight 0, purely so it can be seen behind the simulation)
   // showed nothing at all.
   if (item.data_type === 'series') return true
-  const pt = item.plot_type
+  const pt = overlayPlotType(item)
   // 'horizontal', 'horizontal_from_min', ... and 'vertical'.
   return (typeof pt === 'string' && pt.startsWith('horizontal')) || pt === 'vertical'
 }
@@ -541,6 +558,60 @@ export function sliceByTime(time, values, lo, hi) {
   return v.length ? { time: t, values: v } : { time, values }
 }
 
+/**
+ * How many constants of one dataset, each on its own sub-experiment, are drawn as
+ * points rather than as reference lines. A steady-state study measures one value
+ * per sub-experiment (one per pO2, say): as lines that is two short segments and two
+ * legend entries per measurement, which nobody can read past a handful.
+ */
+export const POINTS_FROM = 6
+
+/** The dataset a data_item comes from: its citation (`data_reference` before ';'). */
+function datasetOf(item, name) {
+  const ref = String(item.data_reference ?? '').split(';')[0].trim()
+  return ref || name
+}
+
+/**
+ * Constants to draw as points, grouped by dataset and operation: `Map<key, items>`
+ * of the groups with at least `POINTS_FROM` members. Only plain `horizontal`
+ * constants on an experiment with several sub-experiments qualify: a point stands
+ * at its sub-experiment's window, which a single-window experiment does not give.
+ */
+function pointGroups(dataItems, subexpTimes) {
+  const groups = new Map()
+  if (!(Array.isArray(subexpTimes) && subexpTimes.length > 1)) return groups
+  for (const item of dataItems) {
+    if (item.data_type !== 'constant' || overlayPlotType(item) !== 'horizontal') continue
+    if (item.operation === 'max_minus_min') continue
+    const name = item.trace_name_for_plotting ?? item.name_for_plotting ?? item.variable ?? 'obs'
+    const key = `${datasetOf(item, name)}\u0000${item.operation ?? ''}`
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(item)
+  }
+  for (const [key, items] of groups) if (items.length < POINTS_FROM) groups.delete(key)
+  return groups
+}
+
+function points({ label, op, role, kind, color: c, data, style }) {
+  return {
+    label: `${label} (${role}${op ? ' ' + op : ''})`,
+    mathLabel: label,
+    suffix: `${role}${op ? ' ' + op : ''}`,
+    // filled = the measurement, ring = the model, cross = the emulator.
+    legendStyle: style,
+    kind,
+    data,
+    type: 'scatter',
+    showLine: false,
+    pointStyle: style === 'cross' ? 'crossRot' : 'circle',
+    pointRadius: style === 'point' ? 3 : 4,
+    borderColor: c,
+    backgroundColor: style === 'point' ? c : 'transparent',
+    borderWidth: 1.5,
+  }
+}
+
 function refLine({ name, op, role, dashed, dotted, kind, color: c, data }) {
   return {
     label: `${name} (${role}${op ? ' ' + op : ''})`,
@@ -704,10 +775,23 @@ export function buildChartData(simResult, options = {}) {
     yMax = 1
   }
 
+  // The model's value of an item's feature over the window its operation reduces
+  // (#347): its sub-experiment, narrowed by any start_frac/end_frac.
+  const windowOf = (item) => constantLineRange(item, { xMin, xMax, subexpTimes })
+  const featureOf = (item, lo, hi) => {
+    const fullSeries = outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? []
+    const windowed = sliceByTime(time, fullSeries, lo, hi)
+    return computeFeature(item.operation, windowed.time, windowed.values)
+  }
+
+  const grouped = pointGroups(dataItems, subexpTimes)
+  const inGroup = new Set([...grouped.values()].flat())
+
   for (const item of dataItems) {
+    if (inGroup.has(item)) continue
     const c = color(colorIdx)
     colorIdx += 1
-    const name = item.trace_name_for_plotting ?? item.name_for_plotting ?? item.variable ?? 'obs'
+    const name = item.trace_name_for_plotting ?? item.name_for_plotting ?? item.variable ?? item.data_item_name ?? 'obs'
     const op = item.operation
 
     if (item.data_type === 'series') {
@@ -730,22 +814,17 @@ export function buildChartData(simResult, options = {}) {
     }
 
     const fullSeries = outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? []
-    // The window this item's operation actually reduces (#347): its
-    // sub-experiment, narrowed by any start_frac/end_frac. Both the value and
-    // the line drawn for it come from this, so they cannot disagree.
-    const { lo: lineLo, hi: lineHi } = constantLineRange(item, {
-      xMin,
-      xMax,
-      subexpTimes,
-    })
+    // Both the value and the line drawn for it come from this window, so they
+    // cannot disagree.
+    const { lo: lineLo, hi: lineHi } = windowOf(item)
     const windowed =
-      item.plot_type === 'vertical'
+      overlayPlotType(item) === 'vertical'
         ? { time, values: fullSeries }
         : sliceByTime(time, fullSeries, lineLo, lineHi)
     const series = windowed.values
     const feature = computeFeature(op, windowed.time, series)
 
-    if (item.plot_type === 'vertical') {
+    if (overlayPlotType(item) === 'vertical') {
       const vline = (x) => [
         { x, y: yMin },
         { x, y: yMax },
@@ -790,6 +869,40 @@ export function buildChartData(simResult, options = {}) {
           refLine({ name, op, role: 'emu', dotted: true, kind: 'emu-constant', color: c, data: hline(emuY) }),
         )
       }
+    }
+  }
+
+  // One colour per dataset; each point stands at the middle of its item's window,
+  // carrying the item's name (and the measurement its std) for the tooltip.
+  for (const items of grouped.values()) {
+    const c = color(colorIdx)
+    colorIdx += 1
+    const first = items[0]
+    const name = first.trace_name_for_plotting ?? first.name_for_plotting ?? first.variable ?? 'obs'
+    const label = datasetOf(first, name)
+    const op = first.operation
+    const obs = []
+    const calc = []
+    const emu = []
+    for (const item of items) {
+      const { lo, hi } = windowOf(item)
+      const x = (lo + hi) / 2
+      const id = item.data_item_name ?? label
+      if (Number.isFinite(Number(item.value))) {
+        const std = Number(item.std)
+        obs.push({ x, y: Number(item.value), name: id, ...(Number.isFinite(std) ? { std } : {}) })
+      }
+      const feature = featureOf(item, lo, hi)
+      if (feature) calc.push({ x, y: feature.value, name: id })
+      const emuValue = emulatorFeatureFor(emulatorFeatures, item)
+      if (emuValue != null) emu.push({ x, y: emuValue, name: id })
+    }
+    datasets.push(points({ label, op, role: 'obs', kind: 'obs-points', color: c, data: obs, style: 'point' }))
+    if (calc.length) {
+      datasets.push(points({ label, op, role: 'calc', kind: 'calc-points', color: c, data: calc, style: 'ring' }))
+    }
+    if (emu.length) {
+      datasets.push(points({ label, op, role: 'emu', kind: 'emu-points', color: c, data: emu, style: 'cross' }))
     }
   }
 
