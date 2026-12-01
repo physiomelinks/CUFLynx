@@ -129,12 +129,14 @@ const hasAnything = computed(
     !!props.sensitivityProgress,
 )
 
+// Something to draw on the cost chart. CMA-ES and Bayesian optimisation record no cost per
+// generation (libcuflynx writes only their best parameters as they improve), so a run of
+// theirs has a parameter history and no cost one.
+const hasCost = computed(
+  () => props.costHistory.length > 0 || multiStart.value || hasGradient.value,
+)
 const hasData = computed(
-  () =>
-    props.costHistory.length > 0 ||
-    multiStart.value ||
-    hasStartParams.value ||
-    hasGradient.value,
+  () => hasCost.value || hasStartParams.value || props.paramHistory.length > 0,
 )
 
 // An MCMC run produces no cost history, so the calibration charts above stay empty for it --
@@ -552,7 +554,11 @@ const paramOptions = {
 
     <section v-if="hasData" v-fold class="progress-section" data-testid="progress-calibration">
       <h2>Calibration</h2>
-      <section class="progress-chart">
+      <p v-if="!hasCost" class="empty-hint" data-testid="progress-no-cost">
+        This method records no cost per generation, only its best parameter values as they
+        improve (below). The best cost is under Analysis when the run ends.
+      </p>
+      <section v-if="hasCost" class="progress-chart">
         <div class="chart-head">
           <h3>{{ metricLabel === 'cost' ? 'Cost' : 'Cost gradient' }} vs {{ xLabel }}</h3>
           <!-- Gradient-based runs stream the cost gradient too (CA #296); let the

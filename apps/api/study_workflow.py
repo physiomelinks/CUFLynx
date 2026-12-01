@@ -5,7 +5,8 @@ A working dir ``<W>`` holds independent workflows, each in its own directory,
 (``libcuflynx.calibration_workflow``); an older single ``<W>/workflow/calibration_workflow.json``
 (and the ``calibration_workflow_<name>.json`` kept beside it) is still read. Each calibration,
 sensitivity analysis and UQ run from a panel is a step of one of them, run through
-``workflow_runner.py`` into the workflow's run directory ``<W>/workflows/<name>/``. So the
+``workflow_runner.py`` into the workflow's run directory, ``workflow_output/<name>/`` beside its
+file (:func:`run_dir`), so a workflow and its runs are one folder. So the
 workflow file is the record of what was run, and CA's ``provenance.svg`` in the run directory
 draws it after every run.
 
@@ -53,10 +54,16 @@ from ca_imports import CaImportError, ca_from, ensure_ca_path
 
 WORKFLOW_DIR = "workflow"
 WORKFLOW_FILE_NAME = "calibration_workflow.json"
-#: The workflow's name, and its run directory's: ``<W>/workflows/<name>``. A new workflow in
-#: the same working dir (another model) is ``study-2``, ...
+#: The first workflow's name. A new workflow in the same working dir (another model) is
+#: ``study-2``, ...
 WORKFLOW_NAME = "study"
-RUNS_DIR = "workflows"
+#: A workflow's runs go to ``workflow_output/<name>`` beside its file: CA's own default
+#: (``calibration_workflow.runner.default_output_dir``, ``WorkflowBuilder.output_dir``), where
+#: ``cuflynx-calibration-workflow`` writes without ``--output-dir``.
+RUNS_DIR = "workflow_output"
+#: Where older working dirs kept their workflows' runs, ``<W>/workflows/<name>``: still used
+#: for a workflow whose runs are there (:func:`run_dir`).
+LEGACY_RUNS_DIR = "workflows"
 #: Where circulatory-autogen-modules keeps a model's workflow: in the folder of the
 #: personalisation it calibrates (``parameterisations/default/``, or the personalisation's
 #: name), from a repo root or from the model's own folder, so a working dir set to either
@@ -223,8 +230,42 @@ def remember_workflow(working_dir: str, path: str) -> None:
     settings_store.save({CHOICES_KEY: choices})
 
 
-def run_dir(working_dir: str, name: str) -> str:
-    return os.path.join(working_dir, RUNS_DIR, name)
+def _inside(path: str, folder: str) -> bool:
+    path, folder = os.path.abspath(path), os.path.abspath(folder)
+    return os.path.commonpath([path, folder]) == folder
+
+
+def run_dir(path: str | None, name: str, working_dir: str | None = None) -> str:
+    """The run directory of workflow ``name`` whose file is ``path``: ``workflow_output/<name>``
+    beside the file (:data:`RUNS_DIR`). A workflow from outside ``working_dir`` (a module
+    library's) runs into ``<W>/workflow/<name>/workflow_output/<name>``, so the working dir
+    gains no other folder. A working dir whose runs of ``name`` are in the older
+    ``<W>/workflows/<name>/`` (:data:`LEGACY_RUNS_DIR`), and not in the new place, keeps
+    using that one, so its results stay reusable."""
+    home = os.path.dirname(os.path.abspath(path)) if path else None
+    if working_dir:
+        if home is None or not _inside(home, working_dir):
+            home = os.path.join(working_dir, WORKFLOW_DIR, name)
+        legacy = os.path.join(working_dir, LEGACY_RUNS_DIR, name)
+        new = os.path.join(home, RUNS_DIR, name)
+        return legacy if os.path.isdir(legacy) and not os.path.isdir(new) else new
+    if home is None:
+        raise ValueError("a workflow's run directory needs its file or a working dir")
+    return os.path.join(home, RUNS_DIR, name)
+
+
+def run_dirs(working_dir: str) -> list[str]:
+    """Every run directory of the working dir's workflows that exists: each workflow's
+    (:func:`run_dir`), and every older ``<W>/workflows/<name>/``."""
+    found = [run_dir(w["path"], w["name"], working_dir) for w in list_workflows(working_dir)]
+    legacy = os.path.join(working_dir, LEGACY_RUNS_DIR)
+    if os.path.isdir(legacy):
+        found += [os.path.join(legacy, e) for e in sorted(os.listdir(legacy))]
+    out = []
+    for path in found:
+        if os.path.isdir(path) and path not in out:
+            out.append(path)
+    return out
 
 
 def cellml_model_types() -> tuple:
@@ -314,7 +355,7 @@ def _taken_names(working_dir: str) -> set[str]:
     base = os.path.join(working_dir, WORKFLOW_DIR)
     if os.path.isdir(base):
         names.update(e for e in os.listdir(base) if os.path.isdir(os.path.join(base, e)))
-    runs = os.path.join(working_dir, RUNS_DIR)
+    runs = os.path.join(working_dir, LEGACY_RUNS_DIR)
     if os.path.isdir(runs):
         names.update(os.listdir(runs))
     return names
@@ -653,7 +694,7 @@ class Plan:
 
     @property
     def run_dir(self) -> str:
-        return self.external_run_dir or run_dir(self.working_dir, self.builder.name)
+        return self.external_run_dir or run_dir(self.path, self.builder.name, self.working_dir)
 
     def step_dir(self, step_id: str | None = None) -> str:
         return os.path.join(self.run_dir, step_id or self.step)

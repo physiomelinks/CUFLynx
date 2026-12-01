@@ -200,7 +200,7 @@ def test_training_a_surrogate_is_an_emulation_step_and_its_emulator_is_found(
     assert step["settings"]["emulator_settings"]["num_train_samples"] == 16
     assert "emulator_dir" not in step["settings"]["emulator_settings"]
     # the Surrogate tab reads the step's emulator
-    bundle = str(work / "workflows" / "study" / "surrogate-1" / "emulator")
+    bundle = str(work / "workflow" / "study" / "workflow_output" / "study" / "surrogate-1" / "emulator")
     info = client.get("/api/emulator/info", params={
         "model_id": model_id, "config_outputs_dir": str(work)}).json()
     assert info["emulator_dir"] == bundle
@@ -218,7 +218,7 @@ def test_a_new_workflow_is_its_own_directory_and_both_are_listed(client, fake_ru
 
     assert _workflow_dir(work) == work / "workflow" / "study-2"
     assert [s["id"] for s in _workflow(work)["steps"]] == ["calibration-1"]
-    assert fake_runs()[-1]["workflow_output_dir"] == str(work / "workflows" / "study-2")
+    assert fake_runs()[-1]["workflow_output_dir"] == str(work / "workflow" / "study-2" / "workflow_output" / "study-2")
     listed = client.get("/api/workflow/list", params={"config_outputs_dir": str(work)}).json()
     assert [w["name"] for w in listed["workflows"]] == ["study-2", "study"]
     assert listed["workflows"][1]["steps"] == [{"id": "calibration-1", "kind": "calibration"}]
@@ -331,7 +331,7 @@ def test_a_run_from_a_step_opened_as_the_study_changes_that_step(
     model_id = _setup(client)
     assert _calibrate(client, model_id, work)["state"] == "done"
     # the fake runner records only status; CA's view also reads the step's values
-    step_dir = work / "workflows" / "study" / "calibration-1"
+    step_dir = work / "workflow" / "study" / "workflow_output" / "study" / "calibration-1"
     (step_dir / "step_result.json").write_text(json.dumps({
         "step": "calibration-1", "kind": "calibration", "status": "done",
         "calibrated": [], "fixed": [], "finished": "2026-11-18T12:00:00",
@@ -360,7 +360,7 @@ def test_a_view_opened_for_a_new_step_has_its_model_only(
     work = tmp_path / "w"
     model_id = _setup(client)
     assert _calibrate(client, model_id, work)["state"] == "done"
-    step_dir = work / "workflows" / "study" / "calibration-1"
+    step_dir = work / "workflow" / "study" / "workflow_output" / "study" / "calibration-1"
     (step_dir / "step_result.json").write_text(json.dumps({
         "step": "calibration-1", "kind": "calibration", "status": "done",
         "calibrated": [], "fixed": [], "finished": "2026-11-18T12:00:00",
@@ -403,7 +403,7 @@ def test_renaming_a_step_renames_its_references_and_keeps_its_results(
     _run(client, "uq", {"model_id": model_id, "settings": {
         "config_outputs_dir": str(work), "method": "mcmc", "num_steps": 20, "num_walkers": 8}})
     path = str(_workflow_dir(work) / "calibration_workflow.json")
-    run = work / "workflows" / "study"
+    run = work / "workflow" / "study" / "workflow_output" / "study"
     assert (run / "calibration-1" / "step_result.json").is_file()
 
     study_workflow.rename_step(path, "calibration-1", "fit_lv", str(run))
@@ -450,7 +450,7 @@ def test_the_delete_route_asks_before_a_cascade_and_moves_reorder(
     assert list(_steps(work)) == ["sobol-1"]
     assert [s["id"] for s in r.json()["workflow"]["workflow"]["steps"]] == ["sobol-1"]
     # the results stay where CA wrote them
-    assert (work / "workflows" / "study" / "calibration-1").is_dir()
+    assert (work / "workflow" / "study" / "workflow_output" / "study" / "calibration-1").is_dir()
 
 
 def test_a_steps_view_reads_its_results_where_the_run_is_now(tmp_path, monkeypatch):

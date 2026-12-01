@@ -169,8 +169,8 @@ const combineInputs = computed(() => (props.layout?.links ?? [])
 const figureDraft = ref(null)
 
 /** New step dropped on the chart: a box there (a new column in a gap, moving the boxes right
- * of it on); after the target, a simulation, whose form opens. A model box or an action box
- * from the step prep box carries its model or action. */
+ * of it on); after the target, a simulation, whose form opens, or a Draw figures box. A model
+ * box or an action box from the step prep box carries its model or action. */
 async function onAddDraft({ col = null, row = null, shift = null, onTarget = false, model = null,
   action = null }) {
   if (!props.editor) return
@@ -178,7 +178,7 @@ async function onAddDraft({ col = null, row = null, shift = null, onTarget = fal
   const draft = await props.editor.addDraft(col, row, onTarget, model, action)
   if (!draft) return
   if (shift && Object.keys(shift).length) editError.value = await props.editor.placeMany(shift)
-  if (onTarget) simulate({ id: draft })
+  if (onTarget && !action) simulate({ id: draft })
   prepOpen.value = false
 }
 

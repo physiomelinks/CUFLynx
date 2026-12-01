@@ -1,8 +1,9 @@
-"""A study made by 0.8.0 opens at its working dir, not at its study workflow's run folder.
+"""A study opens at its working dir, not at its study workflow's run folder.
 
 Every panel run is a step of the study workflow, so libcuflynx writes the study manifest in
-the run folder ``<W>/workflows/study/``, beside the workflow file
-``<W>/workflow/study/calibration_workflow.json``. Opening that manifest (a dropped file, a
+the run folder ``<W>/workflow/study/workflow_output/study/``, beside the workflow file
+``<W>/workflow/study/calibration_workflow.json`` (an older working dir's run folder is
+``<W>/workflows/study/``, and is read too). Opening that manifest (a dropped file, a
 ``cuflynx://open?study=`` link, a zipped working dir) has to open ``<W>``.
 """
 
@@ -17,7 +18,8 @@ MANIFEST = {"schema": 1, "study_name": "study", "file_prefix": None}
 
 
 def _study(work, *, workflow_file=True):
-    """A working dir as a 0.8.0 panel run leaves it; returns the manifest's path."""
+    """A working dir as an older panel run left it (runs in workflows/); returns the
+    manifest's path."""
     run = work / "workflows" / "study"
     run.mkdir(parents=True)
     manifest = run / "study_cuflynx_study.json"
@@ -93,3 +95,47 @@ def test_a_zipped_0_8_working_dir_is_a_working_dir_rooted_above_its_run():
 def test_a_zip_with_a_run_folder_but_no_workflow_file_is_not_a_working_dir():
     assert study_manifest.zip_study(_zip({
         "workflows/study/study_cuflynx_study.json": json.dumps(MANIFEST)})) is None
+
+
+# -- the one-folder layout: the runs in workflow/<name>/workflow_output/<name>/ (T-0317) ---------
+def _one_folder_study(work, *, workflow_file=True):
+    """A working dir as a panel run leaves it; returns the manifest's path."""
+    wf = work / "workflow" / "study"
+    run = wf / "workflow_output" / "study"
+    run.mkdir(parents=True)
+    manifest = run / "study_cuflynx_study.json"
+    manifest.write_text(json.dumps(MANIFEST))
+    if workflow_file:
+        (wf / "calibration_workflow.json").write_text(json.dumps({"workflow_name": "study"}))
+    return manifest
+
+
+def test_a_manifest_in_the_workflows_own_folder_opens_its_working_dir(tmp_path):
+    manifest = _one_folder_study(tmp_path / "W")
+    assert study_manifest.study_location(MANIFEST, str(manifest))["dir"] == str(tmp_path / "W")
+    assert study_manifest.find_study(str(tmp_path / "W")) == str(manifest)
+    for target in (tmp_path / "W", manifest):
+        path, _, raw = open_link.read_study(target.as_uri())
+        assert path == str(manifest)
+        assert study_manifest.study_location(raw, path)["dir"] == str(tmp_path / "W")
+
+
+def test_a_run_folder_without_its_workflow_file_is_its_own_study(tmp_path):
+    manifest = _one_folder_study(tmp_path / "W", workflow_file=False)
+    assert study_manifest.study_location(MANIFEST, str(manifest))["dir"] == str(manifest.parent)
+
+
+def test_a_zipped_working_dir_is_rooted_above_its_workflow_folder():
+    for prefix in ("", "W/"):
+        member = f"{prefix}workflow/study/workflow_output/study/study_cuflynx_study.json"
+        found = study_manifest.zip_study(_zip({
+            member: json.dumps(MANIFEST),
+            f"{prefix}workflow/study/calibration_workflow.json": "{}",
+            f"{prefix}inputs/index.json": "{}",
+        }))
+        assert found["kind"] == "working_dir"
+        assert found["root"] == prefix
+        assert found["manifest"] == member
+    assert study_manifest.zip_study(_zip({
+        "workflow/study/workflow_output/study/study_cuflynx_study.json": json.dumps(MANIFEST)})) \
+        is None
