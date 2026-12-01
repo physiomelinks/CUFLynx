@@ -86,6 +86,87 @@ describe('WorkflowFigureForm', () => {
     expect(f.emitted('close')).toBeUndefined()
   })
 
+  describe('Create your own', () => {
+    const TEMPLATE = 'def draw(scan, out_dir):\n    ...\n'
+    const PATH = '/w/workflow/study/figures/new_1.py'
+    function own(props = {}) {
+      return form({
+        openScript: vi.fn(async () => ({ script: 'figures/new_1.py', path: PATH, text: TEMPLATE, exists: false })),
+        writeScript: vi.fn(async () => ({ script: 'figures/new_1.py', path: PATH,
+          functions: [{ function: 'figures/new_1.py:draw', name: 'draw', parameters: ['scan'] }] })),
+        plot: vi.fn(async () => ({ path: PATH, files: ['draw.png', 'scores.csv'] })),
+        ...props,
+      })
+    }
+
+    it('opens a template for the inputs named, says where it is saved, and plots it below', async () => {
+      const f = await own()
+      await pick(f, 'workflow-figure-function', '__new__')
+      expect(f.find('[data-testid="workflow-figure-script-name"]').element.value).toBe('new_1')
+      // the latest readable step gives one kind, so the input is read from it and named by it
+      expect(f.find('[data-testid="workflow-figure-own-step-0"]').element.value).toBe('scan')
+      expect(f.find('[data-testid="workflow-figure-own-name-0"]').element.value).toBe('sweep')
+      await pick(f, 'workflow-figure-own-name-0', 'scan')
+      await f.find('[data-testid="workflow-figure-open"]').trigger('click')
+      await flushPromises()
+      const props = f.props()
+      expect(props.openScript).toHaveBeenCalledWith({ name: 'new_1',
+        inputs: { scan: { kind: 'sweep', step: 'scan' } }, description: '' })
+      expect(f.find('[data-testid="workflow-figure-path"]').text()).toContain(PATH)
+      const editor = f.find('[data-testid="workflow-figure-script"]')
+      expect(editor.element.value).toBe(TEMPLATE)
+      await editor.setValue('def draw(scan, out_dir):\n    return ["draw.png"]\n')
+      await f.find('[data-testid="workflow-figure-plot"]').trigger('click')
+      await flushPromises()
+      expect(props.plot).toHaveBeenCalledWith({ name: 'new_1', function: 'draw',
+        text: 'def draw(scan, out_dir):\n    return ["draw.png"]\n',
+        inputs: { scan: { kind: 'sweep', step: 'scan' } } })
+      const shown = f.find('[data-testid="workflow-figure-plots"]')
+      expect(shown.find('img').attributes('src')).toMatch(/^\/api\/workflow\/figure_preview\?name=draw\.png&v=/)
+      expect(shown.find('a').text()).toBe('scores.csv')
+      expect(f.find('[data-testid="workflow-figure-path"]').text()).toMatch(/^Saved in/)
+    })
+
+    it("shows the script's error from Plot and keeps the editor", async () => {
+      const f = await own({ plot: vi.fn(async () => {
+        throw { response: { data: { detail: 'ValueError: no such column' } } }
+      }) })
+      await pick(f, 'workflow-figure-function', '__new__')
+      await f.find('[data-testid="workflow-figure-open"]').trigger('click')
+      await flushPromises()
+      await f.find('[data-testid="workflow-figure-plot"]').trigger('click')
+      await flushPromises()
+      expect(f.find('[data-testid="workflow-figure-why"]').text()).toContain('no such column')
+      expect(f.find('[data-testid="workflow-figure-script"]').exists()).toBe(true)
+      expect(f.find('[data-testid="workflow-figure-plots"]').exists()).toBe(false)
+    })
+
+    it('saves the script, then makes the step draw it with the inputs named', async () => {
+      const save = vi.fn(async () => '')
+      const f = await own({ save })
+      await pick(f, 'workflow-figure-function', '__new__')
+      const button = () => f.find('[data-testid="workflow-figure-save"]')
+      // a second input with no kind yet, then a name taken twice: not ready
+      await f.find('[data-testid="workflow-figure-own-add"]').trigger('click')
+      await pick(f, 'workflow-figure-own-step-1', 'fit-a')
+      expect(f.find('[data-testid="workflow-figure-open"]').attributes('disabled')).toBeDefined()
+      await pick(f, 'workflow-figure-own-kind-1', 'values')
+      expect(f.find('[data-testid="workflow-figure-own-name-1"]').element.value).toBe('values')
+      await pick(f, 'workflow-figure-own-name-1', 'sweep')
+      expect(f.find('[data-testid="workflow-figure-open"]').attributes('disabled')).toBeDefined()
+      await pick(f, 'workflow-figure-own-name-1', 'fit')
+      await f.find('[data-testid="workflow-figure-open"]').trigger('click')
+      await flushPromises()
+      await button().trigger('click')
+      await flushPromises()
+      expect(f.props().writeScript).toHaveBeenCalledWith({ name: 'new_1', text: TEMPLATE })
+      expect(save).toHaveBeenCalledWith({ draft: 'new-1', function: 'figures/new_1.py:draw',
+        inputs: { sweep: { kind: 'sweep', step: 'scan' }, fit: { kind: 'values', step: 'fit-a' } },
+        description: '' })
+      expect(f.emitted('close')).toHaveLength(1)
+    })
+  })
+
   it('says why when the figures cannot be listed', async () => {
     const f = await form({ load: async () => { throw new Error('no workflow is open') } })
     expect(f.find('[data-testid="workflow-figure-load-error"]').text()).toContain('no workflow')
