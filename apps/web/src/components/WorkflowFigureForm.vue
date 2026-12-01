@@ -384,6 +384,6 @@ async function onSave() {
 .ff-path { font-size: 0.85rem; margin: 0 0 0.3rem; word-break: break-all; }
 .ff-script { width: 100%; box-sizing: border-box; font-family: monospace; font-size: 0.85rem;
   tab-size: 4; margin: 0 0 0.6rem; }
-.ff-plots { display: flex; flex-direction: column; gap: 0.6rem; }
+.ff-plots { display: flex; flex-direction: column; align-items: flex-start; gap: 0.6rem; }
 .ff-plots img { max-width: 100%; border: 1px solid var(--p-content-border-color, #ddd); }
 </style>
