@@ -2220,7 +2220,8 @@ def phlynx_send(req: PhlynxSendRequest):
         returned, workflow_values = _calibrated_target()
     try:
         blob, report = omex_export.build_archive(
-            cellml_text=record.path.read_text(encoding="utf-8"),
+            # decoded, not read_text: universal newlines would rewrite \r\n line endings
+            cellml_text=record.path.read_bytes().decode("utf-8"),
             values=values,
             source_archive=archive,
             obs_bytes=record.obs_path.read_bytes() if record.obs_path else None,

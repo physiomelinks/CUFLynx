@@ -34,7 +34,6 @@ import zipfile
 from pathlib import Path
 
 import omex_import
-import sys
 
 import pytest
 from cellml_meta import parse_cellml
@@ -84,8 +83,9 @@ MANIFEST = """<?xml version="1.0" encoding="UTF-8"?>
 PHLYNX_OWNED = ("flow.json", "changes.json", "document.sedml", "simulation.json")
 
 
-def phlynx_export_bytes() -> bytes:
-    """The archive PhLynx sends, built to the #287 contract.
+def phlynx_export_bytes(model: bytes | None = None) -> bytes:
+    """The archive PhLynx sends, built to the #287 contract (``model``: its model.cellml,
+    default the 3compartment model).
 
     A stand-in for `resources/phlynx_export.omex` until PhLynx can produce one:
     it carries the same members in the same roles, so everything CUFLynx does with
@@ -94,7 +94,7 @@ def phlynx_export_bytes() -> bytes:
     """
     members = {
         "manifest.xml": MANIFEST,
-        "model.cellml": C3_MODEL_PATH.read_bytes(),
+        "model.cellml": C3_MODEL_PATH.read_bytes() if model is None else model,
         "document.sedml": '<?xml version="1.0"?><sedML level="1" version="3"/>',
         "simulation.json": json.dumps({"plots": [], "settings": {"dt": 0.01}}),
         "flow.json": FLOW_JSON,
@@ -275,20 +275,6 @@ def test_the_returned_study_reloads_in_cuflynx_with_the_calibrated_values(
 
 
 @pytest.mark.integration
-@pytest.mark.xfail(
-    sys.platform == "win32",
-    strict=False,
-    reason=(
-        "KNOWN, Windows only: an as-imported send is not byte-identical there. "
-        "The model is read with read_text() and written back, so universal "
-        "newlines rewrite every line ending and the archive stops being a fixed "
-        "point. Not data loss and not caused by the change that added this tier "
-        "-- it is a pre-existing issue the tier surfaced the first time it ran "
-        "on Windows (#343). xfail rather than skip so the day it starts passing "
-        "is visible. Do not 'fix' it by loosening the assertion, "
-        "which is the thing of value here. Tracked as #343."
-    ),
-)
 def test_a_second_round_trip_does_not_erode_the_archive(
     client, requires_simulation, tmp_path
 ):
@@ -308,6 +294,16 @@ def test_a_second_round_trip_does_not_erode_the_archive(
     assert out["model.cellml"] == arrived["model.cellml"], (
         "an as-imported send changed the model, so the archive is not a fixed point"
     )
+
+
+@pytest.mark.integration
+def test_an_as_imported_send_keeps_crlf_line_endings(client, requires_simulation):
+    """A model written with \r\n line endings (as on Windows) comes back byte for byte:
+    the send decodes the model's bytes instead of reading it as text (#343)."""
+    crlf = C3_MODEL_PATH.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    received = _receive(client, phlynx_export_bytes(crlf))
+    sent = _decoded(_send_back(client, received["model_id"], source="as_imported"))
+    assert _members(sent)["model.cellml"] == crlf
 
 
 # ---------------------------------------------------------------------------
