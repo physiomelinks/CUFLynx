@@ -608,33 +608,15 @@ def _run_protocol_by_sub(runner, protocol_info, names, vals):
 
 
 def _join_subexperiments(results_by_sub, t_by_exp, protocol_info, dt):
-    import numpy as np
-
+    """``engine.join_subexperiments``, duplicated: this file imports nothing from the app."""
+    join_segments = _ca_from("protocol_runners.predictions", "join_segments")
     sim_times = protocol_info.get("sim_times") or []
-    num_sub_per_exp = _sub_counts(protocol_info)
-    res_list = []
-    for exp_idx in range(len(t_by_exp)):
-        res_vec = None
-        for sub_idx in range(num_sub_per_exp[exp_idx]):
-            sub_res = results_by_sub.get((exp_idx, sub_idx))
-            if sub_res is None:
-                continue
-            if res_vec is None:
-                res_vec = list(sub_res)
-                for var_idx in range(len(res_vec)):
-                    if not hasattr(res_vec[var_idx], "__len__"):
-                        n = len(t_by_exp[exp_idx]) if t_by_exp[exp_idx] is not None else 1
-                        res_vec[var_idx] = np.ones(n) * res_vec[var_idx]
-            else:
-                for var_idx in range(len(res_vec)):
-                    new_data = sub_res[var_idx]
-                    if not hasattr(new_data, "__len__"):
-                        new_data = np.ones(round(sim_times[exp_idx][sub_idx] / dt)) * new_data
-                    else:
-                        new_data = new_data[1:]
-                    res_vec[var_idx] = np.concatenate([res_vec[var_idx], new_data])
-        res_list.append(res_vec)
-    return res_list
+    counts = _sub_counts(protocol_info)
+    return [
+        join_segments([results_by_sub.get((exp_idx, sub)) for sub in range(counts[exp_idx])],
+                      sim_times[exp_idx], dt)
+        for exp_idx in range(len(t_by_exp))
+    ]
 
 
 def _subexperiment_outputs(results_by_sub, protocol_info, outputs, key_for, var2idx, time_by_sub=None):

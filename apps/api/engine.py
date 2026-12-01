@@ -332,41 +332,19 @@ def _run_protocol_by_sub(runner, protocol_info, names, vals):
 def join_subexperiments(results_by_sub, t_by_exp, protocol_info, dt):
     """One result vector per experiment, subexperiments joined end to end.
 
-    A port of ``ProtocolRunner.run_protocols``'s join -- scalar results padded to
-    the segment length, and the repeated first sample dropped where segments
-    meet. Ported rather than called because run_protocols returns only the joined
-    form, and the cost needs the segments; ``test_subexperiment_cost`` asserts
-    this agrees with CA's own output so the two cannot drift (CA issue filed to
-    return both, after which this goes).
+    libcuflynx's ``join_segments`` per experiment, the join ``run_protocols`` does:
+    a scalar result padded to its own segment, and the repeated first sample
+    dropped where segments meet. Called here rather than taken from run_protocols
+    because that returns only the joined form, and the cost needs the segments.
     """
-    import numpy as np  # noqa: PLC0415 - only on the simulation path
-
+    join_segments = ca_from("protocol_runners.predictions", "join_segments")
     sim_times = protocol_info.get("sim_times") or []
-    num_sub_per_exp = _sub_counts(protocol_info)
-    res_list = []
-    for exp_idx in range(len(t_by_exp)):
-        res_vec = None
-        for sub_idx in range(num_sub_per_exp[exp_idx]):
-            sub_res = results_by_sub.get((exp_idx, sub_idx))
-            if sub_res is None:
-                continue
-            if res_vec is None:
-                res_vec = list(sub_res)
-                for var_idx in range(len(res_vec)):
-                    if not hasattr(res_vec[var_idx], "__len__"):
-                        n = len(t_by_exp[exp_idx]) if t_by_exp[exp_idx] is not None else 1
-                        res_vec[var_idx] = np.ones(n) * res_vec[var_idx]
-            else:
-                for var_idx in range(len(res_vec)):
-                    new_data = sub_res[var_idx]
-                    if not hasattr(new_data, "__len__"):
-                        n_sub = round(sim_times[exp_idx][sub_idx] / dt)
-                        new_data = np.ones(n_sub) * new_data
-                    else:
-                        new_data = new_data[1:]
-                    res_vec[var_idx] = np.concatenate([res_vec[var_idx], new_data])
-        res_list.append(res_vec)
-    return res_list
+    counts = _sub_counts(protocol_info)
+    return [
+        join_segments([results_by_sub.get((exp_idx, sub)) for sub in range(counts[exp_idx])],
+                      sim_times[exp_idx], dt)
+        for exp_idx in range(len(t_by_exp))
+    ]
 
 
 # ---------------------------------------------------------------------------
