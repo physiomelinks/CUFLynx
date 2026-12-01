@@ -326,8 +326,9 @@ function applyLoadedOutputs(found) {
     calib.bestModifiers.value = found.calibration.modifiers ?? []
     calib.calibratedModelPath.value = found.calibration.calibrated_model || null
     const errors = found.calibration.error_vectors ?? {}
-    calib.percentError.value = errors.percent ?? null
-    calib.stdError.value = errors.std ?? null
+    calib.percentError.value = errors.percent_error ?? null
+    calib.stdError.value = errors.std_error ?? null
+    calib.errorLabels.value = errors.error_labels ?? []
     calib.validation.value = found.calibration.validation ?? null
   }
 
@@ -372,6 +373,11 @@ function applyLoadedOutputs(found) {
   // The predictive band the run saved (a reopened direct run's, or a study workflow uq
   // step's), or null when it saved none.
   uq.posteriorPredictive.value = found.uq?.posterior_predictive ?? null
+
+  // A profile-likelihood run's profiles (a workflow identifiability step's), shown as a
+  // finished identifiability run's are; never over a run in progress.
+  const profiles = found.identifiability?.profiles
+  if (profiles?.length && !iaJob.running.value) iaJob.result.value = { profiles }
 
   if (found.emulator?.metadata) {
     emu.metadata.value = found.emulator.metadata
@@ -3991,6 +3997,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :best-fit-emulator-cost="bestFitScores?.emulator ?? null"
             :calibration-used-emulator="lastCalibrationUsedEmulator"
             :workflow-figures="workflowFigureList"
+            :ia-profiles="iaJob.profiles.value"
             @select-result="sa.selectResult"
             @remove-result="sa.removeResult"
             @clear-results="sa.clearResults"
