@@ -31,7 +31,7 @@ fail, which looks like everything passing.
 ## Build the desktop app
 
 ```bash
-python scripts/package.py      # -> dist/CUFLynx (or dist/CUFLynx.exe)
+python scripts/package.py      # -> dist/CUFLynx/CUFLynx (CUFLynx.exe on Windows; dist/CUFLynx.app on macOS)
 ```
 
 Builds the frontend, then freezes the backend + UI + a native window into one

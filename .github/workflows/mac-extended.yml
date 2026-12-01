@@ -292,7 +292,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          BIN="dist/CUFLynx"
+          BIN="dist/CUFLynx.app/Contents/MacOS/CUFLynx"
           mkdir -p mac-logs
           FAILURES=0
 

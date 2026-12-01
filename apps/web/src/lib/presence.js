@@ -2,8 +2,8 @@
 //
 // The desktop shell falls back to the system browser when it cannot open a
 // native window, and then has no window whose closing ends the process. Without
-// these reports it never learns the user has gone, and keeps running (with its
-// unpacked /tmp/_MEI* directory) until logout. See apps/api/presence.py.
+// these reports it never learns the user has gone, and keeps running until
+// logout. See apps/api/presence.py.
 //
 // Plain HTTP on purpose: no pywebview API, so a served web app behaves the same
 // (the server just records beats nobody reads).

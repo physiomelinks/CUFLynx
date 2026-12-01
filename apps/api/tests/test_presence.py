@@ -2,8 +2,7 @@
 
 The packaged Linux app has no GTK/Qt bindings, so it opens the system browser
 instead of a window. Closing the tab ends no process, so the shell must stop the
-server itself once no tab is left, or the server and its /tmp/_MEI* directory
-run until logout.
+server itself once no tab is left, or the server runs until logout.
 """
 
 from __future__ import annotations

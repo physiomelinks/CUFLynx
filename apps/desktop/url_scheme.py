@@ -1,6 +1,6 @@
 """Register CUFLynx as the handler for ``cuflynx://`` links, per platform.
 
-CUFLynx ships as one bare executable per OS (``scripts/package.py``), with no
+CUFLynx ships as a folder per OS (a .app on macOS) (``scripts/package.py``), with no
 installer, so the app registers itself for the current user when it starts
 frozen (:func:`register_if_needed`), or on ``--register-url-scheme``. Every
 platform ends up running ``<CUFLynx> --open-url <link>``, which hands the link to

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Build the CUFLynx desktop app: one double-clickable executable.
+"""Build the CUFLynx desktop app: a folder holding the CUFLynx executable.
 
     python scripts/package.py                # build frontend + freeze
     python scripts/package.py --no-build     # reuse the existing apps/web/dist
     python scripts/package.py --clean        # wipe build/ and dist/ first
+    python scripts/package.py --archive CUFLynx-linux-x86_64   # also write the download
 
-Output: ``dist/CUFLynx`` (``dist/CUFLynx.exe`` on Windows).
+Output: ``dist/CUFLynx/`` with ``CUFLynx`` (``CUFLynx.exe`` on Windows) inside it, and on
+macOS ``dist/CUFLynx.app``. ``--archive NAME`` packs what users download into ``dist/``:
+``NAME.tar.gz`` on Linux, ``NAME.zip`` on Windows and macOS (the .app).
 
 PyInstaller cannot cross-compile: run this on the OS you want to ship for. The
 release workflow (.github/workflows/release.yml) does exactly that on Linux,
@@ -19,6 +22,7 @@ casadi) — see packaging/cuflynx.spec for why. ``scripts/install.py`` sets that
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -133,6 +137,10 @@ def main() -> int:
     parser.add_argument(
         "--clean", action="store_true", help="remove build/ and dist/ before building"
     )
+    parser.add_argument(
+        "--archive", metavar="NAME",
+        help="also write the download, dist/NAME.tar.gz (Linux) or dist/NAME.zip",
+    )
     args = parser.parse_args()
 
     if args.clean:
@@ -162,12 +170,75 @@ def main() -> int:
         check=True,
     )
 
-    exe = DIST / ("CUFLynx.exe" if sys.platform == "win32" else "CUFLynx")
-    if not exe.exists():
+    exe = executable(DIST, sys.platform)
+    if not exe.is_file():
         sys.exit(f"error: expected executable not found at {exe}")
-    size_mb = exe.stat().st_size / (1024 * 1024)
-    print(f"\nBuilt {exe}  ({size_mb:.0f} MB)\nDouble-click it, or run it from a terminal.")
+    app = app_dir(DIST, sys.platform)
+    if sys.platform.startswith("linux"):
+        saved = link_duplicates(app)
+        print(f"Linked duplicate libraries: {saved / 2 ** 20:.0f} MB saved", flush=True)
+    print(f"\nBuilt {app}  ({_size_mb(app):.0f} MB)\nRun {exe}.")
+    if args.archive:
+        out = write_archive(app, DIST / args.archive, sys.platform)
+        print(f"Download: {out}  ({out.stat().st_size / 2 ** 20:.0f} MB)")
     return 0
+
+
+def app_dir(dist: Path, platform: str) -> Path:
+    """What users get: the CUFLynx folder, or CUFLynx.app on macOS."""
+    return dist / ("CUFLynx.app" if platform == "darwin" else "CUFLynx")
+
+
+def executable(dist: Path, platform: str) -> Path:
+    """The executable to run inside :func:`app_dir`."""
+    if platform == "darwin":
+        return dist / "CUFLynx.app" / "Contents" / "MacOS" / "CUFLynx"
+    return dist / "CUFLynx" / ("CUFLynx.exe" if platform == "win32" else "CUFLynx")
+
+
+def link_duplicates(folder: Path) -> int:
+    """Replace byte-identical files in one directory by relative symlinks; return bytes saved.
+
+    Wheels cannot hold symlinks, so casadi ships ``libcasadi.so``, ``libcasadi.so.3.7`` and
+    the like as separate copies (126 MB of the Linux bundle). The longest name, the fully
+    versioned one, stays a file and the others point at it, as an installed library's are.
+    Linux only: a symlink added to a macOS .app breaks its signature, and Windows has none.
+    """
+    saved = 0
+    for directory in [folder, *(d for d in folder.rglob("*") if d.is_dir() and not d.is_symlink())]:
+        groups: dict[tuple[int, bytes], list[Path]] = {}
+        for f in directory.iterdir():
+            if f.is_file() and not f.is_symlink() and f.stat().st_size >= 4096:
+                digest = hashlib.blake2b(f.read_bytes(), digest_size=16).digest()
+                groups.setdefault((f.stat().st_size, digest), []).append(f)
+        for (size, _), files in groups.items():
+            if len(files) < 2:
+                continue
+            keep, *rest = sorted(files, key=lambda f: (-len(f.name), f.name))
+            for f in rest:
+                f.unlink()
+                f.symlink_to(keep.name)
+                saved += size
+    return saved
+
+
+def write_archive(app: Path, stem: Path, platform: str) -> Path:
+    """Pack ``app`` (kept as the archive's one top-level entry) as the download.
+
+    Linux gets a .tar.gz, which keeps the executable bit and symlinks. macOS gets a zip
+    made by ``ditto``, the one zip writer that keeps an app bundle's symlinks and
+    signature. Windows gets a plain zip.
+    """
+    if platform == "darwin":
+        out = stem.with_name(stem.name + ".zip")
+        subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app), str(out)], check=True)
+        return out
+    fmt = "zip" if platform == "win32" else "gztar"
+    return Path(shutil.make_archive(str(stem), fmt, root_dir=app.parent, base_dir=app.name))
+
+
+def _size_mb(path: Path) -> float:
+    return sum(f.lstat().st_size for f in path.rglob("*")) / 2 ** 20
 
 
 if __name__ == "__main__":

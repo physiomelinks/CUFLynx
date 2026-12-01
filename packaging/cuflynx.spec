@@ -47,6 +47,16 @@ API_DIR = ROOT / "apps" / "api"
 WEB_DIST = ROOT / "apps" / "web" / "dist"
 ENTRY = ROOT / "apps" / "desktop" / "app.py"
 
+def _not_a_test(name: str) -> bool:
+    return not {"tests", "test"} & set(name.split("."))
+
+
+def _collect(pkg):
+    """collect_all without the package's own test suite (modules and their data files)."""
+    return collect_all(pkg, filter_submodules=_not_a_test,
+                       exclude_datas=["**/tests/**", "**/test/**"])
+
+
 if not WEB_DIST.is_dir():
     raise SystemExit(
         f"frontend not built: {WEB_DIST} is missing. Run `yarn build` in apps/web "
@@ -366,7 +376,7 @@ if _missing:
     )
 
 for pkg in ("myokit", "libcellml", "casadi", "webview", "setuptools", "numpy"):
-    pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+    pkg_datas, pkg_binaries, pkg_hidden = _collect(pkg)
     datas += pkg_datas
     binaries += pkg_binaries
     hiddenimports += pkg_hidden
@@ -424,7 +434,7 @@ datas += copy_metadata("libcuflynx")
 # mpi4py's MPI extension). Several resolve submodules dynamically, so collecting
 # submodules explicitly avoids "module not found" at runtime.
 for pkg in _ANALYSIS_PKGS:
-    pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+    pkg_datas, pkg_binaries, pkg_hidden = _collect(pkg)
     datas += pkg_datas
     binaries += pkg_binaries
     hiddenimports += pkg_hidden
@@ -437,7 +447,7 @@ for pkg in _ANALYSIS_PKGS:
 # packages named here.
 if _FULL:
     for pkg in _FULL_PKGS:
-        pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+        pkg_datas, pkg_binaries, pkg_hidden = _collect(pkg)
         datas += pkg_datas
         binaries += pkg_binaries
         hiddenimports += pkg_hidden
@@ -640,6 +650,8 @@ hiddenimports += [
 # interpreter (the exe re-invokes itself as the runner). Only genuine dead weight
 # is excluded. tkinter is dropped because matplotlib defaults to the headless Agg
 # backend here (MPLBACKEND=Agg is set before any pyplot import).
+_JAX_STACK = ("harmonic", "jax", "jaxlib", "flax", "optax", "chex", "distrax", "orbax",
+              "tensorstore", "tensorflow_probability", "treescope", "etils")
 _BASE_EXCLUDES = (
     "tkinter",
     "pytest",
@@ -677,6 +689,11 @@ _BASE_EXCLUDES = (
     # PyInstaller trace those imports, so a build machine with them installed would ship them.
     "aadc",
     "aadc_ode",
+    # The jax stack (~420 MB unpacked): autoemulate requires `harmonic` and harmonic requires
+    # these, but only autoemulate.calibration.evidence imports harmonic, and neither
+    # libcuflynx's emulator nor AutoEmulate reaches it. Nothing else here needs them.
+    # analysis_smoke.py --full trains an emulator in the full bundle to keep that true.
+    *_JAX_STACK,
 )
 
 # ...except that one of them is dead weight only in the ordinary bundles. autoemulate's
@@ -706,32 +723,27 @@ a = Analysis(  # noqa: F821
 )
 pyz = PYZ(a.pure)  # noqa: F821
 
+# A folder, not one file (T-0315, Q-0167). A onefile executable unpacks itself (2.1 GB for
+# the full bundle) into a temp folder on every launch: 12-21 s of a 13.6 s start. From a
+# folder the app starts in about a second, and so does each MPI rank. Users download the
+# folder as one archive (scripts/package.py --archive): a .zip on Windows, a .tar.gz on
+# Linux (it keeps the executable bit and symlinks), and on macOS CUFLynx.app, zipped.
 exe = EXE(  # noqa: F821
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="CUFLynx",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    # Left as None deliberately (issue #67). A per-user cache dir cannot be baked
-    # here: PyInstaller 6.x does NOT expand ~/$VAR in runtime_tmpdir on POSIX, and
-    # this spec runs on the *build* machine, so any absolute path would point at
-    # the CI runner's home, not the user's. The onefile extraction is therefore
-    # *relocated* at launch time (TMPDIR/TMP/TEMP) onto a per-build user-cache dir
-    # in runtime_paths.runner_launch_env(), where a real per-user path is available,
-    # so N MPI ranks don't exhaust the system temp. (There is no cross-rank
-    # extraction sharing to bake either: 6.x has no env-triggerable reuse for
-    # independent mpiexec processes -- see runtime_paths / packaging/README.md.)
-    runtime_tmpdir=None,
-    # One file, double-click. console=False would hide the terminal, but it also
-    # hides startup errors (e.g. the missing-C-compiler warning) and breaks the
-    # `--browser` mode's output, so keep a console on Windows for now.
-    console=True,
+    # A console on Linux and Windows: hiding it would also hide startup errors (e.g. the
+    # missing-C-compiler warning) and the `--browser` mode's output. A macOS .app opens
+    # with no terminal.
+    console=sys.platform != "darwin",
     disable_windowed_traceback=False,
+    # cuflynx:// links reach the app as argv, through the applet url_scheme.py registers.
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
@@ -747,3 +759,23 @@ exe = EXE(  # noqa: F821
     # .icns is a follow-up, not a silent maybe.
     icon=(str(ROOT / "apps" / "web" / "public" / "favicon.ico") if sys.platform == "win32" else None),
 )
+
+coll = COLLECT(  # noqa: F821
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="CUFLynx",
+)
+
+if sys.platform == "darwin":
+    import version  # noqa: E402 - apps/api/version.py, on sys.path since `import examples`
+
+    app = BUNDLE(  # noqa: F821
+        coll,
+        name="CUFLynx.app",
+        bundle_identifier="org.physiomelinks.cuflynx",
+        version=version.__version__,
+        info_plist={"NSHighResolutionCapable": True},
+    )
