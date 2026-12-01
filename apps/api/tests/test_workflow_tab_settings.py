@@ -1,0 +1,140 @@
+"""A workflow tab runs live as its step's runs do: with the func files its workflow names
+(not the working dir's) and its step's output step and solver settings (T-0311)."""
+import json
+
+import pytest
+
+import engine as engine_mod
+import main
+import obs_series
+import user_funcs
+import workflow_manager
+from conftest import LV_MODEL_PATH, upload_model
+
+
+@pytest.fixture
+def open_workflow(tmp_path, monkeypatch):
+    """A workflow naming an operation funcs file, and a step naming its own cost funcs."""
+    (tmp_path / "funcs").mkdir()
+    for name in ("ops.py", "step_ops.py", "cost.py"):
+        (tmp_path / "funcs" / name).write_text("")
+    wf = tmp_path / "wf_calibration_workflow.json"
+    wf.write_text(json.dumps({
+        "workflow_name": "wf", "target": {"module_array": "a.json"},
+        "settings": {"operation_funcs_external_path": "funcs/ops.py",
+                     "solver_info": {"solver": "CVODE_myokit", "rtol": 1e-8}},
+        "steps": [{"id": "kinetics", "settings": {
+                      "dt": 1e-6, "solver_info": {"solver": "CVODE_myokit", "MaximumStep": 1e-6}}},
+                  {"id": "own", "settings": {"operation_funcs_external_path": "funcs/step_ops.py",
+                                             "cost_funcs_external_path": "funcs/cost.py"}}]}))
+    manager = workflow_manager.workflow
+    monkeypatch.setattr(manager, "path", str(wf))
+    monkeypatch.setattr(type(manager), "loaded", property(lambda self: True))
+    return tmp_path / "funcs"
+
+
+def test_func_paths_are_the_workflows_with_the_steps_on_top(open_workflow):
+    paths = workflow_manager.workflow.func_paths
+    assert paths("kinetics") == {"operation": str(open_workflow / "ops.py")}
+    assert paths("target") == {"operation": str(open_workflow / "ops.py")}
+    assert paths("own") == {"operation": str(open_workflow / "step_ops.py"),
+                            "cost": str(open_workflow / "cost.py")}
+
+
+def test_external_path_answers_from_named_func_paths(open_workflow):
+    named = user_funcs.FuncPaths(operation=str(open_workflow / "ops.py"),
+                                 cost=str(open_workflow / "gone.py"))
+    assert user_funcs.external_path("operation", named) == str(open_workflow / "ops.py")
+    assert user_funcs.external_path("cost", named) is None      # not a file
+    assert user_funcs.external_path("modifier", named) is None   # not named
+
+
+def test_step_settings_merge_the_steps_over_the_workflows_one_level_deep(open_workflow):
+    settings = workflow_manager.workflow.step_settings("kinetics")
+    assert settings["dt"] == 1e-6
+    assert settings["solver_info"] == {"solver": "CVODE_myokit", "rtol": 1e-8, "MaximumStep": 1e-6}
+    assert "dt" not in workflow_manager.workflow.step_settings("target")
+
+
+def test_a_tab_carries_its_workflows_func_paths(open_workflow, monkeypatch):
+    record = main._ModelRecord("m", LV_MODEL_PATH, None)
+    monkeypatch.setitem(main._models, "m", record)
+    monkeypatch.setattr(main.engine, "model_settings", {})
+    monkeypatch.setattr(main, "_workflow_view_models", {})
+    monkeypatch.setattr(workflow_manager.workflow, "view_models", {})
+    monkeypatch.setattr(workflow_manager.workflow, "view",
+                        lambda name, work_dir: {"view": name, "kind": "step"})
+    monkeypatch.setattr(main, "_load_cellml_view", lambda view, prefix: {"model_id": "m"})
+    main._generate_view(main.WorkflowViewRequest(view="kinetics"), None)
+    assert record.func_paths == {"operation": str(open_workflow / "ops.py")}
+    assert main._funcs_source(record, "/w") == record.func_paths
+    record.func_paths = None
+    assert main._funcs_source(record, "/w") == "/w"   # a study: its working dir's
+
+
+def test_a_tabs_live_run_plots_with_its_workflows_funcs(client, fake_helper, monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.setattr(obs_series, "get_operation_funcs",
+                        lambda output_dir=None: asked.append(output_dir) or {})
+    model_id = upload_model(client, LV_MODEL_PATH)["model_id"]
+    obs = {"protocol_info": {"pre_times": [0.0], "sim_times": [[5]], "params_to_change": {}},
+           "data_items": [{"data_item_name": "x", "data_type": "constant", "operation": "max",
+                           "operands": ["Lotka_Volterra_module/x"], "value": 1.0, "std": 0.1,
+                           "experiment_idx": 0, "unit": "dimensionless"}]}
+    assert client.post("/api/obs_data/upload",
+                       json={"model_id": model_id, "obs_data": obs}).status_code == 200
+    named = user_funcs.FuncPaths(operation=str(tmp_path / "ops.py"))
+    main._models[model_id].func_paths = named
+    resp = client.post("/api/simulate", json={"model_id": model_id, "params": {}, "sim_time": 5,
+                                              "outputs": ["Lotka_Volterra_module/x"],
+                                              "config_outputs_dir": str(tmp_path)})
+    assert resp.status_code == 200, resp.text
+    assert asked == [named]
+
+
+def test_a_tab_runs_with_its_steps_output_step_and_solver_settings(open_workflow, monkeypatch):
+    """The kinetics step is calibrated at dt 1e-6 s over a 5 ms protocol: at the app's
+    0.01 s its live run had one sample, so no model line and no cost (T-0311)."""
+    monkeypatch.setitem(main._models, "m", main._ModelRecord("m", LV_MODEL_PATH, None))
+    monkeypatch.setattr(main.engine, "model_settings", {})
+    monkeypatch.setattr(main.engine, "solver", "CVODE_myokit")
+    main._adopt_step_settings("m", "kinetics")
+    assert main.engine.dt_for("m") == 1e-6
+    assert main.engine.solver_info_for("m")["MaximumStep"] == 1e-6
+    assert main.engine.solver_info_for("m")["rtol"] == 1e-8
+    assert main.engine.dt_for("other") == main.engine.dt         # other models: the app's
+    # a step for another solver: its solver_info means nothing to the app's
+    monkeypatch.setattr(main.engine, "solver", "BE_batched_c")
+    monkeypatch.setattr(main.engine, "_solver_info", {})
+    main._adopt_step_settings("m", "kinetics")
+    assert main.engine.dt_for("m") == 1e-6
+    assert main.engine.solver_info_for("m") == {}
+
+
+def test_model_settings_drop_only_that_models_builds():
+    eng = engine_mod.SimulationEngine()
+    for model in ("a", "b"):
+        eng._helpers[(model, "cellml", "CVODE_myokit")] = object()
+        eng._runners[(model, "cellml", "CVODE_myokit")] = object()
+    eng.set_model_settings("a", dt=1e-6, solver_info={"MaximumStep": 1e-6})
+    assert ("a", "cellml", "CVODE_myokit") not in eng._helpers
+    assert ("a", "cellml", "CVODE_myokit") not in eng._runners
+    assert ("b", "cellml", "CVODE_myokit") in eng._helpers
+    assert eng.dt_for("a") == 1e-6 and eng.dt_for("b") == eng.dt
+    eng.set_model_settings("a")                                       # back to the app's
+    assert eng.dt_for("a") == eng.dt and "a" not in eng.model_settings
+
+
+def test_a_model_with_its_own_dt_is_built_and_run_with_it(fake_helper, monkeypatch):
+    built = []
+    monkeypatch.setattr(engine_mod.engine, "helper_factory",
+                        lambda **kw: built.append(kw["dt"]) or fake_helper)
+    monkeypatch.setattr(engine_mod.engine, "model_settings", {})
+    monkeypatch.setattr(engine_mod.engine, "_worker_call", lambda *a, **k: None)
+    times = []
+    monkeypatch.setattr(fake_helper, "update_times", lambda *a, **k: times.append(a), raising=False)
+    engine_mod.engine.set_model_settings("tab", dt=1e-6)
+    engine_mod.engine.simulate(model_id="tab", model_path=str(LV_MODEL_PATH), params={},
+                               sim_time=1e-4, pre_time=0.0, outputs=[])
+    assert built == [1e-6]
+    assert times[-1][0] == 1e-6

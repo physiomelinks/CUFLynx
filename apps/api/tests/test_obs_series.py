@@ -281,3 +281,71 @@ def test_simulate_without_obs_data_has_no_output_series(client, fake_helper):
     resp = client.post("/api/simulate", json={"model_id": model_id, "params": {}})
     assert resp.status_code == 200, resp.text
     assert "output_series" not in resp.json()
+
+
+@_series_to_constant
+def _norm(t, x, series_output=False):
+    # A normalised curve and the time constant fitted to it (T-0311's oxyhaemoglobin
+    # operations): `time` is the first operand.
+    x = np.asarray(x, dtype=float) / np.max(x)
+    return x if series_output else float(np.asarray(t)[np.argmax(x >= 0.5)])
+
+
+def test_the_series_item_keeps_the_curve_a_constant_item_shares(fake_ops, monkeypatch):
+    """A constant (the fitted time constant) listed before the series item drawing the
+    same normalised curve: the curve goes to the series item, which is drawn against its
+    data. Given to the constant, which is not drawn, it was lost (T-0311)."""
+    monkeypatch.setitem(FAKE_OPS, "norm", _norm)
+    items = [
+        {"operation": "norm", "operands": ["time", "v"], "data_type": "constant"},
+        {"operation": "norm", "operands": ["time", "v"], "data_type": "series"},
+    ]
+    result = obs_series.compute_output_series(
+        items, {"time": [0.0, 1.0, 2.0], "v": [1.0, 2.0, 4.0]})
+    assert list(result) == [1]
+    assert result[1] == pytest.approx([0.25, 0.5, 1.0])
+
+
+def _norm_obs_data():
+    return {
+        "protocol_info": {"pre_times": [0.0], "sim_times": [[5]], "params_to_change": {}},
+        "data_items": [{
+            "data_item_name": "x_norm", "data_type": "series", "operation": "norm",
+            "operands": ["time", "Lotka_Volterra_module/x"], "value": [0.5, 1.0],
+            "std": [0.1, 0.1], "obs_dt": 1.0, "experiment_idx": 0, "unit": "dimensionless",
+        }],
+    }
+
+
+def test_simulate_gives_the_series_of_an_operation_on_time(client, fake_helper, monkeypatch):
+    """`time` is returned beside the outputs, so an operation taking it (every windowed
+    or timing one) needs it handed over, as the cost has it (T-0311)."""
+    monkeypatch.setitem(FAKE_OPS, "norm", _norm)
+    monkeypatch.setattr(obs_series, "get_operation_funcs", lambda output_dir=None: FAKE_OPS)
+    model_id = upload_model(client, LV_MODEL_PATH)["model_id"]
+    up = client.post("/api/obs_data/upload",
+                     json={"model_id": model_id, "obs_data": _norm_obs_data()})
+    assert up.status_code == 200, up.text
+    resp = client.post("/api/simulate", json={
+        "model_id": model_id, "params": {}, "sim_time": 5,
+        "outputs": ["Lotka_Volterra_module/x"]})
+    assert resp.status_code == 200, resp.text
+    raw = np.asarray(resp.json()["outputs"]["Lotka_Volterra_module/x"])
+    assert resp.json()["output_series"]["0"] == pytest.approx(list(raw / raw.max()))
+
+
+@pytest.mark.integration
+def test_protocol_run_gives_the_series_of_an_operation_on_time(
+        client, requires_simulation, monkeypatch):
+    monkeypatch.setitem(FAKE_OPS, "norm", _norm)
+    monkeypatch.setattr(obs_series, "get_operation_funcs", lambda output_dir=None: FAKE_OPS)
+    model_id = upload_model(client, LV_MODEL_PATH)["model_id"]
+    up = client.post("/api/obs_data/upload",
+                     json={"model_id": model_id, "obs_data": _norm_obs_data()})
+    assert up.status_code == 200, up.text
+    resp = client.post("/api/protocol/run", json={
+        "model_id": model_id, "params": {}, "outputs": ["Lotka_Volterra_module/x"]})
+    assert resp.status_code == 200, resp.text
+    exp = resp.json()["experiments"][0]
+    raw = np.asarray(exp["outputs"]["Lotka_Volterra_module/x"])
+    assert exp["output_series"]["0"] == pytest.approx(list(raw / raw.max()))
