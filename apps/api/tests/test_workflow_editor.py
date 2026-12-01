@@ -11,10 +11,12 @@ earlier ones found.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import time
 
 import pytest
 
+import study_workflow
 import workflow_layout
 from test_study_workflow import (  # noqa: F401  (fake_runs is a fixture)
     NEW_STEP,
@@ -25,6 +27,12 @@ from test_study_workflow import (  # noqa: F401  (fake_runs is a fixture)
     _workflow_dir,
     fake_runs,
 )
+
+
+def _study_runs(work) -> Path:
+    """The working dir's study workflow run directory, where CA writes its steps."""
+    return Path(study_workflow.run_dir(study_workflow.workflow_path(str(work)), "study", str(work)))
+
 
 MODULE = "Lotka_Volterra_module"
 #: The LV fixture's bounds (resources/Lotka_Volterra_params_for_id.csv).
@@ -538,7 +546,7 @@ def test_three_parameters_in_three_calibration_steps_run_by_ca(
     described = _three_parameters(client, run, work)
     status = described["status"]
     assert status["complete"] is True, status
-    run_dir = work / "workflows" / "study"
+    run_dir = _study_runs(work)
     for step_id, name in (("calibration-1", "alpha"), ("calibration-2", "beta"),
                           ("calibration-3", "delta")):
         result = json.loads((run_dir / step_id / "step_result.json").read_text())
@@ -589,7 +597,7 @@ def test_two_calibrations_of_one_parameter_combined_by_cost_run_by_ca(
 
     status = run(model_id, {"workflow_target": {"mode": "edit", "step": "calibration-2"}})
     assert status["state"] == "done", status["lines"]
-    run_dir = work / "workflows" / "study"
+    run_dir = _study_runs(work)
     costs = {s: json.loads((run_dir / s / "step_result.json").read_text())["best_cost"]
              for s in ("calibration-1", "calibration-2")}
     combined = json.loads((run_dir / draft / "step_result.json").read_text())
