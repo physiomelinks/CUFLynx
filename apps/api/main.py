@@ -120,6 +120,7 @@ from solver_options import (
 )
 from user_funcs import (
     FUNC_KINDS,
+    FuncPaths,
     UserFuncError,
     convention_path as user_func_convention_path,
     delete_user_func,
@@ -288,6 +289,10 @@ class _ModelRecord:
         # the study workflow's own target, when the study is one of its steps opened as the
         # study (/api/workflow/view): what runs from it name as their model
         self.study_target: str | None = None
+        #: A workflow tab's user func files, the ones its workflow names
+        #: (:meth:`WorkflowManager.func_paths`); None for a study, whose funcs are its
+        #: working dir's. Read through :func:`_funcs_source`.
+        self.func_paths: FuncPaths | None = None
 
 
 # In-memory registry of uploaded models (process-scoped session store).
@@ -2651,6 +2656,26 @@ def get_solver_plot(model_id: str, token: str, index: str) -> FileResponse:
     return FileResponse(path, media_type="image/png")
 
 
+def _adopt_step_settings(model_id: str, view: str) -> None:
+    """A workflow tab runs live as its step's runs do: with the func files its workflow
+    names, and its step's output step ``dt`` and ``solver_info`` (the latter only for the
+    solver the app runs, whose keys it is). A step calibrated at 1e-6 s shows nothing at
+    the app's 0.01 s, and its operations are not the working dir's."""
+    _models[model_id].func_paths = FuncPaths(_workflow_http(workflow.func_paths, view))
+    settings = _workflow_http(workflow.step_settings, view)
+    solver_info = dict(settings.get("solver_info") or {})
+    step_solver = solver_info.pop("solver", None) or settings.get("solver")
+    engine.set_model_settings(
+        model_id, dt=settings.get("dt"),
+        solver_info=solver_info if step_solver in (None, engine.solver) else None)
+
+
+def _funcs_source(record, output_dir: str | None):
+    """Where the live tier finds ``record``'s user funcs (``user_funcs.external_path``'s
+    ``base_dir``): a workflow tab's own files, which its runs use, else the working dir."""
+    return record.func_paths or output_dir
+
+
 def _single_run_cost(record, result: dict, output_dir) -> dict | None:
     """What a single run's parameters cost against the loaded obs_data (#159).
 
@@ -2661,9 +2686,9 @@ def _single_run_cost(record, result: dict, output_dir) -> dict | None:
     return obs_cost.evaluate(
         record.obs_data.data_items,
         {0: {**result.get("outputs", {}), "time": result.get("time", [])}},
-        output_dir,
+        _funcs_source(record, output_dir),
         obs_data=_obs_data_document(record),
-        dt=engine.dt,
+        dt=engine.dt_for(record.model_id),
     )
 
 
@@ -2686,9 +2711,9 @@ def _protocol_run_cost(record, result: dict, protocol_info, output_dir) -> dict 
             "outputs", {}
         )
     return obs_cost.evaluate(
-        record.obs_data.data_items, scored_by, output_dir,
+        record.obs_data.data_items, scored_by, _funcs_source(record, output_dir),
         obs_data=_obs_data_document(record, protocol_info),
-        dt=engine.dt,
+        dt=engine.dt_for(record.model_id),
     )
 
 
@@ -2768,7 +2793,9 @@ def simulate(req: SimulateRequest) -> dict:
     # Output plots overlay matches CA's saved figures (issue #111).
     if record.obs_data is not None:
         result["output_series"] = compute_output_series(
-            record.obs_data.data_items, result.get("outputs", {}), output_dir
+            record.obs_data.data_items,
+            {**result.get("outputs", {}), "time": result.get("time", [])},
+            _funcs_source(record, output_dir),
         )
         result["cost"] = _single_run_cost(record, result, output_dir)
     return result
@@ -2834,8 +2861,12 @@ def protocol_run(req: ProtocolRunRequest) -> dict:
                 for idx, it in enumerate(items)
                 if isinstance(it, dict) and it.get("experiment_idx", 0) == e
             ]
+            # `time` beside the outputs, as the cost has it: an operand of every
+            # windowed or timing operation
             local = compute_output_series(
-                [it for _, it in scoped], exp.get("outputs", {}), output_dir
+                [it for _, it in scoped],
+                {**exp.get("outputs", {}), "time": exp.get("time", [])},
+                _funcs_source(record, output_dir),
             )
             exp["output_series"] = {scoped[k][0]: v for k, v in local.items()}
         # What these parameters cost against the loaded data (#159). From this
@@ -2963,14 +2994,14 @@ def cost_sensitivity_route(req: CostSensitivityRequest) -> dict:
             # The chosen solver must ride along: solver_info alone has no
             # `solver` key, and CA then falls through to its OpenCOR helper --
             # which is None here, and which this project must never use.
-            solver_info={**(engine.solver_info or {}), "solver": live_solver},
-            dt=engine.dt,
+            solver_info={**engine.solver_info_for(record.model_id), "solver": live_solver},
+            dt=engine.dt_for(record.model_id),
             obs_data=_obs_data_document(record, protocol_info),
             sim_time=req.sim_time,
             pre_time=req.pre_time,
             param_names=req.param_names,
             bounds=req.bounds,
-            output_dir=output_dir,
+            output_dir=_funcs_source(record, output_dir),
             modifiers=req.modifiers,
         )
     except cost_gradient.GradientUnavailable as exc:
@@ -5699,6 +5730,7 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
             shutil.rmtree(work_dir, ignore_errors=True)
     _workflow_view_models[result["model_id"]] = workflow.path
     workflow.view_models[result["model_id"]] = req.view
+    _adopt_step_settings(result["model_id"], req.inputs_from or req.view)
     result["name"] = _view_model_name(view, req.view)
     # A step of a study workflow opened as the study (a block clicked in the chart): its
     # model is a packed copy, so runs from it name the workflow's own target, or the next
@@ -6748,8 +6780,8 @@ def _emulator_feature_cost(record, prediction: dict, output_dir,
         cost = obs_cost.evaluate_features(
             dict(zip(labels, values)),
             _obs_data_document(record, protocol_info),
-            output_dir,
-            dt=engine.dt,
+            _funcs_source(record, output_dir),
+            dt=engine.dt_for(record.model_id),
             why=why,
         )
     except Exception:  # noqa: BLE001 - a cost is never worth failing the prediction over

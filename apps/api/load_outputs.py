@@ -483,18 +483,26 @@ def step_outputs(step_result: dict | None) -> dict | None:
     ``step_result.json`` (``workflow_model``'s ``result``), in :func:`load_outputs`' shape:
     a sensitivity step's indices (``sensitivity_dir``), an emulation step's emulator
     (``emulator_dir``) and an identifiability step's Laplace posterior (``laplace``, as
-    ``uq`` with method ``laplace``). None when the step has none of them; a calibration
+    ``uq`` with method ``laplace``) or profile likelihoods (``profile_likelihood_dir``, as
+    ``identifiability.profiles``). None when the step has none of them; a calibration
     step's results are read from its ``param_id_output_dir`` by :func:`load_outputs`.
     """
     result = step_result or {}
     sensitivity_dir = result.get("sensitivity_dir")
     emulator = result.get("emulator_dir")
     laplace = result.get("laplace") or {}
-    if not (sensitivity_dir or emulator or laplace):
+    profile_dir = result.get("profile_likelihood_dir")
+    if not (sensitivity_dir or emulator or laplace or profile_dir):
         return None
     missing: list[str] = []
-    out: dict = {"dir": sensitivity_dir or emulator or laplace.get("mean_path"),
+    out: dict = {"dir": sensitivity_dir or emulator or laplace.get("mean_path") or profile_dir,
                  "run_dir": None, "found": [], "missing": missing}
+    if profile_dir:
+        profiles = _safely("profile likelihoods", lambda: ca_run_history.profile_likelihood(
+            os.path.dirname(profile_dir)), missing)
+        out["identifiability"] = {"method": "profile_likelihood", "profiles": profiles}
+        if profiles:
+            out["found"].append("profile likelihood")
     if sensitivity_dir:
         out["sensitivity"] = {
             "local": _safely("local sensitivity",
