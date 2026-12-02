@@ -4,8 +4,7 @@ The desktop shell normally owns a native window and exits when it closes. When n
 window can be opened (a Linux build without GTK/Qt bindings) it falls back to the
 system browser, and then nothing tells it the user has gone: closing a tab ends no
 process. Launched from a file manager there is no terminal to Ctrl+C either, so
-the server -- and PyInstaller's unpacked ``/tmp/_MEI*`` directory, which is only
-removed when the process exits -- lived until logout.
+the server lived until logout.
 
 Each tab beats ``/api/presence/beat`` with an id of its own and sends
 ``/api/presence/leave`` from ``pagehide``. Ids rather than one shared timestamp,

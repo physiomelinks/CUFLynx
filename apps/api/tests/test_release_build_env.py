@@ -44,9 +44,9 @@ def _build_step_env() -> dict:
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["build"]["steps"]
     for step in steps:
-        if step.get("name") == "Build executable":
+        if step.get("name") == "Build the app and its download":
             return step.get("env", {})
-    pytest.fail(f"no 'Build executable' step in {WORKFLOW}")
+    pytest.fail(f"no 'Build the app and its download' step in {WORKFLOW}")
 
 
 def _resolve(value: str, runner_os: str) -> str:

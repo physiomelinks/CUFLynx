@@ -20,7 +20,7 @@ directory) link goes to the CUFLynx already running when there is one
 stages the linked archive or study manifest in the inbox, where the UI asks before
 loading it. ``url_scheme.py`` registers the link handler per platform.
 
-Frozen into a single executable by ``scripts/package.py``.
+Frozen into a folder build by ``scripts/package.py``.
 """
 
 from __future__ import annotations
@@ -220,9 +220,8 @@ def wait_until_abandoned(server, presence, poll: float = 2.0) -> None:
 
     The browser modes have no window whose closing ends the process, and the
     packaged app is usually launched from a file manager with no terminal to
-    Ctrl+C -- so without this the server, and PyInstaller's unpacked
-    ``/tmp/_MEI*`` directory with it, outlived the app until logout. Tabs report
-    in through ``/api/presence``; see :mod:`presence` for the timings.
+    Ctrl+C -- so without this the server outlived the app until logout. Tabs
+    report in through ``/api/presence``; see :mod:`presence` for the timings.
     """
     import time
 

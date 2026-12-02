@@ -33,7 +33,7 @@ _REPO = pathlib.Path(__file__).resolve().parents[3]
 _SPEC = _REPO / "packaging" / "cuflynx.spec"
 _WORKFLOW = _REPO / ".github" / "workflows" / "release.yml"
 
-_FULL_ASSET = "CUFLynx-linux-x86_64-full"
+_FULL_ASSET = "CUFLynx-linux-x86_64-full.tar.gz"
 
 
 def _workflow():
@@ -70,7 +70,8 @@ def _required_for(full: str) -> tuple:
 
 
 def _excludes_for(full: str) -> list:
-    return _spec_values(full, {"_FULL", "_BASE_EXCLUDES", "_FULL_KEEPS", "excludes"})["excludes"]
+    return _spec_values(full, {"_FULL", "_JAX_STACK", "_BASE_EXCLUDES", "_FULL_KEEPS",
+                               "excludes"})["excludes"]
 
 
 @pytest.mark.unit
@@ -165,6 +166,31 @@ def test_aadc_is_excluded_from_every_bundle():
             f"{sorted(missing)} not excluded (CUFLYNX_BUNDLE_FULL={full}): a build machine "
             f"with AADC installed would ship Matlogica's proprietary binaries in the release."
         )
+
+
+@pytest.mark.unit
+def test_the_jax_stack_is_excluded_from_every_bundle():
+    """autoemulate requires harmonic, which brings jax, jaxlib and tensorstore (~420 MB
+    unpacked), yet nothing the app runs imports harmonic (T-0315). The full asset's
+    analysis e2e trains an emulator, which is what shows the exclusion is safe."""
+    for full in ("0", "1"):
+        missing = {"harmonic", "jax", "jaxlib", "tensorstore"} - set(_excludes_for(full))
+        assert not missing, f"{sorted(missing)} would be bundled (CUFLYNX_BUNDLE_FULL={full})"
+
+
+@pytest.mark.unit
+def test_the_app_is_built_as_a_folder_not_one_file():
+    """A onefile build unpacks the whole bundle into a temp folder on every launch (12-21 s
+    of a 13.6 s start, T-0315). The binaries and data go into COLLECT, not into the EXE."""
+    tree = ast.parse(_SPEC.read_text(encoding="utf-8"), filename=str(_SPEC))
+    calls = {n.value.func.id: n.value for n in tree.body
+             if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+             and isinstance(n.value.func, ast.Name)}
+    exe_args = [ast.unparse(a) for a in calls["EXE"].args]
+    assert "a.binaries" not in exe_args and "a.datas" not in exe_args, exe_args
+    assert {"exclude_binaries": "True"}.items() <= {
+        k.arg: ast.unparse(k.value) for k in calls["EXE"].keywords}.items()
+    assert [ast.unparse(a) for a in calls["COLLECT"].args] == ["exe", "a.binaries", "a.datas"]
 
 
 @pytest.mark.unit

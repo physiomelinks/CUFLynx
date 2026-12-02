@@ -23,6 +23,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - An OMEX carries a whole calibration workflow, packed on export and unpacked on import. (#386)
 
 ### PhLynx exchange
+- A study sent back as imported keeps its model's line endings, so the archive is unchanged on Windows too. (#455)
 - A modular PhLynx OMEX opens: the SED-ML master is followed and archive paths are kept. (#428)
 - A modular study is sent back as PhLynx's own files, with the new values written into the model that holds the parameter components. (#429)
 - PhLynx's generated components are found by their ids, so a modeller's component with the same name is not mistaken for PhLynx's. (#426)
@@ -59,11 +60,13 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - `CVODE_libopencor` is listed only when libOpenCOR is importable. (#408)
 - The top bar shows the selected solver; hovering shows its settings and clicking opens Settings. (#420)
 - A newer live run stops a long one in flight, and the status bar has a Cancel button. (#421)
+- A protocol whose sub-experiments return a constant output plots it against the right times: sub-experiments are joined by libcuflynx's `join_segments`, so every output is as long as the time. (#453)
 
 ### Desktop app and packaging
 - The desktop bundle excludes the proprietary AADC and aadc-ode packages. (#392)
 
 ### CI and tests
+- The workflows use actions/checkout, setup-node and setup-python v7 (Node 24). (#454)
 - CI pins ubuntu-24.04, runs on push for `main` only, and checks the libcuflynx pin on pull requests. (#357, #381, #403, #425)
 - A runner's config is cleared before the job reports it finished, which removes a test race. (#358)
 - Tests check that CUFLynx and the notebook route give the same results. (#411)
