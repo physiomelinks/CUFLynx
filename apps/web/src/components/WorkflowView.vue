@@ -5,7 +5,8 @@
  * Its header picks which of the working dir's workflows is open, starts a new one, and
  * opens a workflow file or run from elsewhere (WorkflowPanel's controls). Below, the open
  * workflow as a chart (WorkflowDiagram): click a step to change its settings in its panel
- * on the left, double-click it to inspect it (WorkflowStepDetail), drag it to move it,
+ * on the left, double-click it to open it (`open-step`: App goes into the step, its plots,
+ * progress and analysis), drag it to move it,
  * delete it. "New step" puts a new box on the chart, to place and draw arrows to; the next
  * run, of whatever kind, makes it a step of that kind. Arrows are drawn from a box's handle
  * and changed by double-clicking them (WorkflowLinkEditor).
@@ -16,7 +17,7 @@
 import Button from 'primevue/button'
 import Message from 'primevue/message'
 import Select from 'primevue/select'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import WorkflowDiagram from './WorkflowDiagram.vue'
 import WorkflowPanel from './WorkflowPanel.vue'
 import WorkflowStepDetail from './WorkflowStepDetail.vue'
@@ -86,8 +87,12 @@ const props = defineProps({
   pendingDelete: { type: Object, default: null },
   busy: { type: Boolean, default: false },
   running: { type: Boolean, default: false },
+  // A step whose details (WorkflowStepDetail) to show: a step's Details in the Workflow bar.
+  inspect: { type: String, default: null },
 })
 const emit = defineEmits([
+  // a step double-clicked: go into it
+  'open-step',
   'open-workflow',
   'new-workflow',
   'new-step',
@@ -110,8 +115,9 @@ const emit = defineEmits([
   'reduction-made',
 ])
 
-// The step being inspected (a double-click in the chart), or null.
+// The step being inspected (a step's Details in the Workflow bar), or null.
 const inspected = ref(null)
+watch(() => props.inspect, (id) => { if (id) inspected.value = id }, { immediate: true })
 const inspectedStep = computed(() => props.steps.find((s) => s.id === inspected.value) ?? null)
 // The clicked arrow ({source, target, key, files}) or external figure, or null.
 const clickedEdge = ref(null)
@@ -434,7 +440,7 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :layout="layout"
           :busy="busy || running"
           @select="(id) => emit('select-step', id)"
-          @inspect="(id) => (inspected = id)"
+          @open="(id) => emit('open-step', id)"
           @delete="(id) => emit('delete-step', id)"
           @place="({ node, col, row }) => onEdit('place', node, col, row)"
           @connect="onConnect"

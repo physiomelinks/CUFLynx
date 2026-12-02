@@ -181,7 +181,11 @@ which holds the workflow it ran, so reopening that directory reopens the workflo
 CUFLynx keeps which workflow is open, runs `workflow_runner.py` like the other
 runners (one job; refused while a calibration runs, and vice versa), and loads each
 tab through CA's `workflow_model` -> `import_omex_bytes`, so a step tab is an
-ordinary study. A step's `kind` (calibration, sensitivity, reduction, emulation,
+ordinary study. The workflow is the level **above** a step (`workflowLevel` in `App.vue`,
+#467): `'chart'` gives the centre column to the chart (no plots tabs); double-clicking a box
+(or a `WorkflowMiniMap.vue` dot) goes into the step (`'step'`: `WorkflowBar`'s breadcrumb +
+Details, the mini map, and its Output plots / Progress / Analysis, whose tabs stay inside the
+step); `null` is the app with no workflow view. A step's `kind` (calibration, sensitivity, reduction, emulation,
 identifiability; CA #585) is shown in the step list with what it takes from where; a
 reduction has no model, so no tab. Neither has a `figure` step (CA #705): its arrows are its
 inputs (`input:<parameter>`, `figureInputs`), describe's status lists the files a done one drew

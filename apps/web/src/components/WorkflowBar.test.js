@@ -24,6 +24,26 @@ describe('WorkflowBar', () => {
     expect(bar.findAll('button')).toHaveLength(1)
   })
 
+  it('inside a step: "← Workflow › calib-1", back to the chart, and its Details', async () => {
+    const bar = mount(WorkflowBar, { props: { name: 'study', open: true, step: 'calib-1' } })
+    const toggle = bar.find('[data-testid="workflow-toggle"]')
+    expect(toggle.text()).toBe('Workflow: study')
+    expect(toggle.find('.pi-arrow-left').exists()).toBe(true)
+    expect(bar.find('[data-testid="workflow-crumb-step"]').text()).toBe('calib-1')
+    await toggle.trigger('click')
+    expect(bar.emitted('back')).toHaveLength(1)
+    expect(bar.emitted('toggle')).toBeUndefined()
+    await bar.find('[data-testid="workflow-step-details"]').trigger('click')
+    expect(bar.emitted('details')).toHaveLength(1)
+  })
+
+  it('at the chart, no breadcrumb: the name leaves the Workflow view', async () => {
+    const bar = mount(WorkflowBar, { props: { name: 'study', open: true } })
+    expect(bar.find('[data-testid="workflow-crumb-step"]').exists()).toBe(false)
+    expect(bar.find('[data-testid="workflow-step-details"]').exists()).toBe(false)
+    expect(bar.find('[data-testid="workflow-toggle"]').attributes('title')).toBe('Leave the Workflow view')
+  })
+
   it('says when the next run adds a step or starts a workflow', () => {
     for (const [mode, words] of [['new_step', 'New step'], ['new_workflow', 'New workflow']]) {
       const bar = mount(WorkflowBar, { props: { summary: { mode, step: null, text: '' } } })

@@ -139,3 +139,20 @@ describe('WorkflowView: the boxes of values by origin', () => {
     expect(v.findComponent({ name: 'WorkflowEdgeDetail' }).props('originKinds')).toEqual([])
   })
 })
+
+describe('WorkflowView: going into a step (#467)', () => {
+  const steps = [{ id: 'calib-1' }, { id: 'sobol-1', kind: 'sensitivity' }]
+
+  it('a step double-clicked in the chart is opened, not inspected', async () => {
+    const v = view({ steps })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('open', 'calib-1')
+    await flushPromises()
+    expect(v.emitted('open-step')).toEqual([['calib-1']])
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toBe(null)
+  })
+
+  it("shows the details of the step asked for (the bar's Details)", () => {
+    const v = view({ steps, inspect: 'sobol-1' })
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toEqual(steps[1])
+  })
+})

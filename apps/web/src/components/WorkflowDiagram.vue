@@ -6,7 +6,8 @@
  * box is coloured by what set its values, as CA's provenance diagram is: calibrated (an
  * optimiser fitted it), set by hand, an analysis, a surrogate.
  *
- * Click a box to change that step's settings in its panel; double-click it to inspect it;
+ * Click a box to change that step's settings in its panel; double-click it to open it (`open`:
+ * its plots, progress and analysis);
  * drag it to move it (to another row, or further right: never left of what it takes from,
  * so every arrow still points right); drag from the handle on its right edge onto another
  * box to draw an arrow (`connect`), and double-click an arrow to change what it passes
@@ -49,7 +50,7 @@ const props = defineProps({
   layout: { type: Object, default: null },
   busy: { type: Boolean, default: false },
 })
-const emit = defineEmits(['select', 'inspect', 'delete', 'place', 'place-many', 'add-draft',
+const emit = defineEmits(['select', 'open', 'delete', 'place', 'place-many', 'add-draft',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
   'figure', 'origin', 'refused', 'notice'])
 
@@ -206,7 +207,7 @@ function data(step) {
   if (step.obs_data) out.push(`obs_data: ${typeof step.obs_data === 'string' ? fileName(step.obs_data) : 'inline'}`)
   if (step.params_for_id) out.push(`params_for_id: ${typeof step.params_for_id === 'string' ? fileName(step.params_for_id) : 'inline'}`)
   if (step.description) out.push(step.description)
-  out.push('Click: change its settings. Double-click: inspect it. Drag onto another step: move it there.')
+  out.push('Click: change its settings. Double-click: open it. Drag onto another step: move it there.')
   return out.join('\n')
 }
 
@@ -877,7 +878,7 @@ function onPanEnd(event) {
         :data-testid="`workflow-node-${b.step.id}`"
         @pointerdown="onBoxDown($event, b.step.id)"
         @click="onBoxClick(b.step)"
-        @dblclick="b.step.draft ? (b.step.on_target && !b.step.action && emit('setup-sweep', b.step.id)) : emit('inspect', b.step.id)"
+        @dblclick="b.step.draft ? (b.step.on_target && !b.step.action && emit('setup-sweep', b.step.id)) : emit('open', b.step.id)"
       >
         <span
           class="wf-port"
@@ -1012,7 +1013,7 @@ function onPanEnd(event) {
     </div>
     <p class="wf-help">
       Drag the chart to move along it · click a step to change its settings · double-click to
-      inspect it · drag a step to move it · drag from a step's right-hand handle onto another
+      open it · drag a step to move it · drag from a step's right-hand handle onto another
       to draw an arrow · double-click an arrow to change what it passes · the bin deletes it
     </p>
   </div>

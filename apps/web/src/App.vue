@@ -14,6 +14,7 @@ import SensitivityPanel from './components/SensitivityPanel.vue'
 import UQPanel from './components/UQPanel.vue'
 import WorkflowBar from './components/WorkflowBar.vue'
 import WorkflowView from './components/WorkflowView.vue'
+import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
 import { PANEL_KINDS, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { workflowFigures } from './lib/workflowFigures'
 import EditObsDataDialog from './components/EditObsDataDialog.vue'
@@ -1240,9 +1241,37 @@ for (const [job, kind] of [[calib, 'calibration'], [sa, 'sensitivity'], [uq, 'uq
   )
 }
 
-// The Workflow view, dropped down over the centre column from the Workflow bar (the
-// Output plots, Progress and Analysis tabs wait minimised at the bottom).
-const workflowOpen = ref(false)
+// The Workflow view's level in the centre column: null (closed: the app as with no
+// workflow), 'chart' (the whole chart and its run controls, no plots tabs) or 'step' (inside
+// one step, `workflowStep`: the bar's breadcrumb, the mini map, and its Output plots,
+// Progress and Analysis tabs, which then stay inside the step).
+const workflowLevel = ref(null)
+const workflowStep = ref(null)
+// The step whose details the chart shows (the bar's Details, inside a step), or null.
+const workflowInspect = ref(null)
+// Whether the Workflow view is open, at either level: opening it goes to the chart.
+const workflowOpen = computed({
+  get: () => workflowLevel.value !== null,
+  set: (open) => { workflowLevel.value = open ? (workflowLevel.value ?? 'chart') : null },
+})
+/** Into a step (a double-click in the chart, a dot of the mini map): it opens as the study. */
+async function onOpenWorkflowStep(stepId) {
+  workflowInspect.value = null
+  workflowStep.value = stepId
+  workflowLevel.value = 'step'
+  await onSelectWorkflowStep(stepId)
+}
+/** The bar's Details, inside a step: back to the chart, with the step's details open. */
+function onWorkflowStepDetails() {
+  workflowInspect.value = workflowStep.value
+  workflowLevel.value = 'chart'
+}
+// a step gone (deleted, another workflow opened): back to the chart
+watch(workflowFileSteps, (steps) => {
+  if (workflowLevel.value === 'step' && !steps.some((st) => st.id === workflowStep.value)) {
+    workflowLevel.value = 'chart'
+  }
+})
 watch(workflowOpen, async (open) => {
   if (open) {
     await wf.refresh()
@@ -3647,15 +3676,27 @@ watch(() => obs.obsData.value, scheduleRun)
         </div>
       </aside>
 
-      <section class="col col-center" :class="{ 'wf-open': workflowOpen }">
+      <section class="col col-center" :class="{ 'wf-open': workflowLevel === 'chart' }">
         <WorkflowBar
           :name="wf.name.value"
           :open="workflowOpen"
+          :step="workflowLevel === 'step' ? workflowStep : null"
           :summary="workflowSummary"
           @toggle="workflowOpen = !workflowOpen"
+          @back="workflowLevel = 'chart'"
+          @details="onWorkflowStepDetails"
+        />
+        <WorkflowMiniMap
+          v-if="workflowLevel === 'step'"
+          :steps="workflowFileSteps"
+          :states="workflowStates"
+          :current="workflowStep"
+          :layout="wf.described.value?.layout ?? null"
+          @open="onOpenWorkflowStep"
         />
         <WorkflowView
-          v-if="workflowOpen"
+          v-if="workflowLevel === 'chart'"
+          :inspect="workflowInspect"
           :workflows="wf.workflows.value"
           :open-path="wf.loaded.value ? (wf.described.value?.path ?? null) : null"
           :target="wf.target.value"
@@ -3708,6 +3749,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @edit-obs-data="openObsDataEditor"
           @reduction-made="onReductionMade"
           @select-step="onSelectWorkflowStep"
+          @open-step="onOpenWorkflowStep"
           @delete-step="(id) => wf.deleteStep(id)"
           @confirm-delete="wf.confirmDelete()"
           @cancel-delete="wf.cancelDelete()"
@@ -3740,17 +3782,17 @@ watch(() => obs.obsData.value, scheduleRun)
         <div class="left-tabs center-tabs" data-testid="center-tabs">
           <button
             class="left-tab"
-            :class="{ active: centerTab === 'plots' && !workflowOpen }"
+            :class="{ active: centerTab === 'plots' && workflowLevel !== 'chart' }"
             data-testid="tab-plots"
-            @click="centerTab = 'plots'; workflowOpen = false"
+            @click="centerTab = 'plots'"
           >
             Output plots
           </button>
           <button
             class="left-tab"
-            :class="{ active: centerTab === 'progress' && !workflowOpen }"
+            :class="{ active: centerTab === 'progress' && workflowLevel !== 'chart' }"
             data-testid="tab-progress"
-            @click="centerTab = 'progress'; workflowOpen = false"
+            @click="centerTab = 'progress'"
           >
             Progress
             <span
@@ -3761,9 +3803,9 @@ watch(() => obs.obsData.value, scheduleRun)
           </button>
           <button
             class="left-tab"
-            :class="{ active: centerTab === 'analysis' && !workflowOpen }"
+            :class="{ active: centerTab === 'analysis' && workflowLevel !== 'chart' }"
             data-testid="tab-analysis"
-            @click="centerTab = 'analysis'; workflowOpen = false"
+            @click="centerTab = 'analysis'"
           >
             Analysis
             <span
@@ -5019,14 +5061,10 @@ watch(() => obs.obsData.value, scheduleRun)
   display: flex;
   flex-direction: column;
 }
-/* The Workflow view open: the plots' tabs wait at the bottom, their content hidden. */
-.col-center.wf-open > :not(.workflow-bar):not(.workflow-view):not(.center-tabs) {
+/* The Workflow view at its chart: the chart has the column, with no plots tabs (a step's
+   are inside it). */
+.col-center.wf-open > :not(.workflow-bar):not(.workflow-view) {
   display: none !important;
-}
-.col-center.wf-open > .center-tabs {
-  order: 99;
-  margin-top: auto;
-  border-top: 1px solid var(--p-content-border-color, #444);
 }
 .warn-banner {
   margin: 0.5rem;

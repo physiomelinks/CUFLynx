@@ -108,12 +108,13 @@ describe('WorkflowDiagram', () => {
     expect(c.find('[data-testid="workflow-node-mcmc-1"] .wf-dot').attributes('data-state')).toBe('stale')
   })
 
-  it('click selects, double-click inspects, the bin deletes without selecting', async () => {
+  it('click selects, double-click opens, the bin deletes without selecting', async () => {
     const c = chart()
     await c.find('[data-testid="workflow-node-calibration-1"]').trigger('click')
     await c.find('[data-testid="workflow-node-calibration-1"]').trigger('dblclick')
     expect(c.emitted('select')).toEqual([['calibration-1']])
-    expect(c.emitted('inspect')).toEqual([['calibration-1']])
+    expect(c.emitted('open')).toEqual([['calibration-1']])
+    expect(c.emitted('inspect')).toBeUndefined()
     await c.find('[data-testid="workflow-delete-mcmc-1"]').trigger('click')
     expect(c.emitted('delete')).toEqual([['mcmc-1']])
     expect(c.emitted('select')).toHaveLength(1)
