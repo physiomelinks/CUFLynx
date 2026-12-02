@@ -683,6 +683,18 @@ function boxStyle(b) {
   return { left: `${b.x + dx}px`, top: `${b.y + dy}px`, width: `${W}px`, height: `${H}px` }
 }
 
+/** A box's handle: centred on its outer right edge, half way down -- where an arrow starts. */
+const PORT = 14
+function portStyle(b) {
+  const box = boxStyle(b)
+  return {
+    left: `${parseFloat(box.left) + W - PORT / 2}px`,
+    top: `${parseFloat(box.top) + H / 2 - PORT / 2}px`,
+    width: `${PORT}px`,
+    height: `${PORT}px`,
+  }
+}
+
 // -- drawing an arrow: from a box's handle, dropped on another box -------------------------
 const drawing = ref(null) // {source, x0, y0, x, y, over, pointer}
 
@@ -859,9 +871,8 @@ function onPanEnd(event) {
         <div class="wf-tag">{{ originTag(ob.origin) }}</div>
       </div>
 
+      <template v-for="b in boxes" :key="b.step.id">
       <div
-        v-for="b in boxes"
-        :key="b.step.id"
         class="wf-box wf-node"
         :class="[classOf(b.step), {
           editing: b.step.id === editing,
@@ -879,12 +890,6 @@ function onPanEnd(event) {
         @click="onBoxClick(b.step)"
         @dblclick="b.step.draft ? (b.step.on_target && !b.step.action && emit('setup-sweep', b.step.id)) : emit('inspect', b.step.id)"
       >
-        <span
-          class="wf-port"
-          title="Drag onto another step to draw an arrow"
-          :data-testid="`workflow-port-${b.step.id}`"
-          @pointerdown.stop="onPortDown($event, b.step.id)"
-        />
         <template v-if="b.step.draft">
           <div class="wf-row1">
             <strong class="wf-id">{{ b.step.id }}</strong>
@@ -934,6 +939,16 @@ function onPanEnd(event) {
         </div>
         </template>
       </div>
+      <!-- beside the box, not in it: the box clips its text, and the handle sits on its edge -->
+      <span
+        class="wf-port"
+        title="Drag to another step to pass results"
+        :style="portStyle(b)"
+        :data-node="b.step.id"
+        :data-testid="`workflow-port-${b.step.id}`"
+        @pointerdown.stop="onPortDown($event, b.step.id)"
+      />
+      </template>
 
       <div
         v-for="fb in figureBoxes"
@@ -1160,13 +1175,11 @@ function onPanEnd(event) {
   border: 2px dashed var(--p-primary-color, #4f8cff);
   background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 6%, var(--p-content-background, #1e1e1e));
 }
-/* the handle an arrow is drawn from: a dot on the right edge, shown on hover */
+/* the handle an arrow is drawn from: a dot centred on a box's right edge, shown on hover.
+   It is the box's next sibling (portStyle places it), since the box clips what crosses it. */
 .wf-port {
   position: absolute;
-  right: 2px;
-  top: calc(50% - 7px);
-  width: 14px;
-  height: 14px;
+  box-sizing: border-box;
   border-radius: 50%;
   border: 2px solid var(--p-primary-color, #4f8cff);
   background: var(--p-content-background, #1e1e1e);
@@ -1175,7 +1188,8 @@ function onPanEnd(event) {
   transition: opacity 0.1s;
   z-index: 2;
 }
-.wf-node:hover .wf-port,
+.wf-node:hover + .wf-port,
+.wf-port:hover,
 .wf-port:focus-visible {
   opacity: 1;
 }

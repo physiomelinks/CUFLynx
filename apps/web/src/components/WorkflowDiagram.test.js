@@ -171,6 +171,30 @@ describe('WorkflowDiagram', () => {
     delete document.elementFromPoint
   })
 
+  it('centres a box\'s handle on its right edge, where an arrow drawn from it starts', async () => {
+    const px = (style, key) => parseFloat(style.match(new RegExp(`${key}: (-?[\\d.]+)px`))[1])
+    const c = chart()
+    const node = c.find('[data-testid="workflow-node-calibration-1"]')
+    const port = c.find('[data-testid="workflow-port-calibration-1"]')
+    // the box clips its text (overflow: hidden), so a handle inside it can never sit on the
+    // edge: it is drawn beside the box instead (#462)
+    expect(node.element.contains(port.element)).toBe(false)
+    const box = node.attributes('style')
+    const dot = port.attributes('style')
+    const size = px(dot, 'width')
+    const edge = px(box, 'left') + px(box, 'width')
+    const middle = px(box, 'top') + px(box, 'height') / 2
+    expect(px(dot, 'left') + size / 2).toBe(edge)
+    expect(px(dot, 'top') + size / 2).toBe(middle)
+    // and the line being drawn starts at the handle's centre
+    pointers(c)
+    await port.trigger('pointerdown', { button: 0, clientX: 5, clientY: 5, pointerId: 6 })
+    const d = c.find('[data-testid="workflow-drawing"]').attributes('d')
+    expect(d.startsWith(`M${edge},${middle} `)).toBe(true)
+    // a drop on the handle of another box is a drop on that box
+    expect(c.find('[data-testid="workflow-port-mcmc-1"]').attributes('data-node')).toBe('mcmc-1')
+  })
+
   it('shows new steps and the arrows waiting for them dashed; double-click edits an arrow', async () => {
     const c = chart({ layout: { positions: {}, drafts: [{ id: 'new-1' }],
       links: [{ source: 'calibration-1', target: 'new-1', key: 'fixed_from' }] }, editing: 'new-1' })
