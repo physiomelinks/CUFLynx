@@ -424,6 +424,7 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :steps="steps"
           :details="details"
           :states="states"
+          :storage-key="openPath"
           :results="results"
           :target="workflowTarget"
           :figures="figures"
