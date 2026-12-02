@@ -230,24 +230,26 @@ def test_a_value_written_outside_the_parameter_components_is_flagged():
     assert report["outside_parameters"] == ["heart/E_es -> heart/E_es"]
 
 
-def test_params_for_id_is_refreshed_but_obs_data_is_not_replaced():
-    """Range and selection edits are edits to the study and belong in what goes
-    back. Observations are the author's ground truth and are not CUFLynx's to
-    rewrite -- the first draft of #290 refreshed both, and it should not."""
+def test_params_for_id_and_obs_data_are_refreshed_from_the_study():
+    """Range, selection, observation and protocol edits are edits to the study and
+    belong in what goes back (#371). The edited obs_data keeps the archive's member
+    name, so the manifest entry and anything naming it still match."""
     obs = json.dumps({"protocol_info": {"sim_times": [1.0]}, "data_items": []}).encode()
+    edited = b'{"protocol_info": {"sim_times": [99.0]}, "data_items": []}'
     src = _phlynx_archive(
-        **{"study_obs_data.json": obs, "study_params_for_id.csv": b"vessel_name,param_name\n"}
+        **{"obs_data.json": obs, "study_params_for_id.csv": b"vessel_name,param_name\n"}
     )
     out, _ = omex_export.build_archive(
         cellml_text=FLAT_MODEL.read_text(),
         source_archive=src,
-        obs_bytes=b'{"protocol_info": {"sim_times": [99.0]}, "data_items": []}',
+        obs_bytes=edited,
         obs_name="study_obs_data.json",
         params_bytes=b'{"parameters": [{"vessel_name": "aortic_root"}]}',
         params_name="study_params_for_id.json",
     )
     members = _read(out)
-    assert members["study_obs_data.json"] == obs
+    assert members["obs_data.json"] == edited
+    assert "study_obs_data.json" not in members
     assert json.loads(members["study_params_for_id.json"])["parameters"]
     # The CSV the archive arrived with is retired rather than left beside the
     # JSON: two params files disagreeing about which is current is exactly what
@@ -256,6 +258,7 @@ def test_params_for_id_is_refreshed_but_obs_data_is_not_replaced():
     locations = [Path(e["location"]).name for e in _manifest_entries(out)]
     assert "study_params_for_id.csv" not in locations
     assert "study_params_for_id.json" in locations
+    assert locations.count("obs_data.json") == 1
 
 
 def test_obs_data_is_added_when_the_archive_has_none():
