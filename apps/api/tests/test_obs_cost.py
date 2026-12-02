@@ -200,6 +200,84 @@ def test_cost_kwargs_survive_cas_own_parser_and_change_the_cost(tmp_path):
     assert tuned["items"][0]["cost"] == pytest.approx(0.5)
 
 
+def _doc(**over):
+    """``_obs_data`` with only keys every CA's obs_data schema allows (libcuflynx 0.8 refuses
+    ``name_for_plotting``), so these tests run on any CA rather than skip."""
+    doc = _obs_data(**over)
+    doc["data_items"][0].pop("name_for_plotting")
+    return doc
+
+
+def _tolerant(out_dir, body="float(np.abs(output - desired_mean) - tolerance) * weight"):
+    import user_funcs
+
+    user_funcs.save_user_func(
+        "cost", "tolerant",
+        f"def tolerant(output, desired_mean, weight, tolerance=0.0):\n    return {body}\n",
+        base_dir=out_dir)
+
+
+@pytest.fixture
+def parses(monkeypatch):
+    """How many times CA has parsed an obs_data, from an empty engine cache (#335)."""
+    from ca_imports import ca_from
+
+    monkeypatch.setattr(obs_cost, "_ENGINES", {}, raising=False)
+    try:
+        parser = ca_from("parsers.PrimitiveParsers", "ObsAndParamDataParser")
+    except ImportError:
+        pytest.skip("circulatory_autogen could not be reached")
+    calls = []
+    real = parser.parse_obs_data_json
+
+    def counted(self, *args, **kwargs):
+        calls.append(1)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(parser, "parse_obs_data_json", counted)
+    return calls
+
+
+def test_the_obs_data_is_parsed_once_however_often_the_cost_is_evaluated(tmp_path, parses):
+    """Every slider move evaluates the cost; the obs_data it scores against has not changed,
+    so CA parses it once (#335). A changed document is parsed again and scored as written."""
+    _requires_cost_kwargs()
+    out_dir = str(tmp_path)
+    _tolerant(out_dir)
+    for top in (8.0, 9.0, 7.0):
+        out = obs_cost._ca_evaluate(_doc(), {0: {"a/u": [1.0, top]}}, out_dir, 0.01)
+        assert out["cost"] == pytest.approx(10.0 - top)
+    assert len(parses) == 1
+    out = obs_cost._ca_evaluate(_doc(value=12.0), {0: {"a/u": [1.0, 8.0]}}, out_dir, 0.01)
+    assert out["cost"] == pytest.approx(4.0)
+    assert len(parses) == 2
+
+
+def test_an_edited_cost_func_is_used_at_once(tmp_path, parses):
+    """The engine holds the user's funcs, so an edit to their file is a new engine."""
+    _requires_cost_kwargs()
+    out_dir = str(tmp_path)
+    _tolerant(out_dir)
+    run = {0: {"a/u": [1.0, 8.0]}}
+    assert obs_cost._ca_evaluate(_doc(), run, out_dir, 0.01)["cost"] == pytest.approx(2.0)
+    _tolerant(out_dir, body="float(np.abs(output - desired_mean)) * weight * 3")
+    assert obs_cost._ca_evaluate(_doc(), run, out_dir, 0.01)["cost"] == pytest.approx(6.0)
+
+
+def test_a_reused_engine_scores_a_solver_run_after_an_emulator_one(tmp_path, parses):
+    """An emulator's evaluation marks the engine's operands as features; the next, from the
+    solver, must not inherit that."""
+    _requires_cost_kwargs()
+    out_dir = str(tmp_path)
+    _tolerant(out_dir)
+    run = {0: {"a/u": [1.0, 8.0]}}
+    assert obs_cost._ca_evaluate(_doc(), run, out_dir, 0.01)["cost"] == pytest.approx(2.0)
+    (engine,) = obs_cost._ENGINES.values()
+    engine.emulates_features = True  # as an emulator evaluation leaves it
+    assert obs_cost._ca_evaluate(_doc(), run, out_dir, 0.01)["cost"] == pytest.approx(2.0)
+    assert engine.emulates_features is False
+
+
 def test_the_positional_call_is_kept_for_a_ca_without_the_contract(monkeypatch):
     """Pre-#370 every cost func had the fixed (output, gt, std, weight) signature
     and there were no cost_kwargs to pass, so the panel must still score there."""
