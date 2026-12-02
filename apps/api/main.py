@@ -5125,6 +5125,41 @@ _workflow_view_models: dict[str, str] = {}
 #: box returns the same study, so neither CA's model generation (seconds: a Myokit compile
 #: to validate it) nor the live simulation's compile runs again.
 _workflow_view_cache: dict[tuple, dict] = {}
+#: The model each tab was last built as, by :func:`_tab_of`; and the models a later build of
+#: their tab replaced (a run, a rerun or an edit changes what a tab is built from), which
+#: :func:`_drop_superseded` forgets at the next click on a box.
+_tab_models: dict[tuple, str] = {}
+_superseded: set[str] = set()
+
+
+def _tab_of(key: tuple) -> tuple:
+    """A tab, whatever it was built from: its workflow file, view, inputs and inputs_from."""
+    return (key[0], *key[-3:])
+
+
+def _note_tab_model(key: tuple, model_id: str) -> None:
+    old = _tab_models.get(_tab_of(key))
+    _tab_models[_tab_of(key)] = model_id
+    if old and old != model_id:
+        _superseded.add(old)
+
+
+def _drop_superseded(keep: str) -> None:
+    """Forget the models of tabs built again since, all but ``keep``, the one a click has
+    just opened. The page asks for a tab's model by clicking its box, which returns the
+    tab's latest model, so once it has clicked a box it names no replaced one again; until
+    then the box open when its tab was rebuilt (by a run, or the warm-up after it) keeps
+    working. Their files stay in the uploads dir, pruned with it."""
+    dropped = _superseded - {keep}
+    if not dropped:
+        return
+    for model_id in dropped:
+        _models.pop(model_id, None)
+        _workflow_view_models.pop(model_id, None)
+        workflow.view_models.pop(model_id, None)
+    for key in [k for k, v in _workflow_view_cache.items() if v["model_id"] in dropped]:
+        del _workflow_view_cache[key]
+    _superseded.intersection_update({keep})
 
 
 def _view_key(req) -> tuple | None:
@@ -5691,7 +5726,9 @@ def workflow_step_move(req: WorkflowStepMoveRequest) -> dict:
 def workflow_view(req: WorkflowViewRequest) -> dict:
     """Load one tab of the workflow -- a step, or the target -- as the current study (see
     :func:`_workflow_view`)."""
-    return _workflow_view(req)
+    result = _workflow_view(req)
+    _drop_superseded(result["model_id"])
+    return result
 
 
 #: One tab's model is generated at a time: Myokit changes the process's directory while it
@@ -5776,8 +5813,10 @@ def _ca_view(req: WorkflowViewRequest, key: tuple | None) -> tuple[dict, Path | 
     view = _rebased_view(_workflow_http(workflow.view, req.view, str(work_dir)))
     if base is None:
         return view, work_dir
-    if len(_workflow_ca_views) > 64:
-        _workflow_ca_views.clear()
+    # one per tab: a rebuild (after a run, or an edit) replaces the tab's earlier model
+    for old in [k for k in _workflow_ca_views if (k[0], k[-1]) == (base[0], base[-1])
+                or len(_workflow_ca_views) > 64]:
+        shutil.rmtree(_workflow_ca_views.pop(old)[1], ignore_errors=True)
     _workflow_ca_views[base] = (copy.deepcopy(view), work_dir)
     return view, None
 
@@ -5831,6 +5870,8 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     # A sensitivity, emulation or identifiability step's own results, as a loaded working
     # dir reports them.
     result["workflow_view"]["step_outputs"] = load_outputs.step_outputs(view.get("result"))
+    if key:
+        _note_tab_model(key, result["model_id"])
     if key and not (view.get("model") or {}).get("external_model_path"):
         if len(_workflow_view_cache) > 64:
             _workflow_view_cache.clear()
