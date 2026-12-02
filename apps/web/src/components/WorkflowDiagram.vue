@@ -15,7 +15,7 @@
  * changes or makes is outlined, and the steps a delete would take with it (`doomed`) are
  * marked until it is confirmed or cancelled.
  */
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { figureFunction } from '../lib/workflowFigures'
 
@@ -485,9 +485,10 @@ const chart = ref(null)
 const moving = ref(null) // {id, x, y, dx, dy, moved, pointer} while a box is held
 let justMoved = false
 
+/** A pointer's place on the chart, in chart units whatever the zoom. */
 function chartPoint(event) {
   const r = chart.value.getBoundingClientRect()
-  return { x: event.clientX - r.left, y: event.clientY - r.top }
+  return { x: (event.clientX - r.left) / scale.value, y: (event.clientY - r.top) / scale.value }
 }
 
 function onBoxDown(event, id) {
@@ -763,6 +764,55 @@ function onPanMove(event) {
   pan.value.scrollLeft = p.left - (event.clientX - p.x)
   pan.value.scrollTop = p.top - (event.clientY - p.y)
 }
+// -- zoom: the chart is drawn at `scale`; Fit shows all of it, and it fits itself on opening
+// and whenever a step comes or goes (#458) ------------------------------------------------
+const MIN_SCALE = 0.3
+const MAX_SCALE = 2
+const scale = ref(1)
+const zoomPercent = computed(() => `${Math.round(scale.value * 100)}%`)
+function clampScale(s) {
+  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s))
+}
+/** Zoom to `next`, keeping the chart point under (cx, cy) -- pan-relative pixels -- in place. */
+function zoomTo(next, cx, cy) {
+  const el = pan.value
+  const s = clampScale(next)
+  if (!el) {
+    scale.value = s
+    return
+  }
+  const x = cx ?? el.clientWidth / 2
+  const y = cy ?? el.clientHeight / 2
+  const px = (el.scrollLeft + x) / scale.value
+  const py = (el.scrollTop + y) / scale.value
+  scale.value = s
+  el.scrollLeft = px * s - x
+  el.scrollTop = py * s - y
+}
+/** Fit: the whole chart in view, never drawn larger than life. */
+function fit() {
+  const el = pan.value
+  if (!el?.clientWidth || !el?.clientHeight) return // not laid out (hidden, or jsdom)
+  scale.value = clampScale(Math.min(1, el.clientWidth / width.value, el.clientHeight / height.value))
+  el.scrollLeft = 0
+  el.scrollTop = 0
+}
+function zoomBy(factor) {
+  zoomTo(scale.value * factor)
+}
+/** Ctrl/⌘ + wheel (and a trackpad pinch, which arrives as one) zooms about the pointer. */
+function onWheel(event) {
+  if (!event.ctrlKey && !event.metaKey) return
+  event.preventDefault()
+  const r = pan.value.getBoundingClientRect()
+  zoomTo(scale.value * Math.exp(-event.deltaY * 0.002), event.clientX - r.left, event.clientY - r.top)
+}
+onMounted(() => nextTick(fit))
+watch(
+  () => boxes.value.map((b) => b.step.id).sort().join('\n'),
+  () => nextTick(fit),
+)
+
 function onPanEnd(event) {
   if (moving.value || drawing.value || panning.value) {
     try {
@@ -792,8 +842,16 @@ function onPanEnd(event) {
       @dragover="onDragOverNew"
       @dragleave="onDragLeaveNew"
       @drop="onDropNew"
+      @wheel="onWheel"
     >
-    <div ref="chart" class="wf-chart" :style="{ width: `${width}px`, height: `${height}px` }">
+    <!-- the scaled chart's size, so the pane scrolls over exactly what is drawn -->
+    <div class="wf-sizer" :style="{ width: `${width * scale}px`, height: `${height * scale}px` }">
+    <div
+      ref="chart"
+      class="wf-chart"
+      :style="{ width: `${width}px`, height: `${height}px`, transform: `scale(${scale})` }"
+      data-testid="workflow-chart"
+    >
       <svg class="wf-edges" :width="width" :height="height" aria-hidden="true">
         <defs>
           <marker id="wf-arrow" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="7" markerHeight="7" orient="auto">
@@ -998,6 +1056,17 @@ function onPanEnd(event) {
       </div>
     </div>
     </div>
+    </div>
+    <div class="wf-zoom" role="toolbar" aria-label="Zoom">
+      <button type="button" class="pi pi-minus" title="Zoom out" aria-label="Zoom out"
+        data-testid="workflow-zoom-out" @click="zoomBy(1 / 1.2)" />
+      <button type="button" class="wf-zoom-pct" title="Actual size" data-testid="workflow-zoom-reset"
+        @click="zoomTo(1)">{{ zoomPercent }}</button>
+      <button type="button" class="pi pi-plus" title="Zoom in" aria-label="Zoom in"
+        data-testid="workflow-zoom-in" @click="zoomBy(1.2)" />
+      <button type="button" class="wf-zoom-fit" title="Show the whole workflow" data-testid="workflow-zoom-fit"
+        @click="fit"><i class="pi pi-arrows-alt" /> Fit</button>
+    </div>
     <div class="wf-key" aria-label="Colour key">
       <span class="k cal">calibrated: an optimiser fitted it</span>
       <span class="k hand">set by hand</span>
@@ -1011,7 +1080,7 @@ function onPanEnd(event) {
       <span class="k unrecorded">origin not recorded</span>
     </div>
     <p class="wf-help">
-      Drag the chart to move along it · click a step to change its settings · double-click to
+      Drag the chart to move along it · Ctrl/⌘ + scroll or the buttons to zoom · click a step to change its settings · double-click to
       inspect it · drag a step to move it · drag from a step's right-hand handle onto another
       to draw an arrow · double-click an arrow to change what it passes · the bin deletes it
     </p>
@@ -1028,19 +1097,53 @@ function onPanEnd(event) {
   --inherited: #8b949c;
   --measured: #2f9e5b;
   --derived: #2a9d9f;
+  position: relative;
   min-width: 0;
 }
-/* the chart moves by dragging it (and by a trackpad or wheel); no scroll bar, and the key
-   and help below stay where they are */
+/* the chart moves by dragging it (and by a trackpad or wheel), with thin scroll bars to say
+   there is more; its height is capped so the key, help and run controls stay in view */
 .wf-pan {
   overflow: auto;
-  scrollbar-width: none;
+  max-height: 65vh;
+  scrollbar-width: thin;
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
-.wf-pan::-webkit-scrollbar {
-  display: none;
+.wf-sizer {
+  position: relative;
+}
+.wf-chart {
+  transform-origin: 0 0;
+}
+.wf-zoom {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 5;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--p-content-border-color, #444);
+  border-radius: 6px;
+  background: var(--p-content-background, #1e1e1e);
+  font-size: 0.75rem;
+}
+.wf-zoom button {
+  min-width: 1.8rem;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.wf-zoom button:hover {
+  background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 15%, transparent);
+}
+.wf-zoom-pct {
+  font-family: ui-monospace, monospace;
 }
 .wf-pan.panning {
   cursor: grabbing;
