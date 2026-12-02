@@ -301,6 +301,10 @@ export function useWorkflow(options = {}) {
 
   const jobState = ref('idle') // idle | running | done | error | cancelled
   const jobStates = ref({})
+  // This run's steps: {id: {kind, started_at, best_cost, duration_s}} (CA's step events), and
+  // the running calibration step's progress ({step, cost_history, ...}) or null.
+  const stepInfo = ref({})
+  const stepProgress = ref(null)
   const currentStep = ref(null)
   const lines = ref([])
   const jobError = ref('')
@@ -413,16 +417,19 @@ export function useWorkflow(options = {}) {
     offset = 0
     jobState.value = 'idle'
     jobStates.value = {}
+    stepInfo.value = {}
+    stepProgress.value = null
     currentStep.value = null
     lines.value = []
     jobError.value = ''
   }
 
-  async function run({ fromStep = '', only = '', numCores = 1, writeCalibrated = false } = {}) {
+  async function run({ fromStep = '', only = '', toStep = '', numCores = 1,
+    writeCalibrated = false } = {}) {
     resetJob()
     jobState.value = 'running'
     try {
-      const { job_id } = await runWorkflow({ fromStep, only, numCores, writeCalibrated })
+      const { job_id } = await runWorkflow({ fromStep, only, toStep, numCores, writeCalibrated })
       jobId = job_id
       await poll()
     } catch (e) {
@@ -440,6 +447,8 @@ export function useWorkflow(options = {}) {
         offset = s.next_offset
       }
       jobStates.value = s.step_states ?? {}
+      stepInfo.value = s.step_info ?? {}
+      stepProgress.value = s.step_progress ?? null
       currentStep.value = s.current_step ?? null
       if (s.unset_parameters) unset.value = s.unset_parameters
       if (s.state === 'running') {
@@ -676,6 +685,8 @@ export function useWorkflow(options = {}) {
     unset,
     jobState,
     jobStates,
+    stepInfo,
+    stepProgress,
     currentStep,
     lines,
     jobError,

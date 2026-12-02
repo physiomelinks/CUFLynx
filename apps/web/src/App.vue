@@ -10,6 +10,7 @@ import CalibrationPanel from './components/CalibrationPanel.vue'
 import EmulatorPanel from './components/EmulatorPanel.vue'
 import ProgressPanel from './components/ProgressPanel.vue'
 import { applyReopenedProgress } from './lib/runProgress'
+import { runSteps } from './lib/workflowRunState'
 import SensitivityPanel from './components/SensitivityPanel.vue'
 import UQPanel from './components/UQPanel.vue'
 import WorkflowBar from './components/WorkflowBar.vue'
@@ -876,6 +877,16 @@ function refuseWithoutWorkingDir(store, stateKey = 'state', errorKey = 'error') 
   store[errorKey].value = refusal
   return true
 }
+
+// The workflow run for the Progress tab: each step it runs, in the workflow's order.
+const workflowRun = computed(() => (wf.jobState.value === 'idle' ? null : {
+  steps: runSteps(workflowFileSteps.value.map((s) => s.id), wf.jobStates.value, wf.stepInfo.value),
+  state: wf.jobState.value,
+  error: wf.jobError.value,
+}))
+// A running calibration step's curves are the Calibration section's (no calibration of the
+// panel's can run beside a workflow).
+watch(() => wf.stepProgress.value, (p) => { if (p) calib.applyProgress(p) })
 
 function onRunWorkflow(which) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
@@ -3690,6 +3701,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :view="wf.view.value"
           :job-state="wf.jobState.value"
           :current-step="wf.currentStep.value"
+          :job-states="wf.jobStates.value"
           :job-error="wf.jobError.value"
           :lines="wf.lines.value"
           :error="wf.error.value"
@@ -3994,6 +4006,8 @@ watch(() => obs.obsData.value, scheduleRun)
             :profile-progress="iaJob.progress.value"
             :sensitivity-progress="sa.progress.value"
             :sensitivity-sobol="sa.sobolProgress.value"
+            :workflow-run="workflowRun"
+            :workflow-step="wf.stepProgress.value?.step ?? null"
           />
         </div>
         <div v-show="centerTab === 'analysis'" class="plot-groups">

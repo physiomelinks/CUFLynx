@@ -14,6 +14,7 @@ import {
 } from 'chart.js'
 import { PALETTE, shadeForStart } from '../lib/plot'
 import MCMCProgress from './MCMCProgress.vue'
+import WorkflowRunProgress from './WorkflowRunProgress.vue'
 import RunPhases from './RunPhases.vue'
 import SobolPairs from './SobolPairs.vue'
 import SobolConvergence from './SobolConvergence.vue'
@@ -117,6 +118,10 @@ const props = defineProps({
   // convergence plots: the reduction's and the Sobol analysis'.
   reductionSobol: { type: Object, default: null },
   sensitivitySobol: { type: Object, default: null },
+  // The last workflow run (WorkflowRunProgress): its steps, state and error; and the step
+  // whose calibration the Calibration section is showing, while one runs.
+  workflowRun: { type: Object, default: null },
+  workflowStep: { type: String, default: null },
 })
 
 const hasIdentifiability = computed(() => !!(props.reductionProgress || props.profileProgress))
@@ -125,6 +130,7 @@ const hasAnything = computed(
     hasData.value ||
     hasMCMC.value ||
     !!props.emulatorProgress ||
+    !!props.workflowRun?.steps?.length ||
     hasIdentifiability.value ||
     !!props.sensitivityProgress,
 )
@@ -515,6 +521,13 @@ const paramOptions = {
       likelihood, sensitivity, calibration or UQ.
     </p>
 
+    <WorkflowRunProgress
+      v-if="workflowRun"
+      :steps="workflowRun.steps"
+      :state="workflowRun.state"
+      :error="workflowRun.error"
+    />
+
     <!-- The sections follow the Analysis tab's headings, in the order of the left-hand tabs. -->
     <section v-if="emulatorProgress" v-fold class="progress-section" data-testid="progress-emulator">
       <h2>Emulator</h2>
@@ -553,7 +566,7 @@ const paramOptions = {
     </section>
 
     <section v-if="hasData" v-fold class="progress-section" data-testid="progress-calibration">
-      <h2>Calibration</h2>
+      <h2>Calibration<template v-if="workflowStep">: workflow step {{ workflowStep }}</template></h2>
       <p v-if="!hasCost" class="empty-hint" data-testid="progress-no-cost">
         This method records no cost per generation, only its best parameter values as they
         improve (below). The best cost is under Analysis when the run ends.

@@ -15,12 +15,13 @@
  * changes or makes is outlined, and the steps a delete would take with it (`doomed`) are
  * marked until it is confirmed or cancelled.
  */
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { figureFunction } from '../lib/workflowFigures'
 
 import { figureInputs, figureReads, layoutSteps, modelShort, referencesOf, stepsAfterTarget } from '../lib/workflowTarget'
 import { routeEdges } from '../lib/workflowRoutes'
+import { STATE_ICONS } from '../lib/workflowRunState'
 
 const props = defineProps({
   // The workflow file's steps ({id, kind, result_from, settings, ...}), in order.
@@ -135,6 +136,16 @@ function sweepRuns(sweep) {
   return sweep.design === 'one_at_a_time' ? counts.reduce((a, b) => a + b, 0)
     : counts.reduce((a, b) => a * b, 1)
 }
+// The step a run is on, scrolled into view as the run reaches it.
+const runningStep = computed(() =>
+  Object.keys(props.states).find((id) => props.states[id] === 'running') ?? null)
+watch(runningStep, async (id) => {
+  if (!id) return
+  await nextTick()
+  chart.value?.querySelector(`[data-node="${CSS.escape(id)}"]`)
+    ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
+})
+
 const STATE_WORDS = { stale: 'stale', not_run: 'not run', queued: 'queued', running: 'running',
   failed: 'failed', cancelled: 'cancelled' }
 
@@ -865,6 +876,7 @@ function onPanEnd(event) {
         class="wf-box wf-node"
         :class="[classOf(b.step), {
           editing: b.step.id === editing,
+          running: !b.step.draft && states[b.step.id] === 'running',
           doomed: doomed.includes(b.step.id),
           moving: moving?.id === b.step.id && moving.moved,
           over: drawing && drawing.over === b.step.id && drawing.source !== b.step.id && !drawing.blocked,
@@ -908,7 +920,13 @@ function onPanEnd(event) {
         </template>
         <template v-else>
         <div class="wf-row1">
-          <span class="wf-dot" :data-state="states[b.step.id] ?? 'not_run'" />
+          <i
+            v-if="STATE_ICONS[states[b.step.id]]"
+            :class="['wf-mark', 'pi', STATE_ICONS[states[b.step.id]]]"
+            :data-state="states[b.step.id]"
+            :data-testid="`workflow-mark-${b.step.id}`"
+          />
+          <span v-else class="wf-dot" :data-state="states[b.step.id] ?? 'not_run'" />
           <strong class="wf-id">{{ b.step.id }}</strong>
           <span class="wf-num">{{ cost(b.step) }}</span>
           <button
@@ -1134,8 +1152,22 @@ function onPanEnd(event) {
 .wf-node:hover {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--p-primary-color, #4f8cff) 40%, transparent);
 }
+.wf-mark {
+  font-size: 0.75rem;
+  flex: none;
+}
+.wf-mark[data-state='done'],
+.wf-mark[data-state='reused'] { color: #3fb950; }
+.wf-mark[data-state='failed'] { color: #e84a5f; font-weight: 700; }
+.wf-mark[data-state='running'],
+.wf-mark[data-state='queued'] { color: #ffc000; }
+.wf-mark[data-state='cancelled'] { color: #d29922; }
 .wf-node.editing {
   box-shadow: 0 0 0 3px var(--p-primary-color, #4f8cff);
+}
+/* the step a run is on: outlined over any other mark, as the box the run has selected */
+.wf-node.running {
+  box-shadow: 0 0 0 3px #ffc000;
 }
 .wf-node.doomed {
   background: color-mix(in srgb, var(--hand) 14%, var(--p-content-background, #1e1e1e));
