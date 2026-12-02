@@ -52,15 +52,17 @@ to have somewhere to keep what it was run from.
 ├─ sensitivity/                      Sobol indices and local sensitivity, with their plots (SA_plots/)
 ├─ emulators/<prefix>_<obs>/         trained emulator bundles
 ├─ workflow/<wf>/                    a calibration workflow: calibration_workflow.json, the files it
-│                                    names, and in workflow_output/<wf>/ its run (one folder per step
-│                                    and its result), where cuflynx-calibration-workflow writes too
+│                                    names, and in output/ its run (one folder per step and its
+│                                    result)
 └─ saved_params/                     parameter sets saved from the sliders (.npy / .csv + _outputs.json)
 ```
 
 A working dir from before 0.8.0 may also hold `workflows/<wf>/`, the runs of
 `workflow/<wf>/` kept apart. The app still reads them there and runs that workflow
 into them, so its results stay reusable; it moves nothing. A workflow with no runs
-there runs into `workflow/<wf>/workflow_output/<wf>/`.
+there runs into `workflow/<wf>/output/`. A workflow run with `cuflynx-calibration-workflow`
+in `workflow/<wf>/` and no `--output-dir` writes `workflow/<wf>/workflow_output/<wf>/`; the
+app reads that run too and keeps running the workflow there.
 
 A run's obs_data and params_for_id are the versions in `inputs/` its manifest entry
 names; they are not copied into its run directory.

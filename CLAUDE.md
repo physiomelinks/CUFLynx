@@ -258,8 +258,9 @@ elsewhere. The old name, "Outputs directory", survives only in the aliases below
 
 **Every analysis run is a step of the study workflow** (`apps/api/study_workflow.py`).
 A working dir has one growing CA calibration workflow,
-`<W>/workflow/calibration_workflow.json`, written with CA's `WorkflowBuilder`; its run
-directory is `<W>/workflows/study/`. Each calibration, sensitivity (Sobol or local) and
+`<W>/workflow/study/calibration_workflow.json`, written with CA's `WorkflowBuilder`; its run
+directory is `<W>/workflow/study/output/` (`study_workflow.run_dir`, which still reads CA's
+`workflow_output/study/` there and an older working dir's `<W>/workflows/study/`). Each calibration, sensitivity (Sobol or local) and
 UQ (MCMC or Laplace) run from a panel adds a step (`calibration-2`, `sobol-1`, ...) and
 the panel's own manager runs it alone through `workflow_runner.py` (`only=`, or
 `from_step=` when the run also added the step it starts from). Results are read from the

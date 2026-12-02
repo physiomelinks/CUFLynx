@@ -279,7 +279,7 @@ def _takes(fn, name: str) -> bool:
 def default_output_dir(path: str, outputs_dir: str, workflow_name: str,
                        fallback_root: str) -> str:
     """Where the workflow file ``path`` runs: with a working dir, ``study_workflow.run_dir``
-    (``workflow_output/<name>`` beside the file, inside the working dir); with none,
+    (``output/`` beside the file, inside the working dir); with none,
     ``<fallback_root>/workflows/<name>``."""
     import study_workflow  # noqa: PLC0415
 
