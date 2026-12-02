@@ -185,7 +185,11 @@ ordinary study. The workflow is the level **above** a step (`workflowLevel` in `
 #467): `'chart'` gives the centre column to the chart (no plots tabs); double-clicking a box
 (or a `WorkflowMiniMap.vue` dot) goes into the step (`'step'`: `WorkflowBar`'s breadcrumb +
 Details, the mini map, and its Output plots / Progress / Analysis, whose tabs stay inside the
-step); `null` is the plain study. While a workflow is loaded the column is always in it (no
+step); `null` is the plain study. A click on a box only selects it; opening a step
+(`onOpenWorkflowStep`) loads it once, to look at: it never calls `wf.editStep` (only the
+details' "Change its settings", `onSelectWorkflowStep`, does), and a step that has run is
+held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output
+plots' Simulate is pressed, which shows its saved results meanwhile. While a workflow is loaded the column is always in it (no
 toggle): loading one goes to `'chart'`, and only the bar's Close workflow (`wf.close()`) leaves.
 With none loaded the bar is one entry, "Workflows: open or start one", to the chart's open/new
 controls, with "Back to the study". A step's `kind` (calibration, sensitivity, reduction, emulation,

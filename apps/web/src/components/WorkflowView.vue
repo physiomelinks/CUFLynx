@@ -4,9 +4,10 @@
  *
  * Its header picks which of the working dir's workflows is open, starts a new one, and
  * opens a workflow file or run from elsewhere (WorkflowPanel's controls). Below, the open
- * workflow as a chart (WorkflowDiagram): click a step to change its settings in its panel
- * on the left, double-click it to open it (`open-step`: App goes into the step, its plots,
- * progress and analysis), drag it to move it,
+ * workflow as a chart (WorkflowDiagram): click a step to select it, double-click it to open
+ * it (`open-step`: App goes into the step, its plots, progress and analysis), "Change its
+ * settings" in its details to change them in its panel on the left (`select-step`), drag it
+ * to move it,
  * delete it. "New step" puts a new box on the chart, to place and draw arrows to; the next
  * run, of whatever kind, makes it a step of that kind. Arrows are drawn from a box's handle
  * and changed by double-clicking them (WorkflowLinkEditor).
@@ -439,7 +440,6 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :doomed="doomed"
           :layout="layout"
           :busy="busy || running"
-          @select="(id) => emit('select-step', id)"
           @open="(id) => emit('open-step', id)"
           @delete="(id) => emit('delete-step', id)"
           @place="({ node, col, row }) => onEdit('place', node, col, row)"
@@ -465,7 +465,7 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :origin-kinds="origins?.editable && editor ? (origins.origins ?? []) : []"
           :save-origin="(form) => editor ? editor.setValueOrigin(form) : Promise.resolve('editing is not available')"
           @close="clickedEdge = null; clickedFigure = null; clickedOrigin = null"
-          @step="(id) => { clickedOrigin = null; emit('select-step', id) }"
+          @step="(id) => { clickedOrigin = null; emit('open-step', id) }"
           @open-origin="onOrigin"
         />
         <WorkflowDraftChoice

@@ -678,10 +678,11 @@ const PANEL_REFS = { calibration: calibrationPanel, sensitivity: sensitivityPane
   emulator: emulatorPanel, ia: iaPanel }
 
 /**
- * A step clicked in the Workflow view: it is selected and its view opens as the study.
- * A step a panel makes also opens that panel on the left with its settings, and the next
- * run from it changes this step (and reruns what takes from it); a run of another kind
- * leaves it alone (runTargetFor).
+ * A step's settings to change (its details' "Change its settings"): the next run from its
+ * panel changes this step (and reruns what takes from it); a run of another kind leaves it
+ * alone (runTargetFor). Its panel opens on the left with its settings, and the step loads as
+ * the study (loadWorkflowStep). Only this marks a step "Editing": opening one to look at it
+ * (onOpenWorkflowStep) does not.
  */
 async function onSelectWorkflowStep(stepId) {
   const step = workflowFileSteps.value.find((s) => s.id === stepId)
@@ -699,17 +700,70 @@ async function onSelectWorkflowStep(stepId) {
     await nextTick()
     fill()
   }
-  // the step becomes the current study, so Imports show its model, obs_data and
-  // params_for_id; a sweep or simulation on the target shows the target's model with its own
-  // obs_data and params_for_id, and a step with no model at all (a set, a figure, a
-  // reduction) has nothing to load
+  const loaded = await loadWorkflowStep(step)
+  // a study loaded may re-seed a panel's defaults: fill it again, if still this step's
+  if (loaded && fill && wf.target.value?.step === stepId) fill()
+}
+
+// A step that has run, opened: its saved results are what is shown (Progress, Analysis), and
+// the Output plots say so (`savedView`, the step's id) rather than starting a live run of
+// the model it loaded. `liveHold` keeps the debounced watcher from running while the load
+// is in ('loading'), then while the parameters and obs_data are still the ones it loaded
+// (`{params, obs}`): a slider moved, a value changed or Simulate runs it as always.
+const savedView = ref(null)
+let liveHold = null
+let holdSeq = 0
+function releaseLiveHold() {
+  liveHold = null
+  savedView.value = null
+}
+function liveRunHeld() {
+  if (!liveHold) return false
+  if (liveHold === 'loading') return true
+  if (liveHold.params === JSON.stringify(sliders.paramDict.value)
+    && liveHold.obs === obs.obsData.value) return true
+  releaseLiveHold()
+  return false
+}
+/** The Output plots' Simulate, on a step's saved results: the live run at these values. */
+function onSimulateSavedStep() {
+  releaseLiveHold()
+  runSimulation()
+}
+
+/**
+ * Load a step as the current study, so Imports show its model, obs_data and params_for_id;
+ * a sweep or simulation on the target shows the target's model with its own obs_data and
+ * params_for_id, and a step with no model at all (a set, a figure, a reduction) has nothing
+ * to load. A step that has run (done, or stale) is held from the live run (`liveHold`).
+ */
+async function loadWorkflowStep(step) {
+  const stepId = step.id
   const view = workflowDetails.value[stepId]?.viewable !== false ? stepId
     : step.on_target ? 'target' : null
-  if (view) {
-    const loaded = await onSelectWorkflowTab(view, view === stepId ? {} : { inputsFrom: stepId })
-    // a study loaded may re-seed a panel's defaults: fill it again, if still this step's
-    if (loaded && fill && wf.target.value?.step === stepId) fill()
+  if (!view) return false
+  const mine = ++holdSeq
+  const hold = ['done', 'stale'].includes(wf.stateOf(stepId))
+  if (hold) {
+    liveHold = 'loading'
+    savedView.value = null
+  } else releaseLiveHold()
+  let loaded = false
+  try {
+    loaded = await onSelectWorkflowTab(view, view === stepId ? {} : { inputsFrom: stepId })
+  } finally {
+    if (hold && mine === holdSeq) {
+      if (loaded) {
+        // the watchers the load set off have run (and been held) by the next tick
+        await nextTick()
+        if (mine === holdSeq) {
+          liveHold = { params: JSON.stringify(sliders.paramDict.value), obs: obs.obsData.value }
+          savedView.value = stepId
+        }
+      } else liveHold = null
+    }
   }
+  return loaded
 }
 
 /** "New step": the next run, of whatever kind, is added as a step. */
@@ -1270,12 +1324,21 @@ async function onCloseWorkflow() {
   await wf.close()
   if (!wf.loaded.value) workflowLevel.value = null
 }
-/** Into a step (a double-click in the chart, a dot of the mini map): it opens as the study. */
+/**
+ * Into a step (a double-click in the chart, a dot of the mini map): it opens as the study,
+ * once, to look at. It is not marked for editing (wf.target stays as it was) and its panel
+ * is left alone; one that has run shows its saved results with no live run (loadWorkflowStep).
+ */
 async function onOpenWorkflowStep(stepId) {
+  // the step already open: nothing to load again
+  if (workflowLevel.value === 'step' && workflowStep.value === stepId) return
   workflowInspect.value = null
   workflowStep.value = stepId
   workflowLevel.value = 'step'
-  await onSelectWorkflowStep(stepId)
+  const step = workflowFileSteps.value.find((s) => s.id === stepId)
+  if (!step) return
+  wf.error.value = ''
+  await loadWorkflowStep(step)
 }
 /** The bar's Details, inside a step: back to the chart, with the step's details open. */
 function onWorkflowStepDetails() {
@@ -2788,6 +2851,8 @@ async function onModelLoaded(data) {
   refreshConfig()
   // a reload's summary describes what it loaded: not a model loaded after it
   loadedOutputsSummary.value = ''
+  // any model but a step's own load (loadWorkflowStep) runs live as always
+  if (liveHold !== 'loading') releaseLiveHold()
   model.setModel(data)
   // An archive that carries a calibration_workflow.json: offer it in the Workflow
   // tab rather than opening it, which would replace this study with its tabs --
@@ -3088,6 +3153,8 @@ function onObsDataLoaded(payload) {
 let timer = null
 function scheduleRun() {
   if (!canRun.value) return
+  // a step opened on its saved results, until something is changed (liveHold)
+  if (liveRunHeld()) return
   clearTimeout(timer)
   // Drop any pending or in-flight gradient first: the parameters it is about
   // have just changed, and left running it would hold the engine while the user
@@ -3131,6 +3198,8 @@ async function runSimulation() {
   // purpose: the top bar already says what is missing, and a failed request or a
   // spinner left turning would present it as a fault instead.
   if (!canRun.value) return
+  // a live run replaces a step's saved results in the plots
+  releaseLiveHold()
   sim.setRunning()
   const started = performance.now()
   // The parameters this run is about, for the em cost beside it to be checked
@@ -3863,7 +3932,7 @@ watch(() => obs.obsData.value, scheduleRun)
         </Message>
 
         <Message
-          v-if="centerTab === 'plots' && sim.warnings.value.length"
+          v-if="centerTab === 'plots' && !savedView && sim.warnings.value.length"
           severity="warn"
           :closable="false"
           class="warn-banner"
@@ -3878,7 +3947,7 @@ watch(() => obs.obsData.value, scheduleRun)
           data was left to the eye.
         -->
         <div
-          v-if="centerTab === 'plots' && currentCost"
+          v-if="centerTab === 'plots' && !savedView && currentCost"
           class="cost-line"
           data-testid="cost-line"
         >
@@ -3961,6 +4030,21 @@ watch(() => obs.obsData.value, scheduleRun)
           :class="{ 'has-maximized': effectiveMaximized }"
           data-testid="plot-groups"
         >
+          <!-- a step opened on its saved results: no live run until one is asked for -->
+          <div v-if="savedView" class="saved-view" data-testid="workflow-step-saved">
+            <p>
+              Showing {{ savedView }}'s saved results in Progress and Analysis. Simulate to run
+              the model at these values.
+            </p>
+            <Button
+              label="Simulate"
+              icon="pi pi-play"
+              size="small"
+              data-testid="workflow-step-simulate"
+              @click="onSimulateSavedStep"
+            />
+          </div>
+          <template v-else>
           <section
             v-for="g in plotGroups"
             v-show="!effectiveMaximized || g.cells.some((c) => c.key === effectiveMaximized)"
@@ -4034,6 +4118,7 @@ watch(() => obs.obsData.value, scheduleRun)
           <p v-if="plotGroups.length === 0" class="empty-hint">
             Upload a CellML model and run a simulation.
           </p>
+          </template>
         </div>
         <div v-show="centerTab === 'progress'" class="plot-groups">
           <ProgressPanel
@@ -5143,6 +5228,17 @@ watch(() => obs.obsData.value, scheduleRun)
 .empty-hint {
   opacity: 0.6;
   padding: 1rem;
+}
+.saved-view {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 1rem;
+}
+.saved-view p {
+  margin: 0;
+  opacity: 0.8;
 }
 .add-plot-row {
   display: flex;

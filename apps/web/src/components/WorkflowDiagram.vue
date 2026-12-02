@@ -6,8 +6,9 @@
  * box is coloured by what set its values, as CA's provenance diagram is: calibrated (an
  * optimiser fitted it), set by hand, an analysis, a surrogate.
  *
- * Click a box to change that step's settings in its panel; double-click it to open it (`open`:
- * its plots, progress and analysis);
+ * Click a box to select it (outlined: it loads nothing); double-click it to open it (`open`:
+ * its plots, progress and analysis, which App loads once, to look at -- its settings are
+ * changed from its details);
  * drag it to move it (to another row, or further right: never left of what it takes from,
  * so every arrow still points right); drag from the handle on its right edge onto another
  * box to draw an arrow (`connect`), and double-click an arrow to change what it passes
@@ -50,7 +51,7 @@ const props = defineProps({
   layout: { type: Object, default: null },
   busy: { type: Boolean, default: false },
 })
-const emit = defineEmits(['select', 'open', 'delete', 'place', 'place-many', 'add-draft',
+const emit = defineEmits(['open', 'delete', 'place', 'place-many', 'add-draft',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
   'figure', 'origin', 'refused', 'notice'])
 
@@ -207,7 +208,7 @@ function data(step) {
   if (step.obs_data) out.push(`obs_data: ${typeof step.obs_data === 'string' ? fileName(step.obs_data) : 'inline'}`)
   if (step.params_for_id) out.push(`params_for_id: ${typeof step.params_for_id === 'string' ? fileName(step.params_for_id) : 'inline'}`)
   if (step.description) out.push(step.description)
-  out.push('Click: change its settings. Double-click: open it. Drag onto another step: move it there.')
+  out.push('Click: select it. Double-click: open it, with its saved results. Drag onto another step: move it there.')
   return out.join('\n')
 }
 
@@ -666,6 +667,10 @@ function onDropNew(event) {
   }
 }
 
+// The step box last clicked, outlined. A click only selects: opening (a double-click, which
+// also fires two clicks) is what loads a step, so a click loads nothing.
+const picked = ref(null)
+
 /** A click on a box selects it, unless the box was just moved. */
 function onBoxClick(step) {
   if (justMoved) {
@@ -674,7 +679,8 @@ function onBoxClick(step) {
   }
   // a new step after the target is set up in its form; another is made by the next run
   if (step.draft && step.on_target && !step.action) emit('setup-sweep', step.id)
-  else emit(step.draft ? 'select-draft' : 'select', step.id)
+  else if (step.draft) emit('select-draft', step.id)
+  else picked.value = step.id
 }
 
 function boxStyle(b) {
@@ -866,6 +872,7 @@ function onPanEnd(event) {
         class="wf-box wf-node"
         :class="[classOf(b.step), {
           editing: b.step.id === editing,
+          picked: b.step.id === picked,
           doomed: doomed.includes(b.step.id),
           moving: moving?.id === b.step.id && moving.moved,
           over: drawing && drawing.over === b.step.id && drawing.source !== b.step.id && !drawing.blocked,
@@ -1012,8 +1019,8 @@ function onPanEnd(event) {
       <span class="k unrecorded">origin not recorded</span>
     </div>
     <p class="wf-help">
-      Drag the chart to move along it · click a step to change its settings · double-click to
-      open it · drag a step to move it · drag from a step's right-hand handle onto another
+      Drag the chart to move along it · click a step to select it · double-click to open it and
+      see its results (Details there changes its settings) · drag a step to move it · drag from a step's right-hand handle onto another
       to draw an arrow · double-click an arrow to change what it passes · the bin deletes it
     </p>
   </div>
@@ -1134,6 +1141,9 @@ function onPanEnd(event) {
 }
 .wf-node:hover {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--p-primary-color, #4f8cff) 40%, transparent);
+}
+.wf-node.picked {
+  box-shadow: 0 0 0 2px var(--p-text-muted-color, #aaa);
 }
 .wf-node.editing {
   box-shadow: 0 0 0 3px var(--p-primary-color, #4f8cff);

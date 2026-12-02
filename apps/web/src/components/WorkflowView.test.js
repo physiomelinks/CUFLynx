@@ -151,6 +151,27 @@ describe('WorkflowView: going into a step (#467)', () => {
     expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toBe(null)
   })
 
+  it('a real double-click (two clicks, then dblclick) asks once to open, and never to edit', async () => {
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps },
+      global: { stubs: { ...stubs, WorkflowDiagram: false } },
+    })
+    const box = v.find('[data-testid="workflow-node-calib-1"]')
+    await box.trigger('click')
+    await box.trigger('click')
+    await box.trigger('dblclick')
+    expect(v.emitted('open-step')).toEqual([['calib-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
+  })
+
+  it('a step named in an origin is opened, not marked for editing', async () => {
+    const v = view({ steps })
+    v.findComponent({ name: 'WorkflowEdgeDetail' }).vm.$emit('step', 'calib-1')
+    await flushPromises()
+    expect(v.emitted('open-step')).toEqual([['calib-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
+  })
+
   it("shows the details of the step asked for (the bar's Details)", () => {
     const v = view({ steps, inspect: 'sobol-1' })
     expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toEqual(steps[1])

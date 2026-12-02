@@ -100,6 +100,7 @@ vi.mock('./lib/api', () => ({
 }))
 
 import {
+  followWorkingDir,
   getWorkflow,
   getWorkflowStepInput,
   loadWorkflow,
@@ -4062,4 +4063,134 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     await flushPromises()
     expect(view(wrapper).exists()).toBe(true)
   })
+})
+
+describe('App.vue: a step opened to look at it (#467, user testing)', () => {
+  const MODEL = 'opened-step-model'
+  const DESCRIBED = {
+    loaded: true, path: '/p/w.json',
+    workflow: { workflow_name: 'w', target: { cellml_model_path: 'm.cellml' },
+                steps: [{ id: 'calib-1' }, { id: 'calib-2' }] },
+    // calib-1 has run; calib-2 has not
+    status: { steps: { 'calib-1': { status: 'done', best_cost: 0.1 } } },
+  }
+  const study = (id) => ({
+    model_id: MODEL, model_filename: 'm.cellml',
+    obs_data: { filename: 'o.json', protocol_info: { pre_times: [0], sim_times: [[5]] },
+                data_items: [] },
+    params_for_id: { filename: 'p.json',
+                     params: [{ qname: 'm/a', min: 0, max: 2, initial_value: 1 }] },
+    workflow_view: { view: id },
+  })
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 400))
+  const runsOfStep = () => runProtocol.mock.calls.filter((c) => c[0] === MODEL)
+  const view = (wrapper) => wrapper.findComponent({ name: 'WorkflowView' })
+  const miniMap = (wrapper) => wrapper.findComponent({ name: 'WorkflowMiniMap' })
+
+  async function atChart() {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.wf.described.value = DESCRIBED
+    await flushPromises()
+    return wrapper
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
+    runProtocol.mockResolvedValue({ experiments: [] })
+    // the working dir followed (debounced) while a test waits: the same workflow
+    followWorkingDir.mockResolvedValue(DESCRIBED)
+  })
+  afterEach(() => {
+    openWorkflowView.mockReset().mockResolvedValue(null)
+    followWorkingDir.mockResolvedValue({ loaded: false })
+  })
+
+  it('a step that has run shows its saved results and starts no live run', async () => {
+    const wrapper = await atChart()
+    view(wrapper).vm.$emit('open-step', 'calib-1')
+    await flushPromises()
+    await settle()
+    await flushPromises()
+    expect(wrapper.vm.model.modelId.value).toBe(MODEL)
+    expect(wrapper.vm.canRun).toBe(true)
+    expect(runsOfStep()).toHaveLength(0)
+    expect(simulate).not.toHaveBeenCalled()
+    const saved = wrapper.find('[data-testid="workflow-step-saved"]')
+    expect(saved.exists()).toBe(true)
+    expect(saved.text()).toContain("Showing calib-1's saved results in Progress and Analysis")
+  })
+
+  it('Simulate runs it live, and so does a parameter changed', async () => {
+    const wrapper = await atChart()
+    view(wrapper).vm.$emit('open-step', 'calib-1')
+    await flushPromises()
+    await settle()
+    await wrapper.find('[data-testid="workflow-step-simulate"]').trigger('click')
+    await flushPromises()
+    expect(runsOfStep()).toHaveLength(1)
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+
+    // opened again (another step, then back): held again, until a value is changed
+    miniMap(wrapper).vm.$emit('open', 'calib-2')
+    await flushPromises()
+    await settle()
+    runProtocol.mockClear()
+    miniMap(wrapper).vm.$emit('open', 'calib-1')
+    await flushPromises()
+    await settle()
+    expect(runsOfStep()).toHaveLength(0)
+    wrapper.vm.sliders.setValue('m/a', 1.5)
+    await flushPromises()
+    await settle()
+    await flushPromises()
+    expect(runsOfStep()).toHaveLength(1)
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+  })
+
+  it('a step that has not run loads and runs live, as before', async () => {
+    const wrapper = await atChart()
+    view(wrapper).vm.$emit('open-step', 'calib-2')
+    await flushPromises()
+    await settle()
+    await flushPromises()
+    expect(runsOfStep()).toHaveLength(1)
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+  })
+
+  it('opening a step does not mark it for editing', async () => {
+    const wrapper = await atChart()
+    const before = wrapper.vm.wf.target.value
+    const leftTab = wrapper.vm.leftTab
+    view(wrapper).vm.$emit('open-step', 'calib-1')
+    await flushPromises()
+    miniMap(wrapper).vm.$emit('open', 'calib-2')
+    await flushPromises()
+    expect(wrapper.vm.wf.target.value).toEqual(before)
+    expect(wrapper.vm.wf.target.value.mode).toBe('default')
+    expect(wrapper.vm.leftTab).toBe(leftTab)
+    // only the explicit edit path ("Change its settings") marks it
+    bar(wrapper).vm.$emit('back')
+    await flushPromises()
+    view(wrapper).vm.$emit('select-step', 'calib-1')
+    await flushPromises()
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'calib-1' })
+  })
+
+  it('one open is one /api/workflow/view, and the open step again is none', async () => {
+    const wrapper = await atChart()
+    view(wrapper).vm.$emit('open-step', 'calib-1')
+    await flushPromises()
+    expect(openWorkflowView).toHaveBeenCalledTimes(1)
+    // the mini map's dot of the step already open
+    miniMap(wrapper).vm.$emit('open', 'calib-1')
+    await flushPromises()
+    expect(openWorkflowView).toHaveBeenCalledTimes(1)
+    miniMap(wrapper).vm.$emit('open', 'calib-2')
+    await flushPromises()
+    expect(openWorkflowView).toHaveBeenCalledTimes(2)
+  })
+
+  const bar = (wrapper) => wrapper.findComponent({ name: 'WorkflowBar' })
 })
