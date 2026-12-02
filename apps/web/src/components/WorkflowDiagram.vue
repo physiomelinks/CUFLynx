@@ -329,29 +329,39 @@ const cells = computed(() => {
   return col
 })
 
-// -- folding a stage: its steps drawn as one summary box -------------------------------------
-// A fold is kept by the stage's column in the layout's own numbering (`raw`), so it stays on
-// the same steps when the chart closes up an emptied column.
+// -- folding a column: its boxes drawn as one summary box ------------------------------------
+// Stage columns and the outputs columns right of the target fold; the inputs, model and target
+// columns do not, nor does a column of one box. A stage's fold is kept by its column in the
+// layout's own numbering (`raw`), so it stays on the same steps when the chart closes up an
+// emptied column; an outputs column has no layout number and is kept as `out:<n>`, its n-th
+// column after the target.
 const FOLD_STORE = 'cuflynx-workflow-folds:'
-const folded = ref(new Set()) // raw columns
+const folded = ref(new Set()) // fold keys
+const isFoldKey = (k) => Number.isFinite(k) || (typeof k === 'string' && /^out:\d+$/.test(k))
 
-/** Each stage column drawn, by its raw column: `{drawn: raw}`. */
-const stageRaw = computed(() => {
+/** Each column that can fold (two boxes or more), by its fold key: `{drawn: key}`. */
+const foldKeys = computed(() => {
   const out = {}
   for (const s of mainSteps.value) {
     const p = placed.value[s.id]
     if (p) out[p.col + colOffset.value] = p.raw
   }
+  const boxesIn = {}
+  for (const c of Object.values(cells.value)) {
+    boxesIn[c.col] = (boxesIn[c.col] ?? 0) + 1
+    if (hasTarget.value && c.col > targetCol.value) out[c.col] = `out:${c.col - targetCol.value}`
+  }
+  for (const col of Object.keys(out)) if ((boxesIn[col] ?? 0) < 2) delete out[col]
   return out
 })
-/** The drawn columns folded: `{drawn: [step ids, top to bottom]}`. */
+/** The drawn columns folded: `{drawn: [box ids, top to bottom]}` (step ids, `figure:<id>`). */
 const foldedCols = computed(() => {
   const out = {}
-  for (const [col, raw] of Object.entries(stageRaw.value)) {
-    if (folded.value.has(raw)) out[col] = []
+  for (const [col, key] of Object.entries(foldKeys.value)) {
+    if (folded.value.has(key)) out[col] = []
   }
   for (const [id, c] of Object.entries(cells.value)) {
-    if (c.kind === 'step' && out[c.col] && !afterTarget.value.has(id)) out[c.col].push(id)
+    if ((c.kind === 'step' || c.kind === 'figure') && out[c.col]) out[c.col].push(id)
   }
   return out
 })
@@ -360,7 +370,7 @@ function loadFolds(key) {
   if (!key) return new Set()
   try {
     const raw = JSON.parse(globalThis.localStorage?.getItem(FOLD_STORE + key) ?? '[]')
-    return new Set(Array.isArray(raw) ? raw.filter(Number.isFinite) : [])
+    return new Set(Array.isArray(raw) ? raw.filter(isFoldKey) : [])
   } catch {
     return new Set()
   }
@@ -376,9 +386,9 @@ function saveFolds(next) {
   }
 }
 watch(() => props.storageKey, (key) => { folded.value = loadFolds(key) }, { immediate: true })
-// a folded column emptied (its steps moved or deleted) is forgotten; not while the workflow
-// switches, when the steps are still the last one's
-watch([stageRaw, () => props.storageKey], ([cols, key], [before, keyBefore]) => {
+// a folded column emptied or left with one box (its steps moved or deleted) is unfolded and
+// forgotten; not while the workflow switches, when the steps are still the last one's
+watch([foldKeys, () => props.storageKey], ([cols, key], [before, keyBefore]) => {
   if (key !== keyBefore || !before) return
   const now = new Set(Object.values(cols))
   const gone = [...folded.value].filter((raw) => !now.has(raw) && Object.values(before).includes(raw))
@@ -386,15 +396,15 @@ watch([stageRaw, () => props.storageKey], ([cols, key], [before, keyBefore]) => 
 })
 
 function toggleFold(col) {
-  const raw = stageRaw.value[col]
-  if (raw == null) return
+  const key = foldKeys.value[col]
+  if (key == null) return
   const next = new Set(folded.value)
-  if (next.has(raw)) next.delete(raw)
-  else next.add(raw)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
   saveFolds(next)
 }
 function foldAll() {
-  saveFolds(new Set(Object.values(stageRaw.value)))
+  saveFolds(new Set(Object.values(foldKeys.value)))
 }
 function unfoldAll() {
   saveFolds(new Set())
@@ -474,21 +484,28 @@ function foldOf(id) {
   return c && foldedCols.value[c.col]?.includes(id) ? `fold-${c.col}` : null
 }
 
-/** One box per folded column: its stage, its steps' states counted, its worst state. */
+/** One box per folded column: what it holds, its steps' states counted, their worst state
+ * (an external figure has no state: a column of them only is `none`). */
 const summaries = computed(() => Object.entries(foldedCols.value).map(([key, ids]) => {
   const col = Number(key)
   const stateOf = (id) => props.states[id] ?? 'not_run'
+  const steps = ids.filter((id) => cells.value[id]?.kind === 'step')
+  const figures = ids.length - steps.length
   const counts = {}
-  for (const id of ids) counts[stateOf(id)] = (counts[stateOf(id)] ?? 0) + 1
-  const worst = ids.map(stateOf).reduce((a, b) => ((WORST[b] ?? 0) > (WORST[a] ?? 0) ? b : a), 'done')
+  for (const id of steps) counts[stateOf(id)] = (counts[stateOf(id)] ?? 0) + 1
+  const worst = !steps.length ? 'none'
+    : steps.map(stateOf).reduce((a, b) => ((WORST[b] ?? 0) > (WORST[a] ?? 0) ? b : a), 'done')
   const order = [...COUNT_ORDER, ...Object.keys(counts).filter((k) => !COUNT_ORDER.includes(k))]
+  const noun = !figures ? 'step' : !steps.length ? 'figure' : 'item'
+  const where = typeof foldKeys.value[col] === 'string' ? 'Outputs' : `Stage ${col - colOffset.value + 1}`
   return {
     id: `fold-${col}`, col, x: colX(col), y: colY(col, 0),
-    title: `Stage ${col - colOffset.value + 1} · ${ids.length} step${ids.length === 1 ? '' : 's'}`,
+    title: `${where} · ${ids.length} ${noun}s`,
     counts: order.filter((k) => counts[k]).map((k) => `${counts[k]} ${STATE_WORDS[k] ?? k}`).join(' · '),
     worst: WORST_AS[worst] ?? worst,
-    tip: [...ids.map((id) => `${id}: ${STATE_WORDS[stateOf(id)] ?? stateOf(id)}`),
-      'Click to show its steps.'].join('\n'),
+    tip: [...ids.map((id) => (id.startsWith('figure:') ? `${id.slice(7)}: external figures`
+      : `${id}: ${STATE_WORDS[stateOf(id)] ?? stateOf(id)}`)),
+    'Click to show them.'].join('\n'),
   }
 }))
 const summaryById = computed(() => Object.fromEntries(summaries.value.map((s) => [s.id, s])))
@@ -496,6 +513,8 @@ const byId = computed(() => Object.fromEntries(boxes.value.map((b) => [b.step.id
 const modelBox = computed(() => (hasModel.value ? at('model') : null))
 const targetBox = computed(() => (hasTarget.value ? at('target') : null))
 const figureBoxes = computed(() => props.figures.map((f) => ({ figure: f, ...at(`figure:${f.id}`) })))
+// the figure boxes drawn: none of a folded column's
+const shownFigures = computed(() => figureBoxes.value.filter((fb) => !foldOf(`figure:${fb.figure.id}`)))
 const originBoxes = computed(() =>
   hasModel.value ? (props.origins?.boxes ?? []).map((o) => ({ origin: o, ...at(`origin:${o.id}`) })) : [],
 )
@@ -950,6 +969,15 @@ function onPanEnd(event) {
 
 <template>
   <div class="wf-chart-wrap" data-testid="workflow-diagram">
+    <!-- above the chart, not in its header row: there they covered the last column's header,
+         and were scaled with the chart -->
+    <div v-if="Object.keys(foldKeys).length" class="wf-fold-all">
+      <button type="button" class="wf-fold" data-testid="workflow-fold-all"
+              title="Fold every column of two boxes or more into one box" @click.stop="foldAll">Collapse all</button>
+      ·
+      <button type="button" class="wf-fold" data-testid="workflow-unfold-all"
+              title="Show every folded column's boxes" @click.stop="unfoldAll">Expand all</button>
+    </div>
     <div
       ref="pan"
       class="wf-pan"
@@ -979,22 +1007,14 @@ function onPanEnd(event) {
           :title="h.tip"
           :data-testid="`workflow-col-head-${h.col}`"
         ><button
-          v-if="stageRaw[h.col] != null"
+          v-if="foldKeys[h.col] != null"
           type="button"
-          class="wf-fold pi"
-          :class="foldedCols[h.col] ? 'pi-chevron-right' : 'pi-chevron-down'"
-          :title="foldedCols[h.col] ? 'Show this stage\'s steps' : 'Fold this stage into one box'"
-          :aria-label="foldedCols[h.col] ? 'Expand stage' : 'Collapse stage'"
+          class="wf-fold"
+          :title="foldedCols[h.col] ? 'Show this column\'s boxes' : 'Fold this column into one box'"
+          :aria-label="foldedCols[h.col] ? 'Expand column' : 'Collapse column'"
           :data-testid="`workflow-col-fold-${h.col}`"
           @click.stop="toggleFold(h.col)"
-        />{{ h.text }}</div>
-        <span v-if="Object.keys(stageRaw).length" class="wf-fold-all">
-          <button type="button" class="wf-fold" data-testid="workflow-fold-all"
-                  title="Fold every stage into one box" @click.stop="foldAll">Collapse all</button>
-          ·
-          <button type="button" class="wf-fold" data-testid="workflow-unfold-all"
-                  title="Show every stage's steps" @click.stop="unfoldAll">Expand all</button>
-        </span>
+        ><i class="pi" :class="foldedCols[h.col] ? 'pi-chevron-right' : 'pi-chevron-down'" /></button>{{ h.text }}</div>
       </div>
       <svg class="wf-edges" :width="width" :height="height" aria-hidden="true">
         <defs>
@@ -1073,11 +1093,11 @@ function onPanEnd(event) {
         @click="toggleFold(sb.col)"
       >
         <div class="wf-row1">
-          <span class="wf-dot" :data-state="sb.worst" />
+          <span v-if="sb.worst !== 'none'" class="wf-dot" :data-state="sb.worst" />
           <strong class="wf-id">{{ sb.title }}</strong>
         </div>
         <div class="wf-row2"><span class="wf-detail">{{ sb.counts }}</span></div>
-        <div class="wf-tag">folded · click to show its steps</div>
+        <div class="wf-tag">folded · click to show them</div>
       </div>
 
       <div
@@ -1157,7 +1177,7 @@ function onPanEnd(event) {
       </div>
 
       <div
-        v-for="fb in figureBoxes"
+        v-for="fb in shownFigures"
         :key="fb.figure.id"
         class="wf-box sim wf-figure"
         :style="{ left: `${fb.x}px`, top: `${fb.y}px`, width: `${W}px`, height: `${H}px` }"
@@ -1574,20 +1594,18 @@ function onPanEnd(event) {
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 0.7rem;
   cursor: pointer;
 }
+/* the chevron is counter-scaled with the header's text (--wf-head-k, set on .wf-col-head) */
+.wf-fold .pi { font-size: calc(0.7rem / var(--wf-head-k, 1)); }
 .wf-fold:hover { color: var(--p-text-color, #ddd); }
 .wf-fold-all {
-  position: absolute;
-  top: 5px;
-  right: 4px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--p-content-background, #1e1e1e) 88%, transparent);
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.3rem;
+  margin-bottom: 0.2rem;
   color: var(--p-text-muted-color, #888);
   font-size: 0.72rem;
-  pointer-events: auto;
 }
 .wf-key {
   display: flex;
