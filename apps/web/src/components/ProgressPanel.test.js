@@ -401,4 +401,51 @@ describe('ProgressPanel sections (CA #702 progress files)', () => {
     const w = mount(ProgressPanel, { props: { costHistory: [[1.0], [0.5]] } })
     expect(w.get('[data-testid="progress-calibration"] h2').text()).toBe('Calibration')
   })
+
+  describe('clicking a point sets the parameters (#272)', () => {
+    // A stand-in for the Chart.js chart: the line nearest the click.
+    const chartNear = (datasetIndex, index) => ({
+      getElementsAtEventForMode: () => [{ datasetIndex, index }],
+    })
+
+    it('a single-start run sends the generation, denormalised', () => {
+      const wrapper = mount(ProgressPanel, {
+        props: {
+          costHistory: [[2.0], [1.0]],
+          paramNames: ['a p', 'a q'],
+          paramHistory: [[0.0, 0.5], [0.25, 1.0]],
+          paramSpecs: { 'a/p': { min: 1, max: 5 } },
+        },
+      })
+      wrapper.vm.costOptions.onClick({}, [{ index: 1 }])
+      wrapper.vm.paramOptions.onClick({}, [{ index: 0 }])
+      expect(wrapper.emitted('set-params').map(([e]) => e)).toEqual([
+        // a/q has no range, so its value cannot be denormalised: null, never 0.5
+        { labels: ['a p', 'a q'], values: [2, null], source: 'generation 1' },
+        { labels: ['a p', 'a q'], values: [1, null], source: 'generation 0' },
+      ])
+      expect(wrapper.find('[data-testid="progress-click-hint"]').exists()).toBe(true)
+    })
+
+    it('a multi-start run sends the start nearest the click', () => {
+      const startParams = {
+        param_names: ['a p', 'a q'],
+        starts: [
+          [[1, 10], [2, 20]],
+          [[3, 30], [4, 40]],
+        ],
+      }
+      const wrapper = mount(ProgressPanel, {
+        props: { startCosts: [[5, 4], [6, 3]], startParams },
+      })
+      // cost chart: one line per start
+      wrapper.vm.costOptions.onClick({}, [], chartNear(1, 0))
+      // parameter chart: lines parameter-major, so line 3 is a q of start 1
+      wrapper.vm.startParamOptions.onClick({}, [], chartNear(3, 1))
+      expect(wrapper.emitted('set-params').map(([e]) => e)).toEqual([
+        { labels: ['a p', 'a q'], values: [3, 30], source: 'start 1, iteration 0' },
+        { labels: ['a p', 'a q'], values: [4, 40], source: 'start 1, iteration 1' },
+      ])
+    })
+  })
 })

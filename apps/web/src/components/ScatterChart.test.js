@@ -126,4 +126,15 @@ describe('ScatterChart', () => {
     expect(w.find('polyline').exists()).toBe(false)
     expect(w.find('rect[data-testid="chart-line"]').exists()).toBe(true)
   })
+
+  it('emits the index of a clicked point only when the chart is clickable (#272)', async () => {
+    const points = [{ x: 1, y: 1 }, { x: 2, y: 2 }]
+    const still = mountChart({ points })
+    await still.findAll('[data-testid="chart-point"]')[1].trigger('click')
+    expect(still.emitted('point-click')).toBeUndefined()
+
+    const clickable = mountChart({ points, clickable: true })
+    await clickable.findAll('[data-testid="chart-point"]')[1].trigger('click')
+    expect(clickable.emitted('point-click')).toEqual([[1]])
+  })
 })

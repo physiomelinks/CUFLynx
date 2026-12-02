@@ -90,7 +90,15 @@ const props = defineProps({
   iaProfiles: { type: Array, default: null },
 })
 
-const emit = defineEmits(['adopt-reduction', 'select-result', 'remove-result', 'clear-results'])
+// `set-params`: a held-out emulator point was clicked; { labels, values, source }
+// for App to put on the sliders (#272).
+const emit = defineEmits([
+  'adopt-reduction',
+  'select-result',
+  'remove-result',
+  'clear-results',
+  'set-params',
+])
 
 // ---- Validation ------------------------------------------------------------
 // Read from CA's validation_results.json; nothing is recomputed here. The scores
@@ -313,6 +321,18 @@ const residualByParam = computed(() => {
     }
   })
 })
+
+/** Set the sliders to held-out point `i`'s parameters (real units, CA's labels). */
+function setParamsToEmulatorPoint(i) {
+  const pts = props.emulatorErrorPoints
+  const theta = pts?.theta?.[i]
+  if (!Array.isArray(theta)) return
+  emit('set-params', {
+    labels: pts.param_entry_labels ?? [],
+    values: theta,
+    source: `emulator held-out point ${i + 1}`,
+  })
+}
 
 /** What the residual axis is divided by, for the axis label and the caption. */
 const RESIDUAL_BASIS = {
@@ -851,6 +871,9 @@ function sectionOpen(key) {
             </select>
           </label>
 
+          <p class="emu-error-note" data-testid="emu-click-hint">
+            Click a point to set the parameters to the ones it was simulated at.
+          </p>
           <section v-fold class="error-chart">
             <h3>Predicted vs simulated</h3>
             <ScatterChart
@@ -862,6 +885,8 @@ function sectionOpen(key) {
               y-label="emulated"
               guide="diagonal"
               square
+              clickable
+              @point-click="setParamsToEmulatorPoint"
             />
             <small class="emu-error-note">
               Points on the diagonal are exact. Both axes share one range — a
@@ -883,6 +908,8 @@ function sectionOpen(key) {
               :x-label="param.label"
               :y-label="residualBasis.axis"
               guide="zero"
+              clickable
+              @point-click="setParamsToEmulatorPoint"
             />
             <small class="emu-error-note">
               Structure here — a trend, or a cluster far from the line — means the

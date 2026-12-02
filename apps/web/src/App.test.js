@@ -3900,3 +3900,32 @@ describe('App.vue Identifiability tab', () => {
     )
   })
 })
+
+describe('clicking a plotted point sets the parameters (#272)', () => {
+  it('puts the point on the sliders, a group on its one slider, and says what it did', async () => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.paramsForId.importParams([
+      { qname: 'a/p', min: 0, max: 10, initial_value: 1 },
+      { qname: 'a/k', qnames: ['a/k', 'b/k'], min: 0, max: 1, initial_value: 0.5 },
+    ])
+    wrapper.findComponent({ name: 'ProgressPanel' }).vm.$emit('set-params', {
+      labels: ['a p', 'a/k+b/k', 'c/z'],
+      values: [4, 0.2, 9],
+      source: 'generation 3',
+    })
+    await nextTick()
+
+    expect(wrapper.vm.sliders.sliders['a/p'].value).toBe(4)
+    expect(wrapper.vm.sliders.sliders['a/k'].value).toBe(0.2)
+    // no stray slider for a group member, nor for a parameter without one
+    expect(wrapper.vm.sliders.sliders['b/k']).toBeUndefined()
+    expect(wrapper.vm.sliders.sliders['c/z']).toBeUndefined()
+    // (shallowMount stubs the Message, so its text is read from the state it shows)
+    expect(wrapper.find('[data-testid="point-notice"]').exists()).toBe(true)
+    expect(wrapper.vm.pointNotice).toEqual({
+      text: 'Parameters set to generation 3 (2 values).',
+      unmatched: ['c/z'],
+    })
+  })
+})

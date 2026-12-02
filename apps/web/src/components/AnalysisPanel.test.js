@@ -544,6 +544,25 @@ describe('emulator error', () => {
     expect(wrapper.findAll('[data-testid="emu-residual"]')).toHaveLength(2)
   })
 
+  it('clicking a held-out point asks for the parameters it was simulated at (#272)', async () => {
+    const wrapper = mount(AnalysisPanel, {
+      props: { emulatorMetadata: METADATA, emulatorErrorPoints: POINTS },
+    })
+    // the second point, in the parity plot and in a residual plot alike
+    await wrapper.findAll('[data-testid="emu-parity"] [data-testid="chart-point"]')[1].trigger('click')
+    await wrapper.findAll('[data-testid="emu-residual"]')[0]
+      .findAll('[data-testid="chart-point"]')[1].trigger('click')
+    const sent = wrapper.emitted('set-params')
+    expect(sent).toHaveLength(2)
+    for (const [payload] of sent) {
+      expect(payload).toEqual({
+        labels: ['a/p', 'a/q'],
+        values: [0.9, 2.0],
+        source: 'emulator held-out point 2',
+      })
+    }
+  })
+
   it('gives every emulator plot named, ticked axes', () => {
     // A scatter with no axes shows the shape of the error but not its size.
     const wrapper = mount(AnalysisPanel, {
