@@ -3653,11 +3653,11 @@ describe('App.vue: calibrating PhLynx selections (PhLynx #492)', () => {
     vi.clearAllMocks()
   })
 
-  // The Workflow view, dropped down from the Workflow bar; WorkflowPanel's props and
-  // events pass through it.
+  // The Workflow view's chart, entered from the Workflow bar when none is loaded (a loaded
+  // one is always shown); WorkflowPanel's props and events pass through it.
   async function openView(wrapper) {
-    if (!wrapper.findComponent({ name: 'WorkflowBar' }).props('open')) {
-      wrapper.findComponent({ name: 'WorkflowBar' }).vm.$emit('toggle')
+    if (!wrapper.findComponent({ name: 'WorkflowBar' }).props('level')) {
+      wrapper.findComponent({ name: 'WorkflowBar' }).vm.$emit('enter')
       await flushPromises()
     }
     return wrapper.findComponent({ name: 'WorkflowView' })
@@ -3675,7 +3675,7 @@ describe('App.vue: calibrating PhLynx selections (PhLynx #492)', () => {
     })
     await flushPromises()
     expect(loadWorkflow).toHaveBeenCalledWith(expect.objectContaining({ path: SELECTION_WORKFLOW.path }))
-    expect(wrapper.findComponent({ name: 'WorkflowBar' }).props('open')).toBe(true)
+    expect(wrapper.findComponent({ name: 'WorkflowBar' }).props('level')).toBe('chart')
     expect(wrapper.findComponent({ name: 'WorkflowView' }).exists()).toBe(true)
   })
 
@@ -3912,11 +3912,9 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
   const miniMap = (wrapper) => wrapper.findComponent({ name: 'WorkflowMiniMap' })
   const centre = (wrapper) => wrapper.find('.col-center')
 
-  // the Workflow view open on its chart
+  // a workflow loaded, which shows its chart
   async function atChart() {
     const wrapper = shallowMount(App)
-    await flushPromises()
-    bar(wrapper).vm.$emit('toggle')
     await flushPromises()
     wrapper.vm.wf.described.value = DESCRIBED
     await flushPromises()
@@ -3945,7 +3943,7 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     // the step loads as the study, as a click in the chart loads it
     expect(openWorkflowView).toHaveBeenCalledWith('calib-1', expect.anything(), {})
     expect(bar(wrapper).props('step')).toBe('calib-1')
-    expect(bar(wrapper).props('open')).toBe(true)
+    expect(bar(wrapper).props('level')).toBe('step')
     expect(miniMap(wrapper).exists()).toBe(true)
     expect(miniMap(wrapper).props('current')).toBe('calib-1')
     expect(miniMap(wrapper).props('steps').map((s) => s.id)).toEqual(['calib-1', 'sobol-1'])
@@ -3972,11 +3970,67 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     expect(view(wrapper).exists()).toBe(true)
     expect(miniMap(wrapper).exists()).toBe(false)
     expect(bar(wrapper).props('step')).toBe(null)
-    // and the bar's name, at the chart, leaves the Workflow view as before
-    bar(wrapper).vm.$emit('toggle')
+    expect(bar(wrapper).props('level')).toBe('chart')
+  })
+
+  it('a loaded workflow is always shown: nothing but Close workflow leaves it', async () => {
+    const wrapper = await atChart()
+    expect(bar(wrapper).props('loaded')).toBe(true)
+    // the root crumb at the chart is plain text; the entry's and leave's events do nothing
+    bar(wrapper).vm.$emit('leave')
+    bar(wrapper).vm.$emit('enter')
     await flushPromises()
+    expect(bar(wrapper).props('level')).toBe('chart')
+    expect(view(wrapper).exists()).toBe(true)
+    wrapper.vm.workflowOpen = false
+    await flushPromises()
+    expect(view(wrapper).exists()).toBe(true)
+    // inside a step, the tabs stay in it
+    await intoStep(wrapper)
+    for (const tab of ['plots', 'progress', 'analysis']) {
+      await wrapper.find(`[data-testid="tab-${tab}"]`).trigger('click')
+      expect(bar(wrapper).props('level')).toBe('step')
+    }
+  })
+
+  it('Close workflow closes it and goes back to the plain study', async () => {
+    const { closeWorkflow } = await import('./lib/api')
+    closeWorkflow.mockResolvedValueOnce({ loaded: false })
+    const wrapper = await atChart()
+    await intoStep(wrapper)
+    bar(wrapper).vm.$emit('close')
+    await flushPromises()
+    expect(closeWorkflow).toHaveBeenCalledTimes(1)
+    expect(wrapper.vm.wf.loaded.value).toBe(false)
+    expect(bar(wrapper).props('level')).toBe(null)
     expect(view(wrapper).exists()).toBe(false)
-    expect(wrapper.vm.workflowOpen).toBe(false)
+    expect(miniMap(wrapper).exists()).toBe(false)
+    expect(centre(wrapper).classes()).not.toContain('wf-open')
+  })
+
+  it('a workflow loaded goes to its chart', async () => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    expect(bar(wrapper).props('level')).toBe(null)
+    expect(view(wrapper).exists()).toBe(false)
+    wrapper.vm.wf.described.value = DESCRIBED
+    await flushPromises()
+    expect(bar(wrapper).props('level')).toBe('chart')
+    expect(view(wrapper).exists()).toBe(true)
+  })
+
+  it('with none loaded, the entry opens the chart, and Back to the study leaves it', async () => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    bar(wrapper).vm.$emit('enter')
+    await flushPromises()
+    expect(bar(wrapper).props('level')).toBe('chart')
+    expect(bar(wrapper).props('loaded')).toBe(false)
+    expect(view(wrapper).exists()).toBe(true)
+    bar(wrapper).vm.$emit('leave')
+    await flushPromises()
+    expect(bar(wrapper).props('level')).toBe(null)
+    expect(view(wrapper).exists()).toBe(false)
   })
 
   it('a dot of the mini map moves to that step', async () => {

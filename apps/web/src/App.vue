@@ -1241,19 +1241,35 @@ for (const [job, kind] of [[calib, 'calibration'], [sa, 'sensitivity'], [uq, 'uq
   )
 }
 
-// The Workflow view's level in the centre column: null (closed: the app as with no
-// workflow), 'chart' (the whole chart and its run controls, no plots tabs) or 'step' (inside
+// The Workflow view's level in the centre column: null (the plain study, with no workflow
+// loaded), 'chart' (the whole chart and its run controls, no plots tabs) or 'step' (inside
 // one step, `workflowStep`: the bar's breadcrumb, the mini map, and its Output plots,
-// Progress and Analysis tabs, which then stay inside the step).
+// Progress and Analysis tabs, which then stay inside the step). While a workflow is loaded
+// the column is always in it: only the bar's Close workflow, which closes it, gets out.
 const workflowLevel = ref(null)
 const workflowStep = ref(null)
 // The step whose details the chart shows (the bar's Details, inside a step), or null.
 const workflowInspect = ref(null)
-// Whether the Workflow view is open, at either level: opening it goes to the chart.
+// Whether the Workflow view is open, at either level: opening it goes to the chart. It is
+// closed only with no workflow loaded.
 const workflowOpen = computed({
   get: () => workflowLevel.value !== null,
-  set: (open) => { workflowLevel.value = open ? (workflowLevel.value ?? 'chart') : null },
+  set: (open) => {
+    if (open) workflowLevel.value = workflowLevel.value ?? 'chart'
+    else if (!wf.loaded.value) workflowLevel.value = null
+  },
 })
+// A workflow loaded (opened, made by a run, restored on a reload): to its chart. Closed
+// (or gone): back to the study.
+watch(() => wf.loaded.value, (loaded, before) => {
+  if (loaded && workflowLevel.value === null) workflowLevel.value = 'chart'
+  else if (!loaded && before) workflowLevel.value = null
+}, { immediate: true })
+/** The bar's Close workflow: close it, back to the plain study. */
+async function onCloseWorkflow() {
+  await wf.close()
+  if (!wf.loaded.value) workflowLevel.value = null
+}
 /** Into a step (a double-click in the chart, a dot of the mini map): it opens as the study. */
 async function onOpenWorkflowStep(stepId) {
   workflowInspect.value = null
@@ -3679,12 +3695,15 @@ watch(() => obs.obsData.value, scheduleRun)
       <section class="col col-center" :class="{ 'wf-open': workflowLevel === 'chart' }">
         <WorkflowBar
           :name="wf.name.value"
-          :open="workflowOpen"
+          :loaded="wf.loaded.value"
+          :level="workflowLevel"
           :step="workflowLevel === 'step' ? workflowStep : null"
           :summary="workflowSummary"
-          @toggle="workflowOpen = !workflowOpen"
+          @enter="workflowOpen = true"
+          @leave="workflowOpen = false"
           @back="workflowLevel = 'chart'"
           @details="onWorkflowStepDetails"
+          @close="onCloseWorkflow"
         />
         <WorkflowMiniMap
           v-if="workflowLevel === 'step'"
@@ -3756,7 +3775,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @move-step="({ step, index }) => wf.moveStep(step, index)"
           @open-step-view="onSelectWorkflowTab"
           @open="onOpenWorkflow"
-          @close="wf.close()"
+          @close="onCloseWorkflow"
           @select="onSelectWorkflowTab"
           @run="onRunWorkflow"
           @cancel="wf.cancel()"

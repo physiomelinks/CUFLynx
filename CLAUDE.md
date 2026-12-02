@@ -185,7 +185,10 @@ ordinary study. The workflow is the level **above** a step (`workflowLevel` in `
 #467): `'chart'` gives the centre column to the chart (no plots tabs); double-clicking a box
 (or a `WorkflowMiniMap.vue` dot) goes into the step (`'step'`: `WorkflowBar`'s breadcrumb +
 Details, the mini map, and its Output plots / Progress / Analysis, whose tabs stay inside the
-step); `null` is the app with no workflow view. A step's `kind` (calibration, sensitivity, reduction, emulation,
+step); `null` is the plain study. While a workflow is loaded the column is always in it (no
+toggle): loading one goes to `'chart'`, and only the bar's Close workflow (`wf.close()`) leaves.
+With none loaded the bar is one entry, "Workflows: open or start one", to the chart's open/new
+controls, with "Back to the study". A step's `kind` (calibration, sensitivity, reduction, emulation,
 identifiability; CA #585) is shown in the step list with what it takes from where; a
 reduction has no model, so no tab. Neither has a `figure` step (CA #705): its arrows are its
 inputs (`input:<parameter>`, `figureInputs`), describe's status lists the files a done one drew
