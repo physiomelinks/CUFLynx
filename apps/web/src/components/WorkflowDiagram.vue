@@ -1102,15 +1102,20 @@ function onPanEnd(event) {
   z-index: 2;
   pointer-events: none;
 }
+/* The zoom draws the chart with transform: scale(--wf-scale); the header text is counter-scaled
+   so it stays readable when zoomed out, up to 2.5x (scale 0.4), where it still ends above the
+   first boxes (HEAD_H + PAD_Y down). Without the variable (no zoom) the factor is 1. */
 .wf-col-head {
+  --wf-head-k: max(var(--wf-scale, 1), 0.4);
   position: absolute;
   top: 3px;
   box-sizing: border-box;
-  padding: 2px 8px;
-  border-radius: 4px;
+  padding: calc(2px / var(--wf-head-k)) calc(8px / var(--wf-head-k));
+  border-radius: calc(4px / var(--wf-head-k));
   background: color-mix(in srgb, var(--p-content-background, #1e1e1e) 88%, transparent);
   color: var(--p-text-muted-color, #888);
-  font-size: 0.72rem;
+  font-size: calc(0.72rem / var(--wf-head-k));
+  line-height: 1.3;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
