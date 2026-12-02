@@ -4,6 +4,7 @@ import { runTargetFor, targetAfterRun } from '../lib/workflowTarget'
 import {
   cancelWorkflow,
   closeWorkflow,
+  copyWorkflowStep,
   deleteWorkflowStep,
   listWorkflows,
   moveWorkflowStep,
@@ -509,8 +510,8 @@ export function useWorkflow(options = {}) {
   const target = ref({ mode: 'default' })
   // The working dir's workflows ({path, name, steps, modified}).
   const workflows = ref([])
-  // A delete that would take more steps with it, waiting to be confirmed:
-  // {step, deleted, rewired, dropped}.
+  // A delete that changes other steps, waiting to be confirmed: {step, deleted, dropped}
+  // (the steps that go with it; the references that go, with the parameters that revert).
   const pendingDelete = ref(null)
 
   function newWorkflow() {
@@ -549,8 +550,8 @@ export function useWorkflow(options = {}) {
   }
 
   /**
-   * Delete a step: done at once when the neighbours can be reconnected; else the steps that
-   * would go with it wait in `pendingDelete` for `confirmDelete`.
+   * Delete a step: done at once when no other step takes from it; else what changes waits in
+   * `pendingDelete` for `confirmDelete`.
    */
   async function deleteStep(stepId, confirm = false) {
     const result = await guarded(() => deleteWorkflowStep(stepId, confirm))
@@ -571,6 +572,22 @@ export function useWorkflow(options = {}) {
   }
   function cancelDelete() {
     pendingDelete.value = null
+  }
+
+
+  /**
+   * Paste a copy of a step right below it; returns '' when done (the copy selected), else
+   * why not (the server's reason).
+   */
+  async function copyStep(stepId) {
+    try {
+      const result = await copyWorkflowStep(stepId)
+      described.value = result
+      selected.value = result.copied ?? selected.value
+      return ''
+    } catch (e) {
+      return errorMessage(e)
+    }
   }
 
   /**
@@ -657,6 +674,7 @@ export function useWorkflow(options = {}) {
     cancelDelete,
     moveStep,
     renameStep,
+    copyStep,
     addDraft,
     chooseDraft,
     deleteDraft,

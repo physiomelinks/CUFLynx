@@ -30,7 +30,7 @@ const props = defineProps({
   running: { type: Boolean, default: false },
 })
 // run: {only} | {toStep} | {fromStep}, the step's id
-const emit = defineEmits(['close', 'select', 'open-view', 'delete', 'run', 'cancel'])
+const emit = defineEmits(['close', 'select', 'open-view', 'delete', 'copy', 'run', 'cancel'])
 
 // the name being typed, and why a rename was refused
 const name = ref('')
@@ -230,6 +230,15 @@ function num(value) {
         title="Load this step's model, with the values earlier steps set, as the current study"
         data-testid="workflow-step-detail-open"
         @click="emit('open-view', step.id)"
+      />
+      <Button
+        label="Copy"
+        size="small"
+        text
+        :disabled="busy"
+        title="Paste a copy of this step right below it, with its own obs_data and params_for_id"
+        data-testid="workflow-step-detail-copy"
+        @click="emit('copy', step.id)"
       />
       <Button
         label="Delete"

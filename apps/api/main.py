@@ -5347,18 +5347,25 @@ def workflow_edge(source: str, target: str, key: str = "") -> dict:
 
 @app.post("/api/workflow/step/delete")
 def workflow_step_delete(req: WorkflowStepDeleteRequest) -> dict:
-    """Delete a step of the open workflow, reconnecting the steps that took from it to what
-    it took from (``study_workflow.delete_plan``).
+    """Delete a step of the open workflow; the steps that took values from it stay, on the
+    model's own values in their place (``study_workflow.delete_plan``).
 
-    When some step has nothing to reconnect to, it would be deleted too: then nothing
-    changes until the request is made again with ``confirm``, and ``applied`` is false with
-    ``deleted`` naming every step that would go. The steps' results stay in the run
-    directory.
+    When other steps would lose values, or go too (a reduction without its sensitivity
+    step), nothing changes until the request is made again with ``confirm``: ``applied`` is
+    false, ``deleted`` names every step that would go and each ``dropped`` reference names
+    its ``parameters`` (those that revert). The steps' results stay in the run directory.
     """
+    import workflow_edges  # noqa: PLC0415
+
     path = _editable_workflow()
     with study_workflow.lock():
         try:
+            raw = study_workflow.read_raw(path)
             result = study_workflow.delete_step(path, req.step, confirm=req.confirm)
+            for change in result["dropped"]:
+                change["parameters"] = workflow_edges.values_passed(
+                    workflow.output_dir or "", raw, change["from"], change["step"],
+                    change["key"])
             if result["applied"]:
                 import workflow_layout  # noqa: PLC0415
 
@@ -5367,6 +5374,41 @@ def workflow_step_delete(req: WorkflowStepDeleteRequest) -> dict:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     described = _reopen_edited(path) if result["applied"] else _workflow_http(workflow.describe)
     return {**result, "workflow": described}
+
+
+class NewWindowRequest(BaseModel):
+    #: The working dir the new window opens on.
+    working_dir: str = ""
+
+
+@app.post("/api/window/new")
+def window_new(req: NewWindowRequest) -> dict:
+    """Start a second CUFLynx server on a free port for another working dir, so a run here
+    keeps going on this one (``new_window.start``); returns ``{url}``, which the page opens
+    in a new tab from a link the user clicks."""
+    import new_window  # noqa: PLC0415
+
+    try:
+        return {"url": new_window.start(req.working_dir.strip())}
+    except (new_window.NewWindowError, OSError) as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/workflow/step/copy")
+def workflow_step_copy(req: WorkflowStepDeleteRequest) -> dict:
+    """Paste a copy of a step of the open workflow right below it on the chart, with its own
+    copies of the step's data files (``study_workflow.copy_step``). Returns the workflow, and
+    the copy's id as ``copied``."""
+    import workflow_layout  # noqa: PLC0415
+
+    path = _editable_workflow()
+    with study_workflow.lock():
+        try:
+            new = study_workflow.copy_step(path, req.step)
+            workflow_layout.place_below(path, req.step, new)
+        except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**_reopen_edited(path), "copied": new}
 
 
 @app.post("/api/workflow/step/rename")
