@@ -15,6 +15,7 @@ vi.mock('../lib/api', () => ({
   deleteWorkflowStep: vi.fn(),
   moveWorkflowStep: vi.fn(),
   renameWorkflowStep: vi.fn(),
+  copyWorkflowStep: vi.fn(),
   addWorkflowDraft: vi.fn(),
   drawWorkflowLink: vi.fn(),
   getWorkflowWarmUp: vi.fn(),
@@ -30,6 +31,7 @@ import {
   listWorkflows,
   moveWorkflowStep,
   renameWorkflowStep,
+  copyWorkflowStep,
   addWorkflowDraft,
   drawWorkflowLink,
   buildWorkflowTabs,
@@ -568,6 +570,19 @@ describe('useWorkflow: the Workflow view', () => {
     expect(wf.target.value).toEqual({ mode: 'edit', step: 'fit_lv' })
     renameWorkflowStep.mockRejectedValueOnce({ response: { data: { detail: 'another step is already called' } } })
     expect(await wf.renameStep('fit_lv', 'x')).toBe('another step is already called')
+  })
+
+  it('a pasted copy is shown and selected; a refused one says why', async () => {
+    const wf = useWorkflow()
+    wf.described.value = STUDY
+    const pasted = { ...STUDY, copied: 'calibration-1-copy' }
+    copyWorkflowStep.mockResolvedValueOnce(pasted)
+    expect(await wf.copyStep('calibration-1')).toBe('')
+    expect(copyWorkflowStep).toHaveBeenCalledWith('calibration-1')
+    expect(wf.described.value).toEqual(pasted)
+    expect(wf.selected.value).toBe('calibration-1-copy')
+    copyWorkflowStep.mockRejectedValueOnce({ response: { data: { detail: 'CA says no' } } })
+    expect(await wf.copyStep('calibration-1')).toBe('CA says no')
   })
 
   it('New step puts a box on the chart that the next run makes; a refused arrow says why', async () => {

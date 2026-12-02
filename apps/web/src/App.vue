@@ -3678,6 +3678,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :figures="wf.described.value?.workflow?.external_figures ?? []"
           :origins="wf.described.value?.value_origins ?? null"
           :rename-step="(step, to) => wf.renameStep(step, to)"
+          :copy-step="(step) => wf.copyStep(step)"
           :layout="wf.described.value?.layout ?? null"
           :link-kinds="wf.described.value?.link_kinds ?? {}"
           :fixed-parameters="!!wf.described.value?.fixed_parameters"

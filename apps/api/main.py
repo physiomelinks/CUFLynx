@@ -5374,6 +5374,23 @@ def workflow_step_delete(req: WorkflowStepDeleteRequest) -> dict:
     return {**result, "workflow": described}
 
 
+@app.post("/api/workflow/step/copy")
+def workflow_step_copy(req: WorkflowStepDeleteRequest) -> dict:
+    """Paste a copy of a step of the open workflow right below it on the chart, with its own
+    copies of the step's data files (``study_workflow.copy_step``). Returns the workflow, and
+    the copy's id as ``copied``."""
+    import workflow_layout  # noqa: PLC0415
+
+    path = _editable_workflow()
+    with study_workflow.lock():
+        try:
+            new = study_workflow.copy_step(path, req.step)
+            workflow_layout.place_below(path, req.step, new)
+        except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**_reopen_edited(path), "copied": new}
+
+
 @app.post("/api/workflow/step/rename")
 def workflow_step_rename(req: WorkflowStepRenameRequest) -> dict:
     """Rename a step of the open workflow, and every reference to it; its results folder in

@@ -166,3 +166,46 @@ describe('WorkflowView: running a step from its window', () => {
     expect(detail.props('step')).toBe(null)
   })
 })
+
+describe('WorkflowView: copy and paste a step, and what a delete changes', () => {
+  const steps = [{ id: 'calibration-1' }, { id: 'mcmc-1', kind: 'uq' }]
+
+  it("the box's Copy pastes a copy; Ctrl+C then Ctrl+V on a selected box does too", async () => {
+    const copyStep = vi.fn().mockResolvedValue('')
+    const v = mount(WorkflowView, { attachTo: document.body, props: {
+      target: { mode: 'default' }, steps, copyStep, selected: 'calibration-1' }, global: { stubs } })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('copy', 'mcmc-1')
+    await flushPromises()
+    expect(copyStep).toHaveBeenLastCalledWith('mcmc-1')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true }))
+    await flushPromises()
+    expect(copyStep).toHaveBeenLastCalledWith('calibration-1')
+    expect(copyStep).toHaveBeenCalledTimes(2)
+    v.unmount()
+    // unmounted, the keys do nothing
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true }))
+    expect(copyStep).toHaveBeenCalledTimes(2)
+  })
+
+  it('a paste with nothing copied does nothing, and a refused copy says why', async () => {
+    const copyStep = vi.fn().mockResolvedValue('CA says no')
+    const v = mount(WorkflowView, { attachTo: document.body, props: {
+      target: { mode: 'default' }, steps, copyStep }, global: { stubs } })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', metaKey: true }))
+    expect(copyStep).not.toHaveBeenCalled()
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('copy', 'calibration-1')
+    await flushPromises()
+    expect(v.find('[data-testid="workflow-edit-error"]').text()).toContain('CA says no')
+    v.unmount()
+  })
+
+  it('the delete dialog names the parameters that revert and the steps that go', () => {
+    const v = view({ steps, pendingDelete: { step: 'calibration-1', deleted: ['calibration-1'],
+      dropped: [{ step: 'mcmc-1', key: 'result_from', from: 'calibration-1', parameters: ['alpha'] }] } })
+    expect(v.find('[data-testid="workflow-delete-revert"]').text()).toBe(
+      "mcmc-1 uses the model's own value for alpha (from calibration-1 until now).")
+    expect(v.find('[data-testid="workflow-delete-also"]').exists()).toBe(false)
+    expect(v.find('[data-testid="workflow-confirm-delete-yes"]').text()).toBe('Delete')
+  })
+})

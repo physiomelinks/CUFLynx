@@ -4,6 +4,7 @@ import { runTargetFor, targetAfterRun } from '../lib/workflowTarget'
 import {
   cancelWorkflow,
   closeWorkflow,
+  copyWorkflowStep,
   deleteWorkflowStep,
   listWorkflows,
   moveWorkflowStep,
@@ -573,6 +574,22 @@ export function useWorkflow(options = {}) {
     pendingDelete.value = null
   }
 
+
+  /**
+   * Paste a copy of a step right below it; returns '' when done (the copy selected), else
+   * why not (the server's reason).
+   */
+  async function copyStep(stepId) {
+    try {
+      const result = await copyWorkflowStep(stepId)
+      described.value = result
+      selected.value = result.copied ?? selected.value
+      return ''
+    } catch (e) {
+      return errorMessage(e)
+    }
+  }
+
   /**
    * Rename a step; returns '' when done, else why not (the server's reason). The step the
    * next run changes, and the selected tab, follow the new name.
@@ -657,6 +674,7 @@ export function useWorkflow(options = {}) {
     cancelDelete,
     moveStep,
     renameStep,
+    copyStep,
     addDraft,
     chooseDraft,
     deleteDraft,

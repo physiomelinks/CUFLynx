@@ -46,6 +46,7 @@ import inspect
 import json
 import os
 import re
+import shutil
 import threading
 
 import ca_run_history
@@ -1067,6 +1068,58 @@ def rename_step(path: str, old: str, new: str, run_dir: str | None = None) -> di
     if folder and os.path.isdir(folder) and not os.path.exists(target):
         os.rename(folder, target)
     return raw
+
+
+#: A step's own data files, which a copy gets copies of (its model is shared).
+_DATA_KEYS = ("obs_data", "params_for_id")
+
+
+def _copy_id(step_id: str, ids) -> str:
+    taken = {i.casefold() for i in ids}
+    base = f"{step_id}-copy"
+    new, n = base, 1
+    while new.casefold() in taken:
+        n += 1
+        new = f"{base}{n}"
+    return new
+
+
+def copy_step(path: str, step_id: str) -> str:
+    """Paste a copy of ``step_id`` right after it in the workflow file: a new id
+    (``<id>-copy``), the same sources and settings, and its own copies of the step's data
+    files (``data/<new id>_<name>``), so editing one step's obs_data or params_for_id leaves
+    the other's alone. Steps taking from the original keep the original. Returns the new id.
+
+    Raises:
+        StudyWorkflowError: no such step, or CA refuses the result.
+    """
+    raw = read_raw(path)
+    steps = list(raw.get("steps") or [])
+    ids = [s["id"] for s in steps]
+    if step_id not in ids:
+        raise StudyWorkflowError(f"the workflow has no step {step_id!r}")
+    new = _copy_id(step_id, ids)
+    step = copy.deepcopy(steps[ids.index(step_id)])
+    step["id"] = new
+    base = os.path.dirname(path)
+    for key in _DATA_KEYS:
+        if not isinstance(step.get(key), str):
+            continue
+        source = _abs(step[key], base)
+        if not os.path.isfile(source):
+            continue
+        name = os.path.basename(source)
+        if name.startswith(f"{step_id}_"):
+            name = name[len(step_id) + 1:]
+        os.makedirs(os.path.join(base, "data"), exist_ok=True)
+        relative = os.path.join("data", f"{new}_{name}")
+        shutil.copyfile(source, os.path.join(base, relative))
+        step[key] = relative.replace(os.sep, "/")
+    steps.insert(ids.index(step_id) + 1, step)
+    raw = dict(raw, steps=steps)
+    _checked(raw, path)
+    _write_raw(path, raw)
+    return new
 
 
 def descendants(raw: dict, step_id: str) -> set[str]:

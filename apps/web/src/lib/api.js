@@ -946,6 +946,15 @@ export async function getWorkflowEdge(source, target, key) {
 }
 
 /** Rename a step of the open workflow (and every reference to it); its results move with it. */
+/**
+ * Paste a copy of a step right below it, with its own copies of the step's data files.
+ * Returns the workflow's description, with the copy's id as `copied`.
+ */
+export async function copyWorkflowStep(step) {
+  const { data } = await axios.post(url('/api/workflow/step/copy'), { step })
+  return data
+}
+
 export async function renameWorkflowStep(step, to) {
   const { data } = await axios.post(url('/api/workflow/step/rename'), { step, to })
   return data

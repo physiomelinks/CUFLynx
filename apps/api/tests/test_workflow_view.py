@@ -471,6 +471,53 @@ def test_the_delete_route_asks_before_values_revert_and_moves_reorder(
     assert (work / "workflow" / "study" / "output" / "calibration-1").is_dir()
 
 
+def test_a_pasted_step_goes_right_below_with_its_own_data_files(tmp_path, monkeypatch):
+    import workflow_layout  # noqa: PLC0415
+
+    monkeypatch.setattr(study_workflow, "_checked", lambda raw, _p: None)  # CA's parse
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "fit_obs_data.json").write_text('{"data_items": []}')
+    (tmp_path / "shared_params.json").write_text("[]")
+    path = tmp_path / "calibration_workflow.json"
+    path.write_text(json.dumps(_raw(
+        {"id": "fit", "model": "m.cellml", "obs_data": "data/fit_obs_data.json",
+         "params_for_id": "shared_params.json", "start_from": "sliders-1"},
+        {"id": "mcmc-1", "kind": "uq", "result_from": "fit"},
+        {"id": "fit-copy"})))
+
+    new = study_workflow.copy_step(str(path), "fit")
+    workflow_layout.place_below(str(path), "fit", new)
+
+    assert new == "fit-copy2"
+    steps = json.loads(path.read_text())["steps"]
+    assert [s["id"] for s in steps] == ["fit", "fit-copy2", "mcmc-1", "fit-copy"]
+    pasted = steps[1]
+    # the same model and sources; its own copies of the data files
+    assert pasted["model"] == "m.cellml" and pasted["start_from"] == "sliders-1"
+    assert pasted["obs_data"] == "data/fit-copy2_obs_data.json"
+    assert pasted["params_for_id"] == "data/fit-copy2_shared_params.json"
+    assert (tmp_path / pasted["obs_data"]).read_text() == '{"data_items": []}'
+    assert (tmp_path / "data" / "fit_obs_data.json").is_file()
+    # what took from the original still does
+    assert steps[2]["result_from"] == "fit"
+    # the original's column, between its row (0) and the next box's (2)
+    assert workflow_layout.read(str(path))["positions"]["fit-copy2"] == {"col": 0, "row": 1.0}
+
+
+def test_the_copy_route_pastes_a_step_ca_accepts(client, fake_runs, described, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    r = client.post("/api/workflow/step/copy", json={"step": "calibration-1"})
+    assert r.status_code == 200, r.text
+    assert r.json()["copied"] == "calibration-1-copy"
+    assert list(_steps(work)) == ["calibration-1", "calibration-1-copy"]
+    assert [s["id"] for s in r.json()["workflow"]["steps"]] == [
+        "calibration-1", "calibration-1-copy"]
+    r = client.post("/api/workflow/step/copy", json={"step": "nope"})
+    assert r.status_code == 422
+
+
 def test_a_steps_view_reads_its_results_where_the_run_is_now(tmp_path, monkeypatch):
     # CA's view copies the step's result and param_id_output_dir as recorded when it ran
     import main  # noqa: PLC0415
