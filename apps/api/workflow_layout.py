@@ -417,6 +417,126 @@ def figure_functions(workflow_path: str) -> dict:
     return {"functions": out, "kinds": kinds}
 
 
+#: The function a new figure script defines (``figure_template``).
+TEMPLATE_FUNCTION = "draw"
+_SCRIPT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def figure_script(workflow_path: str, name: str) -> tuple[str, str]:
+    """``(script, path)`` of the figure script ``name`` beside the workflow: ``script`` as a
+    step names it (``figures/<name>.py``), ``path`` absolute. ``name`` is a Python module
+    name, with or without ``.py``; never libcuflynx's standard figures, which a step uses as
+    libcuflynx ships them."""
+    stem = str(name or "").strip().removesuffix(".py")
+    if not _SCRIPT_NAME.fullmatch(stem):
+        raise StudyWorkflowError(
+            f"name the script with letters, digits and underscores (not {name!r})")
+    script = f"{FIGURE_SCRIPTS_DIR}/{stem}.py"
+    if f"{stem}.py" == ca_import("calibration_workflow.figures").STANDARD_FIGURES:
+        raise StudyWorkflowError(f"{script} is libcuflynx's standard figures; name yours otherwise")
+    base = os.path.dirname(os.path.abspath(workflow_path))
+    return script, os.path.join(base, FIGURE_SCRIPTS_DIR, f"{stem}.py")
+
+
+def figure_template(inputs: dict, description: str = "") -> str:
+    """A figure script to start from: ``draw`` taking ``inputs`` (``{parameter: {kind}}``)
+    and ``out_dir``, and the ``main`` CA requires. As written it draws what each input holds
+    (its keys, array shapes and values), so its first Plot works whatever the inputs are."""
+    figures = ca_import("calibration_workflow.figures")
+    names = list(inputs or {})
+    held = []
+    for name in names:
+        kind = str((inputs[name] or {}).get("kind") or "")
+        about = figures.INPUT_KINDS[kind].description if kind in figures.INPUT_KINDS else ""
+        held.append(f"        {name}: {kind}{': ' + ' '.join(about.split()) if about else ''}")
+    title = " ".join(str(description or "").split()) or "My figure"
+    params = ", ".join(names + ["out_dir"])
+    return f'''"""{title}: a figure step's script (libcuflynx calibration workflow).
+
+The workflow calls {TEMPLATE_FUNCTION}() with each input loaded from the step it names; it
+writes its files into out_dir and returns their paths. Run it on its own on a finished run:
+
+    python {{this file}} <run directory> --step <figure step>
+"""
+
+import os
+
+
+def _held(value, depth=0):
+    """Lines saying what ``value`` holds: dict keys, array shapes, short values."""
+    pad = "  " * depth
+    if isinstance(value, dict):
+        lines = []
+        for key, item in list(value.items())[:12]:
+            lines.append(f"{{pad}}{{key}}:")
+            lines.extend(_held(item, depth + 1))
+        return lines
+    shape = getattr(value, "shape", None)
+    if shape is not None:
+        return [f"{{pad}}array {{tuple(shape)}}"]
+    text = repr(value)
+    return [pad + (text if len(text) < 70 else text[:67] + "...")]
+
+
+def {TEMPLATE_FUNCTION}({params}):
+    """{title}.
+
+    Inputs:
+{chr(10).join(held) if held else "        (none)"}
+    """
+    import matplotlib.pyplot as plt
+
+    inputs = {{{", ".join(f"{n!r}: {n}" for n in names)}}}
+    # Replace this with your plot: it lists what each input holds.
+    fig, axes = plt.subplots(1, max(len(inputs), 1), figsize=(5 * max(len(inputs), 1), 6),
+                             squeeze=False)
+    for ax, (name, value) in zip(axes[0], inputs.items()):
+        ax.axis("off")
+        ax.set_title(name)
+        ax.text(0, 1, "\\n".join(_held(value)[:40]), va="top", family="monospace", fontsize=8)
+    path = os.path.join(out_dir, "{TEMPLATE_FUNCTION}.png")
+    fig.savefig(path, dpi=120, bbox_inches="tight")
+    plt.close(fig)
+    return [path]
+
+
+def main(argv=None):
+    from libcuflynx.calibration_workflow.figures import figure_main
+    return figure_main({TEMPLATE_FUNCTION}, argv)
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def open_figure_script(workflow_path: str, name: str, inputs: dict | None = None,
+                       description: str = "") -> dict:
+    """The figure script ``name`` to edit: ``{script, path, text, exists}``, its text the file's
+    when it exists, else ``figure_template(inputs, description)``. Nothing is written."""
+    script, path = figure_script(workflow_path, name)
+    exists = os.path.isfile(path)
+    if exists:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    else:
+        text = figure_template(inputs or {}, description)
+    return {"script": script, "path": path, "text": text, "exists": exists}
+
+
+def write_figure_script(workflow_path: str, name: str, text: str) -> dict:
+    """Write the figure script ``name`` beside the workflow (``figures/<name>.py``):
+    ``{script, path, functions}``, ``functions`` as ``figure_functions`` lists them (empty
+    when the script has no ``main`` or does not parse, which a step then refuses)."""
+    script, path = figure_script(workflow_path, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    functions = [{"function": f"{script}:{f['name']}", "script": script, "standard": False, **f}
+                 for f in _figure_functions_of(path)]
+    return {"script": script, "path": path, "functions": functions}
+
+
 def make_figure(workflow_path: str, draft: str, function: str, inputs: dict,
                 description: str | None = None) -> str:
     """Make the action box ``draft`` a figure step (CA's ``kind: figure``): ``function``

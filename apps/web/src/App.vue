@@ -75,6 +75,9 @@ import {
   getWorkflowStepInput,
   workflowReductionCandidates,
   workflowFigureFunctions,
+  openWorkflowFigureScript,
+  writeWorkflowFigureScript,
+  plotWorkflowFigure,
 } from './lib/api'
 import {
   overlayItemsFor,
@@ -774,6 +777,10 @@ const workflowEditor = {
   combine: (form) => wf.combine(form),
   makeFigure: (form) => wf.makeFigure(form),
   figureFunctions: () => workflowFigureFunctions(),
+  // Create your own: a script beside the workflow, opened, saved and plotted
+  openFigureScript: (form) => openWorkflowFigureScript(form),
+  writeFigureScript: (form) => writeWorkflowFigureScript(form),
+  plotFigure: (form) => plotWorkflowFigure(form),
   // a reduction chosen by hand keeps entries of the study's params_for_id
   chooseParameters: (form) => wf.chooseParameters({ ...form, modelId: model.modelId.value }),
   reductionCandidates: () => workflowReductionCandidates(model.modelId.value),

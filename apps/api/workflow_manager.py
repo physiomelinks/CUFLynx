@@ -323,6 +323,9 @@ class WorkflowManager:
         self.upload_missing: list[str] = []
         # the copy of a stored version ``_edit`` is writing into, while it does
         self._edit_root: str | None = None
+        # the Draw figures form's last Plot: its folder and {name: path} of the files drawn
+        self._preview_dir: str | None = None
+        self.preview_files: dict[str, str] = {}
         self._job: WorkflowJob | None = None
         self._lock = threading.Lock()
 
@@ -521,6 +524,53 @@ class WorkflowManager:
         if name not in ca_run_history.step_figures(step_dir):
             return None
         return os.path.join(step_dir, *name.split("/"))
+
+    def preview_figure(self, script: str, function: str, inputs: dict,
+                       python: str | None = None, timeout: float = 300) -> list[str]:
+        """Draw ``function`` of the figure script ``script`` (absolute) from the open run, as a
+        figure step would (``workflow_runner.preview_figure``, in the interpreter runs use),
+        into a temp folder that replaces the previous Plot's; the names of the files drawn,
+        served by ``preview_path``. ``inputs``: ``{parameter: {kind, step}}``."""
+        if not self.loaded:
+            raise WorkflowError("no workflow is open")
+        if not self.output_dir or not os.path.isdir(self.output_dir):
+            raise WorkflowError("the workflow has not run yet: run the steps the figure reads, "
+                                "then plot")
+        from workflow_runner import FAIL_MARKER, FIGURE_MARKER  # noqa: PLC0415
+
+        out_dir = tempfile.mkdtemp(prefix="cuflynx_figure_preview_")
+        python = python or calibration.python
+        config = {"figure": {"script": script, "function": function, "inputs": inputs,
+                             "run_dir": self.output_dir, "out_dir": out_dir}}
+        config_path = write_run_config(config, "figure_preview_config.json")
+        try:
+            done = subprocess.run(
+                runner_command(python, self.runner_path, config_path),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                env=runner_launch_env(python), cwd=self.output_dir, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            shutil.rmtree(out_dir, ignore_errors=True)
+            raise WorkflowError(f"the figure took longer than {timeout:.0f} s") from exc
+        finally:
+            clear_run_config(config_path)
+        lines = done.stdout.splitlines()
+        drawn = next((json.loads(line[len(FIGURE_MARKER):]) for line in lines
+                      if line.startswith(FIGURE_MARKER)), None)
+        if drawn is None:
+            shutil.rmtree(out_dir, ignore_errors=True)
+            reason = next((line[len(FAIL_MARKER):].strip() for line in lines
+                           if line.startswith(FAIL_MARKER)), "")
+            raise WorkflowError(reason or "\n".join(lines[-15:])
+                                or f"the figure script exited with code {done.returncode}")
+        if self._preview_dir:
+            shutil.rmtree(self._preview_dir, ignore_errors=True)
+        self._preview_dir = out_dir
+        self.preview_files = {os.path.relpath(p, out_dir).replace(os.sep, "/"): p for p in drawn}
+        return list(self.preview_files)
+
+    def preview_path(self, name: str) -> str | None:
+        """A file the last Plot drew, by the name ``preview_figure`` returned, or None."""
+        return self.preview_files.get(name)
 
     def pack(self, dest_dir: str) -> dict[str, bytes]:
         """The open workflow as CA packs it: ``{path in the pack: bytes}``, inputs only."""

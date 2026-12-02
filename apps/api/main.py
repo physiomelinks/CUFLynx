@@ -5466,6 +5466,18 @@ class WorkflowFigureRequest(BaseModel):
     description: str = ""
 
 
+class WorkflowFigureScriptRequest(BaseModel):
+    #: the script's name beside the workflow (``figures/<name>.py``)
+    name: str
+    #: to open: the inputs ({parameter: {kind, step}}) and description a new one's template
+    #: takes; to plot: the function and the inputs it is called with
+    inputs: dict = {}
+    description: str = ""
+    #: to write or plot: the script's text
+    text: str | None = None
+    function: str = ""
+
+
 def _layout_edit(fn, *args, **kwargs) -> dict:
     """Run a workflow_layout change on the open workflow; the Workflow view's description."""
     import workflow_layout  # noqa: PLC0415
@@ -5598,6 +5610,58 @@ def workflow_figure(req: WorkflowFigureRequest) -> dict:
     """Make a figure action box CA's figure step: a function and the step each of its
     parameters reads, checked by CA (script included). The workflow's Run draws it."""
     return _layout_edit("make_figure", req.draft, req.function, req.inputs, req.description)
+
+
+def _figure_script_call(fn, *args):
+    import workflow_layout  # noqa: PLC0415
+
+    try:
+        return getattr(workflow_layout, fn)(*args)
+    except (study_workflow.StudyWorkflowError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (ImportError, AttributeError) as exc:
+        raise HTTPException(status_code=422,
+                            detail=f"this libcuflynx has no figure steps: {exc}") from exc
+
+
+@app.post("/api/workflow/figure_script/open")
+def workflow_figure_script_open(req: WorkflowFigureScriptRequest) -> dict:
+    """A figure script beside the workflow to edit (``figures/<name>.py``): its text, or a
+    template taking ``inputs`` when there is none yet, and where it is saved. Writes nothing."""
+    return _figure_script_call("open_figure_script", _editable_workflow(), req.name,
+                               req.inputs, req.description)
+
+
+@app.post("/api/workflow/figure_script")
+def workflow_figure_script_write(req: WorkflowFigureScriptRequest) -> dict:
+    """Save a figure script beside the workflow; where, and the figure functions it defines."""
+    return _figure_script_call("write_figure_script", _editable_workflow(), req.name,
+                               req.text or "")
+
+
+@app.post("/api/workflow/figure_preview")
+def workflow_figure_preview(req: WorkflowFigureScriptRequest) -> dict:
+    """The Draw figures form's Plot: save the script (when ``text`` is given), then draw
+    ``function`` of it from the open run's results, as the figure step will; ``files``, each
+    served by ``GET /api/workflow/figure_preview``."""
+    path = _editable_workflow()
+    if req.text is not None:
+        written = _figure_script_call("write_figure_script", path, req.name, req.text)
+    else:
+        script, file = _figure_script_call("figure_script", path, req.name)
+        written = {"script": script, "path": file}
+    names = _workflow_http(workflow.preview_figure, written["path"],
+                           req.function or "draw", req.inputs)
+    return {**written, "files": names}
+
+
+@app.get("/api/workflow/figure_preview")
+def workflow_figure_preview_file(name: str) -> FileResponse:
+    """A file the Draw figures form's last Plot drew, by the name it listed."""
+    path = workflow.preview_path(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail=f"the last plot drew no file {name!r}")
+    return FileResponse(path, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/workflow/draft/delete")

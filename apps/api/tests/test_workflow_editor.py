@@ -393,6 +393,62 @@ def test_a_figure_action_box_draws_from_the_steps_its_form_names(client, fake_ru
     assert not r.json().get("plan_error")
 
 
+def test_create_your_own_figure_opens_a_template_plots_it_and_makes_it_the_step(
+        client, fake_runs, tmp_path):
+    """Draw figures, Create your own: a template script for the inputs picked, saved beside
+    the workflow (figures/<name>.py); Plot saves it and draws it from the run as the figure
+    step will (CA's loaders, in the runner), serving what it drew; a script that fails says
+    why; and the saved script is the step's."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    r = client.post("/api/workflow/draft", json={"action": "figure"})
+    assert r.status_code == 200, r.text
+    if "figure" not in r.json()["step_kinds"]:
+        pytest.skip("this CA has no figure step (CA #705)")
+    draft = r.json()["draft"]
+    here = _workflow_dir(work)
+    inputs = {"fit": {"kind": "values", "step": "calibration-1"}}
+
+    for bad in ("my fig", "standard_figures"):
+        r = client.post("/api/workflow/figure_script/open", json={"name": bad})
+        assert r.status_code == 422, bad
+    r = client.post("/api/workflow/figure_script/open",
+                    json={"name": "mine", "inputs": inputs, "description": "The fit"})
+    assert r.status_code == 200, r.text
+    opened = r.json()
+    assert opened["script"] == "figures/mine.py" and not opened["exists"]
+    assert Path(opened["path"]) == here / "figures" / "mine.py"
+    assert "def draw(fit, out_dir):" in opened["text"] and "def main(" in opened["text"]
+    assert not (here / "figures" / "mine.py").exists()  # opening writes nothing
+
+    r = client.post("/api/workflow/figure_preview", json={
+        "name": "mine", "text": opened["text"], "function": "draw", "inputs": inputs})
+    assert r.status_code == 200, r.text
+    assert r.json()["files"] == ["draw.png"]
+    assert [f["function"] for f in r.json()["functions"]] == ["figures/mine.py:draw"]
+    assert (here / "figures" / "mine.py").read_text() == opened["text"]
+    png = client.get("/api/workflow/figure_preview", params={"name": "draw.png"})
+    assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
+    assert client.get("/api/workflow/figure_preview",
+                      params={"name": "../mine.py"}).status_code == 404
+    # reopened, it is the saved file
+    again = client.post("/api/workflow/figure_script/open", json={"name": "mine.py"}).json()
+    assert again["exists"] and again["text"] == opened["text"]
+
+    broken = opened["text"].replace('    import matplotlib.pyplot as plt\n',
+                                    '    raise ValueError("no such column")\n')
+    r = client.post("/api/workflow/figure_preview", json={
+        "name": "mine", "text": broken, "function": "draw", "inputs": inputs})
+    assert r.status_code == 422 and "no such column" in r.json()["detail"]
+
+    client.post("/api/workflow/figure_script", json={"name": "mine", "text": opened["text"]})
+    r = client.post("/api/workflow/figure_step", json={
+        "draft": draft, "function": "figures/mine.py:draw", "inputs": inputs})
+    assert r.status_code == 200, r.text
+    assert _steps(work)[draft]["function"] == "figures/mine.py:draw"
+
+
 def test_an_action_box_combines_the_calibrations_drawn_into_it(client, fake_runs, tmp_path):
     """Two calibrations of one parameter that do not take from each other: CA will not
     merge both into the target (CA #685); a combine step drawn from both gives it one value."""
