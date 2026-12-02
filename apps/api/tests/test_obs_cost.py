@@ -220,13 +220,18 @@ def _tolerant(out_dir, body="float(np.abs(output - desired_mean) - tolerance) * 
 @pytest.fixture
 def parses(monkeypatch):
     """How many times CA has parsed an obs_data, from an empty engine cache (#335)."""
-    from ca_imports import ca_from
+    from ca_imports import ca_first_of, ca_from
 
     monkeypatch.setattr(obs_cost, "_ENGINES", {}, raising=False)
     try:
+        from ca_imports import ensure_ca_path
+
+        ensure_ca_path()
         parser = ca_from("parsers.PrimitiveParsers", "ObsAndParamDataParser")
-    except ImportError:
-        pytest.skip("circulatory_autogen could not be reached")
+        # The engine is a ParamID, whose imports (pint, ...) the light unit-test job lacks.
+        ca_first_of("param_id.paramID", "ParamID")
+    except ImportError as exc:
+        pytest.skip(f"circulatory_autogen's ParamID cannot be imported here ({exc})")
     calls = []
     real = parser.parse_obs_data_json
 
