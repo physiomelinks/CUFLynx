@@ -957,7 +957,7 @@ def test_a_running_calibration_step_reports_its_progress(tmp_path, monkeypatch):
     """The Progress tab draws the running calibration step from CA's history in its folder;
     any other kind of step, or one with no history yet, has none."""
     job = workflow_mod.WorkflowJob("j", str(tmp_path))
-    (tmp_path / "fit_a").mkdir()
+    (tmp_path / "fit_a" / "param_id").mkdir(parents=True)
     history = {"cost_history": [[3.0], [2.0]], "param_names": ["a"], "param_history": [[0.5]]}
     read = []
     monkeypatch.setattr(workflow_mod.ca_run_history, "progress_history",
@@ -965,7 +965,7 @@ def test_a_running_calibration_step_reports_its_progress(tmp_path, monkeypatch):
     WM = workflow_mod.WorkflowManager
     WM._apply_event(job, {"event": "step_started", "step": "fit_a", "kind": "calibration"})
     assert WM._step_progress(job) == {"step": "fit_a", **history}
-    assert read == [str(tmp_path / "fit_a")]
+    assert read == [str(tmp_path / "fit_a" / "param_id")]
     WM._apply_event(job, {"event": "step_started", "step": "sobol", "kind": "sensitivity"})
     assert WM._step_progress(job) is None
     history["cost_history"] = []

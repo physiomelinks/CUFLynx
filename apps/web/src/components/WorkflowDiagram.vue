@@ -1152,9 +1152,6 @@ function onPanEnd(event) {
 .wf-node:hover {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--p-primary-color, #4f8cff) 40%, transparent);
 }
-.wf-node.running {
-  box-shadow: 0 0 0 3px #ffc000;
-}
 .wf-mark {
   font-size: 0.75rem;
   flex: none;
@@ -1167,6 +1164,10 @@ function onPanEnd(event) {
 .wf-mark[data-state='cancelled'] { color: #d29922; }
 .wf-node.editing {
   box-shadow: 0 0 0 3px var(--p-primary-color, #4f8cff);
+}
+/* the step a run is on: outlined over any other mark, as the box the run has selected */
+.wf-node.running {
+  box-shadow: 0 0 0 3px #ffc000;
 }
 .wf-node.doomed {
   background: color-mix(in srgb, var(--hand) 14%, var(--p-content-background, #1e1e1e));

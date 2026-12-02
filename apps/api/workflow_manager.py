@@ -1000,11 +1000,12 @@ class WorkflowManager:
         step = job.current_step
         if not step or (job.step_info.get(step) or {}).get("kind") != "calibration":
             return None
-        step_dir = os.path.join(job.output_dir, step)
-        if not os.path.isdir(step_dir):
+        # CA's param_id_output_dir for a calibration step (calibration.study_read_dir)
+        read_dir = os.path.join(job.output_dir, step, "param_id")
+        if not os.path.isdir(read_dir):
             return None
         try:
-            progress = ca_run_history.progress_history(step_dir)
+            progress = ca_run_history.progress_history(read_dir)
         except (OSError, ValueError):
             return None
         return {"step": step, **progress} if progress.get("cost_history") else None
