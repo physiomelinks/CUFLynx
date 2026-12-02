@@ -50,7 +50,7 @@ const props = defineProps({
   layout: { type: Object, default: null },
   busy: { type: Boolean, default: false },
 })
-const emit = defineEmits(['select', 'inspect', 'delete', 'place', 'place-many', 'add-draft',
+const emit = defineEmits(['select', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
   'figure', 'origin', 'refused', 'notice'])
 
@@ -929,6 +929,15 @@ function onPanEnd(event) {
           <span v-else class="wf-dot" :data-state="states[b.step.id] ?? 'not_run'" />
           <strong class="wf-id">{{ b.step.id }}</strong>
           <span class="wf-num">{{ cost(b.step) }}</span>
+          <button
+            class="wf-delete pi pi-copy"
+            type="button"
+            title="Copy this step: the copy goes right below it, with its own obs_data and params_for_id (also Ctrl+C, Ctrl+V)"
+            :disabled="busy"
+            :data-testid="`workflow-copy-${b.step.id}`"
+            @click.stop="emit('copy', b.step.id)"
+            @dblclick.stop
+          />
           <button
             class="wf-delete pi pi-trash"
             type="button"

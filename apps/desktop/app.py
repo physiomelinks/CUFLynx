@@ -233,11 +233,13 @@ def wait_until_abandoned(server, presence, poll: float = 2.0) -> None:
     server.should_exit = True
 
 
-def serve_in_browser(url: str, server) -> int:
-    """Open ``url`` in the system browser and serve until the user has left."""
+def serve_in_browser(url: str, server, open_browser: bool = True) -> int:
+    """Open ``url`` in the system browser (unless ``open_browser`` is false: a window the
+    first one opened, whose page shows the link) and serve until the user has left."""
     from presence import presence  # noqa: PLC0415 - after sys.path is set up
 
-    webbrowser.open(url)
+    if open_browser:
+        webbrowser.open(url)
     print(
         f"Serving {APP_NAME} on {url}  (stops when the last tab closes, or Ctrl+C)",
         flush=True,
@@ -253,6 +255,12 @@ def main() -> int:
         "--browser",
         action="store_true",
         help="serve only and open the system browser instead of a native window",
+    )
+    parser.add_argument(
+        "--serve-only",
+        action="store_true",
+        help="serve only, opening no window or browser, until the last tab has gone "
+        "(a second window started from the app: new_window.py)",
     )
     parser.add_argument(
         "--open-url",
@@ -312,6 +320,8 @@ def main() -> int:
         return 1
     start_link_handling(port, link)
 
+    if args.serve_only:
+        return serve_in_browser(url, server, open_browser=False)
     if args.browser:
         return serve_in_browser(url, server)
 

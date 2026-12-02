@@ -32,7 +32,7 @@ import Dialog from 'primevue/dialog'
 import FileBrowserDialog from './components/FileBrowserDialog.vue'
 import TourOverlay from './components/TourOverlay.vue'
 import { TOUR_STEPS } from './lib/tourSteps'
-import { readStoredWorkingDir, storeWorkingDir, workingDirRefusal } from './lib/workingDir'
+import { readStoredWorkingDir, storeWorkingDir, workingDirFromUrl, workingDirRefusal } from './lib/workingDir'
 
 import { useModel } from './stores/useModel'
 import { useSliders, shouldUseLog } from './stores/useSliders'
@@ -94,6 +94,8 @@ import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
 import WorkflowChoiceDialog from './components/WorkflowChoiceDialog.vue'
+import WorkingDirSwitchDialog from './components/WorkingDirSwitchDialog.vue'
+import { useWorkingDirSwitch } from './stores/useWorkingDirSwitch'
 import { requestNotificationPermission } from './lib/notify'
 import { useRunNotifications } from './stores/useRunNotifications'
 import { useSavedRuns } from './stores/useSavedRuns'
@@ -148,8 +150,11 @@ const canRun = computed(() => model.hasModel.value && obs.hasProtocol.value)
 // The working dir: every input and output of the study is kept there. Chosen at
 // startup (see the working-dir prompt) and remembered across sessions; runs are
 // refused until one is set.
-const workingDir = ref(readStoredWorkingDir())
-watch(workingDir, (v) => storeWorkingDir(v))
+const workingDir = ref(workingDirFromUrl() || readStoredWorkingDir())
+watch(workingDir, (v) => storeWorkingDir(v), { immediate: true })
+
+// A new working dir while a workflow runs asks first (cancel and switch, or a new window).
+const dirSwitch = useWorkingDirSwitch(workingDir, wf)
 
 // The workflow bar shows the working dir's study workflow: a new working dir (or a
 // reload with one stored) closes another folder's and opens this one's. Debounced, as
@@ -161,7 +166,9 @@ watch(
     clearTimeout(followTimer)
     const dir = (v || '').trim()
     if (dir && !/^([a-zA-Z]:)?[\\/]/.test(dir)) return
-    followTimer = setTimeout(() => wf.followWorkingDir(dir), 400)
+    followTimer = setTimeout(() => {
+      dirSwitch.follow(dir)
+    }, 400)
   },
   { immediate: true },
 )
@@ -2093,7 +2100,10 @@ onMounted(() => {
   // waiting on arrived last, after everything they could not see. Nothing below
   // feeds this dialog -- it opens at $HOME and only ever *writes* workingDir --
   // so it does not have to wait for any of it.
-  workingDirSetupOpen.value = true
+  // A window opened on a working dir (New window, ?working_dir=) has its answer already,
+  // and opens what is there as its Load would.
+  workingDirSetupOpen.value = !workingDirFromUrl()
+  if (workingDirFromUrl()) loadOutputsFromDirectory()
 
   // ...and the six are independent of each other too, so they go out together
   // rather than in a chain: the wait is now the slowest one, not the sum. Each
@@ -3678,6 +3688,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :figures="wf.described.value?.workflow?.external_figures ?? []"
           :origins="wf.described.value?.value_origins ?? null"
           :rename-step="(step, to) => wf.renameStep(step, to)"
+          :copy-step="(step) => wf.copyStep(step)"
           :layout="wf.described.value?.layout ?? null"
           :link-kinds="wf.described.value?.link_kinds ?? {}"
           :fixed-parameters="!!wf.described.value?.fixed_parameters"
@@ -4544,6 +4555,15 @@ watch(() => obs.obsData.value, scheduleRun)
       @select="(d) => (workingDir = d)"
     />
 
+    <WorkingDirSwitchDialog
+      :ask="dirSwitch.ask.value"
+      :url="dirSwitch.window.value.url"
+      :starting="dirSwitch.window.value.starting"
+      :error="dirSwitch.window.value.error"
+      @cancel-and-switch="dirSwitch.cancelAndSwitch()"
+      @new-window="dirSwitch.newWindow()"
+      @close="dirSwitch.close()"
+    />
     <WorkflowChoiceDialog
       :ask="workflowChoice"
       @choose="onChooseWorkflow"
