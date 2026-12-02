@@ -5374,6 +5374,24 @@ def workflow_step_delete(req: WorkflowStepDeleteRequest) -> dict:
     return {**result, "workflow": described}
 
 
+class NewWindowRequest(BaseModel):
+    #: The working dir the new window opens on.
+    working_dir: str = ""
+
+
+@app.post("/api/window/new")
+def window_new(req: NewWindowRequest) -> dict:
+    """Start a second CUFLynx server on a free port for another working dir, so a run here
+    keeps going on this one (``new_window.start``); returns ``{url}``, which the page opens
+    in a new tab from a link the user clicks."""
+    import new_window  # noqa: PLC0415
+
+    try:
+        return {"url": new_window.start(req.working_dir.strip())}
+    except (new_window.NewWindowError, OSError) as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @app.post("/api/workflow/step/copy")
 def workflow_step_copy(req: WorkflowStepDeleteRequest) -> dict:
     """Paste a copy of a step of the open workflow right below it on the chart, with its own

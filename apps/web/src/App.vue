@@ -32,7 +32,7 @@ import Dialog from 'primevue/dialog'
 import FileBrowserDialog from './components/FileBrowserDialog.vue'
 import TourOverlay from './components/TourOverlay.vue'
 import { TOUR_STEPS } from './lib/tourSteps'
-import { readStoredWorkingDir, storeWorkingDir, workingDirRefusal } from './lib/workingDir'
+import { readStoredWorkingDir, storeWorkingDir, workingDirFromUrl, workingDirRefusal } from './lib/workingDir'
 
 import { useModel } from './stores/useModel'
 import { useSliders, shouldUseLog } from './stores/useSliders'
@@ -94,6 +94,8 @@ import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
 import WorkflowChoiceDialog from './components/WorkflowChoiceDialog.vue'
+import WorkingDirSwitchDialog from './components/WorkingDirSwitchDialog.vue'
+import { useWorkingDirSwitch } from './stores/useWorkingDirSwitch'
 import { requestNotificationPermission } from './lib/notify'
 import { useRunNotifications } from './stores/useRunNotifications'
 import { useSavedRuns } from './stores/useSavedRuns'
@@ -148,8 +150,11 @@ const canRun = computed(() => model.hasModel.value && obs.hasProtocol.value)
 // The working dir: every input and output of the study is kept there. Chosen at
 // startup (see the working-dir prompt) and remembered across sessions; runs are
 // refused until one is set.
-const workingDir = ref(readStoredWorkingDir())
+const workingDir = ref(workingDirFromUrl() || readStoredWorkingDir())
 watch(workingDir, (v) => storeWorkingDir(v))
+
+// A new working dir while a workflow runs asks first (cancel and switch, or a new window).
+const dirSwitch = useWorkingDirSwitch(workingDir, wf)
 
 // The workflow bar shows the working dir's study workflow: a new working dir (or a
 // reload with one stored) closes another folder's and opens this one's. Debounced, as
@@ -161,7 +166,9 @@ watch(
     clearTimeout(followTimer)
     const dir = (v || '').trim()
     if (dir && !/^([a-zA-Z]:)?[\\/]/.test(dir)) return
-    followTimer = setTimeout(() => wf.followWorkingDir(dir), 400)
+    followTimer = setTimeout(() => {
+      dirSwitch.follow(dir)
+    }, 400)
   },
   { immediate: true },
 )
@@ -4545,6 +4552,15 @@ watch(() => obs.obsData.value, scheduleRun)
       @select="(d) => (workingDir = d)"
     />
 
+    <WorkingDirSwitchDialog
+      :ask="dirSwitch.ask.value"
+      :url="dirSwitch.window.value.url"
+      :starting="dirSwitch.window.value.starting"
+      :error="dirSwitch.window.value.error"
+      @cancel-and-switch="dirSwitch.cancelAndSwitch()"
+      @new-window="dirSwitch.newWindow()"
+      @close="dirSwitch.close()"
+    />
     <WorkflowChoiceDialog
       :ask="workflowChoice"
       @choose="onChooseWorkflow"

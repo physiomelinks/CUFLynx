@@ -947,6 +947,16 @@ export async function getWorkflowEdge(source, target, key) {
 
 /** Rename a step of the open workflow (and every reference to it); its results move with it. */
 /**
+ * Start a second CUFLynx server for `workingDir` (a run goes on in this one); returns
+ * `{url}`, to be opened from a link the user clicks (never window.open: the macOS webview
+ * drops it).
+ */
+export async function openNewWindow(workingDir) {
+  const { data } = await axios.post(url('/api/window/new'), { working_dir: workingDir })
+  return data
+}
+
+/**
  * Paste a copy of a step right below it, with its own copies of the step's data files.
  * Returns the workflow's description, with the copy's id as `copied`.
  */
