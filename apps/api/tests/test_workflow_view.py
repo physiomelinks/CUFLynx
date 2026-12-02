@@ -249,48 +249,62 @@ def _raw(*steps):
     return {"workflow_name": "w", "steps": list(steps)}
 
 
-def test_deleting_a_step_reconnects_what_took_from_it(study_workflow_on):
+def test_deleting_a_step_leaves_what_took_values_from_it_on_the_models_own(
+        study_workflow_on):
+    """Only the clicked step goes: the steps taking values from it stay, without those
+    values, and nothing is reconnected to a step further up."""
     raw = _raw({"id": "sliders-1", "kind": "set", "set": []},
                {"id": "calibration-1", "start_from": "sliders-1"},
-               {"id": "mcmc-1", "kind": "uq", "result_from": "calibration-1"})
+               {"id": "mcmc-1", "kind": "uq", "result_from": "calibration-1"},
+               {"id": "calibration-2", "fixed_from": ["calibration-1", "sliders-1"]})
     plan = study_workflow.delete_plan(raw, "calibration-1")
-    assert plan == {"deleted": ["calibration-1"], "dropped": [],
-                    "rewired": [{"step": "mcmc-1", "key": "result_from",
-                                 "from": "calibration-1", "to": "sliders-1"}]}
+    assert plan == {"deleted": ["calibration-1"], "dropped": [
+        {"step": "mcmc-1", "key": "result_from", "from": "calibration-1"},
+        {"step": "calibration-2", "key": "fixed_from", "from": "calibration-1"}]}
 
 
-def test_a_start_point_with_nothing_above_it_is_dropped(study_workflow_on):
-    raw = _raw({"id": "sliders-1", "kind": "set", "set": []},
-               {"id": "calibration-1", "start_from": "sliders-1"})
-    plan = study_workflow.delete_plan(raw, "sliders-1")
-    assert plan["deleted"] == ["sliders-1"]
-    assert plan["dropped"] == [{"step": "calibration-1", "key": "start_from",
-                                "from": "sliders-1"}]
-
-
-def test_a_step_with_nothing_to_reconnect_to_goes_too(study_workflow_on):
+def test_a_step_that_cannot_be_without_its_source_goes_too(study_workflow_on):
     raw = _raw({"id": "calibration-1"},
                {"id": "sobol-1", "kind": "sensitivity", "result_from": "calibration-1"},
                {"id": "reduce-1", "kind": "reduction", "sensitivity_from": "sobol-1"},
-               {"id": "laplace-1", "kind": "uq"})
-    plan = study_workflow.delete_plan(raw, "calibration-1")
-    # the sensitivity step has no calibration or set step above it, and the reduction no
-    # sensitivity step but it
-    assert plan["deleted"] == ["calibration-1", "sobol-1", "reduce-1"]
-    assert plan["rewired"] == [] and plan["dropped"] == []
+               {"id": "calibration-2", "params_for_id_from": "reduce-1"},
+               {"id": "laplace-1", "kind": "uq", "result_from": "calibration-2"})
+    plan = study_workflow.delete_plan(raw, "sobol-1")
+    # a reduction reads its sensitivity step, a calibration its reduction's parameters; the
+    # uq step only takes values and stays
+    assert plan["deleted"] == ["sobol-1", "reduce-1", "calibration-2"]
+    assert plan["dropped"] == [{"step": "laplace-1", "key": "result_from",
+                                "from": "calibration-2"}]
 
 
-def test_a_reference_skips_steps_of_a_kind_its_key_cannot_take(study_workflow_on):
-    raw = _raw({"id": "calibration-1"},
-               {"id": "sobol-1", "kind": "sensitivity", "result_from": "calibration-1"},
-               {"id": "reduce-1", "kind": "reduction", "sensitivity_from": "sobol-1"},
-               {"id": "calibration-2", "params_for_id_from": "reduce-1",
-                "fixed_from": ["calibration-1"]},
-               {"id": "mcmc-1", "kind": "uq", "result_from": "calibration-2"})
-    plan = study_workflow.delete_plan(raw, "calibration-2")
-    # calibration-2 takes from reduce-1 and calibration-1; a result_from takes a calibration
-    assert plan["rewired"] == [{"step": "mcmc-1", "key": "result_from",
-                                "from": "calibration-2", "to": "calibration-1"}]
+def test_a_combine_step_goes_only_with_its_last_input(study_workflow_on):
+    raw = _raw({"id": "calibration-1"}, {"id": "calibration-2"},
+               {"id": "best-1", "kind": "combine",
+                "combine_from": ["calibration-1", "calibration-2"]})
+    assert study_workflow.delete_plan(raw, "calibration-1") == {
+        "deleted": ["calibration-1"],
+        "dropped": [{"step": "best-1", "key": "combine_from", "from": "calibration-1"}]}
+    raw["steps"][2]["combine_from"] = ["calibration-1"]
+    assert study_workflow.delete_plan(raw, "calibration-1")["deleted"] == [
+        "calibration-1", "best-1"]
+
+
+def test_delete_waits_for_confirm_when_values_revert(study_workflow_on, tmp_path, monkeypatch):
+    """A set entry scaling the deleted step's value scales the model's own instead."""
+    path = tmp_path / "calibration_workflow.json"
+    path.write_text(json.dumps(_raw(
+        {"id": "calibration-1"},
+        {"id": "sliders-1", "kind": "set", "set": [
+            {"parameter": "p", "scale": 2, "of": "calibration-1", "reason": "r"}]})))
+    checked = []
+    monkeypatch.setattr(study_workflow, "_checked", lambda raw, _p: checked.append(raw))
+    result = study_workflow.delete_step(str(path), "calibration-1")
+    assert result["applied"] is False and not checked
+    assert [s["id"] for s in json.loads(path.read_text())["steps"]] == [
+        "calibration-1", "sliders-1"]
+    assert study_workflow.delete_step(str(path), "calibration-1", confirm=True)["applied"]
+    assert json.loads(path.read_text())["steps"] == [{"id": "sliders-1", "kind": "set", "set": [
+        {"parameter": "p", "scale": 2, "of": "inherited", "reason": "r"}]}]
 
 
 def test_a_move_above_a_step_it_takes_from_is_refused(tmp_path):
@@ -422,7 +436,7 @@ def test_renaming_a_step_renames_its_references_and_keeps_its_results(
     assert list(_steps(work)) == ["sliders-1", "fit_lv", "mcmc-1"]
 
 
-def test_the_delete_route_asks_before_a_cascade_and_moves_reorder(
+def test_the_delete_route_asks_before_values_revert_and_moves_reorder(
         client, fake_runs, described, tmp_path):
     work = tmp_path / "w"
     model_id = _setup(client)
@@ -435,7 +449,10 @@ def test_the_delete_route_asks_before_a_cascade_and_moves_reorder(
     r = client.post("/api/workflow/step/delete", json={"step": "calibration-1"})
     assert r.status_code == 200, r.text
     assert r.json()["applied"] is False
-    assert r.json()["deleted"] == ["calibration-1", "mcmc-1"]
+    assert r.json()["deleted"] == ["calibration-1"]
+    # the uq step stays, without the values; the fake run recorded none to name
+    assert r.json()["dropped"] == [{"step": "mcmc-1", "key": "result_from",
+                                    "from": "calibration-1", "parameters": []}]
     assert list(_steps(work)) == ["calibration-1", "sobol-1", "mcmc-1"]
 
     r = client.post("/api/workflow/step/move", json={"step": "sobol-1", "index": 2})
@@ -447,8 +464,9 @@ def test_the_delete_route_asks_before_a_cascade_and_moves_reorder(
     r = client.post("/api/workflow/step/delete", json={"step": "calibration-1",
                                                       "confirm": True})
     assert r.status_code == 200 and r.json()["applied"] is True
-    assert list(_steps(work)) == ["sobol-1"]
-    assert [s["id"] for s in r.json()["workflow"]["workflow"]["steps"]] == ["sobol-1"]
+    assert list(_steps(work)) == ["mcmc-1", "sobol-1"]
+    assert "result_from" not in _steps(work)["mcmc-1"]
+    assert [s["id"] for s in r.json()["workflow"]["workflow"]["steps"]] == ["mcmc-1", "sobol-1"]
     # the results stay where CA wrote them
     assert (work / "workflow" / "study" / "output" / "calibration-1").is_dir()
 

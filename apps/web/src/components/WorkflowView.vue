@@ -28,6 +28,7 @@ import WorkflowCombineForm from './WorkflowCombineForm.vue'
 import WorkflowFigureForm from './WorkflowFigureForm.vue'
 import WorkflowSweepForm from './WorkflowSweepForm.vue'
 import WorkflowChooseParamsForm from './WorkflowChooseParamsForm.vue'
+import { deleteLines, revertWords } from '../lib/workflowDelete.js'
 import WorkflowDraftChoice from './WorkflowDraftChoice.vue'
 import { modelShort } from '../lib/workflowTarget'
 
@@ -256,8 +257,7 @@ const options = computed(() => {
   return listed
 })
 
-const doomed = computed(() => props.pendingDelete?.deleted ?? [])
-const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendingDelete?.step))
+const deleting = computed(() => deleteLines(props.pendingDelete))
 </script>
 
 <template>
@@ -331,21 +331,27 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :closable="false"
           data-testid="workflow-confirm-delete"
         >
-          Deleting <strong>{{ pendingDelete.step }}</strong> also deletes
-          {{ alsoDeleted.join(', ') }}:
-          {{ alsoDeleted.length === 1 ? 'it takes' : 'they take' }} from it, and nothing above
-          it is of a kind {{ alsoDeleted.length === 1 ? 'it' : 'they' }} could take from
-          instead. Results stay in the run directory.
+          Delete <strong>{{ pendingDelete.step }}</strong>?
+          <ul class="wv-delete-lines">
+            <li v-for="row in deleting.reverts" :key="row.step" data-testid="workflow-delete-revert">
+              {{ revertWords(row) }}
+            </li>
+            <li v-if="deleting.also.length" data-testid="workflow-delete-also">
+              {{ deleting.also.join(', ') }} {{ deleting.also.length === 1 ? 'goes' : 'go' }} too:
+              {{ deleting.also.length === 1 ? 'it cannot' : 'they cannot' }} run without it.
+            </li>
+          </ul>
+          Results stay in the run directory.
           <div class="wv-confirm">
             <Button
-              label="Delete them"
+              :label="deleting.also.length ? 'Delete them' : 'Delete'"
               size="small"
               severity="danger"
               data-testid="workflow-confirm-delete-yes"
               @click="emit('confirm-delete')"
             />
             <Button
-              label="Keep them"
+              label="Cancel"
               size="small"
               text
               data-testid="workflow-confirm-delete-no"
@@ -571,6 +577,10 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
 .wv-hint {
   font-size: 0.78rem;
   opacity: 0.75;
+}
+.wv-delete-lines {
+  margin: 0.3rem 0;
+  padding-left: 1.2rem;
 }
 .wv-confirm {
   display: flex;

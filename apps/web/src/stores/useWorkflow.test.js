@@ -518,7 +518,7 @@ describe('useWorkflow: the Workflow view', () => {
     wf.described.value = STUDY
     wf.editStep('mcmc-1')
     deleteWorkflowStep.mockResolvedValueOnce({
-      applied: false, deleted: ['calibration-1', 'mcmc-1'], rewired: [], dropped: [],
+      applied: false, deleted: ['calibration-1', 'mcmc-1'], dropped: [],
     })
     await wf.deleteStep('calibration-1')
     expect(wf.pendingDelete.value.deleted).toEqual(['calibration-1', 'mcmc-1'])
@@ -526,7 +526,7 @@ describe('useWorkflow: the Workflow view', () => {
 
     const after = { ...STUDY, workflow: { workflow_name: 'study', steps: [] } }
     deleteWorkflowStep.mockResolvedValueOnce({
-      applied: true, deleted: ['calibration-1', 'mcmc-1'], rewired: [], dropped: [], workflow: after,
+      applied: true, deleted: ['calibration-1', 'mcmc-1'], dropped: [], workflow: after,
     })
     await wf.confirmDelete()
     expect(deleteWorkflowStep).toHaveBeenLastCalledWith('calibration-1', true)
