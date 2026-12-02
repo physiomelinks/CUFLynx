@@ -5108,6 +5108,8 @@ class WorkflowViewRequest(BaseModel):
 class WorkflowRunRequest(BaseModel):
     from_step: str = ""
     only: str = ""
+    # this step and every step it takes from
+    to_step: str = ""
     num_cores: int = 1
     # Write the merged values beside the target (CA's <prefix>_calibrated_parameters.json)
     # when the run completes.
@@ -6128,16 +6130,15 @@ def workflow_value_origin(req: WorkflowValueOriginRequest) -> dict:
 
 @app.post("/api/workflow/run")
 def workflow_run(req: WorkflowRunRequest) -> dict:
-    """Run the open workflow -- all of it, from a step, or one step -- with CA."""
-    if req.from_step and req.only:
-        raise HTTPException(status_code=422, detail="give from_step or only, not both")
+    """Run the open workflow with CA: all of it, from a step, one step, or up to a step."""
     # Opened with no working dir, the workflow would run into the uploads dir.
     if workflow.loaded and workflow.output_dir and \
             working_dir.is_inside(UPLOAD_DIR, workflow.output_dir):
         raise HTTPException(status_code=422, detail=working_dir.REQUIRED_MESSAGE
                             + " Then open the workflow again.")
     job_id = _workflow_http(workflow.start, from_step=req.from_step or None,
-                            only=req.only or None, num_cores=req.num_cores,
+                            only=req.only or None, to_step=req.to_step or None,
+                            num_cores=req.num_cores,
                             python=calibration.python,
                             write_calibrated=req.write_calibrated)
     return {"job_id": job_id}

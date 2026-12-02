@@ -923,6 +923,73 @@ def test_one_run_at_a_time_and_it_can_be_cancelled(client, opened, tmp_path):
     assert client.post("/api/workflow/run", json={"from_step": "a", "only": "b"}).status_code == 422
 
 
+def test_run_up_to_a_step_runs_it_and_what_it_takes_from(client, opened, tmp_path, monkeypatch):
+    import study_workflow
+
+    asked = []
+    monkeypatch.setattr(study_workflow, "steps_up_to",
+                        lambda path, step: asked.append((path, step)) or ["fit_a", "rest"])
+    _install_runner(tmp_path, FAKE_RUNNER)
+    status = _wait(client, client.post("/api/workflow/run", json={"to_step": "rest"}).json()["job_id"])
+    assert status["state"] == "done", status
+    assert asked == [(opened["path"], "rest")]
+    seen = json.loads(Path(opened["output_dir"], "seen_config.json").read_text())
+    assert seen["run_steps"] == ["fit_a", "rest"] and not seen["only"] and not seen["from_step"]
+    # each step's cost and time, for the Progress tab
+    assert status["step_info"]["fit_a"]["best_cost"] == 0.1
+    assert status["step_info"]["rest"]["duration_s"] == 1.0
+    assert client.post("/api/workflow/run",
+                       json={"only": "a", "to_step": "b"}).status_code == 422
+
+
+def test_run_up_to_an_unknown_step_is_refused(client, opened, monkeypatch):
+    import study_workflow
+
+    def unknown(path, step):
+        raise ValueError(f'no step "{step}"')
+
+    monkeypatch.setattr(study_workflow, "steps_up_to", unknown)
+    r = client.post("/api/workflow/run", json={"to_step": "nope"})
+    assert r.status_code == 422 and 'no step "nope"' in r.json()["detail"]
+
+
+def test_a_running_calibration_step_reports_its_progress(tmp_path, monkeypatch):
+    """The Progress tab draws the running calibration step from CA's history in its folder;
+    any other kind of step, or one with no history yet, has none."""
+    job = workflow_mod.WorkflowJob("j", str(tmp_path))
+    (tmp_path / "fit_a").mkdir()
+    history = {"cost_history": [[3.0], [2.0]], "param_names": ["a"], "param_history": [[0.5]]}
+    read = []
+    monkeypatch.setattr(workflow_mod.ca_run_history, "progress_history",
+                        lambda d: read.append(d) or history)
+    WM = workflow_mod.WorkflowManager
+    WM._apply_event(job, {"event": "step_started", "step": "fit_a", "kind": "calibration"})
+    assert WM._step_progress(job) == {"step": "fit_a", **history}
+    assert read == [str(tmp_path / "fit_a")]
+    WM._apply_event(job, {"event": "step_started", "step": "sobol", "kind": "sensitivity"})
+    assert WM._step_progress(job) is None
+    history["cost_history"] = []
+    WM._apply_event(job, {"event": "step_started", "step": "fit_a", "kind": "calibration"})
+    assert WM._step_progress(job) is None
+
+
+def test_steps_up_to_are_a_step_and_its_sources_in_ca_s_order(tmp_path, requires_ca):
+    import study_workflow
+
+    path = tmp_path / "w.json"
+    path.write_text(json.dumps({**WORKFLOW, "steps": [
+        {"id": "late", "model": "chain_module_array.csv", "obs_data": "o.json",
+         "params_for_id": "p.json", "fixed_from": ["rest"]},
+        *WORKFLOW["steps"],
+        {"id": "other", "model": "chain_module_array.csv", "obs_data": "o.json",
+         "params_for_id": "p.json"},
+    ]}))
+    assert study_workflow.steps_up_to(str(path), "late") == ["fit_a", "rest", "late"]
+    assert study_workflow.steps_up_to(str(path), "fit_a") == ["fit_a"]
+    with pytest.raises(Exception, match="nope"):
+        study_workflow.steps_up_to(str(path), "nope")
+
+
 def test_running_needs_an_open_workflow(client):
     r = client.post("/api/workflow/run", json={})
     assert r.status_code == 422 and "no workflow is open" in r.json()["detail"]

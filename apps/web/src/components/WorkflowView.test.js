@@ -139,3 +139,30 @@ describe('WorkflowView: the boxes of values by origin', () => {
     expect(v.findComponent({ name: 'WorkflowEdgeDetail' }).props('originKinds')).toEqual([])
   })
 })
+
+describe('WorkflowView: running a step from its window', () => {
+  it("runs through the panel's run, and closes the window to show the chart run", async () => {
+    const run = vi.fn()
+    const cancel = vi.fn()
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps: [{ id: 'fit' }] },
+      global: { stubs: { ...stubs,
+        WorkflowPanel: {
+          setup: () => ({ run, cancel }),
+          template: '<div><slot name="steps" :run="run" :can-run="true" :running="true" :cancel="cancel" /></div>',
+        } } },
+    })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('inspect', 'fit')
+    await flushPromises()
+    const detail = v.findComponent({ name: 'WorkflowStepDetail' })
+    expect(detail.props('step')).toEqual({ id: 'fit' })
+    expect(detail.props('canRun')).toBe(true)
+    expect(detail.props('running')).toBe(true)
+    detail.vm.$emit('cancel')
+    expect(cancel).toHaveBeenCalled()
+    detail.vm.$emit('run', { toStep: 'fit' })
+    await flushPromises()
+    expect(run).toHaveBeenCalledWith({ toStep: 'fit' })
+    expect(detail.props('step')).toBe(null)
+  })
+})

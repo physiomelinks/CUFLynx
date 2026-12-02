@@ -94,6 +94,24 @@ describe('WorkflowDiagram', () => {
     expect(c.findAll('.wf-edge.target')).toHaveLength(1)
   })
 
+  it('marks a run on the boxes: the running one outlined and spinning, ticks and crosses', () => {
+    const c = chart({ states: { 'sliders-1': 'done', 'calibration-1': 'running',
+                                'mcmc-1': 'queued', 'sobol-1': 'failed' } })
+    const mark = (id) => c.find(`[data-testid="workflow-mark-${id}"]`).classes()
+    expect(c.find('[data-testid="workflow-node-calibration-1"]').classes()).toContain('running')
+    expect(c.find('[data-testid="workflow-node-mcmc-1"]').classes()).not.toContain('running')
+    expect(mark('calibration-1')).toEqual(expect.arrayContaining(['pi-spin', 'pi-spinner']))
+    expect(mark('sliders-1')).toContain('pi-check')
+    expect(mark('sobol-1')).toContain('pi-times')
+    expect(mark('mcmc-1')).toContain('pi-clock')
+  })
+
+  it('keeps the plain dot for a step not run or stale', () => {
+    const c = chart()
+    expect(c.find('[data-testid="workflow-mark-mcmc-1"]').exists()).toBe(false)
+    expect(c.find('[data-testid="workflow-node-mcmc-1"] .wf-dot').attributes('data-state')).toBe('stale')
+  })
+
   it('says in each box what set its values, its cost, time and state', () => {
     const c = chart()
     const cal = c.find('[data-testid="workflow-node-calibration-1"]')
