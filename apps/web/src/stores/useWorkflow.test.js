@@ -539,6 +539,28 @@ describe('useWorkflow: the Workflow view', () => {
     expect(wf.runTarget('calibration')).toEqual({ mode: 'default', workflow: STUDY.path })
   })
 
+  it('New workflow: the run that makes it shows it at once; Cancel or opening one goes back', async () => {
+    const wf = useWorkflow()
+    wf.described.value = STUDY
+    wf.newWorkflow()
+    expect(wf.runTarget('calibration')).toEqual({ mode: 'new_workflow' })
+    wf.useDefault()
+    expect(wf.target.value).toEqual({ mode: 'default' })
+
+    wf.newWorkflow()
+    const made = { ...STUDY, path: '/w/workflow/study-2/calibration_workflow.json' }
+    getWorkflow.mockResolvedValueOnce(made)
+    // the server opened the new workflow when the run started: it is read again then
+    await wf.ranTarget('calibration')
+    expect(wf.target.value).toEqual({ mode: 'default' })
+    expect(wf.described.value).toEqual(made)
+
+    wf.newWorkflow()
+    loadWorkflow.mockResolvedValueOnce(STUDY)
+    await wf.open({ path: STUDY.path })
+    expect(wf.target.value).toEqual({ mode: 'default' })
+  })
+
   it('a rename shows the new workflow, and the step being edited follows it', async () => {
     const wf = useWorkflow()
     wf.described.value = STUDY

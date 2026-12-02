@@ -16,7 +16,7 @@
 import Button from 'primevue/button'
 import Message from 'primevue/message'
 import Select from 'primevue/select'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import WorkflowDiagram from './WorkflowDiagram.vue'
 import WorkflowPanel from './WorkflowPanel.vue'
 import WorkflowStepDetail from './WorkflowStepDetail.vue'
@@ -90,6 +90,8 @@ const props = defineProps({
 const emit = defineEmits([
   'open-workflow',
   'new-workflow',
+  // New workflow put off: the open workflow is shown again
+  'cancel-new-workflow',
   'new-step',
   'select-step',
   'delete-step',
@@ -109,6 +111,10 @@ const emit = defineEmits([
   // the waiting Choose parameters box was made (or put off: true)
   'reduction-made',
 ])
+
+// New workflow chosen: the chart is blank until the next panel run makes the workflow, so
+// nothing on it, and no run or New step, acts on the open workflow, which is not shown.
+const blank = computed(() => props.target?.mode === 'new_workflow')
 
 // The step being inspected (a double-click in the chart), or null.
 const inspected = ref(null)
@@ -166,6 +172,9 @@ async function onEdit(action, ...args) {
 // The step prep box (New step), the model box whose choice is open, and the Set values by
 // hand box whose form is open.
 const prepOpen = ref(false)
+watch(blank, (now) => {
+  if (now) prepOpen.value = false
+})
 const choosing = ref(null)
 const setDraft = ref(null)
 // the Choose a parameter set by cost box whose form is open, and the steps drawn into it
@@ -262,7 +271,7 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
 
 <template>
   <div class="workflow-view" data-testid="workflow-view-pane">
-    <WorkflowPanel v-bind="$attrs" :busy="busy">
+    <WorkflowPanel v-bind="$attrs" :busy="busy" :run-blocked="blank">
       <template #header>
         <div class="wv-pick">
           <Select
@@ -296,7 +305,7 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
             icon="pi pi-plus"
             size="small"
             :outlined="target.mode !== 'new_step'"
-            :disabled="running"
+            :disabled="running || blank"
             title="Click: choose a model box or an action box to drag onto the chart. Drag this button: a plain new step (after the target: a simulation)."
             draggable="true"
             class="wv-new-step"
@@ -304,7 +313,7 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
             @dragstart="onNewStepDragStart"
             @click="prepOpen = !prepOpen"
           />
-          <span class="wv-hint">
+          <span v-if="!blank" class="wv-hint">
             <template v-if="target.mode === 'new_step' && target.draft">
               Waiting: whatever you run next (a calibration, an analysis, a surrogate) becomes
               <strong>{{ target.draft }}</strong>, with the arrows drawn to it.
@@ -318,8 +327,26 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
             </template>
           </span>
         </div>
+        <Message
+          v-if="blank"
+          severity="info"
+          :closable="false"
+          data-testid="workflow-new-blank"
+        >
+          New workflow: run a panel (Calibration, Sensitivity, Uncertainty, …) to make its
+          first step. The open workflow is kept.
+          <div class="wv-confirm">
+            <Button
+              label="Cancel"
+              size="small"
+              text
+              data-testid="workflow-new-cancel"
+              @click="emit('cancel-new-workflow')"
+            />
+          </div>
+        </Message>
         <WorkflowStepPrep
-          v-if="prepOpen"
+          v-if="prepOpen && !blank"
           :workflow="$attrs.described?.workflow ?? null"
           :step-kinds="stepKinds"
           @place="(box) => onAddDraft(box)"
@@ -421,18 +448,18 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           {{ editNotice }}
         </Message>
         <WorkflowDiagram
-          :steps="steps"
-          :details="details"
-          :states="states"
-          :results="results"
-          :target="workflowTarget"
-          :figures="figures"
+          :steps="blank ? [] : steps"
+          :details="blank ? {} : details"
+          :states="blank ? {} : states"
+          :results="blank ? {} : results"
+          :target="blank ? null : workflowTarget"
+          :figures="blank ? [] : figures"
           :active="clickedEdge"
-          :origins="origins"
-          :editing="editing"
-          :doomed="doomed"
-          :layout="layout"
-          :busy="busy || running"
+          :origins="blank ? null : origins"
+          :editing="blank ? null : editing"
+          :doomed="blank ? [] : doomed"
+          :layout="blank ? null : layout"
+          :busy="busy || running || blank"
           @select="(id) => emit('select-step', id)"
           @inspect="(id) => (inspected = id)"
           @delete="(id) => emit('delete-step', id)"

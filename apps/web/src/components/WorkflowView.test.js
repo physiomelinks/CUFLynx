@@ -139,3 +139,50 @@ describe('WorkflowView: the boxes of values by origin', () => {
     expect(v.findComponent({ name: 'WorkflowEdgeDetail' }).props('originKinds')).toEqual([])
   })
 })
+
+describe('WorkflowView: New workflow (#479)', () => {
+  const STEPS = [{ id: 'calibration-1' }, { id: 'mcmc-1', kind: 'uq', result_from: 'calibration-1' }]
+  const LAYOUT = { positions: {}, links: [{ source: 'calibration-1', target: 'new-3', key: 'fixed_from' }],
+    drafts: [{ id: 'new-3' }] }
+
+  it('blanks the chart and says what happens next; Cancel shows the open workflow again', async () => {
+    const v = view({ steps: STEPS, layout: LAYOUT, editing: 'calibration-1',
+      workflowTarget: { cellml_model_path: 'lv.cellml' },
+      figures: [{ id: 'fig' }], origins: { boxes: [{ id: 'given' }] } })
+    const chart = () => v.findComponent({ name: 'WorkflowDiagram' })
+    expect(chart().props('steps')).toEqual(STEPS)
+    expect(v.find('[data-testid="workflow-new-blank"]').exists()).toBe(false)
+
+    await v.find('[data-testid="workflow-new"]').trigger('click')
+    expect(v.emitted('new-workflow')).toEqual([[]])
+    // the store sets the target; the view follows it
+    await v.setProps({ target: { mode: 'new_workflow' } })
+    expect(chart().props()).toMatchObject({ steps: [], layout: null, figures: [], origins: null,
+      target: null, editing: null, busy: true })
+    expect(v.find('[data-testid="workflow-new-blank"]').text())
+      .toContain('run a panel (Calibration, Sensitivity, Uncertainty')
+
+    await v.find('[data-testid="workflow-new-cancel"]').trigger('click')
+    expect(v.emitted('cancel-new-workflow')).toEqual([[]])
+    await v.setProps({ target: { mode: 'default' } })
+    expect(chart().props('steps')).toEqual(STEPS)
+    expect(chart().props('layout')).toEqual(LAYOUT)
+    expect(chart().props('busy')).toBe(false)
+    expect(v.find('[data-testid="workflow-new-blank"]').exists()).toBe(false)
+  })
+
+  it('nothing acts on the open workflow while the chart is blank: no New step, no run', async () => {
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'new_workflow' }, steps: STEPS },
+      global: { stubs: { ...stubs, WorkflowPanel: {
+        props: ['runBlocked'],
+        template: '<div :data-run-blocked="String(runBlocked)"><slot name="header" /><slot name="steps" /></div>',
+      } } },
+    })
+    expect(v.find('[data-testid="workflow-new-step"]').attributes('disabled')).toBeDefined()
+    expect(v.find('[data-run-blocked]').attributes('data-run-blocked')).toBe('true')
+    await v.setProps({ target: { mode: 'default' } })
+    expect(v.find('[data-testid="workflow-new-step"]').attributes('disabled')).toBeUndefined()
+    expect(v.find('[data-run-blocked]').attributes('data-run-blocked')).toBe('false')
+  })
+})

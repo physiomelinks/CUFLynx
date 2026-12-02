@@ -347,6 +347,8 @@ export function useWorkflow(options = {}) {
       offered.value = null
       unset.value = null
       resetJob()
+      // another workflow opened: show it, rather than the blank chart of a new one
+      if (target.value.mode === 'new_workflow') target.value = { mode: 'default' }
     }
     return d
   }
@@ -522,7 +524,10 @@ export function useWorkflow(options = {}) {
   }
   /** A run of `kind` has started: a new step or workflow is made once. */
   function ranTarget(kind) {
+    const wasNew = target.value.mode === 'new_workflow'
     target.value = targetAfterRun(target.value, kind)
+    // the server opened the new workflow when the run started: show it now, not at its end
+    if (wasNew) return refresh()
   }
 
   /**
