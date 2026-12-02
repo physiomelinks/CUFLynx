@@ -756,6 +756,17 @@ describe('WorkflowDiagram', () => {
     for (const w of c.findAll('.wf-box')) expect(px(w, 'top')).toBeGreaterThanOrEqual(24 + 28)
   })
 
+  it('counter-scales the column headers against the zoom, capped at 2.5x, truncating in the column', () => {
+    // jsdom computes no styles, so the rule is read from the stylesheet
+    const src = fs.readFileSync('src/components/WorkflowDiagram.vue', 'utf8')
+    const rule = src.match(/\.wf-col-head \{[^}]*\}/)[0]
+    expect(rule).toContain('--wf-head-k: max(var(--wf-scale, 1), 0.4);')
+    expect(rule).toContain('font-size: calc(0.72rem / var(--wf-head-k));')
+    expect(rule).toContain('text-overflow: ellipsis;')
+    const c = chart({})
+    expect(c.find('[data-testid="workflow-col-head-0"]').attributes('style')).toContain('max-width: 250px')
+  })
+
   it('the model shares its header with the origin boxes in its column', () => {
     const c = chart({ origins: { boxes: [
       { id: '__measured__', title: 'Measured values', mark: 'measured', to: ['calibration-1'], values: [] },
