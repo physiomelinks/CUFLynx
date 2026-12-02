@@ -47,6 +47,7 @@ import { anyRunEnded, useWorkflow } from './stores/useWorkflow'
 import { useParamReduction, useIdentifiabilityAnalysis } from './stores/useIdentifiability'
 import {
   getVariables,
+  getUnitOptions,
   // No `simulate`: a run is a protocol run now, because the run window is the
   // protocol's and a single run has no other way to say how long it lasts.
   runProtocol,
@@ -2758,6 +2759,9 @@ watch(
   },
 )
 
+// model unit -> [{ unit, factor }], for each plot's unit converter (#136)
+const unitOptions = ref({})
+
 async function onModelLoaded(data) {
   // Not awaited: the solver settings an import adopted only need to reach the
   // Settings dialog, and the model must not wait on them.
@@ -2788,6 +2792,14 @@ async function onModelLoaded(data) {
   // The backend is a property of the model for an external python one, so it is
   // set here rather than left to the user (and left locked in Settings).
   syncFormatToModel()
+  // The common units each variable can be plotted in (#136); a plot without them
+  // still converts by a typed unit and factor.
+  unitOptions.value = {}
+  getUnitOptions(data.model_id)
+    .then((res) => {
+      if (model.modelId.value === data.model_id) unitOptions.value = res?.options ?? {}
+    })
+    .catch(() => {})
   try {
     const vars = await getVariables(data.model_id)
     model.setVariables(vars)
@@ -3952,6 +3964,7 @@ watch(() => obs.obsData.value, scheduleRun)
                 @toggle-maximize="toggleMaximizePlot(cell.key)"
               />
               <PlotPanel
+                :unit-options="unitOptions"
                 v-else
                 v-show="!effectiveMaximized || effectiveMaximized === cell.key"
                 class="plot-cell"
