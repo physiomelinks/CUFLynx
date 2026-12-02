@@ -86,6 +86,12 @@ const props = defineProps({
   pendingDelete: { type: Object, default: null },
   busy: { type: Boolean, default: false },
   running: { type: Boolean, default: false },
+  // Saves a calibration step's settings from its dialog: async (step, settings) => '' when
+  // done, else why not; and what the Calibration panel is given, for that dialog's form.
+  saveStepSettings: { type: Function, default: null },
+  calibrationDefaults: { type: Object, default: () => ({}) },
+  gradientSources: { type: Array, default: () => [] },
+  adAvailable: { type: Boolean, default: false },
 })
 const emit = defineEmits([
   'open-workflow',
@@ -108,6 +114,12 @@ const emit = defineEmits([
   'simulation-made',
   // the waiting Choose parameters box was made (or put off: true)
   'reduction-made',
+  // a step's input, from its list entry or its dialog: {stepId, role: 'obs_data',
+  // preselect} to edit, {stepId, role, file} to give it a file
+  'edit-input',
+  'pick-input',
+  // a step's id: run the workflow from it (its dialog's Save & run)
+  'run-step',
 ])
 
 // The step being inspected (a double-click in the chart), or null.
@@ -262,7 +274,12 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
 
 <template>
   <div class="workflow-view" data-testid="workflow-view-pane">
-    <WorkflowPanel v-bind="$attrs" :busy="busy">
+    <WorkflowPanel
+      v-bind="$attrs"
+      :busy="busy"
+      @edit-input="(p) => emit('edit-input', p)"
+      @pick-input="(p) => emit('pick-input', p)"
+    >
       <template #header>
         <div class="wv-pick">
           <Select
@@ -532,7 +549,15 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :state="inspectedStep ? (states[inspectedStep.id] ?? 'not_run') : 'not_run'"
           :busy="busy || running"
           :rename="renameStep ? onRename : null"
+          :save-settings="saveStepSettings"
+          :described="$attrs.described ?? null"
+          :calibration-defaults="calibrationDefaults"
+          :gradient-sources="gradientSources"
+          :ad-available="adAvailable"
           @close="inspected = null"
+          @edit-input="(p) => fromDetail('edit-input', p)"
+          @pick-input="(p) => emit('pick-input', p)"
+          @run="(id) => fromDetail('run-step', id)"
           @select="(id) => fromDetail('select-step', id)"
           @open-view="(id) => fromDetail('open-step-view', id)"
           @delete="(id) => fromDetail('delete-step', id)"

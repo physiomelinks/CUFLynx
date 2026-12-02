@@ -210,6 +210,66 @@ def test_renaming_or_deleting_a_step_carries_its_place_and_arrows(client, fake_r
     assert r.json()["layout"]["drafts"] == [] and r.json()["layout"]["links"] == []
 
 
+def test_a_calibration_steps_settings_are_changed_without_running_it(
+        client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    before = _steps(work)["calibration-1"]
+    runs = len(fake_runs())
+
+    r = client.post("/api/workflow/step/settings", json={"step_id": "calibration-1", "settings": {
+        "param_id_method": "genetic_algorithm", "num_calls_to_function": 80, "num_elite": 3,
+        "DEBUG": True, "start_from": "best_fit", "num_cores": 4}})
+    assert r.status_code == 200, r.text
+    settings = _steps(work)["calibration-1"]["settings"]
+    assert settings["param_id_method"] == "genetic_algorithm"
+    assert settings["optimiser_options"]["num_calls_to_function"] == 80
+    assert settings["optimiser_options"]["num_elite"] == 3
+    # CA reads the debug options under DEBUG, as a panel run writes them
+    assert settings["DEBUG"] is True
+    assert settings["debug_optimiser_options"] == settings["optimiser_options"]
+    # the run's own settings are not the step's, and what the form does not send stays
+    assert "start_from" not in settings["optimiser_options"]
+    assert "num_cores" not in settings["optimiser_options"]
+    for key in ("model_type", "solver", "solver_info", "dt"):
+        assert settings.get(key) == before["settings"].get(key)
+    # nothing ran, and the described workflow comes back (CA marks the step stale by its
+    # settings' hash, which the fake runner's results do not record)
+    assert len(fake_runs()) == runs
+    assert "calibration-1" in r.json()["status"]["steps"]
+
+    # DEBUG off takes its options away again
+    r = client.post("/api/workflow/step/settings", json={"step_id": "calibration-1", "settings": {
+        "param_id_method": "genetic_algorithm", "num_calls_to_function": 80, "DEBUG": False}})
+    assert r.status_code == 200, r.text
+    settings = _steps(work)["calibration-1"]["settings"]
+    assert "DEBUG" not in settings and "debug_optimiser_options" not in settings
+
+
+def test_a_step_settings_change_names_an_unknown_step_or_cas_refusal(
+        client, fake_runs, tmp_path, monkeypatch):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    before = _steps(work)
+
+    r = client.post("/api/workflow/step/settings",
+                    json={"step_id": "no-such-step", "settings": {"param_id_method": "CMA-ES"}})
+    assert r.status_code == 404
+    assert "no-such-step" in r.json()["detail"]
+
+    def refuse(raw, path):
+        raise study_workflow.StudyWorkflowError("CA's reason for refusing it")
+
+    monkeypatch.setattr(study_workflow, "_checked", refuse)
+    r = client.post("/api/workflow/step/settings",
+                    json={"step_id": "calibration-1", "settings": {"param_id_method": "CMA-ES"}})
+    assert r.status_code == 422
+    assert r.json()["detail"] == "CA's reason for refusing it"
+    assert _steps(work) == before
+
+
 def test_a_box_after_the_target_is_a_sweep_made_from_its_form(client, fake_runs, tmp_path):
     work = tmp_path / "w"
     model_id = _setup(client)

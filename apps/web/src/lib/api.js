@@ -952,7 +952,16 @@ export async function renameWorkflowStep(step, to) {
 }
 
 /**
- * Draw or change an arrow of the open workflow: `target` takes `source` by `key` (CA's key),
+ * Change a calibration step's settings (the Calibration panel's, CalibrationSettingsForm)
+ * without running it; the step is then stale. Returns the workflow's description.
+ */
+export async function saveWorkflowStepSettings(stepId, settings) {
+  const { data } = await axios.post(url('/api/workflow/step/settings'), { step_id: stepId, settings })
+  return data
+}
+
+/**
+ * Draw or change an arrow of the open workflow:`target` takes `source` by `key` (CA's key),
  * with a list key's `options` ({kind, inflate, parameters, objective}); `old_key` when
  * changing what an existing arrow passes. Returns the workflow's description.
  */

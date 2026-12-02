@@ -1092,6 +1092,36 @@ def rename_step(path: str, old: str, new: str, run_dir: str | None = None) -> di
     return raw
 
 
+class UnknownStepError(StudyWorkflowError):
+    """The workflow has no step of that id."""
+
+
+def set_step_settings(path: str, step_id: str, changes: dict) -> dict:
+    """Set ``changes`` over step ``step_id``'s settings in the workflow file, nothing run: a
+    key with a value replaces the step's, a key with None removes it, every other setting
+    stays. CA checks the workflow before it is written, and the step is then stale (its
+    settings are not those it ran with). Returns the step.
+
+    Raises:
+        UnknownStepError: no such step.
+        StudyWorkflowError: CA refuses the result (the file is unchanged).
+    """
+    raw = copy.deepcopy(read_raw(path))
+    step = next((s for s in raw.get("steps") or [] if s["id"] == step_id), None)
+    if step is None:
+        raise UnknownStepError(f"the workflow has no step {step_id!r}")
+    settings = dict(step.get("settings") or {})
+    for key, value in changes.items():
+        if value is None:
+            settings.pop(key, None)
+        else:
+            settings[key] = value
+    step["settings"] = settings
+    _checked(raw, path)
+    _write_raw(path, raw)
+    return step
+
+
 def descendants(raw: dict, step_id: str) -> set[str]:
     """Every step that takes from ``step_id``, directly or through others."""
     steps = raw.get("steps") or []

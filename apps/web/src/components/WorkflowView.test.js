@@ -139,3 +139,24 @@ describe('WorkflowView: the boxes of values by origin', () => {
     expect(v.findComponent({ name: 'WorkflowEdgeDetail' }).props('originKinds')).toEqual([])
   })
 })
+
+describe("WorkflowView: a step's dialog configures it", () => {
+  it('hands the dialog what the Calibration panel has, and passes on what it asks for', async () => {
+    const saveStepSettings = vi.fn()
+    const calibrationDefaults = { methods: [{ value: 'CMA-ES' }] }
+    const v = view({ steps: [{ id: 'calibration-1', settings: {} }], saveStepSettings,
+      calibrationDefaults, adAvailable: true })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('inspect', 'calibration-1')
+    await flushPromises()
+    const dialog = v.findComponent({ name: 'WorkflowStepDetail' })
+    expect(dialog.props('step').id).toBe('calibration-1')
+    expect(dialog.props('saveSettings')).toBe(saveStepSettings)
+    expect(dialog.props('calibrationDefaults')).toEqual(calibrationDefaults)
+    expect(dialog.props('adAvailable')).toBe(true)
+    dialog.vm.$emit('edit-input', { stepId: 'calibration-1', role: 'obs_data', preselect: [] })
+    dialog.vm.$emit('run', 'calibration-1')
+    await flushPromises()
+    expect(v.emitted('edit-input')).toEqual([[{ stepId: 'calibration-1', role: 'obs_data', preselect: [] }]])
+    expect(v.emitted('run-step')).toEqual([['calibration-1']])
+  })
+})
