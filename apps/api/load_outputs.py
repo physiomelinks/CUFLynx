@@ -704,7 +704,7 @@ def _with_study_steps(output_dir: str, result: dict, missing: list) -> None:
     result["warnings"] = list(result.get("warnings") or [])
     result["study"] = _study_from_steps(
         result.get("study"), steps, study_workflow.workflow_path(output_dir),
-        result["warnings"])
+        result["warnings"], run=_study_run_dir(output_dir))
 
 
 def _sobol_progress(directory: str) -> dict | None:
@@ -761,11 +761,34 @@ def _workflow_step_input(workflow_file: str, step_id, key: str) -> str | None:
     return os.path.normpath(os.path.join(os.path.dirname(workflow_file), name))
 
 
+def _generated_target(run: str | None) -> str | None:
+    """The CellML CA generated for the workflow's target, as the run's study manifest names
+    it (``workflow.target.generated_model``, relative to the manifest's folder), when it
+    exists. A module-array target's steps name only the module array, and a run made by
+    ``cuflynx-calibration-workflow`` records its paths where it was made, so this is the
+    model a run copied into the working dir opens with: its flattened copy when CA wrote one."""
+    path = study_manifest.find(run) if run else None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            target = (json.load(handle).get("workflow") or {}).get("target") or {}
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+    name = target.get("generated_model") if isinstance(target, dict) else None
+    if not isinstance(name, str):
+        return None
+    model = os.path.normpath(os.path.join(os.path.dirname(path), name))
+    # CA flattens it beside it (``<stem>_flat.cellml``); the generated one imports its
+    # modules and units, which a study opened from one file cannot resolve.
+    flat = os.path.splitext(model)[0] + "_flat.cellml"
+    return next((m for m in (flat, model) if os.path.isfile(m)), None)
+
+
 def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
-                      warnings: list) -> dict:
+                      warnings: list, run: str | None = None) -> dict:
     """``study`` with what it could not find taken from the study workflow: the model the
     steps ran (the target) and the obs_data and params_for_id of the latest calibration step
-    (else of the latest step; a uq step's obs_data is its MLE copy). A working dir reopened
+    (else of the latest step; a uq step's obs_data is its MLE copy; a module-array target is
+    the CellML generated for it in ``run``, :func:`_generated_target`). A working dir reopened
     with no model loaded has no file prefix to find them by. An input recorded where it is
     not now comes from ``workflow_file``'s step, else is named in ``warnings``."""
     study = dict(study or {})
@@ -778,7 +801,8 @@ def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
 
     model = source.get("model") or {}
     found = {
-        "model": existing(model.get("cellml_model_path") or model.get("external_model_path")),
+        "model": existing(model.get("cellml_model_path") or model.get("external_model_path"))
+        or _generated_target(run),
         "obs_data": existing((inputs.get("obs_data") or {}).get("path")),
         "params_for_id": existing((inputs.get("params_for_id") or {}).get("path")),
     }

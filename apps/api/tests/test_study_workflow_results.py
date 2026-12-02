@@ -358,3 +358,45 @@ def test_inputs_recorded_on_another_machine_come_from_the_workflows_own_step(tmp
     assert found["study"]["params_for_id"] is None
     assert any("params_for_id of step calibration-1" in w and str(elsewhere) in w
                for w in found["warnings"]), found["warnings"]
+
+
+def _cli_run(work: Path, *, flat=True) -> Path:
+    """A module-array workflow run by ``cuflynx-calibration-workflow`` elsewhere and copied
+    into ``<W>/workflows/study/``: its step results name the module array and every path
+    where the run was made; its study manifest names the target's generated CellML relative
+    to the run."""
+    (work / "workflow").mkdir(parents=True, exist_ok=True)
+    (work / "workflow" / "calibration_workflow.json").write_text(json.dumps(
+        {"workflow_name": "study", "steps": [{"id": "fit"}]}))
+    run = work / "workflows" / "study"
+    elsewhere = "/elsewhere/repo/system_models/hb"
+    _step(run, "fit", {"kind": "calibration", "method": "CMA-ES",
+                       "model": {"module_array": f"{elsewhere}/hb_module_array.json",
+                                 "parameters": f"{elsewhere}/uncalibrated_parameters.json"},
+                       "model_path": "/elsewhere/run/fit/model/generated_models/fit/fit.cellml",
+                       "inputs": {}}, "2026-12-01T10:00:00")
+    generated = run / "_target" / "model" / "generated_models" / "target"
+    generated.mkdir(parents=True)
+    (generated / "target.cellml").write_text("<model/>")
+    if flat:
+        (generated / "target_flat.cellml").write_text("<model/>")
+    (run / "study_cuflynx_study.json").write_text(json.dumps({"schema": 1, "workflow": {
+        "name": "study", "target": {
+            "generated_model": "_target/model/generated_models/target/target.cellml"}}}))
+    return generated
+
+
+def test_a_cli_run_of_a_module_array_workflow_reopens_with_its_generated_target(tmp_path):
+    """T-0310: the target a module-array workflow's steps ran is the CellML CA generated in
+    the run, flattened, since the steps name only the module array, where the run was made."""
+    work = tmp_path / "w"
+    generated = _cli_run(work)
+    found = load_outputs.load_outputs(str(work))
+    assert found["study"]["model"] == str(generated / "target_flat.cellml")
+    assert found["study"]["file_prefix"] == "target_flat"
+
+
+def test_a_cli_run_without_a_flat_target_opens_the_generated_one(tmp_path):
+    generated = _cli_run(tmp_path / "w", flat=False)
+    assert load_outputs.load_outputs(str(tmp_path / "w"))["study"]["model"] == str(
+        generated / "target.cellml")
