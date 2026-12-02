@@ -108,6 +108,28 @@ describe('WorkflowDiagram', () => {
     expect(c.find('[data-testid="workflow-node-mcmc-1"] .wf-dot').attributes('data-state')).toBe('stale')
   })
 
+  it('marks a failed step red with its error, and a step with solver failures (#465)', () => {
+    const long = `the solver refused: ${'x'.repeat(100)}\ntraceback ...`
+    const c = chart({
+      states: { 'calibration-1': 'failed' },
+      results: { 'calibration-1': { error: long },
+        'mcmc-1': { status: 'done', warning: '12 simulations failed' } },
+    })
+    const cal = c.find('[data-testid="workflow-node-calibration-1"]')
+    expect(cal.classes()).toContain('failed')
+    const error = cal.find('[data-testid="workflow-step-error-calibration-1"]')
+    expect(error.text()).toMatch(/^the solver refused: x+\.\.\.$/)
+    expect(error.text().length).toBeLessThanOrEqual(60)
+    expect(error.attributes('title')).toBe(long)
+    expect(cal.attributes('title')).toContain('failed: the solver refused')
+    const mcmc = c.find('[data-testid="workflow-node-mcmc-1"]')
+    expect(mcmc.classes()).not.toContain('failed')
+    const warn = mcmc.find('[data-testid="workflow-step-warning-mcmc-1"]')
+    expect(warn.text()).toContain('12')
+    expect(warn.attributes('title')).toBe('12 simulations failed')
+    expect(c.find('[data-testid="workflow-step-error-mcmc-1"]').exists()).toBe(false)
+  })
+
   it('click selects, double-click inspects, the bin deletes without selecting', async () => {
     const c = chart()
     await c.find('[data-testid="workflow-node-calibration-1"]').trigger('click')

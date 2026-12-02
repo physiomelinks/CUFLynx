@@ -248,7 +248,7 @@ export function workflowTabs(described) {
 /**
  * A step's state for its tab dot: the live run's word wins while there is one,
  * then CA's record of the run directory (done / not run, and stale when an input
- * changed since).
+ * changed since), with the last run's failed / cancelled the server keeps beside it.
  */
 export function stepState(described, jobStates, stepId) {
   const live = jobStates?.[stepId]
@@ -256,7 +256,25 @@ export function stepState(described, jobStates, stepId) {
   const recorded = described?.status?.steps?.[stepId]
   if (!recorded) return 'not_run'
   if (recorded.status === 'done') return recorded.stale ? 'stale' : 'done'
+  if (recorded.status === 'failed' || recorded.status === 'cancelled') return recorded.status
   return 'not_run'
+}
+
+/**
+ * Each step's status row (CA's, with the last run's saved `error` and `warning`), with the
+ * live run's errors and solver warnings over it: a step the live run has reached shows
+ * only what this run said of it.
+ */
+export function stepResults(described, jobStates = {}, jobErrors = {}, jobWarnings = {}) {
+  const rows = { ...(described?.status?.steps ?? {}) }
+  for (const id of Object.keys(jobStates ?? {})) {
+    if (!rows[id] || ['queued', 'reused'].includes(jobStates[id])) continue
+    const { error, warning, ...rest } = rows[id]
+    rows[id] = rest
+  }
+  for (const [id, error] of Object.entries(jobErrors ?? {})) rows[id] = { ...rows[id], error }
+  for (const [id, warning] of Object.entries(jobWarnings ?? {})) rows[id] = { ...rows[id], warning }
+  return rows
 }
 
 /** The provenance files CA writes into a workflow run, as the server serves them. */
@@ -301,6 +319,9 @@ export function useWorkflow(options = {}) {
 
   const jobState = ref('idle') // idle | running | done | error | cancelled
   const jobStates = ref({})
+  // the live run's {step: error} of every failed step, and {step: "N simulations failed"}
+  const jobErrors = ref({})
+  const jobWarnings = ref({})
   const currentStep = ref(null)
   const lines = ref([])
   const jobError = ref('')
@@ -316,6 +337,9 @@ export function useWorkflow(options = {}) {
   )
   // The run's provenance diagram and graph, by URL, once CA has written them.
   const provenance = computed(() => provenanceLinks(described.value))
+  // each step's status row with its error and solver warning (stepResults)
+  const results = computed(() =>
+    stepResults(described.value, jobStates.value, jobErrors.value, jobWarnings.value))
 
   async function guarded(fn) {
     busy.value = true
@@ -413,6 +437,8 @@ export function useWorkflow(options = {}) {
     offset = 0
     jobState.value = 'idle'
     jobStates.value = {}
+    jobErrors.value = {}
+    jobWarnings.value = {}
     currentStep.value = null
     lines.value = []
     jobError.value = ''
@@ -440,6 +466,8 @@ export function useWorkflow(options = {}) {
         offset = s.next_offset
       }
       jobStates.value = s.step_states ?? {}
+      jobErrors.value = s.step_errors ?? {}
+      jobWarnings.value = s.step_warnings ?? {}
       currentStep.value = s.current_step ?? null
       if (s.unset_parameters) unset.value = s.unset_parameters
       if (s.state === 'running') {
@@ -676,6 +704,9 @@ export function useWorkflow(options = {}) {
     unset,
     jobState,
     jobStates,
+    jobErrors,
+    jobWarnings,
+    results,
     currentStep,
     lines,
     jobError,

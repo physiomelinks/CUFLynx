@@ -923,6 +923,114 @@ def test_one_run_at_a_time_and_it_can_be_cancelled(client, opened, tmp_path):
     assert client.post("/api/workflow/run", json={"from_step": "a", "only": "b"}).status_code == 422
 
 
+TWO_FAILURES_RUNNER = r"""
+import json, sys
+E = "__WORKFLOW_EVENT__"
+def ev(**k): print(E + json.dumps(k), flush=True)
+ev(event="workflow_started", order=["fit_a", "rest"], running=["fit_a", "rest"])
+ev(event="step_started", step="fit_a")
+for i in range(3):
+    print(f"simulation failed with params [{i}, 2.0]", flush=True)
+ev(event="step_failed", step="fit_a", error="the first went wrong")
+ev(event="step_started", step="rest")
+ev(event="step_failed", step="rest", error="the second went wrong")
+print("__WORKFLOW_FAILED__ 2 steps failed", flush=True)
+sys.exit(1)
+"""
+
+# a load (or MPI) failure before any step started, with and without a FAIL line
+BEFORE_ANY_STEP_RUNNER = r"""
+import json, sys
+from pathlib import Path
+cfg = json.loads(Path(sys.argv[1]).read_text())
+print("__WORKFLOW_EVENT__" + json.dumps(
+    {"event": "workflow_started", "running": ["fit_a", "rest"]}), flush=True)
+if cfg.get("from_step"):
+    sys.exit(3)
+print("__WORKFLOW_FAILED__ cannot resolve the library", flush=True)
+sys.exit(1)
+"""
+
+QUEUED_RUNNER = r"""
+import json, time
+E = "__WORKFLOW_EVENT__"
+print(E + json.dumps({"event": "workflow_started", "running": ["fit_a", "rest"]}), flush=True)
+print(E + json.dumps({"event": "step_started", "step": "fit_a"}), flush=True)
+time.sleep(30)
+"""
+
+
+def _forget_job():
+    """What a server restart (or a reload after it) leaves: no job in memory."""
+    workflow_mod.workflow._job = None
+
+
+def test_every_failed_step_keeps_its_own_error_and_its_solver_failures(client, opened, tmp_path):
+    _install_runner(tmp_path, TWO_FAILURES_RUNNER)
+    status = _wait(client, client.post("/api/workflow/run", json={}).json()["job_id"])
+    assert status["state"] == "error"
+    assert status["step_errors"] == {"fit_a": "the first went wrong",
+                                     "rest": "the second went wrong"}
+    assert status["step_warnings"] == {"fit_a": "3 simulations failed"}
+    job = client.get("/api/workflow").json()["job"]
+    assert job["step_errors"]["fit_a"] == "the first went wrong"
+    assert job["step_warnings"] == {"fit_a": "3 simulations failed"}
+
+
+def test_a_failure_before_any_step_started_is_put_on_the_step_about_to_run(
+        client, opened, tmp_path):
+    _install_runner(tmp_path, BEFORE_ANY_STEP_RUNNER)
+    status = _wait(client, client.post("/api/workflow/run", json={"only": "rest"}).json()["job_id"])
+    assert status["step_states"]["rest"] == "failed"
+    assert status["step_errors"] == {"rest": "cannot resolve the library"}
+    # no step named: the first queued one
+    status = _wait(client, client.post("/api/workflow/run", json={}).json()["job_id"])
+    assert status["step_states"] == {"fit_a": "failed", "rest": "queued"}
+    assert status["step_errors"] == {"fit_a": "cannot resolve the library"}
+    # a non-zero exit with no FAIL line at all
+    status = _wait(client, client.post("/api/workflow/run",
+                                       json={"from_step": "rest"}).json()["job_id"])
+    assert status["step_errors"] == {"rest": "workflow runner exited with code 3"}
+
+
+def test_a_cancel_marks_the_steps_still_waiting_cancelled(client, opened, tmp_path):
+    _install_runner(tmp_path, QUEUED_RUNNER)
+    job = client.post("/api/workflow/run", json={}).json()["job_id"]
+    deadline = time.time() + 15
+    while client.get(f"/api/workflow/{job}/status").json()["step_states"].get("fit_a") != "running":
+        assert time.time() < deadline, "the step never started"
+        time.sleep(0.05)
+    client.post(f"/api/workflow/{job}/cancel")
+    status = _wait(client, job)
+    assert status["step_states"] == {"fit_a": "cancelled", "rest": "cancelled"}
+
+
+def test_a_failure_outlives_the_job_until_the_step_runs_again(client, opened, tmp_path):
+    _install_runner(tmp_path, TWO_FAILURES_RUNNER)
+    _wait(client, client.post("/api/workflow/run", json={}).json()["job_id"])
+    saved = Path(opened["output_dir"], workflow_mod.STEP_STATUS_FILE)
+    assert saved.is_file()
+    _forget_job()
+    described = client.get("/api/workflow").json()
+    assert "job" not in described
+    rows = described["status"]["steps"]
+    # CA has no result for rest: it shows failed, with its message
+    assert rows["rest"]["status"] == "failed" and rows["rest"]["error"] == "the second went wrong"
+    # CA (the fake) has a result for fit_a: that stays, with the last run's error beside it
+    assert rows["fit_a"]["status"] == "done" and rows["fit_a"]["error"] == "the first went wrong"
+    assert rows["fit_a"]["warning"] == "3 simulations failed"
+
+    # both steps run again and finish: their entries go, and so does the file
+    _install_runner(tmp_path, FAKE_RUNNER)
+    assert _wait(client, client.post("/api/workflow/run", json={})
+                 .json()["job_id"])["state"] == "done"
+    assert not saved.exists()
+    _forget_job()
+    rows = client.get("/api/workflow").json()["status"]["steps"]
+    assert rows["rest"]["status"] == "not_run" and "error" not in rows["rest"]
+    assert "error" not in rows["fit_a"] and "warning" not in rows["fit_a"]
+
+
 def test_running_needs_an_open_workflow(client):
     r = client.post("/api/workflow/run", json={})
     assert r.status_code == 422 and "no workflow is open" in r.json()["detail"]

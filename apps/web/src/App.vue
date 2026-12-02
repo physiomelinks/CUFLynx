@@ -663,7 +663,8 @@ const workflowFileSteps = computed(() =>
 )
 const workflowDetails = computed(() => Object.fromEntries(wf.tabs.value.map((t) => [t.id, t])))
 // CA's status of each step ({status, stale, best_cost, duration_s, ...}), for the chart's boxes.
-const workflowResults = computed(() => wf.described.value?.status?.steps ?? {})
+// with the last run's error and solver warning of each step (useWorkflow.stepResults)
+const workflowResults = computed(() => wf.results.value)
 // what the workflow's figure steps drew, for the Analysis tab
 const workflowFigureList = computed(() => workflowFigures(workflowFileSteps.value, workflowResults.value))
 

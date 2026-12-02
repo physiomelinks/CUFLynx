@@ -358,6 +358,16 @@ const progressText = computed(() => {
         />
       </Message>
 
+      <!-- above the chart, where it is seen; each failed step also says its own on its box -->
+      <Message
+        v-if="jobError"
+        severity="error"
+        :closable="false"
+        data-testid="workflow-job-error"
+      >
+        {{ jobError }}
+      </Message>
+
       <slot name="steps">
       <ol class="wf-steps">
         <li
@@ -492,14 +502,6 @@ const progressText = computed(() => {
       <p v-if="running" class="wf-progress" data-testid="workflow-progress">
         {{ progressText }}
       </p>
-      <Message
-        v-if="jobError"
-        severity="error"
-        :closable="false"
-        data-testid="workflow-job-error"
-      >
-        {{ jobError }}
-      </Message>
       <a v-if="lines.length" href="#" class="wf-hint" @click.prevent="showLog = !showLog">
         {{ showLog ? 'Hide' : 'Show' }} the run's output ({{ lines.length }} lines)
       </a>
