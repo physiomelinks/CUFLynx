@@ -929,6 +929,8 @@ function onPanEnd(event) {
           <span v-else class="wf-dot" :data-state="states[b.step.id] ?? 'not_run'" />
           <strong class="wf-id">{{ b.step.id }}</strong>
           <span class="wf-num">{{ cost(b.step) }}</span>
+          <!-- over the box's corner, so the step's name keeps its room when they are hidden -->
+          <span class="wf-actions">
           <button
             class="wf-delete pi pi-copy"
             type="button"
@@ -947,6 +949,7 @@ function onPanEnd(event) {
             @click.stop="emit('delete', b.step.id)"
             @dblclick.stop
           />
+          </span>
         </div>
         <div class="wf-row2">
           <span class="wf-detail">{{ line2(b.step) }}</span>
@@ -1325,6 +1328,24 @@ function onPanEnd(event) {
 }
 .wf-badge.danger {
   background: color-mix(in srgb, var(--hand) 35%, transparent);
+}
+.wf-actions {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  display: flex;
+  background: var(--p-content-background, #1e1e1e);
+  border-radius: 4px;
+  opacity: 0;
+}
+.wf-node:hover .wf-actions,
+.wf-actions:focus-within {
+  opacity: 1;
+}
+/* the cost they cover */
+.wf-node:hover .wf-row1 > .wf-num,
+.wf-row1:has(.wf-actions:focus-within) > .wf-num {
+  visibility: hidden;
 }
 .wf-delete {
   border: none;
