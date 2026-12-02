@@ -149,6 +149,24 @@ def test_a_phlynx_study_arrives_whole(client):
     assert len(body["params_for_id"]["params"]) == 4
 
 
+def test_obs_data_edits_travel_back_under_the_archives_name(client):
+    """An unedited study returns PhLynx's obs_data byte for byte; one edited in
+    the observations or protocol editor returns the edit, under the same name (#371)."""
+    archive = phlynx_export_bytes()
+    model_id = _receive(client, archive)["model_id"]
+    obs_name = "3compartment_obs_data.json"
+    unedited = _members(_decoded(_send_back(client, model_id, source="as_imported")))
+    assert unedited[obs_name] == _members(archive)[obs_name]
+
+    edited = json.loads(C3_OBS_DATA_PATH.read_text())
+    edited["protocol_info"]["sim_times"] = [[7.5]]
+    up = client.post("/api/obs_data/upload", json={"model_id": model_id, "obs_data": edited})
+    assert up.status_code == 200, up.text
+    returned = _members(_decoded(_send_back(client, model_id, source="as_imported")))
+    assert json.loads(returned[obs_name])["protocol_info"]["sim_times"] == [[7.5]]
+    assert [n for n in returned if n.endswith("obs_data.json")] == [obs_name]
+
+
 def test_the_editor_state_is_kept_without_being_read(client):
     """`flow.json` is opaque to CUFLynx: it is neither parsed nor imported, and it
     must still be there to send back. Kept because the *archive* is kept, not
@@ -207,7 +225,7 @@ def test_a_phlynx_study_calibrates_and_returns_with_its_best_fit(
     # outgoing marker and it does not consult it on import (#287 answer 3).
     assert json.loads(returned["changes.json"])["modified"] is True
 
-    # 2. The observations are the author's ground truth, not CUFLynx's to rewrite.
+    # 2. The observations, not edited here, come back as they arrived.
     assert returned["3compartment_obs_data.json"] == arrived["3compartment_obs_data.json"]
 
     # 3. The model carries the calibration.
