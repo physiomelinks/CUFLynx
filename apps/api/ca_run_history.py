@@ -1031,15 +1031,14 @@ def emulator_dir(output_dir: str, file_prefix: str, obs_path: str | None) -> str
 def workflow_emulator_bundles(output_dir: str) -> list[str]:
     """The emulators the working dir's calibration workflows trained: every done
     ``emulation`` step's ``emulator_dir``, as CA records it in the step's
-    ``step_result.json`` (``<W>/workflows/<name>/<step>/``)."""
-    runs = os.path.join(output_dir or "", "workflows")
-    if not os.path.isdir(runs):
+    ``step_result.json`` (``<run dir>/<step>/``, ``study_workflow.run_dirs``). Server side
+    only: ``study_workflow`` is not shipped to the runners."""
+    if not output_dir:
         return []
+    from study_workflow import run_dirs  # noqa: PLC0415
+
     out = []
-    for name in sorted(os.listdir(runs)):
-        run = os.path.join(runs, name)
-        if not os.path.isdir(run):
-            continue
+    for run in run_dirs(output_dir):
         for entry in sorted(os.listdir(run)):
             result = step_result(os.path.join(run, entry)) or {}
             bundle = result.get("emulator_dir")

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import study_workflow
 from conftest import (
     LV_MODEL_PATH,
     LV_OBS_DATA_PATH,
@@ -22,6 +23,12 @@ from conftest import (
 )
 
 pytestmark = pytest.mark.integration
+
+
+def _study_runs(work) -> Path:
+    """The working dir's study workflow run directory, where CA writes its steps."""
+    return Path(study_workflow.run_dir(study_workflow.workflow_path(str(work)), "study", str(work)))
+
 
 LV = "Lotka_Volterra_module"
 QNAMES = [f"{LV}/{p}" for p in ("alpha", "beta", "delta", "gamma")]
@@ -147,7 +154,7 @@ def test_every_run_is_a_step_of_one_study_workflow(client, requires_simulation,
     assert by_id["laplace-1"]["result_from"] == "calibration-1"
     assert by_id["mcmc-1"]["result_from"] == "calibration-1"
 
-    run = work / "workflows" / "study"
+    run = _study_runs(work)
     svg = (run / "provenance.svg").read_text()
     assert "sliders-1" in svg and "calibration-1" in svg
     # the calibrated values are in the diagram
@@ -181,13 +188,13 @@ def test_a_reduction_from_the_identifiability_tab_is_a_reduction_step(
     steps = {s["id"]: s for s in _steps(work)}
     assert steps["reduction-1"]["kind"] == "reduction"
     assert steps["reduction-1"]["sensitivity_from"] == "sobol-1"
-    step_dir = work / "workflows" / "study" / "reduction-1"
+    step_dir = _study_runs(work) / "reduction-1"
     assert first["reduction"]["report_dir"] == str(step_dir), "\n".join(lines[-40:])
     assert len(first["reduction"]["selected"]) == 2
     assert (step_dir / "reduction-1_params_for_id.json").is_file()
     assert first["param_names"] == QNAMES
 
-    sobol_dir = work / "workflows" / "study" / "sobol-1" / "sensitivity"
+    sobol_dir = _study_runs(work) / "sobol-1" / "sensitivity"
     again, lines = _run(client, "param_reduction", {"model_id": model_id, "settings": {
         **common, "source": "existing",
         "param_reduction_options": {"method": "sobol", "n_params": 1,
@@ -236,4 +243,4 @@ def test_an_external_python_calibration_is_a_step_with_an_external_target(
     assert step["id"] == "calibration-1"
     raw = json.loads((work / "workflow" / "study" / "calibration_workflow.json").read_text())
     assert "external_model_path" in raw["target"] and step["model"] == raw["target"]
-    assert (work / "workflows" / "study" / "provenance.svg").is_file()
+    assert (_study_runs(work) / "provenance.svg").is_file()

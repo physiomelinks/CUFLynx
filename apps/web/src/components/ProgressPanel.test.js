@@ -53,6 +53,34 @@ describe('ProgressPanel', () => {
     expect(wrapper.text()).not.toContain('Run an analysis')
   })
 
+  it('test_a_cma_es_run_shows_its_parameter_history_without_a_cost_history', () => {
+    // CMA-ES (and Bayesian optimisation) record only their best parameters as they improve,
+    // no cost per generation: the calibration section showed nothing for them (T-0316).
+    const wrapper = mount(ProgressPanel, {
+      props: {
+        costHistory: [],
+        paramNames: ['a', 'b'],
+        paramHistory: [
+          [0.5, 0.5],
+          [0.4, 0.7],
+        ],
+      },
+    })
+    expect(wrapper.find('[data-testid="progress-calibration"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Best parameter values vs generation')
+    expect(wrapper.find('[data-testid="progress-no-cost"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Cost vs')
+    expect(wrapper.text()).not.toContain('Run an analysis')
+  })
+
+  it('test_a_run_with_costs_has_no_no_cost_note', () => {
+    const wrapper = mount(ProgressPanel, {
+      props: { costHistory: [[0.9], [0.4]], paramNames: ['a'], paramHistory: [[0.5], [0.4]] },
+    })
+    expect(wrapper.find('[data-testid="progress-no-cost"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Cost vs')
+  })
+
   it('test_shows_empty_hint_without_any_data', () => {
     const wrapper = mount(ProgressPanel, { props: { costHistory: [], startCosts: [] } })
     expect(wrapper.text()).toContain('Run an analysis')

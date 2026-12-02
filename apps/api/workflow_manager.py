@@ -276,10 +276,17 @@ def _takes(fn, name: str) -> bool:
         return False
 
 
-def default_output_dir(outputs_dir: str, workflow_name: str, fallback_root: str) -> str:
-    """``<working dir>/workflows/<name>``, or under ``fallback_root`` with no working dir."""
+def default_output_dir(path: str, outputs_dir: str, workflow_name: str,
+                       fallback_root: str) -> str:
+    """Where the workflow file ``path`` runs: with a working dir, ``study_workflow.run_dir``
+    (``output/`` beside the file, inside the working dir); with none,
+    ``<fallback_root>/workflows/<name>``."""
+    import study_workflow  # noqa: PLC0415
+
     root = outputs_dir.strip() if outputs_dir else ""
-    return os.path.join(root or fallback_root, "workflows", workflow_name)
+    if root:
+        return study_workflow.run_dir(path, workflow_name, root)
+    return os.path.join(fallback_root, "workflows", workflow_name)
 
 
 class WorkflowJob:

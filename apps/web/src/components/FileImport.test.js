@@ -182,6 +182,15 @@ describe('FileImport', () => {
     expect(wrapper.find('[data-testid="obs-needed"]').exists()).toBe(false)
   })
 
+  it("names the workflow box whose study is loading, its files dimmed until it arrives", async () => {
+    const wrapper = mount(FileImport, { props: { loading: 'fig16_sweep', modelId: 'm1' }, global: { stubs } })
+    expect(wrapper.find('[data-testid="import-loading"]').text()).toContain('Loading fig16_sweep')
+    expect(wrapper.find('.file-import').classes()).toContain('is-loading')
+    await wrapper.setProps({ loading: '' })
+    expect(wrapper.find('[data-testid="import-loading"]').exists()).toBe(false)
+    expect(wrapper.find('.file-import').classes()).not.toContain('is-loading')
+  })
+
   it('an OMEX dropped as a .zip is loaded as an OMEX', async () => {
     inspectWorkingDirZip.mockResolvedValue({ kind: 'omex' })
     uploadOmex.mockResolvedValue({ model_id: 'm1', variable_count: 3, warnings: [] })

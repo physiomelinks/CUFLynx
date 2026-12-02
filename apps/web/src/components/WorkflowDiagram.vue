@@ -203,11 +203,11 @@ const drafts = computed(() => (props.layout?.drafts ?? []).map((d) =>
 /** A new step's second line and tag, by what it came from: a model box, an action box,
  * after the target, or a plain new step. */
 function draftWords(step) {
+  if (step.action === 'figure') return ['Draw figures: click to choose them', 'not set up · figure']
   if (step.on_target) return ['Simulation: click, then give its obs_data', 'not set up · runs on the merged target']
   if (step.draftModel) return [modelShort(step.draftModel), 'model box · click: choose what it does']
   if (step.action === 'set') return ['Set values by hand: click to give them', 'not set up · set by hand']
   if (step.action === 'combine') return ['Choose a parameter set by cost', 'not set up · draw calibrations to it']
-  if (step.action === 'figure') return ['Draw figures: click to choose them', 'not set up · figure']
   return ['New step: run a panel to make it', 'not run · its kind is what you run']
 }
 // the steps right of the target: run on it, or run after a fit and not merged (stepsAfterTarget)
@@ -614,9 +614,19 @@ function onDropNew(event) {
     what = {}
   }
   const box = { ...(what.model ? { model: what.model } : {}), ...(what.action ? { action: what.action } : {}) }
+  // a Draw figures box draws from the steps' results, so it runs after all of them: it goes
+  // after the target, wherever it is dropped (dropped elsewhere, it says so)
+  const figure = what.action === 'figure'
+  if (figure) {
+    emit('add-draft', { onTarget: true, action: 'figure' })
+    if (zone.kind !== 'after') {
+      emit('notice', 'Draw figures goes after the target, so it was put there: it draws from the steps\' results once they have run.')
+    }
+    return
+  }
   if (zone.kind === 'after') {
     if (Object.keys(box).length) {
-      emit('refused', 'After the target is a simulation of the merged target: drop a model or action box into a column, or a gap between columns.')
+      emit('refused', 'After the target goes a simulation of the merged target, or Draw figures: drop a model or other action box into a column, or a gap between columns.')
       return
     }
     emit('add-draft', { onTarget: true })
@@ -634,7 +644,7 @@ function onBoxClick(step) {
     return
   }
   // a new step after the target is set up in its form; another is made by the next run
-  if (step.draft && step.on_target) emit('setup-sweep', step.id)
+  if (step.draft && step.on_target && !step.action) emit('setup-sweep', step.id)
   else emit(step.draft ? 'select-draft' : 'select', step.id)
 }
 
