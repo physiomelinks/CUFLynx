@@ -180,6 +180,12 @@ export async function getVariables(modelId) {
   return data
 }
 
+/** `{ options: { modelUnit: [{ unit, factor }] } }`: units a plot can convert to (#136). */
+export async function getUnitOptions(modelId) {
+  const { data } = await axios.get(url(`/api/models/${modelId}/unit_options`))
+  return data
+}
+
 export async function simulate(modelId, params, options = {}) {
   const body = { model_id: modelId, params }
   if (options.simTime != null) body.sim_time = options.simTime

@@ -139,6 +139,7 @@ from sensitivity import sensitivity
 import workflow_manager
 import symbol_mapping
 import working_dir
+import unit_options
 from wire_aliases import WorkingDirAliases
 from workflow_manager import workflow
 from emulator import emulator
@@ -2506,6 +2507,16 @@ def get_variables(model_id: str) -> dict:
         # qname -> CellML units identifier, used to label plot axes (#125).
         "units": m.units,
     }
+
+
+@app.get("/api/models/{model_id}/unit_options")
+def get_unit_options(model_id: str) -> dict:
+    """The common units each of the model's units can be plotted in, with factors (#136).
+
+    ``{"options": {model unit: [{unit, factor}]}}``, empty for a model that is not CellML.
+    """
+    record = _get_model(model_id)
+    return {"options": unit_options.unit_options(record.path, record.meta.units.values())}
 
 
 @app.get("/api/models/{model_id}/source")
