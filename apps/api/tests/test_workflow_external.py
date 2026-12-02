@@ -411,6 +411,33 @@ def test_the_run_s_provenance_is_served_once_ca_has_written_it(client, opened):
     assert client.get("/api/workflow/provenance/workflow_result.json").status_code == 404
 
 
+
+def test_each_workflow_and_each_run_serves_its_own_provenance(client, monkeypatch, study, tmp_path):
+    """Several diagrams told apart (#405): two workflows in one working dir, and one workflow
+    run in two working dirs, are four runs, each opened with its own run directory and
+    serving the graph CA wrote there, never another run's."""
+    _fake_ca(monkeypatch, study)
+    second = dict(WORKFLOW, workflow_name="heat-fine")
+    (study / "workflow_fine.json").write_text(json.dumps(second))
+    runs = {}
+    for work_name in ("work-a", "work-b"):
+        work = tmp_path / work_name
+        work.mkdir()
+        for wf_file, name in (("workflow.json", "heat"), ("workflow_fine.json", "heat-fine")):
+            run_dir = work / "workflow" / name / "output"
+            run_dir.mkdir(parents=True)
+            graph = {"schema_version": 3, "workflow": {"name": name, "output_dir": str(run_dir)},
+                     "nodes": [], "edges": []}
+            (run_dir / "provenance_graph.json").write_text(json.dumps(graph))
+            runs[(work_name, name)] = (study / wf_file, work, run_dir)
+    for (work_name, name), (path, work, run_dir) in runs.items():
+        r = client.post("/api/workflow/load", json={"path": str(path),
+                                                     "config_outputs_dir": str(work)})
+        assert r.status_code == 200, r.text
+        assert Path(client.get("/api/workflow").json()["output_dir"]) == run_dir
+        graph = client.get("/api/workflow/provenance/provenance_graph.json").json()
+        assert graph["workflow"] == {"name": name, "output_dir": str(run_dir)}, (work_name, name)
+
 # ---------------------------------------------------------------------------
 # sending and exporting an external target
 # ---------------------------------------------------------------------------
