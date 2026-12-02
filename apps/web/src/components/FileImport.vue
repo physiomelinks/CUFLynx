@@ -709,7 +709,13 @@ defineExpose({
   isStudyManifestName,
   handleWorkingDirZip,
   isZipName,
+  // the obs_data editor, opened from elsewhere (a workflow Simulate or Sweep box's protocol)
+  openObsEditor,
 })
+
+function openObsEditor() {
+  if (props.modelId) editObsOpen.value = true
+}
 
 function isOmexName(name) {
   return /\.omex$/i.test(String(name || ''))

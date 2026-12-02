@@ -4,8 +4,9 @@
  * chart. Two drop-downs drawn as the boxes they give: Models, one box per model the
  * workflow uses (its target and every step's own; what a model box does is chosen by
  * clicking it on the chart), and Actions, boxes on no model, each made by its own form
- * (values set by hand; a parameter set chosen from several calibrations by cost, and figures
- * drawn from other steps' results, where CA has them). The box chosen in a drop-down is the drop-down itself, and is dragged from there.
+ * (values set by hand; a parameter set chosen from several calibrations by cost, figures
+ * drawn from other steps' results, and a simulation or a sweep of the merged target, where CA
+ * has them). The box chosen in a drop-down is the drop-down itself, and is dragged from there.
  *
  * A dragged box carries `{model}` or `{action}` as `application/x-cuflynx-new-step`, which
  * the chart (WorkflowDiagram) reads when it is dropped.
@@ -54,6 +55,12 @@ const ACTIONS = [
   { key: 'action:figure', kind: 'figure', title: 'Draw figures',
     line: 'from the results of the steps it reads', tag: 'action · figure',
     payload: { action: 'figure' } },
+  { key: 'action:simulate', kind: 'simulate', title: 'Simulate',
+    line: 'one run of the merged target through its obs_data', tag: 'action · after the target',
+    payload: { action: 'simulate' } },
+  { key: 'action:sweep', kind: 'sweep', title: 'Sweep',
+    line: 'runs of the merged target over ranges of parameters', tag: 'action · after the target',
+    payload: { action: 'sweep' } },
 ]
 const actions = computed(() => ACTIONS.map((a) => {
   const available = props.stepKinds.includes(a.kind)
