@@ -471,6 +471,71 @@ describe('WorkflowDiagram', () => {
     expect(c.emitted('notice')[0][0]).toContain('left to right')
   })
 
+  it('says in every zone what a drop there does while a box is moved (#482)', async () => {
+    const c = chart()
+    const pan = pointers(c)
+    await c.find('[data-testid="workflow-node-sobol-1"]').trigger('pointerdown',
+      { button: 0, clientX: 10, clientY: 10, pointerId: 12 })
+    // into the column of mcmc-1, the third stage
+    await pan.trigger('pointermove', { clientX: 10 + 2 * (250 + 96), clientY: 10, pointerId: 12 })
+    const gap = c.find('[data-testid="workflow-drop-gap-1"]')
+    expect(gap.text()).toContain('New stage here')
+    expect(gap.text()).toContain('later stages shift right')
+    expect(c.find('[data-testid="workflow-drop-after"]').text())
+      .toBe('After the target: simulations and figures only')
+    expect(c.find('[data-testid="workflow-drop-col"]').text()).toBe('Stage 3')
+    // beside mcmc-1, a bar; in the empty column after the last stage, a ghost box
+    expect(c.find('[data-testid="workflow-drop-cell"]').classes()).toContain('wf-drop-bar')
+    await pan.trigger('pointermove', { clientX: 10 + 3 * (250 + 96), clientY: 10, pointerId: 12 })
+    expect(c.find('[data-testid="workflow-drop-col"]').text()).toBe('Stage 4')
+    expect(c.find('[data-testid="workflow-drop-cell"]').classes()).toContain('wf-drop-ghost')
+    await pan.trigger('pointerup', { clientX: 10 + 3 * (250 + 96), clientY: 10, pointerId: 12 })
+    expect(c.find('[data-testid="workflow-drop-col"]').exists()).toBe(false)
+  })
+
+  it('the label at the pointer says what releasing does, and the release does it (#482)', async () => {
+    const c = chart()
+    const pan = pointers(c)
+    await c.find('[data-testid="workflow-node-sliders-1"]').trigger('pointerdown',
+      { button: 0, clientX: 10, clientY: 10, pointerId: 13 })
+    await pan.trigger('pointermove', { clientX: 10 + (250 + 96), clientY: 10, pointerId: 13 })
+    const label = c.find('[data-testid="workflow-drop-label"]')
+    expect(label.text()).toMatch(/^Move sliders-1 to Stage 2, row \d · calibration-1 moves right too \(it takes from sliders-1\)$/)
+    expect(label.classes()).not.toContain('refused')
+    expect(label.attributes('style')).toContain(`left: ${10 + (250 + 96)}px`)
+    await pan.trigger('pointerup', { clientX: 10 + (250 + 96), clientY: 10, pointerId: 13 })
+    expect(c.emitted('place')[0][0]).toMatchObject({ node: 'sliders-1', col: 1 })
+    expect(c.emitted('notice')[0][0]).toContain('calibration-1 takes from sliders-1')
+    expect(c.find('[data-testid="workflow-drop-label"]').exists()).toBe(false)
+  })
+
+  it('a zone where a drop is refused is red before release, saying why (#482)', async () => {
+    const c = chart()
+    const pan = pointers(c)
+    await c.find('[data-testid="workflow-node-sobol-1"]').trigger('pointerdown',
+      { button: 0, clientX: 10, clientY: 10, pointerId: 14 })
+    // after the target, where only a simulation of the merged target goes
+    await pan.trigger('pointermove', { clientX: 1400, clientY: 10, pointerId: 14 })
+    const after = c.find('[data-testid="workflow-drop-after"]')
+    expect(after.classes()).toContain('on')
+    expect(after.classes()).toContain('refused')
+    const label = c.find('[data-testid="workflow-drop-label"]')
+    expect(label.classes()).toContain('refused')
+    await pan.trigger('pointerup', { clientX: 1400, clientY: 10, pointerId: 14 })
+    expect(c.emitted('place')).toBeUndefined()
+    const [[why]] = c.emitted('refused')
+    expect(label.text()).toBe(`Can't drop here: ${why}`)
+    // a model box dragged in over it is refused too; a plain new step is not
+    const types = ['application/x-cuflynx-new-step', 'application/x-cuflynx-new-step-kind-model']
+    await pan.trigger('dragover', { clientX: 5000, clientY: 60, dataTransfer: { types } })
+    expect(c.find('[data-testid="workflow-drop-after"]').classes()).toContain('refused')
+    expect(c.find('[data-testid="workflow-drop-label"]').text()).toContain("Can't drop here")
+    await pan.trigger('dragover', { clientX: 5000, clientY: 60,
+      dataTransfer: { types: ['application/x-cuflynx-new-step'] } })
+    expect(c.find('[data-testid="workflow-drop-after"]').classes()).not.toContain('refused')
+    expect(c.find('[data-testid="workflow-drop-label"]').text()).toBe('Add a simulation of the merged target')
+  })
+
   it('a model box and an action box say what they are', () => {
     const c = chart({ layout: { positions: {}, links: [], drafts: [
       { id: 'new-1', model: { module_type: 'i_K1', parameterisation: 'k1998' } },

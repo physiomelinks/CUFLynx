@@ -21,6 +21,7 @@ import { figureFunction } from '../lib/workflowFigures'
 
 import { figureInputs, figureReads, layoutSteps, modelShort, referencesOf, stepsAfterTarget } from '../lib/workflowTarget'
 import { routeEdges } from '../lib/workflowRoutes'
+import { planDrop, stageName } from '../lib/workflowDrop'
 
 const props = defineProps({
   // The workflow file's steps ({id, kind, result_from, settings, ...}), in order.
@@ -549,85 +550,76 @@ function zoneAt(x, y, id = null) {
     : i === 0 ? others[0] - ROW_GAP / 2
       : i === others.length ? others[others.length - 1] + H + ROW_GAP / 2
         : others[i - 1] + H + ROW_GAP / 2
-  return { kind: 'cell', col, row, bar }
+  // in an empty column there is no box to put a bar beside: a ghost box where it lands
+  return { kind: 'cell', col, row, bar, index: i, empty: !others.length }
 }
 
 const dropping = ref(null) // the zone under a drag, while one is on
 const dragOn = computed(() => !!dropping.value || !!(moving.value?.moved))
+// the pointer while a drag is on (chart coordinates), for the label that follows it
+const dropAt = ref(null)
+// the kind of new step being dragged in ('new', 'model' or an action), read from its drag types
+const dragKind = ref('new')
 
-/** Every box in column `g` or right of it, one column on: a new column at `g`. */
-function shiftFrom(g, except = null) {
-  const out = {}
-  for (const s of mainSteps.value) {
-    const p = placed.value[s.id]
-    if (s.id !== except && p && p.col >= g) out[s.id] = { col: p.raw + 1, row: p.key }
+/** The layout a drop is planned against (lib/workflowDrop). */
+const dropCtx = computed(() => ({ main: mainSteps.value, placed: placed.value, steps: props.steps,
+  links: pendingLinks.value, stepCols: stepCols.value }))
+/** What releasing here does: the same plan the drop then carries out. */
+const dropPlan = computed(() => {
+  if (!dropping.value) return null
+  const m = moving.value
+  return planDrop(dropping.value, m?.moved ? { id: m.id } : { kind: dragKind.value }, dropCtx.value)
+})
+/** Emit what a plan says: a refusal, or its event with the notice beside it. */
+function carryOut(plan) {
+  if (!plan.ok) {
+    emit('refused', plan.reason)
+    return
   }
-  return out
-}
-
-/** Drawn column `c` in the layout's own numbering, which a move or drop writes. The two
- * differ where a column was emptied (the chart closes it up; the layout keeps the numbers),
- * so writing the drawn number would land a box columns to the left. */
-function rawCol(c) {
-  const there = mainSteps.value.find((s) => placed.value[s.id]?.col === c)
-  if (there) return placed.value[there.id].raw
-  const top = Math.max(-1, ...mainSteps.value.map((s) => placed.value[s.id]?.raw ?? -1))
-  return top + 1 + Math.max(0, c - stepCols.value)
+  if (plan.notice && plan.event !== 'add-draft') emit('notice', plan.notice)
+  emit(plan.event, plan.payload)
+  if (plan.notice && plan.event === 'add-draft') emit('notice', plan.notice)
 }
 
 function finishMove() {
   const m = moving.value
   moving.value = null
   dropping.value = null
+  dropAt.value = null
   if (!m?.moved) return
   justMoved = true
   const box = byId.value[m.id]
   const zone = zoneAt(box.x + m.dx + W / 2, box.y + m.dy + H / 2, m.id)
-  if (zone.kind === 'after') {
-    emit('refused', `Only a simulation of the merged target goes after the target: ${m.id} stays where it was.`)
-    return
-  }
-  const col = zone.kind === 'gap' ? zone.g : zone.col
-  // the steps that take from it stay right of it (arrows go left to right): say so when
-  // this move pushes them on, as it otherwise looks as if the drop did not take
-  const pushed = mainSteps.value.filter((s) => s.id !== m.id && placed.value[s.id]?.col <= col &&
-    [...referencesOf(s, props.steps), ...pendingLinks.value.filter((l) => l.target === s.id)
-      .map((l) => [l.key, l.source])].some(([, src]) => src === m.id))
-  if (pushed.length) {
-    const names = pushed.map((s) => s.id).join(', ')
-    emit('notice', `${names} ${pushed.length === 1 ? 'takes' : 'take'} from ${m.id}, so ` +
-      `${pushed.length === 1 ? 'it stays' : 'they stay'} right of it and moved on too (arrows go ` +
-      `left to right). To put ${m.id} after ${names}, stop passing ${m.id} → ${names} first, or ` +
-      `add a new step on ${m.id}'s model there (New step, Models).`)
-  }
-  if (zone.kind === 'gap') {
-    emit('place-many', { ...shiftFrom(zone.g, m.id), [m.id]: { col: rawCol(zone.g), row: 0 } })
-    return
-  }
-  emit('place', { node: m.id, col: rawCol(zone.col), row: zone.row })
+  carryOut(planDrop(zone, { id: m.id }, dropCtx.value))
 }
 
 // -- New step dragged in from its button ----------------------------------------------------
 const NEW_STEP_TYPE = 'application/x-cuflynx-new-step'
-
-/** The action boxes that go after the target, and why (said when dropped elsewhere). */
-const AFTER_TARGET = {
-  figure: 'Draw figures goes after the target, so it was put there: it draws from the steps\' results once they have run.',
-  simulate: 'Simulate goes after the target, so it was put there: it runs the target with every calibrated and set value merged.',
-  sweep: 'Sweep goes after the target, so it was put there: it runs the target with every calibrated and set value merged.',
-}
+// the step prep box also sets `${KIND_TYPE}<kind>`, so a drag says what it is before the drop
+const KIND_TYPE = 'application/x-cuflynx-new-step-kind-'
 
 function isNewStep(event) {
   return [...(event.dataTransfer?.types ?? [])].includes(NEW_STEP_TYPE)
+}
+/** The kind of new step a drag carries ('new', 'model' or an action), from its extra drag
+ * type: the data itself cannot be read until the drop. */
+function kindDragged(event) {
+  const t = [...(event.dataTransfer?.types ?? [])].find((x) => x.startsWith(KIND_TYPE))
+  return t ? t.slice(KIND_TYPE.length) : 'new'
 }
 function onDragOverNew(event) {
   if (!isNewStep(event) || props.busy) return
   event.preventDefault()
   const p = chartPoint(event)
+  dragKind.value = kindDragged(event)
+  dropAt.value = p
   dropping.value = zoneAt(p.x, p.y)
 }
 function onDragLeaveNew(event) {
-  if (!chart.value?.contains(event.relatedTarget)) dropping.value = null
+  if (!chart.value?.contains(event.relatedTarget)) {
+    dropping.value = null
+    dropAt.value = null
+  }
 }
 function onDropNew(event) {
   if (!isNewStep(event) || props.busy) return
@@ -635,6 +627,7 @@ function onDropNew(event) {
   const p = chartPoint(event)
   const zone = zoneAt(p.x, p.y)
   dropping.value = null
+  dropAt.value = null
   // what was dragged: a model box or an action box from the step prep box, else a plain
   // new step
   let what = {}
@@ -643,26 +636,7 @@ function onDropNew(event) {
   } catch {
     what = {}
   }
-  const box = { ...(what.model ? { model: what.model } : {}), ...(what.action ? { action: what.action } : {}) }
-  // a Draw figures, Simulate or Sweep box runs on the merged target or draws from the steps'
-  // results, so it goes after the target, wherever it is dropped (dropped elsewhere, it says so)
-  const why = AFTER_TARGET[what.action]
-  if (why) {
-    emit('add-draft', { onTarget: true, action: what.action })
-    if (zone.kind !== 'after') emit('notice', why)
-    return
-  }
-  if (zone.kind === 'after') {
-    if (Object.keys(box).length) {
-      emit('refused', 'After the target goes Simulate, Sweep or Draw figures: drop a model or other action box into a column, or a gap between columns.')
-      return
-    }
-    emit('add-draft', { onTarget: true })
-  } else if (zone.kind === 'gap') {
-    emit('add-draft', { col: rawCol(zone.g), row: 0, shift: shiftFrom(zone.g), ...box })
-  } else {
-    emit('add-draft', { col: rawCol(zone.col), row: zone.row, ...box })
-  }
+  carryOut(planDrop(zone, { model: what.model, action: what.action }, dropCtx.value))
 }
 
 /** A click on a box selects it, unless the box was just moved. */
@@ -746,6 +720,7 @@ function onPanMove(event) {
     if (m.moved) {
       const box = byId.value[m.id]
       dropping.value = zoneAt(box.x + m.dx + W / 2, box.y + m.dy + H / 2, m.id)
+      dropAt.value = p
     }
     return
   }
@@ -794,6 +769,14 @@ function onPanEnd(event) {
       @drop="onDropNew"
     >
     <div ref="chart" class="wf-chart" :style="{ width: `${width}px`, height: `${height}px` }">
+      <!-- the column under a drag, lit under its boxes, with its stage's name -->
+      <div
+        v-if="dragOn && dropping?.kind === 'cell'"
+        class="wf-drop-col"
+        :class="{ refused: dropPlan && !dropPlan.ok }"
+        :style="{ left: `${colX(colOffset + dropping.col)}px`, width: `${W}px`, height: `${height}px` }"
+        data-testid="workflow-drop-col"
+      ><span>{{ stageName(dropping.col) }}</span></div>
       <svg class="wf-edges" :width="width" :height="height" aria-hidden="true">
         <defs>
           <marker id="wf-arrow" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="7" markerHeight="7" orient="auto">
@@ -949,31 +932,49 @@ function onPanEnd(event) {
         <div class="wf-tag">external figures · {{ (fb.figure.writes ?? []).length }} files</div>
       </div>
 
-      <!-- where a dragged box or new step can go: every gap faintly, the one under it
-           strongly; the bar in a column where it would sit; after the target -->
+      <!-- where a dragged box or new step can go, each zone saying what a drop there does:
+           every gap faintly, the one under it strongly (red where a drop is refused); the
+           column under it with its stage and a ghost box where it would land; after the
+           target; and a label at the pointer saying what releasing does -->
       <template v-if="dragOn">
         <div
           v-for="z in gaps"
           :key="`gap-${z.g}`"
           class="wf-drop-gap"
-          :class="{ on: dropping?.kind === 'gap' && dropping.g === z.g }"
+          :class="{ on: dropping?.kind === 'gap' && dropping.g === z.g,
+                    refused: dropping?.kind === 'gap' && dropping.g === z.g && dropPlan && !dropPlan.ok }"
           :style="{ left: `${z.x}px`, width: `${z.w}px`, height: `${height}px` }"
           :title="'A new stage here'"
           :data-testid="`workflow-drop-gap-${z.g}`"
-        />
+        ><span class="wf-drop-text">New stage here<small>later stages shift right</small></span></div>
         <div
           v-if="afterX != null"
           class="wf-drop-after"
-          :class="{ on: dropping?.kind === 'after' }"
+          :class="{ on: dropping?.kind === 'after', refused: dropping?.kind === 'after' && dropPlan && !dropPlan.ok }"
           :style="{ left: `${afterX}px`, width: `${Math.max(W, width - afterX)}px`, height: `${height}px` }"
           data-testid="workflow-drop-after"
-        ><span>simulation of the merged target</span></div>
+        ><span>After the target: simulations and figures only</span></div>
         <div
-          v-if="dropping?.kind === 'cell'"
+          v-if="dropping?.kind === 'cell' && dropping.empty"
+          class="wf-drop-ghost"
+          :class="{ refused: dropPlan && !dropPlan.ok }"
+          :style="{ left: `${colX(colOffset + dropping.col)}px`, top: `${(height - H) / 2}px`, width: `${W}px`, height: `${H}px` }"
+          data-testid="workflow-drop-cell"
+        />
+        <div
+          v-else-if="dropping?.kind === 'cell'"
           class="wf-drop-bar"
+          :class="{ refused: dropPlan && !dropPlan.ok }"
           :style="{ left: `${colX(colOffset + dropping.col)}px`, top: `${dropping.bar - 2}px`, width: `${W}px` }"
           data-testid="workflow-drop-cell"
         />
+        <div
+          v-if="dropPlan && dropAt"
+          class="wf-drop-label"
+          :class="{ refused: !dropPlan.ok, flip: dropAt.x > width - 340 }"
+          :style="{ left: `${dropAt.x}px`, top: `${dropAt.y}px` }"
+          data-testid="workflow-drop-label"
+        >{{ dropPlan.label }}</div>
       </template>
       <!-- the arrow being drawn, above the boxes it passes over -->
       <svg v-if="drawing" class="wf-drawing" :width="width" :height="height" aria-hidden="true">
@@ -1183,7 +1184,8 @@ function onPanEnd(event) {
   background: var(--p-primary-color, #4f8cff);
 }
 .wf-drop-gap,
-.wf-drop-after {
+.wf-drop-after,
+.wf-drop-col {
   position: absolute;
   top: 0;
   border-radius: 6px;
@@ -1197,6 +1199,13 @@ function onPanEnd(event) {
   background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 28%, transparent);
   outline: 2px solid var(--p-primary-color, #4f8cff);
 }
+/* where a drop is refused: red before release, not green and then a refusal */
+.wf-drop-gap.refused,
+.wf-drop-after.refused,
+.wf-drop-col.refused {
+  background: color-mix(in srgb, #e84a5f 22%, transparent);
+  outline: 2px solid #e84a5f;
+}
 .wf-drop-after span {
   position: absolute;
   top: 6px;
@@ -1204,6 +1213,46 @@ function onPanEnd(event) {
   font-size: 0.75rem;
   opacity: 0.85;
 }
+/* a gap is narrower than a line of text: its words run down it */
+.wf-drop-text {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  gap: 0.4rem;
+  align-items: baseline;
+  writing-mode: vertical-rl;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  opacity: 0.6;
+}
+.wf-drop-text small {
+  font-size: 0.66rem;
+  opacity: 0.8;
+}
+.wf-drop-gap.on .wf-drop-text {
+  opacity: 1;
+  font-weight: 600;
+}
+/* the column under a drag: lit lightly, under its boxes, with its stage at the top */
+.wf-drop-col {
+  outline: none;
+  background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 7%, transparent);
+  z-index: auto;
+}
+.wf-drop-col span {
+  position: absolute;
+  top: 6px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+/* where it lands in a column: between or beside its boxes, a bar */
 .wf-drop-bar {
   position: absolute;
   height: 4px;
@@ -1212,6 +1261,46 @@ function onPanEnd(event) {
   box-shadow: 0 0 6px var(--p-primary-color, #4f8cff);
   pointer-events: none;
   z-index: 5;
+}
+.wf-drop-bar.refused {
+  background: #e84a5f;
+  box-shadow: 0 0 6px #e84a5f;
+}
+/* in an empty column, the box where it lands */
+.wf-drop-ghost {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px dashed var(--p-primary-color, #4f8cff);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 14%, transparent);
+  pointer-events: none;
+  z-index: 5;
+}
+.wf-drop-ghost.refused {
+  border-color: #e84a5f;
+  background: color-mix(in srgb, #e84a5f 14%, transparent);
+}
+/* what releasing does, beside the pointer (left of it near the chart's right edge) */
+.wf-drop-label {
+  position: absolute;
+  transform: translate(14px, 14px);
+  max-width: 320px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--p-primary-color, #4f8cff);
+  background: var(--p-content-background, #1e1e1e);
+  color: var(--p-text-color, #ddd);
+  font-size: 0.75rem;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
+  pointer-events: none;
+  z-index: 6;
+}
+.wf-drop-label.flip {
+  transform: translate(calc(-100% - 14px), 14px);
+}
+.wf-drop-label.refused {
+  border-color: #e84a5f;
+  color: #e84a5f;
 }
 .wf-drawing {
   position: absolute;
