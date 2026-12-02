@@ -58,12 +58,15 @@ def test_the_url_opens_the_working_dir():
     assert new_window.window_url(40123, "") == "http://127.0.0.1:40123/"
 
 
-def test_a_server_that_stops_says_why(monkeypatch):
-    """Stand in a command that prints and exits: the error carries its output."""
+def test_a_server_that_stops_says_why(monkeypatch, tmp_path):
+    """Stand in a command that prints and exits: the error carries its output, and its log
+    goes."""
+    monkeypatch.setattr(new_window.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(new_window, "command", lambda port: [
         sys.executable, "-c", "print('no module named uvicorn'); raise SystemExit(3)"])
     with pytest.raises(new_window.NewWindowError, match="exit 3.*no module named uvicorn"):
         new_window.start("/w", timeout=20)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_the_route_returns_the_url_or_the_reason(client, monkeypatch):

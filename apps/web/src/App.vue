@@ -151,7 +151,7 @@ const canRun = computed(() => model.hasModel.value && obs.hasProtocol.value)
 // startup (see the working-dir prompt) and remembered across sessions; runs are
 // refused until one is set.
 const workingDir = ref(workingDirFromUrl() || readStoredWorkingDir())
-watch(workingDir, (v) => storeWorkingDir(v))
+watch(workingDir, (v) => storeWorkingDir(v), { immediate: true })
 
 // A new working dir while a workflow runs asks first (cancel and switch, or a new window).
 const dirSwitch = useWorkingDirSwitch(workingDir, wf)
@@ -2100,7 +2100,10 @@ onMounted(() => {
   // waiting on arrived last, after everything they could not see. Nothing below
   // feeds this dialog -- it opens at $HOME and only ever *writes* workingDir --
   // so it does not have to wait for any of it.
-  workingDirSetupOpen.value = true
+  // A window opened on a working dir (New window, ?working_dir=) has its answer already,
+  // and opens what is there as its Load would.
+  workingDirSetupOpen.value = !workingDirFromUrl()
+  if (workingDirFromUrl()) loadOutputsFromDirectory()
 
   // ...and the six are independent of each other too, so they go out together
   // rather than in a chain: the wait is now the slowest one, not the sum. Each

@@ -96,8 +96,19 @@ def start(working_dir: str, timeout: float = 90.0) -> str:
             return window_url(port, working_dir)
         if proc.poll() is not None:
             raise NewWindowError(f"the new window's server stopped (exit {proc.returncode}): "
-                                 f"{_tail(log) or 'no output'}")
+                                 f"{_failed_log(log)}")
         time.sleep(0.25)
     proc.kill()
+    proc.wait()
     raise NewWindowError(f"the new window's server did not answer within {timeout:.0f} s: "
-                         f"{_tail(log) or 'no output'}")
+                         f"{_failed_log(log)}")
+
+
+def _failed_log(path: str) -> str:
+    """The tail of a server that did not start, its log removed (the error carries it)."""
+    tail = _tail(path) or "no output"
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return tail
