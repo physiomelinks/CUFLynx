@@ -561,12 +561,13 @@ def _iso_time(text) -> float | None:
 
 def _study_run_dir(output_dir: str) -> str | None:
     """The run directory of the working dir's study workflow, or None when it has none."""
+    path = study_workflow.workflow_path(output_dir)
     try:
-        with open(study_workflow.workflow_path(output_dir), encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             name = json.load(handle).get("workflow_name")
     except (OSError, ValueError, AttributeError):
         return None
-    run = study_workflow.run_dir(output_dir, str(name or study_workflow.WORKFLOW_NAME))
+    run = study_workflow.run_dir(path, str(name or study_workflow.WORKFLOW_NAME), output_dir)
     return run if os.path.isdir(run) else None
 
 

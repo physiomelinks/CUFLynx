@@ -540,6 +540,80 @@ describe('WorkflowDiagram', () => {
     expect(box.text()).toContain('alpha, beta')
   })
 
+  it('a Draw figures box goes after the target; dropped in a column or a gap it is put there, saying so', async () => {
+    const c = chart()
+    const pan = c.find('[data-testid="workflow-pan"]')
+    const dataTransfer = { types: ['application/x-cuflynx-new-step'],
+      getData: () => JSON.stringify({ action: 'figure' }) }
+    const afterTarget = [{ onTarget: true, action: 'figure' }]
+    await pan.trigger('drop', { clientX: 5000, clientY: 60, dataTransfer })
+    expect(c.emitted('add-draft')).toEqual([afterTarget])
+    expect(c.emitted('notice')).toBeUndefined()
+    const gapX = 8 + 2 * (250 + 96) - 96 / 2
+    const colX = 8 + 1 * (250 + 96) + 100
+    await pan.trigger('drop', { clientX: gapX, clientY: 60, dataTransfer })
+    await pan.trigger('drop', { clientX: colX, clientY: 5, dataTransfer })
+    expect(c.emitted('add-draft')).toEqual([afterTarget, afterTarget, afterTarget])
+    expect(c.emitted('notice')).toHaveLength(2)
+    expect(c.emitted('notice')[0][0]).toContain('Draw figures goes after the target, so it was put there')
+    expect(c.emitted('refused')).toBeUndefined()
+    // another action box is still refused after the target
+    await pan.trigger('drop', { clientX: 5000, clientY: 60,
+      dataTransfer: { ...dataTransfer, getData: () => JSON.stringify({ action: 'set' }) } })
+    expect(c.emitted('add-draft')).toHaveLength(3)
+    expect(c.emitted('refused')[0][0]).toContain('or Draw figures')
+  })
+
+  it('a sweep step names what it varies and its runs; a simulate step is a simulation', () => {
+    const c = chart({ steps: [
+      { id: 'scan', kind: 'sweep', on_target: true, sweep: { design: 'grid', parameters: {
+        'global/E_lv_A': { min: 1e8, max: 5e8, points: 5 }, 'aortic_root/C': { factors: [0.5, 1, 2] } } } },
+      { id: 'once', kind: 'simulate', on_target: true }], details: {}, states: {}, results: {} })
+    const scan = c.find('[data-testid="workflow-node-scan"]').text()
+    expect(scan).toContain('sweep · 15 runs')
+    expect(scan).toContain('varies E_lv_A, C')
+    expect(c.find('[data-testid="workflow-node-once"]').text()).toContain('simulation')
+  })
+
+  it('Simulate and Sweep boxes go after the target, saying so when dropped elsewhere', async () => {
+    const c = chart()
+    const pan = c.find('[data-testid="workflow-pan"]')
+    const drop = (action, clientX) => pan.trigger('drop', { clientX, clientY: 60, dataTransfer: {
+      types: ['application/x-cuflynx-new-step'], getData: () => JSON.stringify({ action }) } })
+    await drop('simulate', 5000)
+    await drop('sweep', 8 + 2 * (250 + 96) - 96 / 2)
+    expect(c.emitted('add-draft')).toEqual([[{ onTarget: true, action: 'simulate' }],
+      [{ onTarget: true, action: 'sweep' }]])
+    expect(c.emitted('notice')).toHaveLength(1)
+    expect(c.emitted('notice')[0][0]).toContain('Sweep goes after the target')
+    expect(c.emitted('refused')).toBeUndefined()
+  })
+
+  it('a Simulate or Sweep box opens its own form on a click; a double-click is not a simulation', async () => {
+    const c = chart({ layout: { positions: {}, links: [], drafts: [
+      { id: 'new-3', on_target: true, action: 'simulate' }, { id: 'new-4', on_target: true, action: 'sweep' }] } })
+    const sim = c.find('[data-testid="workflow-node-new-3"]')
+    const sweep = c.find('[data-testid="workflow-node-new-4"]')
+    expect(sim.text()).toContain('Simulate: click, then give its obs_data')
+    expect(sweep.text()).toContain('Sweep: click to choose what varies')
+    await sim.trigger('click')
+    await sweep.trigger('click')
+    await sweep.trigger('dblclick')
+    expect(c.emitted('select-draft')).toEqual([['new-3'], ['new-4']])
+    expect(c.emitted('setup-sweep')).toBeUndefined()
+  })
+
+  it('a Draw figures box after the target opens its own form, not a simulation', async () => {
+    const c = chart({ layout: { positions: {},
+      drafts: [{ id: 'new-3', on_target: true, action: 'figure' }], links: [] } })
+    const box = c.find('[data-testid="workflow-node-new-3"]')
+    expect(box.text()).toContain('Draw figures')
+    expect(box.text()).not.toContain('Simulation')
+    await box.trigger('click')
+    expect(c.emitted('select-draft')).toEqual([['new-3']])
+    expect(c.emitted('setup-sweep')).toBeUndefined()
+  })
+
   it('a box after the target is a simulation, set up in its form', async () => {
     const c = chart({ layout: { positions: {}, drafts: [{ id: 'new-2', on_target: true }], links: [] } })
     const box = c.find('[data-testid="workflow-node-new-2"]')

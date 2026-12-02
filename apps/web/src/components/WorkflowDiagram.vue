@@ -119,7 +119,22 @@ const COMBINE_WORDS = { best_fit: 'lowest cost', mean: 'mean' }
 
 const TAGS = { calibration: 'calibrated', set: 'set by hand', sensitivity: 'sensitivity',
   uq: 'uq', identifiability: 'identifiability', emulation: 'surrogate', reduction: 'reduction',
-  sweep: 'simulation', simulate: 'simulation', figure: 'figures', combine: 'chosen by cost' }
+  sweep: 'sweep', simulate: 'simulation', figure: 'figures', combine: 'chosen by cost' }
+
+/** How many points CA's sweep_range gives (`[min, max]` and `{min, max}` default to 5). */
+function rangePoints(r) {
+  if (Array.isArray(r)) return 5
+  if (r?.values || r?.factors) return (r.values ?? []).length + (r.factors ?? []).length
+  return r?.points ?? 5
+}
+
+/** A sweep's runs: every combination (grid), or each parameter's points in turn. */
+function sweepRuns(sweep) {
+  const counts = Object.values(sweep?.parameters ?? {}).map(rangePoints)
+  if (!counts.length) return 1
+  return sweep.design === 'one_at_a_time' ? counts.reduce((a, b) => a + b, 0)
+    : counts.reduce((a, b) => a * b, 1)
+}
 const STATE_WORDS = { stale: 'stale', not_run: 'not run', queued: 'queued', running: 'running',
   failed: 'failed', cancelled: 'cancelled' }
 
@@ -132,7 +147,10 @@ function tag(step) {
   }
   const parts = [TAGS[kind] ?? kind]
   if (kind === 'set') parts.push(step.point ? 'point only' : `${(step.set ?? []).length} values`)
-  else if (kind === 'figure' && props.results[step.id]?.figures) {
+  else if (kind === 'sweep') {
+    const runs = sweepRuns(step.sweep)
+    parts.push(`${runs} run${runs === 1 ? '' : 's'}`)
+  } else if (kind === 'figure' && props.results[step.id]?.figures) {
     const files = props.results[step.id].figures.length
     parts.push(`${files} file${files === 1 ? '' : 's'}`)
   } else if (n) parts.push(`${n} parameter${n === 1 ? '' : 's'}`)
@@ -149,6 +167,9 @@ function line2(step) {
   }
   if (byHand(step)) {
     return (step.settings.param_reduction_options.parameters ?? []).map((p) => p.split('/').pop()).join(', ')
+  }
+  if (kind === 'sweep' && Object.keys(step.sweep?.parameters ?? {}).length) {
+    return `varies ${Object.keys(step.sweep.parameters).map((p) => p.split('/').pop()).join(', ')}`
   }
   if (kind === 'figure') {
     return Object.entries(figureInputs(step)).map(([name, s]) => `${name} ← ${s.step}`).join(', ')
@@ -203,11 +224,13 @@ const drafts = computed(() => (props.layout?.drafts ?? []).map((d) =>
 /** A new step's second line and tag, by what it came from: a model box, an action box,
  * after the target, or a plain new step. */
 function draftWords(step) {
+  if (step.action === 'figure') return ['Draw figures: click to choose them', 'not set up · figure']
+  if (step.action === 'simulate') return ['Simulate: click, then give its obs_data', 'not set up · runs on the merged target']
+  if (step.action === 'sweep') return ['Sweep: click to choose what varies', 'not set up · runs on the merged target']
   if (step.on_target) return ['Simulation: click, then give its obs_data', 'not set up · runs on the merged target']
   if (step.draftModel) return [modelShort(step.draftModel), 'model box · click: choose what it does']
   if (step.action === 'set') return ['Set values by hand: click to give them', 'not set up · set by hand']
   if (step.action === 'combine') return ['Choose a parameter set by cost', 'not set up · draw calibrations to it']
-  if (step.action === 'figure') return ['Draw figures: click to choose them', 'not set up · figure']
   return ['New step: run a panel to make it', 'not run · its kind is what you run']
 }
 // the steps right of the target: run on it, or run after a fit and not merged (stepsAfterTarget)
@@ -587,6 +610,13 @@ function finishMove() {
 // -- New step dragged in from its button ----------------------------------------------------
 const NEW_STEP_TYPE = 'application/x-cuflynx-new-step'
 
+/** The action boxes that go after the target, and why (said when dropped elsewhere). */
+const AFTER_TARGET = {
+  figure: 'Draw figures goes after the target, so it was put there: it draws from the steps\' results once they have run.',
+  simulate: 'Simulate goes after the target, so it was put there: it runs the target with every calibrated and set value merged.',
+  sweep: 'Sweep goes after the target, so it was put there: it runs the target with every calibrated and set value merged.',
+}
+
 function isNewStep(event) {
   return [...(event.dataTransfer?.types ?? [])].includes(NEW_STEP_TYPE)
 }
@@ -614,9 +644,17 @@ function onDropNew(event) {
     what = {}
   }
   const box = { ...(what.model ? { model: what.model } : {}), ...(what.action ? { action: what.action } : {}) }
+  // a Draw figures, Simulate or Sweep box runs on the merged target or draws from the steps'
+  // results, so it goes after the target, wherever it is dropped (dropped elsewhere, it says so)
+  const why = AFTER_TARGET[what.action]
+  if (why) {
+    emit('add-draft', { onTarget: true, action: what.action })
+    if (zone.kind !== 'after') emit('notice', why)
+    return
+  }
   if (zone.kind === 'after') {
     if (Object.keys(box).length) {
-      emit('refused', 'After the target is a simulation of the merged target: drop a model or action box into a column, or a gap between columns.')
+      emit('refused', 'After the target goes Simulate, Sweep or Draw figures: drop a model or other action box into a column, or a gap between columns.')
       return
     }
     emit('add-draft', { onTarget: true })
@@ -634,7 +672,7 @@ function onBoxClick(step) {
     return
   }
   // a new step after the target is set up in its form; another is made by the next run
-  if (step.draft && step.on_target) emit('setup-sweep', step.id)
+  if (step.draft && step.on_target && !step.action) emit('setup-sweep', step.id)
   else emit(step.draft ? 'select-draft' : 'select', step.id)
 }
 
@@ -839,7 +877,7 @@ function onPanEnd(event) {
         :data-testid="`workflow-node-${b.step.id}`"
         @pointerdown="onBoxDown($event, b.step.id)"
         @click="onBoxClick(b.step)"
-        @dblclick="b.step.draft ? (b.step.on_target && emit('setup-sweep', b.step.id)) : emit('inspect', b.step.id)"
+        @dblclick="b.step.draft ? (b.step.on_target && !b.step.action && emit('setup-sweep', b.step.id)) : emit('inspect', b.step.id)"
       >
         <span
           class="wf-port"

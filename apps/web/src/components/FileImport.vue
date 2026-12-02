@@ -38,6 +38,9 @@ const props = defineProps({
   needsObsData: { type: Boolean, default: false },
   // A Choose parameters box chooses from the study's params_for_id: highlight its box.
   needsParams: { type: Boolean, default: false },
+  // The workflow box whose study is loading, or '': the files shown are the previous box's
+  // until it arrives, so they are dimmed and the box named.
+  loading: { type: String, default: '' },
   loadedFilename: { type: String, default: null },
   // For the obs_data Edit dialog: the loaded obs filename, for versioning.
   loadedObsFilename: { type: String, default: null },
@@ -706,7 +709,13 @@ defineExpose({
   isStudyManifestName,
   handleWorkingDirZip,
   isZipName,
+  // the obs_data editor, opened from elsewhere (a workflow Simulate or Sweep box's protocol)
+  openObsEditor,
 })
+
+function openObsEditor() {
+  if (props.modelId) editObsOpen.value = true
+}
 
 function isOmexName(name) {
   return /\.omex$/i.test(String(name || ''))
@@ -856,8 +865,12 @@ async function onParamsDrop(event) {
 </script>
 
 <template>
-  <section class="file-import">
+  <section class="file-import" :class="{ 'is-loading': loading }">
     <h2>Imports</h2>
+    <p v-if="loading" class="import-loading" data-testid="import-loading">
+      <i class="pi pi-spin pi-spinner" /> Loading {{ loading }}: its model, obs_data and
+      params_for_id replace these when it arrives.
+    </p>
 
     <div class="params-row">
       <label
@@ -1334,6 +1347,15 @@ async function onParamsDrop(event) {
   margin: 0;
   color: #e8912d;
   font-size: 0.85em;
+}
+/* a workflow box's study on its way: the files shown are the previous box's */
+.import-loading {
+  margin: 0;
+  font-size: 0.85em;
+  color: var(--p-primary-color, #10b981);
+}
+.is-loading .params-row {
+  opacity: 0.45;
 }
 .dropzone {
   border: 1px dashed var(--p-content-border-color, #555);

@@ -4418,7 +4418,7 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
         if any(d.get("id") == plan.draft and d.get("on_target") for d in drafts):
             raise HTTPException(status_code=422, detail=(
                 f"{plan.draft} is after the target, where a step is a simulation of the merged "
-                f"model: fill in its Simulation form (double-click it), or choose another new "
+                f"model: fill in its form (click it), or choose another new "
                 f"step for this {flavour} run"))
     return plan, notes
 
@@ -4781,7 +4781,7 @@ def _study_reduction(record, config: dict, configured: str, options: dict, *,
         return config["log_preamble"]
 
     sensitivity_dir = options.get("sensitivity_dir") or ""
-    workflows = [(w["path"], study_workflow.run_dir(configured, w["name"]))
+    workflows = [(w["path"], study_workflow.run_dir(w["path"], w["name"], configured))
                  for w in (study_workflow.list_workflows(configured) if configured else [])]
     if workflow.loaded and workflow.path and workflow.output_dir:
         workflows.append((workflow.path, workflow.output_dir))
@@ -5070,8 +5070,8 @@ class WorkflowLoadRequest(BaseModel):
     # calibration_workflow.json CA ran). Exactly one.
     path: str = ""
     run_dir: str = ""
-    # The user's working dir; the run goes to <working dir>/workflows/<name>
-    # unless run_dir names one.
+    # The user's working dir; the run goes to study_workflow.run_dir (output/
+    # beside the workflow file, inside the working dir) unless run_dir names one.
     config_outputs_dir: str = ""
 
 
@@ -5173,7 +5173,7 @@ def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False) -> 
     ``upload_hint`` while files it names relative to its own folder are not there."""
     loaded = _workflow_http(workflow.load, path, "", list(_module_library_dirs))
     output_dir = workflow_manager.default_output_dir(
-        outputs_dir, loaded["name"], str(UPLOAD_DIR))
+        path, outputs_dir, loaded["name"], str(UPLOAD_DIR))
     workflow.output_dir = output_dir
     if uploaded:
         workflow.upload_missing = workflow_manager.missing_relative_files(
@@ -5323,7 +5323,7 @@ def _reopen_edited(path: str) -> dict:
     output_dir = workflow.output_dir
     loaded = _workflow_http(workflow.load, path, "", list(_module_library_dirs))
     workflow.output_dir = output_dir or workflow_manager.default_output_dir(
-        study_workflow.working_dir_of(path) or "", loaded["name"], str(UPLOAD_DIR))
+        path, study_workflow.working_dir_of(path) or "", loaded["name"], str(UPLOAD_DIR))
     return _with_warm_up(_workflow_http(workflow.describe))
 
 
@@ -5418,13 +5418,13 @@ class WorkflowChooseParametersRequest(BaseModel):
 
 
 class WorkflowSweepRequest(BaseModel):
-    #: The after-target new step this makes a sweep.
+    #: The new step (a Simulate or Sweep box, or a model box's Simulation) this makes.
     draft: str
     #: The protocol's obs_data file; absent: the study's (``model_id``) current obs_data.
     obs_data: str | None = None
     model_id: str | None = None
     outputs: list[str] = []
-    #: {"<vessel>/<param>": CA's sweep_range}; empty: one run of the merged target.
+    #: {"<vessel>/<param>": CA's sweep_range}; empty: one run (CA's simulate step).
     parameters: dict = {}
     design: str | None = None
     zip: list[list[str]] | None = None
@@ -5466,6 +5466,18 @@ class WorkflowFigureRequest(BaseModel):
     #: {parameter: {kind, step}}
     inputs: dict = {}
     description: str = ""
+
+
+class WorkflowFigureScriptRequest(BaseModel):
+    #: the script's name beside the workflow (``figures/<name>.py``)
+    name: str
+    #: to open: the inputs ({parameter: {kind, step}}) and description a new one's template
+    #: takes; to plot: the function and the inputs it is called with
+    inputs: dict = {}
+    description: str = ""
+    #: to write or plot: the script's text
+    text: str | None = None
+    function: str = ""
 
 
 def _layout_edit(fn, *args, **kwargs) -> dict:
@@ -5526,8 +5538,9 @@ def workflow_positions(req: WorkflowPositionsRequest) -> dict:
 
 @app.post("/api/workflow/sweep")
 def workflow_sweep(req: WorkflowSweepRequest) -> dict:
-    """Make a new step dropped after the target a sweep on the merged target (its Simulation
-    form): CA's ``kind: sweep, on_target: true``, checked by CA. The workflow's Run runs it."""
+    """Make a Simulate or Sweep box (after the target, or a model box's Simulation) a step:
+    CA's ``simulate`` step when no parameter is swept, else its ``sweep`` step
+    (``workflow_layout.make_sweep``), checked by CA. The workflow's Run runs it."""
     obs = req.obs_data
     if not obs and req.model_id:
         record = _get_model(req.model_id)
@@ -5602,6 +5615,58 @@ def workflow_figure(req: WorkflowFigureRequest) -> dict:
     return _layout_edit("make_figure", req.draft, req.function, req.inputs, req.description)
 
 
+def _figure_script_call(fn, *args):
+    import workflow_layout  # noqa: PLC0415
+
+    try:
+        return getattr(workflow_layout, fn)(*args)
+    except (study_workflow.StudyWorkflowError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (ImportError, AttributeError) as exc:
+        raise HTTPException(status_code=422,
+                            detail=f"this libcuflynx has no figure steps: {exc}") from exc
+
+
+@app.post("/api/workflow/figure_script/open")
+def workflow_figure_script_open(req: WorkflowFigureScriptRequest) -> dict:
+    """A figure script beside the workflow to edit (``figures/<name>.py``): its text, or a
+    template taking ``inputs`` when there is none yet, and where it is saved. Writes nothing."""
+    return _figure_script_call("open_figure_script", _editable_workflow(), req.name,
+                               req.inputs, req.description)
+
+
+@app.post("/api/workflow/figure_script")
+def workflow_figure_script_write(req: WorkflowFigureScriptRequest) -> dict:
+    """Save a figure script beside the workflow; where, and the figure functions it defines."""
+    return _figure_script_call("write_figure_script", _editable_workflow(), req.name,
+                               req.text or "")
+
+
+@app.post("/api/workflow/figure_preview")
+def workflow_figure_preview(req: WorkflowFigureScriptRequest) -> dict:
+    """The Draw figures form's Plot: save the script (when ``text`` is given), then draw
+    ``function`` of it from the open run's results, as the figure step will; ``files``, each
+    served by ``GET /api/workflow/figure_preview``."""
+    path = _editable_workflow()
+    if req.text is not None:
+        written = _figure_script_call("write_figure_script", path, req.name, req.text)
+    else:
+        script, file = _figure_script_call("figure_script", path, req.name)
+        written = {"script": script, "path": file}
+    names = _workflow_http(workflow.preview_figure, written["path"],
+                           req.function or "draw", req.inputs)
+    return {**written, "files": names}
+
+
+@app.get("/api/workflow/figure_preview")
+def workflow_figure_preview_file(name: str) -> FileResponse:
+    """A file the Draw figures form's last Plot drew, by the name it listed."""
+    path = workflow.preview_path(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail=f"the last plot drew no file {name!r}")
+    return FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/workflow/draft/delete")
 def workflow_draft_delete(req: WorkflowDraftRequest) -> dict:
     return _layout_edit("delete_draft", req.draft or "")
@@ -5630,9 +5695,17 @@ def workflow_view(req: WorkflowViewRequest) -> dict:
 #: One tab's model is generated at a time: Myokit changes the process's directory while it
 #: compiles, and the background warm-up (:func:`_warm_views`) and a click share it.
 _view_lock = threading.Lock()
+#: Clicks waiting for :data:`_view_lock`: the warm-up starts no box while one waits, so a
+#: click waits at most for the box being built.
+_clicks_waiting = 0
+_clicks_lock = threading.Lock()
+#: CA's model of each tab (``workflow.view``) and the folder holding its files, by
+#: :func:`_view_key` less whose inputs come with it: the target and every step run on it
+#: (``inputs_from``) share one model and differ only in their obs_data and params_for_id.
+_workflow_ca_views: dict[tuple, tuple[dict, Path]] = {}
 
 
-def _workflow_view(req: WorkflowViewRequest) -> dict:
+def _workflow_view(req: WorkflowViewRequest, background: bool = False) -> dict:
     """Load one tab of the workflow -- a step, or the target -- as the current study.
 
     CA builds the model (``workflow_model``): a step's own model with the values its
@@ -5642,16 +5715,29 @@ def _workflow_view(req: WorkflowViewRequest) -> dict:
     like a dropped study; an external Python model is loaded as an uploaded ``.py`` is
     (:func:`_load_external_view`), with the values CA wrote for it.
     """
+    global _clicks_waiting
     key = _view_key(req)
     cached = _workflow_view_cache.get(key) if key else None
     if cached and cached["model_id"] in _models:
         return copy.deepcopy(cached)
-    with _view_lock:
-        # the warm-up may have built it while this waited
-        cached = _workflow_view_cache.get(key) if key else None
-        if cached and cached["model_id"] in _models:
-            return copy.deepcopy(cached)
+    if _ca_view_kept(key):
+        # CA's model is kept: loading it with this tab's inputs compiles nothing (it is a
+        # dropped archive's import), so it does not wait for the box the warm-up is building
         return _generate_view(req, key)
+    if not background:
+        with _clicks_lock:
+            _clicks_waiting += 1
+    try:
+        with _view_lock:
+            # the warm-up may have built it while this waited
+            cached = _workflow_view_cache.get(key) if key else None
+            if cached and cached["model_id"] in _models:
+                return copy.deepcopy(cached)
+            return _generate_view(req, key)
+    finally:
+        if not background:
+            with _clicks_lock:
+                _clicks_waiting -= 1
 
 
 def _rebased_view(view: dict) -> dict:
@@ -5671,10 +5757,31 @@ def _rebased_view(view: dict) -> dict:
     return out
 
 
-def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
+def _ca_view_kept(key: tuple | None) -> bool:
+    """Whether CA's model of the tab ``key`` is kept, its folder still there."""
+    kept = _workflow_ca_views.get(key[:-2]) if key else None
+    return bool(kept and kept[1].is_dir())
+
+
+def _ca_view(req: WorkflowViewRequest, key: tuple | None) -> tuple[dict, Path | None]:
+    """``(view, scratch)``: CA's model of the tab, the one kept for it
+    (:data:`_workflow_ca_views`, :func:`_ca_view_kept`), else generated now. ``scratch`` is a
+    folder to delete once the tab is loaded (a model not kept), or None."""
+    base = key[:-2] if key else None
+    if _ca_view_kept(key):
+        return copy.deepcopy(_workflow_ca_views[base][0]), None
     work_dir = UPLOAD_DIR / "workflow_views" / uuid.uuid4().hex
-    view = _workflow_http(workflow.view, req.view, str(work_dir))
-    view = _rebased_view(view)
+    view = _rebased_view(_workflow_http(workflow.view, req.view, str(work_dir)))
+    if base is None:
+        return view, work_dir
+    if len(_workflow_ca_views) > 64:
+        _workflow_ca_views.clear()
+    _workflow_ca_views[base] = (copy.deepcopy(view), work_dir)
+    return view, None
+
+
+def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
+    view, work_dir = _ca_view(req, key)
     if req.inputs_from:
         # a step run on the target (a sweep with on_target) has no model of its own: the
         # target's, with the step's own obs_data and params_for_id
@@ -5687,7 +5794,8 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
         else:
             result = _load_cellml_view(view, req.view)
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if work_dir is not None:
+            shutil.rmtree(work_dir, ignore_errors=True)
     _workflow_view_models[result["model_id"]] = workflow.path
     workflow.view_models[result["model_id"]] = req.view
     _adopt_step_settings(result["model_id"], req.inputs_from or req.view)
@@ -5807,6 +5915,8 @@ def _warm_views(everything: bool = False) -> dict | None:
             return
         times: list[float] = []
         for i, view in enumerate(views):
+            while _clicks_waiting and workflow.path == path:
+                time.sleep(0.05)  # a click goes first
             if workflow.path != path:
                 return
             if _view_built(view):
@@ -5818,7 +5928,7 @@ def _warm_views(everything: bool = False) -> dict | None:
                     return
             started = time.monotonic()
             try:
-                _workflow_view(WorkflowViewRequest(view=view))
+                _workflow_view(WorkflowViewRequest(view=view), background=True)
             except Exception:  # noqa: BLE001  (a box that cannot load says so when clicked)
                 continue
             times.append(time.monotonic() - started)

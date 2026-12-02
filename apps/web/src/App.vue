@@ -75,6 +75,9 @@ import {
   getWorkflowStepInput,
   workflowReductionCandidates,
   workflowFigureFunctions,
+  openWorkflowFigureScript,
+  writeWorkflowFigureScript,
+  plotWorkflowFigure,
 } from './lib/api'
 import {
   overlayItemsFor,
@@ -357,7 +360,9 @@ function applyLoadedOutputs(found) {
   // The per-generation history behind the best fit. Without it a reopened
   // calibration showed its result and an empty Progress tab, which reads as
   // "this run recorded nothing".
-  if (found.progress?.cost_history?.length) calib.applyProgress(found.progress)
+  if (found.progress?.cost_history?.length || found.progress?.param_history?.length) {
+    calib.applyProgress(found.progress)
+  }
 
   if (found.uq?.params?.length) {
     uq.params.value = found.uq.params
@@ -720,7 +725,13 @@ async function onNewWorkflowStep() {
  * chosen tab opens on the left, and its next run makes the box that step.
  */
 async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation = false,
-  chooseParams = false }) {
+  chooseParams = false, sweep = false }) {
+  if (sweep) {
+    // a Sweep box runs the merged target over the study's obs_data, set up in its own form in
+    // the Workflow view: Imports ask for the obs_data when there is none
+    needsObsData.value = !loadedObsFilename.value
+    return
+  }
   const same = (m) => JSON.stringify(m ?? null) === JSON.stringify(boxModel ?? null)
   const step = boxModel ? workflowFileSteps.value.find((s) => s.model && same(s.model)) : null
   const target = wf.described.value?.workflow?.target
@@ -755,6 +766,12 @@ function onReductionMade() {
 
 // The Simulation box waiting for its obs_data (Add simulation in the Workflow view), or null.
 const simulationDraft = ref(null)
+/** The study's obs_data in its editor (a Simulate or Sweep box's protocol), the import panel
+ * shown if it was hidden. */
+function openObsDataEditor() {
+  if (rhsCollapsed.value) restoreRhs()
+  fileImport.value?.openObsEditor()
+}
 function onSimulationMade() {
   simulationDraft.value = null
   needsObsData.value = false
@@ -772,6 +789,10 @@ const workflowEditor = {
   combine: (form) => wf.combine(form),
   makeFigure: (form) => wf.makeFigure(form),
   figureFunctions: () => workflowFigureFunctions(),
+  // Create your own: a script beside the workflow, opened, saved and plotted
+  openFigureScript: (form) => openWorkflowFigureScript(form),
+  writeFigureScript: (form) => writeWorkflowFigureScript(form),
+  plotFigure: (form) => plotWorkflowFigure(form),
   // a reduction chosen by hand keeps entries of the study's params_for_id
   chooseParameters: (form) => wf.chooseParameters({ ...form, modelId: model.modelId.value }),
   reductionCandidates: () => workflowReductionCandidates(model.modelId.value),
@@ -794,10 +815,19 @@ const needsObsData = ref(false)
  * params_for_id (a new step on that model brings its own). */
 // The latest tab asked for: a slower load of an earlier click is not applied over it.
 let selectSeq = 0
+// The workflow box whose study is loading, named in Imports until it arrives.
+const loadingStudy = ref('')
 async function onSelectWorkflowTab(tabId, options = {}) {
   needsObsData.value = false
   const mine = ++selectSeq
-  const opened = await wf.select(tabId, workingDir.value.trim(), options)
+  const box = options.inputsFrom || tabId
+  loadingStudy.value = box === 'target' ? 'the target' : box
+  let opened
+  try {
+    opened = await wf.select(tabId, workingDir.value.trim(), options)
+  } finally {
+    if (mine === selectSeq) loadingStudy.value = ''
+  }
   if (mine !== selectSeq) return false
   if (!opened) {
     if (wf.error.value) sim.setError(wf.error.value)
@@ -3648,6 +3678,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :study-has-params="!!loadedParamsFilename"
           :manual-reduction="!!wf.described.value?.manual_reduction"
           :study-has-obs="!!loadedObsFilename"
+          :study-obs-data="loadedObsFilename ?? ''"
           :parameters-offered="model.variables.value.params ?? []"
           :editing="workflowSummary.mode !== 'new_workflow' ? workflowSummary.step : null"
           :pending-delete="wf.pendingDelete.value"
@@ -3674,6 +3705,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @new-step="onNewWorkflowStep"
           @draft-action="onWorkflowDraftAction"
           @simulation-made="onSimulationMade"
+          @edit-obs-data="openObsDataEditor"
           @reduction-made="onReductionMade"
           @select-step="onSelectWorkflowStep"
           @delete-step="(id) => wf.deleteStep(id)"
@@ -4045,6 +4077,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :model-name="model.name.value"
           :needs-obs-data="needsObsData"
           :needs-params="needsParams"
+          :loading="loadingStudy"
           :loaded-filename="loadedParamsFilename"
           :loaded-obs-filename="loadedObsFilename"
           :can-export="model.hasModel.value"

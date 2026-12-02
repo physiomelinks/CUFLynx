@@ -11,10 +11,12 @@ earlier ones found.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import time
 
 import pytest
 
+import study_workflow
 import workflow_layout
 from test_study_workflow import (  # noqa: F401  (fake_runs is a fixture)
     NEW_STEP,
@@ -25,6 +27,12 @@ from test_study_workflow import (  # noqa: F401  (fake_runs is a fixture)
     _workflow_dir,
     fake_runs,
 )
+
+
+def _study_runs(work) -> Path:
+    """The working dir's study workflow run directory, where CA writes its steps."""
+    return Path(study_workflow.run_dir(study_workflow.workflow_path(str(work)), "study", str(work)))
+
 
 MODULE = "Lotka_Volterra_module"
 #: The LV fixture's bounds (resources/Lotka_Volterra_params_for_id.csv).
@@ -216,7 +224,7 @@ def test_a_box_after_the_target_is_a_sweep_made_from_its_form(client, fake_runs,
         "config_outputs_dir": str(work), "param_id_method": "CMA-ES",
         "num_calls_to_function": 50, "workflow_target": {"mode": "new_step", "draft": draft}}})
     assert r.status_code == 422
-    assert "Simulation form" in r.json()["detail"]
+    assert "fill in its form" in r.json()["detail"]
 
     r = client.post("/api/workflow/sweep", json={
         "draft": draft, "model_id": model_id, "outputs": [f"{MODULE}/x"],
@@ -237,8 +245,8 @@ def test_a_box_after_the_target_is_a_sweep_made_from_its_form(client, fake_runs,
 def test_a_simulation_varies_what_its_obs_data_protocol_does_and_records_its_items(
         client, fake_runs, tmp_path):
     """A Simulation box takes the study's obs_data: what varies is that protocol's
-    params_to_change, so the step names no parameters; it records the variables the obs_data's
-    items name."""
+    params_to_change, so it sweeps no parameters and is CA's simulate step (one run); it
+    records the variables the obs_data's items name."""
     work = tmp_path / "w"
     model_id = _setup(client)
     assert _calibrate(client, model_id, work)["state"] == "done"
@@ -246,12 +254,44 @@ def test_a_simulation_varies_what_its_obs_data_protocol_does_and_records_its_ite
     r = client.post("/api/workflow/sweep", json={"draft": draft, "model_id": model_id})
     assert r.status_code == 200, r.text
     step = _steps(work)[draft]
-    assert step["sweep"]["parameters"] == {}
+    assert step["kind"] == "simulate" and step["on_target"] is True and "sweep" not in step
     # kept beside the workflow, which depends on it (not in the session's uploads)
     assert step["obs_data"] == f"data/{draft}_obs_data.json"
     obs = json.loads((_workflow_dir(work) / step["obs_data"]).read_text())
     named = [v for i in obs["data_items"] for v in i["operands"]]
-    assert named and step["sweep"]["outputs"] == list(dict.fromkeys(named))
+    assert named and step["simulate"]["outputs"] == list(dict.fromkeys(named))
+
+
+def test_simulate_and_sweep_action_boxes_go_after_the_target_and_are_made_by_their_forms(
+        client, fake_runs, tmp_path):
+    """The step prep box's Simulate and Sweep actions: boxes after the target, a simulate step
+    of the merged target from the study's obs_data, and a sweep step, which needs a parameter
+    swept."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    sim = client.post("/api/workflow/draft",
+                      json={"on_target": True, "action": "simulate"}).json()["draft"]
+    sweep = client.post("/api/workflow/draft",
+                        json={"on_target": True, "action": "sweep"}).json()["draft"]
+    r = client.post("/api/workflow/sweep", json={"draft": sim, "model_id": model_id})
+    assert r.status_code == 200, r.text
+    assert _steps(work)[sim]["kind"] == "simulate"
+
+    r = client.post("/api/workflow/sweep", json={"draft": sweep, "model_id": model_id})
+    assert r.status_code == 422 and "at least one parameter" in r.json()["detail"]
+    assert sweep not in _steps(work)
+    r = client.post("/api/workflow/sweep", json={
+        "draft": sweep, "model_id": model_id, "design": "grid",
+        "parameters": {f"{MODULE}/alpha": {"min": 0.5, "max": 2.0, "points": 3,
+                                            "scale": "log"}}})
+    assert r.status_code == 200, r.text
+    step = _steps(work)[sweep]
+    assert step["kind"] == "sweep" and step["on_target"] is True
+    assert step["sweep"]["parameters"] == {
+        f"{MODULE}/alpha": {"min": 0.5, "max": 2.0, "points": 3, "scale": "log"}}
+    assert step["sweep"]["design"] == "grid"
+    assert r.json()["layout"]["drafts"] == []
 
 
 def test_a_drop_in_a_gap_moves_the_boxes_right_of_it_in_one_go(client, fake_runs, tmp_path):
@@ -383,6 +423,62 @@ def test_a_figure_action_box_draws_from_the_steps_its_form_names(client, fake_ru
     assert (here / "figures" / "standard_figures.py").is_file()
     assert r.json()["layout"]["drafts"] == []
     assert not r.json().get("plan_error")
+
+
+def test_create_your_own_figure_opens_a_template_plots_it_and_makes_it_the_step(
+        client, fake_runs, tmp_path):
+    """Draw figures, Create your own: a template script for the inputs picked, saved beside
+    the workflow (figures/<name>.py); Plot saves it and draws it from the run as the figure
+    step will (CA's loaders, in the runner), serving what it drew; a script that fails says
+    why; and the saved script is the step's."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    r = client.post("/api/workflow/draft", json={"action": "figure"})
+    assert r.status_code == 200, r.text
+    if "figure" not in r.json()["step_kinds"]:
+        pytest.skip("this CA has no figure step (CA #705)")
+    draft = r.json()["draft"]
+    here = _workflow_dir(work)
+    inputs = {"fit": {"kind": "values", "step": "calibration-1"}}
+
+    for bad in ("my fig", "standard_figures"):
+        r = client.post("/api/workflow/figure_script/open", json={"name": bad})
+        assert r.status_code == 422, bad
+    r = client.post("/api/workflow/figure_script/open",
+                    json={"name": "mine", "inputs": inputs, "description": "The fit"})
+    assert r.status_code == 200, r.text
+    opened = r.json()
+    assert opened["script"] == "figures/mine.py" and not opened["exists"]
+    assert Path(opened["path"]) == here / "figures" / "mine.py"
+    assert "def draw(fit, out_dir):" in opened["text"] and "def main(" in opened["text"]
+    assert not (here / "figures" / "mine.py").exists()  # opening writes nothing
+
+    r = client.post("/api/workflow/figure_preview", json={
+        "name": "mine", "text": opened["text"], "function": "draw", "inputs": inputs})
+    assert r.status_code == 200, r.text
+    assert r.json()["files"] == ["draw.png"]
+    assert [f["function"] for f in r.json()["functions"]] == ["figures/mine.py:draw"]
+    assert (here / "figures" / "mine.py").read_text() == opened["text"]
+    png = client.get("/api/workflow/figure_preview", params={"name": "draw.png"})
+    assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
+    assert client.get("/api/workflow/figure_preview",
+                      params={"name": "../mine.py"}).status_code == 404
+    # reopened, it is the saved file
+    again = client.post("/api/workflow/figure_script/open", json={"name": "mine.py"}).json()
+    assert again["exists"] and again["text"] == opened["text"]
+
+    broken = opened["text"].replace('    import matplotlib.pyplot as plt\n',
+                                    '    raise ValueError("no such column")\n')
+    r = client.post("/api/workflow/figure_preview", json={
+        "name": "mine", "text": broken, "function": "draw", "inputs": inputs})
+    assert r.status_code == 422 and "no such column" in r.json()["detail"]
+
+    client.post("/api/workflow/figure_script", json={"name": "mine", "text": opened["text"]})
+    r = client.post("/api/workflow/figure_step", json={
+        "draft": draft, "function": "figures/mine.py:draw", "inputs": inputs})
+    assert r.status_code == 200, r.text
+    assert _steps(work)[draft]["function"] == "figures/mine.py:draw"
 
 
 def test_an_action_box_combines_the_calibrations_drawn_into_it(client, fake_runs, tmp_path):
@@ -538,7 +634,7 @@ def test_three_parameters_in_three_calibration_steps_run_by_ca(
     described = _three_parameters(client, run, work)
     status = described["status"]
     assert status["complete"] is True, status
-    run_dir = work / "workflows" / "study"
+    run_dir = _study_runs(work)
     for step_id, name in (("calibration-1", "alpha"), ("calibration-2", "beta"),
                           ("calibration-3", "delta")):
         result = json.loads((run_dir / step_id / "step_result.json").read_text())
@@ -589,7 +685,7 @@ def test_two_calibrations_of_one_parameter_combined_by_cost_run_by_ca(
 
     status = run(model_id, {"workflow_target": {"mode": "edit", "step": "calibration-2"}})
     assert status["state"] == "done", status["lines"]
-    run_dir = work / "workflows" / "study"
+    run_dir = _study_runs(work)
     costs = {s: json.loads((run_dir / s / "step_result.json").read_text())["best_cost"]
              for s in ("calibration-1", "calibration-2")}
     combined = json.loads((run_dir / draft / "step_result.json").read_text())

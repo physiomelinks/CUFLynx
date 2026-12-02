@@ -120,18 +120,27 @@ def find(working_dir: str, prefix: str | None = None) -> str | None:
 def study_root(directory: str) -> str:
     """The working dir a manifest's folder belongs to.
 
-    A study workflow's run folder (``<W>/workflows/<name>/``, beside its workflow file
-    ``<W>/workflow/<name>/calibration_workflow.json``) is where libcuflynx writes the study
-    manifest of every panel run, so it belongs to ``<W>``. Any other folder is its own.
+    A study workflow's run folder is where libcuflynx writes the study manifest of every
+    panel run, so it belongs to ``<W>``: ``<W>/workflow/<name>/output/`` (or CA's default
+    ``<W>/workflow/<name>/workflow_output/<name>/``), beside its workflow file
+    ``<W>/workflow/<name>/calibration_workflow.json``, or an older working dir's
+    ``<W>/workflows/<name>/``. Any other folder is its own.
     """
-    from study_workflow import RUNS_DIR, WORKFLOW_DIR, WORKFLOW_FILE_NAME  # noqa: PLC0415
+    from study_workflow import (CA_RUNS_DIR, LEGACY_RUNS_DIR, RUNS_DIR,  # noqa: PLC0415
+                                WORKFLOW_DIR, WORKFLOW_FILE_NAME)
 
     directory = os.path.abspath(directory)
     runs, name = os.path.split(directory)
-    root, runs_name = os.path.split(runs)
-    if runs_name == RUNS_DIR and os.path.isfile(
-            os.path.join(root, WORKFLOW_DIR, name, WORKFLOW_FILE_NAME)):
-        return root
+    home, runs_name = os.path.split(runs)
+    # <W>/workflow/<name>/output, or CA's <W>/workflow/<name>/workflow_output/<name>
+    wf_home = runs if name == RUNS_DIR else home if runs_name == CA_RUNS_DIR else None
+    if wf_home and os.path.isfile(os.path.join(wf_home, WORKFLOW_FILE_NAME)):
+        workflows = os.path.dirname(wf_home)
+        if os.path.basename(workflows) == WORKFLOW_DIR:
+            return os.path.dirname(workflows)
+    if runs_name == LEGACY_RUNS_DIR and os.path.isfile(
+            os.path.join(home, WORKFLOW_DIR, name, WORKFLOW_FILE_NAME)):
+        return home
     return directory
 
 
@@ -141,15 +150,11 @@ def find_study(directory: str) -> str | None:
     found = find(directory)
     if found:
         return found
-    from study_workflow import RUNS_DIR  # noqa: PLC0415
+    from study_workflow import run_dirs  # noqa: PLC0415
 
-    runs = os.path.join(directory, RUNS_DIR)
-    if not os.path.isdir(runs):
-        return None
     root = os.path.abspath(directory)
-    manifests = [path for entry in os.scandir(runs)
-                 if entry.is_dir() and study_root(entry.path) == root
-                 for path in candidates(entry.path)]
+    manifests = [path for run in run_dirs(directory) if study_root(run) == root
+                 for path in candidates(run)]
     return max(manifests, key=os.path.getmtime) if manifests else None
 
 
@@ -495,7 +500,7 @@ def zip_study(zf: zipfile.ZipFile) -> dict | None:
 
     A working dir is a zip with a study manifest (``*_cuflynx_study.json``) at its root or
     one folder down (a zip of the folder rather than of its contents), or in a study
-    workflow's run folder there (``workflows/<name>/``, see :func:`study_root`), and no OMEX
+    workflow's run folder there (see :func:`study_root`), and no OMEX
     ``manifest.xml`` at its root. Returns ``{"kind": "omex"}`` or ``{"kind": "working_dir",
     "root", "manifest", "raw"}``: ``root`` is the folder prefix holding the manifest
     (``""`` or ``"<folder>/"``), ``raw`` the manifest as read. Raises
@@ -507,7 +512,8 @@ def zip_study(zf: zipfile.ZipFile) -> dict | None:
     names = {info.filename for info in members}
     if OMEX_MANIFEST in names:
         return {"kind": "omex"}
-    from study_workflow import RUNS_DIR, WORKFLOW_DIR, WORKFLOW_FILE_NAME  # noqa: PLC0415
+    from study_workflow import (CA_RUNS_DIR, LEGACY_RUNS_DIR, RUNS_DIR,  # noqa: PLC0415
+                                WORKFLOW_DIR, WORKFLOW_FILE_NAME)
 
     found = []  # (depth, member, root): a manifest at the root wins over one further down
     for info in members:
@@ -516,8 +522,18 @@ def zip_study(zf: zipfile.ZipFile) -> dict | None:
             continue
         if len(parts) <= 2:
             found.append((len(parts), info.filename, "/".join(parts[:-1] + [""]).lstrip("/")))
-        elif len(parts) <= 4 and parts[-3] == RUNS_DIR:
-            # A study workflow's run (study_root): the working dir is the folder above it.
+        elif len(parts) <= 5 and parts[-2] == RUNS_DIR and parts[-4] == WORKFLOW_DIR:
+            # A study workflow's run (study_root): workflow/<name>/output/
+            root = "/".join(parts[:-4] + [""]).lstrip("/")
+            if f"{root}{WORKFLOW_DIR}/{parts[-3]}/{WORKFLOW_FILE_NAME}" in names:
+                found.append((len(parts), info.filename, root))
+        elif len(parts) <= 6 and parts[-3] == CA_RUNS_DIR and parts[-5] == WORKFLOW_DIR:
+            # CA's default run folder: workflow/<name>/workflow_output/<name>/
+            root = "/".join(parts[:-5] + [""]).lstrip("/")
+            if f"{root}{WORKFLOW_DIR}/{parts[-4]}/{WORKFLOW_FILE_NAME}" in names:
+                found.append((len(parts), info.filename, root))
+        elif len(parts) <= 4 and parts[-3] == LEGACY_RUNS_DIR:
+            # an older working dir's run, workflows/<name>/
             root = "/".join(parts[:-3] + [""]).lstrip("/")
             if f"{root}{WORKFLOW_DIR}/{parts[-2]}/{WORKFLOW_FILE_NAME}" in names:
                 found.append((len(parts), info.filename, root))

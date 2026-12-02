@@ -15,6 +15,10 @@ config.json:
   "write_calibrated": false
 }
 
+A ``figure`` config (``{script, function, inputs, run_dir, out_dir}``) draws one figure from
+the run instead, as a figure step would, and prints the files it wrote after ``FIGURE_MARKER``:
+the Draw figures form's Plot.
+
 A panel's run of one study-workflow step (``study_workflow``) hands this runner its own
 config with ``workflow_output_dir`` (the workflow's run directory; ``output_dir`` is then the
 working dir) and ``markers``: the done and fail markers that panel's manager reads, printed
@@ -34,6 +38,8 @@ from ca_imports import ca_from, ensure_ca_path
 os.environ.setdefault("MPLBACKEND", "Agg")
 
 DONE_MARKER = "__WORKFLOW_DONE__"
+#: the files a figure preview drew, as JSON after the marker
+FIGURE_MARKER = "__WORKFLOW_FIGURE__"
 FAIL_MARKER = "__WORKFLOW_FAILED__"
 EVENT_MARKER = "__WORKFLOW_EVENT__"
 
@@ -86,6 +92,18 @@ def _target_overlap(config: dict) -> str | None:
     return (plan or {}).get("target_overlap") if isinstance(plan, dict) else None
 
 
+def preview_figure(figure: dict) -> list[str]:
+    """Draw ``figure`` (``{script, function, inputs: {name: {kind, step}}, run_dir, out_dir}``)
+    from the workflow run in ``run_dir``, by CA's loaders and call, as a figure step draws it;
+    the files written."""
+    ensure_ca_path()
+    load_function, load_inputs, call_figure = ca_from(
+        "calibration_workflow.figures", "load_function", "load_inputs", "call_figure")
+    function = load_function(figure["script"], figure["function"])
+    return call_figure(function, load_inputs(figure["run_dir"], figure["inputs"]),
+                       figure["out_dir"])
+
+
 def run(config: dict) -> dict:
     ensure_ca_path()
     run_workflow = ca_from("calibration_workflow", "run_calibration_workflow")
@@ -127,7 +145,10 @@ def main(argv: list[str]) -> int:
     config = json.loads(Path(argv[1]).read_text())
     markers = config.get("markers") or {}
     try:
-        run(config)
+        if config.get("figure"):
+            print(FIGURE_MARKER + json.dumps(preview_figure(config["figure"])), flush=True)
+        else:
+            run(config)
     except Exception as exc:  # surface to the captured stdout for the UI
         unset = unset_parameters(exc)
         if unset and _rank() == 0:
