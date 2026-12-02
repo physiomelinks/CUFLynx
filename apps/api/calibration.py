@@ -544,6 +544,8 @@ class CalibrationJob:
         # MPI finalize abort, say): the results stand, and the user is told.
         self.warning: str | None = None
         self.proc: subprocess.Popen | None = None
+        # (path, bytes) of the best so far as it read whole when the run was stopped
+        self.saved_best: tuple[str, bytes] | None = None
         # The temp file the runner was handed as argv[1], removed when it exits.
         self.config_path: str | None = None
         # Names the calibrated CellML the runner writes, so its path is derived
@@ -761,6 +763,12 @@ class CalibrationManager:
             if job.state == "cancelled":
                 # Stopped early — recover the best-so-far so it can be continued
                 # from (#83). Never overrides the cancelled state.
+                try:
+                    if ca_run_history.restore_best_so_far(job.saved_best):
+                        job.lines.append("the best so far was being rewritten when the run "
+                                         "stopped; restored the one before it")
+                except OSError as exc:
+                    job.lines.append(f"warning: could not restore the best so far: {exc}")
                 job.best_params = _read_interrupted_best_params(job.output_dir, job.params_path)
                 return
             # A non-zero exit *after* the DONE marker is a teardown failure, not
@@ -849,6 +857,8 @@ class CalibrationManager:
                 job.state = "cancelled"
                 # its best-so-far error vectors follow (_stopped_errors)
                 job.errors_pending = True
+                # stopping can tear CA's rewrite of the best so far: _finalize puts this back
+                job.saved_best = ca_run_history.best_so_far(job.output_dir)
                 if job.proc and job.proc.poll() is None:
                     job.proc.terminate()
         return True
