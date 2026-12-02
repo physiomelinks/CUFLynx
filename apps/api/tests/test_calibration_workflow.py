@@ -169,7 +169,7 @@ def test_opening_a_workflow_asks_ca_with_the_configured_libraries(
     body = r.json()
     assert body["loaded"] and body["workflow"]["workflow_name"] == "demo"
     # a workflow from outside the working dir runs into the working dir's workflow/<name>/
-    assert body["output_dir"] == str(outputs / "workflow" / "demo" / "workflow_output" / "demo")
+    assert body["output_dir"] == str(outputs / "workflow" / "demo" / "output")
     assert [s["id"] for s in body["plan"]["steps"]] == ["fit_a", "rest"]
     assert ("load", str(workflow_file), [str(library)]) in calls
     # nothing has run there yet, so there is no status to ask CA for
@@ -342,7 +342,7 @@ def test_a_tab_loads_as_a_study(client, monkeypatch, workflow_file, tmp_path):
     assert body["params_for_id"] and not body["params_for_id"].get("error")
     view = body["workflow_view"]
     assert view["view"] == "fit_a" and view["fixed"][0]["from_step"] == "fit_a"
-    assert ("model", "fit_a", str(tmp_path / "study" / "workflow_output" / "demo")) in calls
+    assert ("model", "fit_a", str(tmp_path / "study" / "output")) in calls
 
 
 def test_clicking_back_to_a_tab_reuses_its_study_until_a_result_changes(
@@ -353,7 +353,7 @@ def test_clicking_back_to_a_tab_reuses_its_study_until_a_result_changes(
     calls = _fake_ca(monkeypatch)
     client.post("/api/workflow/load",
                 json={"path": str(workflow_file), "config_outputs_dir": str(tmp_path)})
-    run_dir = tmp_path / "study" / "workflow_output" / "demo"
+    run_dir = tmp_path / "study" / "output"
     run_dir.mkdir(parents=True, exist_ok=True)
     made = lambda: sum(1 for c in calls if c[:2] == ("model", "fit_a"))  # noqa: E731
     first = client.post("/api/workflow/view", json={"view": "fit_a"}).json()
@@ -399,7 +399,7 @@ def test_a_workflow_opened_builds_its_tabs_in_the_background(
     import main  # noqa: PLC0415
 
     calls = _fake_ca(monkeypatch)
-    (tmp_path / "study" / "workflow_output" / "demo").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "study" / "output").mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("CUFLYNX_WARM_VIEWS", "1")
     client.post("/api/workflow/load",
                 json={"path": str(workflow_file), "config_outputs_dir": str(tmp_path)})
@@ -418,7 +418,7 @@ def test_a_workflow_never_run_keeps_its_built_tabs(client, monkeypatch, workflow
     calls = _fake_ca(monkeypatch)
     client.post("/api/workflow/load",
                 json={"path": str(workflow_file), "config_outputs_dir": str(tmp_path)})
-    assert not (tmp_path / "study" / "workflow_output" / "demo").exists()
+    assert not (tmp_path / "study" / "output").exists()
     for _ in range(2):
         assert client.post("/api/workflow/view", json={"view": "fit_a"}).status_code == 200
     assert _models_built(calls) == ["fit_a"]
@@ -434,7 +434,7 @@ def slow_warm_up(client, monkeypatch, workflow_file, tmp_path):
     import main  # noqa: PLC0415
 
     calls = _fake_ca(monkeypatch)
-    (tmp_path / "study" / "workflow_output" / "demo").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "study" / "output").mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("CUFLYNX_WARM_VIEWS", "1")
     monkeypatch.setattr(main, "WARM_BUDGET_S", 0.0)
     monkeypatch.setattr(main, "_warm", {})

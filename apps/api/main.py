@@ -5067,7 +5067,7 @@ class WorkflowLoadRequest(BaseModel):
     # calibration_workflow.json CA ran). Exactly one.
     path: str = ""
     run_dir: str = ""
-    # The user's working dir; the run goes to study_workflow.run_dir (workflow_output/<name>
+    # The user's working dir; the run goes to study_workflow.run_dir (output/
     # beside the workflow file, inside the working dir) unless run_dir names one.
     config_outputs_dir: str = ""
 

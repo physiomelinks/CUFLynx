@@ -5,7 +5,7 @@ A working dir ``<W>`` holds independent workflows, each in its own directory,
 (``libcuflynx.calibration_workflow``); an older single ``<W>/workflow/calibration_workflow.json``
 (and the ``calibration_workflow_<name>.json`` kept beside it) is still read. Each calibration,
 sensitivity analysis and UQ run from a panel is a step of one of them, run through
-``workflow_runner.py`` into the workflow's run directory, ``workflow_output/<name>/`` beside its
+``workflow_runner.py`` into the workflow's run directory, ``output/`` beside its
 file (:func:`run_dir`), so a workflow and its runs are one folder. So the
 workflow file is the record of what was run, and CA's ``provenance.svg`` in the run directory
 draws it after every run.
@@ -57,10 +57,13 @@ WORKFLOW_FILE_NAME = "calibration_workflow.json"
 #: The first workflow's name. A new workflow in the same working dir (another model) is
 #: ``study-2``, ...
 WORKFLOW_NAME = "study"
-#: A workflow's runs go to ``workflow_output/<name>`` beside its file: CA's own default
-#: (``calibration_workflow.runner.default_output_dir``, ``WorkflowBuilder.output_dir``), where
-#: ``cuflynx-calibration-workflow`` writes without ``--output-dir``.
-RUNS_DIR = "workflow_output"
+#: A workflow's runs go to ``output/`` beside its file, ``<W>/workflow/<name>/output/``.
+RUNS_DIR = "output"
+#: CA's own default run folder, ``<cwd>/workflow_output/<name>``
+#: (``calibration_workflow.runner.default_output_dir``): beside the file when
+#: ``cuflynx-calibration-workflow`` ran in the workflow's folder without ``--output-dir``. Still
+#: used for a workflow whose runs are there (:func:`run_dir`).
+CA_RUNS_DIR = "workflow_output"
 #: Where older working dirs kept their workflows' runs, ``<W>/workflows/<name>``: still used
 #: for a workflow whose runs are there (:func:`run_dir`).
 LEGACY_RUNS_DIR = "workflows"
@@ -236,22 +239,25 @@ def _inside(path: str, folder: str) -> bool:
 
 
 def run_dir(path: str | None, name: str, working_dir: str | None = None) -> str:
-    """The run directory of workflow ``name`` whose file is ``path``: ``workflow_output/<name>``
-    beside the file (:data:`RUNS_DIR`). A workflow from outside ``working_dir`` (a module
-    library's) runs into ``<W>/workflow/<name>/workflow_output/<name>``, so the working dir
-    gains no other folder. A working dir whose runs of ``name`` are in the older
-    ``<W>/workflows/<name>/`` (:data:`LEGACY_RUNS_DIR`), and not in the new place, keeps
-    using that one, so its results stay reusable."""
+    """The run directory of workflow ``name`` whose file is ``path``: ``output/`` beside the
+    file (:data:`RUNS_DIR`). A workflow from outside ``working_dir`` (a module library's) runs
+    into ``<W>/workflow/<name>/output``, so the working dir gains no other folder. A workflow
+    whose runs are already elsewhere, and not in ``output/``, keeps using that folder, so its
+    results stay reusable: CA's default ``workflow_output/<name>/`` beside the file
+    (:data:`CA_RUNS_DIR`, a run of ``cuflynx-calibration-workflow`` in that folder), else an older working
+    dir's ``<W>/workflows/<name>/`` (:data:`LEGACY_RUNS_DIR`)."""
     home = os.path.dirname(os.path.abspath(path)) if path else None
-    if working_dir:
-        if home is None or not _inside(home, working_dir):
-            home = os.path.join(working_dir, WORKFLOW_DIR, name)
-        legacy = os.path.join(working_dir, LEGACY_RUNS_DIR, name)
-        new = os.path.join(home, RUNS_DIR, name)
-        return legacy if os.path.isdir(legacy) and not os.path.isdir(new) else new
+    if working_dir and (home is None or not _inside(home, working_dir)):
+        home = os.path.join(working_dir, WORKFLOW_DIR, name)
     if home is None:
         raise ValueError("a workflow's run directory needs its file or a working dir")
-    return os.path.join(home, RUNS_DIR, name)
+    new = os.path.join(home, RUNS_DIR)
+    if os.path.isdir(new):
+        return new
+    earlier = [os.path.join(home, CA_RUNS_DIR, name)]
+    if working_dir:
+        earlier.append(os.path.join(working_dir, LEGACY_RUNS_DIR, name))
+    return next((d for d in earlier if os.path.isdir(d)), new)
 
 
 def run_dirs(working_dir: str) -> list[str]:

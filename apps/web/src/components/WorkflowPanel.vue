@@ -263,7 +263,7 @@ const progressText = computed(() => {
         />
       </Message>
       <p class="wf-hint">
-        <template v-if="workingDir">Runs go to <code>{{ `${workingDir}/workflow/<name>/workflow_output/<name>` }}</code>, beside the workflow.</template>
+        <template v-if="workingDir">Runs go to <code>{{ `${workingDir}/workflow/<name>/output` }}</code>, beside the workflow.</template>
         <template v-else>Runs go to the working dir, once one is set.</template>
       </p>
     </template>

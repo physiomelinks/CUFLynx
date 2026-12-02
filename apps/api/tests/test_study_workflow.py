@@ -183,7 +183,7 @@ def test_a_calibration_from_the_sliders_is_a_set_step_and_a_calibration(
     (config,) = fake_runs()
     # the set step runs first, so the run starts from it rather than running one step
     assert config["only"] is None and config["from_step"] == "sliders-1"
-    assert config["workflow_output_dir"] == str(work / "workflow" / "study" / "workflow_output" / "study")
+    assert config["workflow_output_dir"] == str(work / "workflow" / "study" / "output")
     # one folder for the workflow and its runs (T-0317): no workflows/ beside workflow/
     assert not (work / "workflows").exists()
     assert config["markers"]["done"] == "__CALIBRATION_DONE__"
@@ -257,7 +257,7 @@ def _reduce(client, model_id, work, sensitivity_dir=None, target=None, **options
 def _sobol_step(client, model_id, work) -> Path:
     _run(client, "sensitivity", {"model_id": model_id, "settings": {
         "config_outputs_dir": str(work), "method": "sobol", "num_samples": 8}})
-    return work / "workflow" / "study" / "workflow_output" / "study" / "sobol-1" / "sensitivity"
+    return work / "workflow" / "study" / "output" / "sobol-1" / "sensitivity"
 
 
 def test_reducing_a_sobol_step_is_a_reduction_step_of_its_workflow(client, fake_runs, tmp_path):
@@ -277,7 +277,7 @@ def test_reducing_a_sobol_step_is_a_reduction_step_of_its_workflow(client, fake_
     config = fake_runs()[-1]
     assert config["only"] == "reduction-1"
     assert config["markers"]["done"] == "__SENSITIVITY_DONE__"
-    step_dir = work / "workflow" / "study" / "workflow_output" / "study" / "reduction-1"
+    step_dir = work / "workflow" / "study" / "output" / "reduction-1"
     assert status["reduction"]["report_dir"] == str(step_dir)
     assert status["reduction"]["selected"][0]["parameter"] == QNAMES[0]
     # the indices shown beside it are the Sobol step's
@@ -316,7 +316,7 @@ def test_a_sobol_first_reduction_is_a_sobol_step_and_its_reduction(client, fake_
     config = fake_runs()[-1]
     assert config["from_step"] == "sobol-1"
     assert config["study_step"]["steps"] == ["sobol-1", "reduction-1"]
-    assert status["reduction"]["report_dir"] == str(work / "workflow" / "study" / "workflow_output" / "study" / "reduction-1")
+    assert status["reduction"]["report_dir"] == str(work / "workflow" / "study" / "output" / "reduction-1")
     assert status["param_names"] == QNAMES
 
     # a second one is a Sobol run of its own and a reduction of it: nothing is replaced
@@ -455,7 +455,7 @@ def test_another_model_in_the_working_dir_starts_a_new_workflow(client, fake_run
     assert _workflow_dir(work) == work / "workflow" / "study-2"
     old = json.loads((work / "workflow" / "study" / "calibration_workflow.json").read_text())
     assert [s["id"] for s in old["steps"]] == ["calibration-1"]
-    assert fake_runs()[-1]["workflow_output_dir"] == str(work / "workflow" / "study-2" / "workflow_output" / "study-2")
+    assert fake_runs()[-1]["workflow_output_dir"] == str(work / "workflow" / "study-2" / "output")
 
 
 @pytest.mark.integration
@@ -472,7 +472,7 @@ def test_the_workflow_opens_in_the_workflow_tab_and_again_with_the_working_dir(
     path = str(work / "workflow" / "study" / "calibration_workflow.json")
     described = client.get("/api/workflow").json()
     assert described["loaded"] and described["path"] == path
-    assert described["output_dir"] == str(work / "workflow" / "study" / "workflow_output" / "study")
+    assert described["output_dir"] == str(work / "workflow" / "study" / "output")
 
     workflow_manager.workflow.reset()       # a new session
     found = client.get("/api/working-dir/load", params={"dir": str(work)}).json()
@@ -503,7 +503,7 @@ def test_a_reopened_working_dirs_calibration_step_is_the_previous_best_fit(
     work = tmp_path / "w"
     model_id = _setup(client)
     assert _calibrate(client, model_id, work)["state"] == "done"
-    step_dir = work / "workflow" / "study" / "workflow_output" / "study" / "calibration-1"
+    step_dir = work / "workflow" / "study" / "output" / "calibration-1"
     (step_dir / "step_result.json").write_text(json.dumps({
         "step": "calibration-1", "kind": "calibration", "status": "done",
         "finished": "2026-11-17T10:00:00",
@@ -637,7 +637,7 @@ def test_a_calibration_steps_tab_is_the_previous_best_fit_in_another_working_dir
     first, second = tmp_path / "w1", tmp_path / "w2"
     model_id = _setup(client)
     assert _calibrate(client, model_id, first)["state"] == "done"
-    step_dir = first / "workflow" / "study" / "workflow_output" / "study" / "calibration-1"
+    step_dir = first / "workflow" / "study" / "output" / "calibration-1"
     calibration_mod.calibration.reset()           # a new session
     # what /api/workflow/view records for a calibration step's tab
     main._get_model(model_id).opened_calibration = {
@@ -938,7 +938,7 @@ def test_a_run_writes_the_calibrated_values_when_it_leaves_the_workflow_complete
     assert fake_runs()[-1]["write_calibrated"] is True
 
     # an earlier step that failed (or was cancelled) has no done result
-    (work / "workflow" / "study" / "workflow_output" / "study" / "calibration-1" / "step_result.json").write_text(
+    (work / "workflow" / "study" / "output" / "calibration-1" / "step_result.json").write_text(
         json.dumps({"step": "calibration-1", "status": "failed"}))
     _run(client, "sensitivity", {"model_id": model_id, "settings": {
         "config_outputs_dir": str(work), "method": "sobol", "num_samples": 8}})
@@ -1084,7 +1084,7 @@ def test_a_repo_roots_workflow_is_found_where_cam_keeps_it(tmp_path):
     assert study_workflow.working_dir_of(cam) == str(repo)
     # its runs go beside it, in the personalisation's folder, where CA's command writes them
     assert study_workflow.run_dir(cam, "enterocyte", str(repo)) == os.path.join(
-        os.path.dirname(cam), "workflow_output", "enterocyte")
+        os.path.dirname(cam), "output")
     # the model's own folder as the working dir finds it too
     model_dir = repo / "system_models" / "cellular" / "enterocyte"
     assert study_workflow.workflow_files(str(model_dir)) == [cam]
@@ -1164,7 +1164,7 @@ def test_a_workflow_opened_by_path_is_remembered_for_its_working_dir(
 def test_a_study_workflows_runs_are_in_its_own_folder(tmp_path):
     work = tmp_path / "w"
     path = _workflow_at(work / "workflow" / "study" / "calibration_workflow.json", "study")
-    run = work / "workflow" / "study" / "workflow_output" / "study"
+    run = work / "workflow" / "study" / "output"
     assert study_workflow.run_dir(path, "study", str(work)) == str(run)
     assert study_workflow.run_dirs(str(work)) == []          # nothing has run yet
     run.mkdir(parents=True)
@@ -1181,7 +1181,7 @@ def test_an_older_working_dirs_runs_stay_where_they_are(tmp_path):
     assert study_workflow.run_dir(path, "study", str(work)) == str(legacy)
     assert study_workflow.run_dirs(str(work)) == [str(legacy)]
     # once runs exist in the workflow's own folder, they are the ones used
-    new = work / "workflow" / "study" / "workflow_output" / "study"
+    new = work / "workflow" / "study" / "output"
     new.mkdir(parents=True)
     assert study_workflow.run_dir(path, "study", str(work)) == str(new)
     assert study_workflow.run_dirs(str(work)) == [str(new), str(legacy)]
@@ -1191,21 +1191,31 @@ def test_a_workflow_from_outside_the_working_dir_runs_in_its_workflow_folder(tmp
     work = tmp_path / "w"
     library = _workflow_at(tmp_path / "lib" / "kir_workflow.json", "kir")
     assert study_workflow.run_dir(library, "kir", str(work)) == str(
-        work / "workflow" / "kir" / "workflow_output" / "kir")
-    # with no working dir: CA's own default, beside the file
+        work / "workflow" / "kir" / "output")
+    # with no working dir: output/ beside the file
     assert study_workflow.run_dir(library, "kir") == str(
-        tmp_path / "lib" / "workflow_output" / "kir")
+        tmp_path / "lib" / "output")
 
 
-def test_the_run_folder_is_cas_default_for_the_workflow(tmp_path):
-    """Where cuflynx-calibration-workflow writes without --output-dir, so a run from the
-    command line is found where the app looks."""
-    try:
-        from libcuflynx.calibration_workflow.runner import default_output_dir
-    except ImportError:
-        pytest.skip("no libcuflynx")
-    from types import SimpleNamespace
+def test_a_run_from_cas_command_is_still_found(tmp_path):
+    """cuflynx-calibration-workflow without --output-dir, run in the workflow's folder,
+    writes workflow_output/<name>/ beside the file: the app keeps reading and running there,
+    until its own output/ exists."""
     work = tmp_path / "w"
     path = _workflow_at(work / "workflow" / "study" / "calibration_workflow.json", "study")
-    assert study_workflow.run_dir(path, "study", str(work)) == default_output_dir(
-        SimpleNamespace(path=path, name="study"))
+    ca = work / "workflow" / "study" / "workflow_output" / "study"
+    (ca / "calibration-1").mkdir(parents=True)
+    assert study_workflow.run_dir(path, "study", str(work)) == str(ca)
+    assert study_workflow.run_dir(path, "study") == str(ca)
+    assert study_workflow.run_dirs(str(work)) == [str(ca)]
+    new = work / "workflow" / "study" / "output"
+    new.mkdir()
+    assert study_workflow.run_dir(path, "study", str(work)) == str(new)
+
+
+def test_the_run_folder_names_the_study_once(tmp_path):
+    """<W>/workflow/study/output, not workflow/study/workflow_output/study (R-0143)."""
+    work = tmp_path / "w"
+    path = _workflow_at(work / "workflow" / "study" / "calibration_workflow.json", "study")
+    run = study_workflow.run_dir(path, "study", str(work))
+    assert os.path.relpath(run, work).split(os.sep) == ["workflow", "study", "output"]

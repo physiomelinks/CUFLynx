@@ -395,7 +395,7 @@ def test_a_tab_carries_its_step_s_other_results(
 # provenance
 # ---------------------------------------------------------------------------
 def test_the_run_s_provenance_is_served_once_ca_has_written_it(client, opened):
-    run_dir = opened / "workflow" / "heat" / "workflow_output" / "heat"
+    run_dir = opened / "workflow" / "heat" / "output"
     assert client.get("/api/workflow/provenance/provenance.svg").status_code == 404
     run_dir.mkdir(parents=True)
     (run_dir / "provenance.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
@@ -465,7 +465,7 @@ def test_a_run_passes_write_calibrated_to_the_runner(client, opened, tmp_path):
     while client.get(f"/api/workflow/{job}/status").json()["state"] == "running":
         assert time.time() < deadline
         time.sleep(0.05)
-    seen = json.loads((opened / "workflow" / "heat" / "workflow_output" / "heat" / "seen_config.json").read_text())
+    seen = json.loads((opened / "workflow" / "heat" / "output" / "seen_config.json").read_text())
     assert seen["write_calibrated"] is True
 
 
