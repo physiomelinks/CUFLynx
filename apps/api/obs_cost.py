@@ -29,7 +29,10 @@ which was which.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import os
 import sys
 import tempfile
 
@@ -139,7 +142,51 @@ def _model_value(item: dict, outputs: dict, op_funcs) -> float | None:
     return scalar if math.isfinite(scalar) else None
 
 
+# One cost-only engine per (CA, obs_data, dt, user func files). `evaluate` runs on every slider
+# move, and parsing the obs_data and loading the func registries is most of its time (#335).
+_ENGINES: dict = {}
+_ENGINES_LIMIT = 4
+
+
+def _func_files(output_dir: str | None) -> tuple:
+    """The user's operation and cost func files with their mtimes: an edit is a new engine."""
+    out = []
+    for kind in ("operation", "cost"):
+        path = _external(output_dir, kind)
+        try:
+            out.append((path, os.stat(path).st_mtime_ns if path else None))
+        except OSError:
+            out.append((path, None))
+    return tuple(out)
+
+
 def _ca_engine(obs_data: dict, output_dir: str | None, dt: float):
+    """The cost-only engine for ``obs_data``, built once and reused (``_build_engine``).
+
+    Keyed by the obs_data's content (the caller rebuilds the document per request), dt, the
+    user's func files, and CA's ``ParamID`` class itself: a CA directory switched in Settings
+    (``ca_imports.reset_cache()``) re-imports CA, so its class is a new key.
+    """
+    try:
+        from ca_imports import ca_first_of, ensure_ca_path  # noqa: PLC0415
+
+        ensure_ca_path()
+        param_id_class = ca_first_of("param_id.paramID", "ParamID")
+    except Exception:  # noqa: BLE001 - no CA, or one too old
+        return None
+    key = (param_id_class, float(dt), _func_files(output_dir),
+           hashlib.sha1(json.dumps(obs_data, sort_keys=True, default=str).encode()).hexdigest())
+    if key in _ENGINES:
+        return _ENGINES[key]
+    pid = _build_engine(obs_data, output_dir, dt)
+    if pid is not None:
+        _ENGINES[key] = pid
+        while len(_ENGINES) > _ENGINES_LIMIT:
+            _ENGINES.pop(next(iter(_ENGINES)))
+    return pid
+
+
+def _build_engine(obs_data: dict, output_dir: str | None, dt: float):
     """A cost-only ``ParamID`` built from an in-memory obs_data.
 
     ``__init__`` is bypassed deliberately: it instantiates a solver for a model
@@ -351,8 +398,9 @@ def _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt, why=None,  # n
         feature_operands = _emulated_operands(pid, feature_values, why)
         if feature_operands is None:
             return None
-        # CA's own flag for "these operands are already the reduced features".
-        pid.emulates_features = True
+    # CA's own flag for "these operands are already the reduced features", set either way:
+    # the engine is reused by the next evaluation, which may be the solver's
+    pid.emulates_features = feature_values is not None
     # Absent on a CA that predates cost_kwargs; then no data_item can carry any.
     kwargs_for = getattr(pid, "_cost_kwargs_for", None)
     num_sub = ca_obs.subexperiment_counts(pid.protocol_info)
