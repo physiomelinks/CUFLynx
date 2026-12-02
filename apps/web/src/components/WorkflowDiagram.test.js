@@ -225,6 +225,42 @@ describe('WorkflowDiagram', () => {
       expect(scaleOf(c)).toBeLessThan(1)
     })
 
+    it('the toolbar sits in its own row above the chart, with real icons (user testing)', () => {
+      const c = chart()
+      const pan = c.find('[data-testid="workflow-pan"]')
+      const bar = c.find('[role="toolbar"]')
+      expect(pan.find('[role="toolbar"]').exists()).toBe(false)
+      expect(bar.element.compareDocumentPosition(pan.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // an icon class on the button itself is broken by the button's `font: inherit`
+      for (const [id, icon] of [['out', 'pi-minus'], ['in', 'pi-plus']]) {
+        const b = c.find(`[data-testid="workflow-zoom-${id}"]`)
+        expect(b.classes()).not.toContain('pi')
+        expect(b.find(`i.pi.${icon}`).exists()).toBe(true)
+      }
+      const fitBtn = c.find('[data-testid="workflow-zoom-fit"]')
+      expect(fitBtn.find('svg path').exists()).toBe(true)
+      expect(fitBtn.find('svg').attributes('stroke')).toBe('currentColor')
+      expect(fitBtn.text()).toBe('Fit')
+    })
+
+    it('zoomed far out, boxes show their names only, and --wf-scale is set for counter-scaling', async () => {
+      const c = chart()
+      const el = () => c.find('[data-testid="workflow-chart"]')
+      expect(el().classes()).not.toContain('wf-far')
+      expect(el().attributes('style')).toMatch(/--wf-scale: 1/)
+      for (let i = 0; i < 3; i++) await c.find('[data-testid="workflow-zoom-out"]').trigger('click')
+      expect(scaleOf(c)).toBeLessThan(0.6)
+      expect(el().classes()).toContain('wf-far')
+      expect(parseFloat(el().attributes('style').match(/--wf-scale: ([\d.]+)/)[1])).toBeCloseTo(scaleOf(c))
+      // the far-mode CSS hides these under the class (jsdom applies no CSS)
+      const node = el().find('[data-testid="workflow-node-sobol-1"]')
+      expect(node.find('.wf-row2').exists()).toBe(true)
+      expect(node.find('.wf-tag').exists()).toBe(true)
+      expect(node.find('.wf-id').text()).toBe('sobol-1')
+      await c.find('[data-testid="workflow-zoom-reset"]').trigger('click')
+      expect(el().classes()).not.toContain('wf-far')
+    })
+
     it('a box dragged while zoomed out lands in the column under the pointer', async () => {
       const c = chart()
       const style = c.find('[data-testid="workflow-chart"]').attributes('style')

@@ -770,6 +770,10 @@ const MIN_SCALE = 0.3
 const MAX_SCALE = 2
 const scale = ref(1)
 const zoomPercent = computed(() => `${Math.round(scale.value * 100)}%`)
+/** Below this, text at its own size is unreadable: each box shows its name only, drawn
+    larger by 1 / scale (`--wf-scale`) so it stays legible on screen. */
+const FAR_SCALE = 0.6
+const far = computed(() => scale.value < FAR_SCALE)
 function clampScale(s) {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s))
 }
@@ -829,6 +833,18 @@ function onPanEnd(event) {
 
 <template>
   <div class="wf-chart-wrap" data-testid="workflow-diagram">
+    <div class="wf-zoom" role="toolbar" aria-label="Zoom">
+      <button type="button" title="Zoom out" aria-label="Zoom out"
+        data-testid="workflow-zoom-out" @click="zoomBy(1 / 1.2)"><i class="pi pi-minus" /></button>
+      <button type="button" class="wf-zoom-pct" title="Actual size" data-testid="workflow-zoom-reset"
+        @click="zoomTo(1)">{{ zoomPercent }}</button>
+      <button type="button" title="Zoom in" aria-label="Zoom in"
+        data-testid="workflow-zoom-in" @click="zoomBy(1.2)"><i class="pi pi-plus" /></button>
+      <button type="button" class="wf-zoom-fit" title="Show the whole workflow" data-testid="workflow-zoom-fit"
+        @click="fit"><svg class="wf-fit-icon" width="14" height="14" viewBox="0 0 14 14" fill="none"
+          stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M1 5V1h4M9 1h4v4M13 9v4H9M5 13H1V9" /></svg> Fit</button>
+    </div>
     <div
       ref="pan"
       class="wf-pan"
@@ -849,7 +865,8 @@ function onPanEnd(event) {
     <div
       ref="chart"
       class="wf-chart"
-      :style="{ width: `${width}px`, height: `${height}px`, transform: `scale(${scale})` }"
+      :class="{ 'wf-far': far }"
+      :style="{ width: `${width}px`, height: `${height}px`, transform: `scale(${scale})`, '--wf-scale': scale }"
       data-testid="workflow-chart"
     >
       <svg class="wf-edges" :width="width" :height="height" aria-hidden="true">
@@ -895,7 +912,7 @@ function onPanEnd(event) {
         :style="{ left: `${modelBox.x}px`, top: `${modelBox.y}px`, width: `${W}px`, height: `${H}px` }"
         data-testid="workflow-node-model"
       >
-        <div class="wf-row1"><strong>Model</strong></div>
+        <div class="wf-row1"><strong class="wf-id">Model</strong></div>
         <div class="wf-row2" :title="modelName">{{ modelName }}</div>
         <div class="wf-tag" title="every value no step sets comes from the model; what set each, as CA's provenance counts them">
           inherited<template v-if="modelCounts"> · {{ modelCounts }}</template></div>
@@ -1050,22 +1067,12 @@ function onPanEnd(event) {
         :style="{ left: `${targetBox.x}px`, top: `${targetBox.y}px`, width: `${W}px`, height: `${H}px` }"
         data-testid="workflow-node-target"
       >
-        <div class="wf-row1"><strong>Target</strong></div>
+        <div class="wf-row1"><strong class="wf-id">Target</strong></div>
         <div class="wf-row2">{{ modelName }} with the merged values</div>
         <div class="wf-tag">{{ merged.length ? `from ${merged.map((s) => s.id).join(', ')}` : 'the model as merged' }}</div>
       </div>
     </div>
     </div>
-    </div>
-    <div class="wf-zoom" role="toolbar" aria-label="Zoom">
-      <button type="button" class="pi pi-minus" title="Zoom out" aria-label="Zoom out"
-        data-testid="workflow-zoom-out" @click="zoomBy(1 / 1.2)" />
-      <button type="button" class="wf-zoom-pct" title="Actual size" data-testid="workflow-zoom-reset"
-        @click="zoomTo(1)">{{ zoomPercent }}</button>
-      <button type="button" class="pi pi-plus" title="Zoom in" aria-label="Zoom in"
-        data-testid="workflow-zoom-in" @click="zoomBy(1.2)" />
-      <button type="button" class="wf-zoom-fit" title="Show the whole workflow" data-testid="workflow-zoom-fit"
-        @click="fit"><i class="pi pi-arrows-alt" /> Fit</button>
     </div>
     <div class="wf-key" aria-label="Colour key">
       <span class="k cal">calibrated: an optimiser fitted it</span>
@@ -1097,7 +1104,6 @@ function onPanEnd(event) {
   --inherited: #8b949c;
   --measured: #2f9e5b;
   --derived: #2a9d9f;
-  position: relative;
   min-width: 0;
 }
 /* the chart moves by dragging it (and by a trackpad or wheel), with thin scroll bars to say
@@ -1116,17 +1122,13 @@ function onPanEnd(event) {
 .wf-chart {
   transform-origin: 0 0;
 }
+/* a row of its own above the chart, so it covers nothing */
 .wf-zoom {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  z-index: 5;
   display: flex;
+  justify-content: flex-end;
+  align-items: center;
   gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--p-content-border-color, #444);
-  border-radius: 6px;
-  background: var(--p-content-background, #1e1e1e);
+  margin-bottom: 4px;
   font-size: 0.75rem;
 }
 .wf-zoom button {
@@ -1142,8 +1144,35 @@ function onPanEnd(event) {
 .wf-zoom button:hover {
   background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 15%, transparent);
 }
+.wf-zoom button i {
+  font-size: 0.75rem;
+}
+.wf-zoom-fit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .wf-zoom-pct {
   font-family: ui-monospace, monospace;
+}
+/* zoomed far out: names only, counter-scaled to stay legible (capped so a box still holds
+   a long id, ellipsised); details, tags, numbers and arrow labels are hidden */
+.wf-far .wf-row2,
+.wf-far .wf-tag,
+.wf-far .wf-num,
+.wf-far .wf-delete,
+.wf-far .wf-edge-label {
+  display: none;
+}
+.wf-far .wf-row1 {
+  align-items: center;
+}
+.wf-far .wf-id {
+  font-size: min(calc(13px / var(--wf-scale)), 34px);
+}
+.wf-far .wf-dot {
+  width: min(calc(9px / var(--wf-scale)), 22px);
+  height: min(calc(9px / var(--wf-scale)), 22px);
 }
 .wf-pan.panning {
   cursor: grabbing;
