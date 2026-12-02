@@ -13,9 +13,11 @@
  * (`edit-edge`); the bin deletes it. New steps not yet run (`drafts`) are dashed boxes,
  * and arrows to or from them dashed until a run makes them steps. The step the next run
  * changes or makes is outlined, and the steps a delete would take with it (`doomed`) are
- * marked until it is confirmed or cancelled.
+ * marked until it is confirmed or cancelled. A right-click opens a menu: on a step, its
+ * settings, a run of it alone or from it (`run-only`, `run-from`), inspect, rename, delete;
+ * on a new step, configure or delete; on empty space, a new step there, as a drop makes.
  */
-import { computed, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { figureFunction } from '../lib/workflowFigures'
 
@@ -48,10 +50,14 @@ const props = defineProps({
   // links: [{source, target, key, options}] (arrows with a new step at an end)}.
   layout: { type: Object, default: null },
   busy: { type: Boolean, default: false },
+  // Whether a run can start now (the panel's Run buttons' own test), for the right-click menu.
+  canRun: { type: Boolean, default: false },
+  // Whether a step can be renamed (the right-click menu's Rename).
+  canRename: { type: Boolean, default: false },
 })
 const emit = defineEmits(['select', 'inspect', 'delete', 'place', 'place-many', 'add-draft',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
-  'figure', 'origin', 'refused', 'notice'])
+  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename'])
 
 const W = 250
 const H = 78
@@ -652,6 +658,11 @@ function onDropNew(event) {
     if (zone.kind !== 'after') emit('notice', why)
     return
   }
+  addAt(zone, box)
+}
+
+/** A new step (a model or action box: `box`) put in drop place `zone` (zoneAt). */
+function addAt(zone, box = {}) {
   if (zone.kind === 'after') {
     if (Object.keys(box).length) {
       emit('refused', 'After the target goes Simulate, Sweep or Draw figures: drop a model or other action box into a column, or a gap between columns.')
@@ -671,6 +682,11 @@ function onBoxClick(step) {
     justMoved = false
     return
   }
+  openBox(step)
+}
+
+/** What a click on a box does (and the right-click menu's Edit settings / Configure). */
+function openBox(step) {
   // a new step after the target is set up in its form; another is made by the next run
   if (step.draft && step.on_target && !step.action) emit('setup-sweep', step.id)
   else emit(step.draft ? 'select-draft' : 'select', step.id)
@@ -775,10 +791,88 @@ function onPanEnd(event) {
   if (drawing.value) finishDrawing(event)
   panning.value = null
 }
+
+// -- the right-click menu: on a step, a new step, or empty space in a column ---------------
+// Drawn here rather than with PrimeVue's ContextMenu, which needs matchMedia and a portal
+// that jsdom does not give the tests.
+const wrap = ref(null)
+const menuEl = ref(null)
+const menu = ref(null) // {x, y, items: [{id, label, icon, disabled, act}]} while open
+
+const ADD_WORDS = { cell: 'Add a step to this column', gap: 'Add a step in a new column here',
+  after: 'Add a simulation of the target' }
+
+function menuItems(event) {
+  const id = event.target.closest?.('[data-node]')?.getAttribute('data-node')
+  const step = id ? byId.value[id]?.step : null
+  if (step?.draft) {
+    return [
+      { id: 'configure', label: 'Configure', icon: 'pi pi-cog', act: () => openBox(step) },
+      { id: 'delete', label: 'Delete', icon: 'pi pi-trash', danger: true, disabled: props.busy,
+        act: () => emit('delete-draft', step.id) },
+    ]
+  }
+  if (step) {
+    const noRun = props.busy || !props.canRun
+    return [
+      { id: 'edit', label: 'Edit settings', icon: 'pi pi-pencil', act: () => openBox(step) },
+      { id: 'run-only', label: 'Run only this step', icon: 'pi pi-play', disabled: noRun,
+        act: () => emit('run-only', step.id) },
+      { id: 'run-from', label: 'Run from here', icon: 'pi pi-forward', disabled: noRun,
+        title: 'Rerun it and every step after it', act: () => emit('run-from', step.id) },
+      { id: 'inspect', label: 'Inspect', icon: 'pi pi-search', act: () => emit('inspect', step.id) },
+      ...(props.canRename ? [{ id: 'rename', label: 'Rename', icon: 'pi pi-tag',
+        disabled: props.busy, act: () => emit('rename', step.id) }] : []),
+      { id: 'delete', label: 'Delete', icon: 'pi pi-trash', danger: true, disabled: props.busy,
+        act: () => emit('delete', step.id) },
+    ]
+  }
+  // another box or an arrow has its own clicks; empty space adds a step where a drop would
+  if (event.target.closest?.('.wf-box, .wf-hit, .wf-port')) return []
+  const p = chartPoint(event)
+  const zone = zoneAt(p.x, p.y)
+  return [{ id: 'add', label: ADD_WORDS[zone.kind], icon: 'pi pi-plus', disabled: props.busy,
+    act: () => addAt(zone) }]
+}
+
+function onContextMenu(event) {
+  const items = menuItems(event)
+  if (!items.length) {
+    closeMenu()
+    return
+  }
+  const r = wrap.value.getBoundingClientRect()
+  menu.value = { x: event.clientX - r.left, y: event.clientY - r.top, items }
+  window.addEventListener('pointerdown', onAwayDown, true)
+  window.addEventListener('keydown', onMenuKey, true)
+  nextTick(() => menuEl.value?.querySelector('button:not([disabled])')?.focus())
+}
+
+function closeMenu() {
+  menu.value = null
+  window.removeEventListener('pointerdown', onAwayDown, true)
+  window.removeEventListener('keydown', onMenuKey, true)
+}
+
+function onAwayDown(event) {
+  if (!menuEl.value?.contains(event.target)) closeMenu()
+}
+
+function onMenuKey(event) {
+  if (event.key === 'Escape') closeMenu()
+}
+
+function choose(item) {
+  if (item.disabled) return
+  closeMenu()
+  item.act()
+}
+
+onBeforeUnmount(closeMenu)
 </script>
 
 <template>
-  <div class="wf-chart-wrap" data-testid="workflow-diagram">
+  <div ref="wrap" class="wf-chart-wrap" data-testid="workflow-diagram">
     <div
       ref="pan"
       class="wf-pan"
@@ -792,6 +886,8 @@ function onPanEnd(event) {
       @dragover="onDragOverNew"
       @dragleave="onDragLeaveNew"
       @drop="onDropNew"
+      @contextmenu.prevent="onContextMenu"
+      @scroll="closeMenu"
     >
     <div ref="chart" class="wf-chart" :style="{ width: `${width}px`, height: `${height}px` }">
       <svg class="wf-edges" :width="width" :height="height" aria-hidden="true">
@@ -998,6 +1094,29 @@ function onPanEnd(event) {
       </div>
     </div>
     </div>
+    <ul
+      v-if="menu"
+      ref="menuEl"
+      class="wf-menu"
+      role="menu"
+      :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
+      data-testid="workflow-context-menu"
+      @contextmenu.prevent
+    >
+      <li v-for="item in menu.items" :key="item.id" role="none">
+        <button
+          type="button"
+          role="menuitem"
+          :class="{ danger: item.danger }"
+          :disabled="item.disabled"
+          :title="item.title"
+          :data-testid="`workflow-menu-${item.id}`"
+          @click="choose(item)"
+        >
+          <span :class="item.icon" aria-hidden="true" />{{ item.label }}
+        </button>
+      </li>
+    </ul>
     <div class="wf-key" aria-label="Colour key">
       <span class="k cal">calibrated: an optimiser fitted it</span>
       <span class="k hand">set by hand</span>
@@ -1013,7 +1132,8 @@ function onPanEnd(event) {
     <p class="wf-help">
       Drag the chart to move along it · click a step to change its settings · double-click to
       inspect it · drag a step to move it · drag from a step's right-hand handle onto another
-      to draw an arrow · double-click an arrow to change what it passes · the bin deletes it
+      to draw an arrow · double-click an arrow to change what it passes · the bin deletes it ·
+      right-click a step to run, rename or delete it, or empty space in a column to add a step
     </p>
   </div>
 </template>
@@ -1028,7 +1148,46 @@ function onPanEnd(event) {
   --inherited: #8b949c;
   --measured: #2f9e5b;
   --derived: #2a9d9f;
+  position: relative;
   min-width: 0;
+}
+/* the right-click menu, where the pointer was */
+.wf-menu {
+  position: absolute;
+  z-index: 20;
+  margin: 0;
+  padding: 0.25rem 0;
+  list-style: none;
+  min-width: 12rem;
+  background: var(--p-content-background, #fff);
+  border: 1px solid var(--p-content-border-color, #ddd);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+}
+.wf-menu button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.35rem 0.75rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wf-menu button:hover:not(:disabled),
+.wf-menu button:focus-visible {
+  background: var(--p-content-hover-background, #f1f3f5);
+  outline: none;
+}
+.wf-menu button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.wf-menu button.danger {
+  color: var(--p-red-600, #c8372d);
 }
 /* the chart moves by dragging it (and by a trackpad or wheel); no scroll bar, and the key
    and help below stay where they are */

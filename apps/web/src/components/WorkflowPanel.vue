@@ -358,7 +358,8 @@ const progressText = computed(() => {
         />
       </Message>
 
-      <slot name="steps">
+      <!-- runner: the Run only / Run from buttons' own run, for the chart's right-click menu -->
+      <slot name="steps" :runner="{ run, canRun: canRun && !coresInvalid }">
       <ol class="wf-steps">
         <li
           v-for="step in steps"
