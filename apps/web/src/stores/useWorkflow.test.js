@@ -337,6 +337,8 @@ describe('useWorkflow', () => {
     getWorkflowStatus
       .mockResolvedValueOnce({ state: 'running', lines: ['a'], next_offset: 1,
                                step_states: { fit_a: 'running', rest: 'queued' },
+                               step_info: { fit_a: { kind: 'calibration', started_at: 5 } },
+                               step_progress: { step: 'fit_a', cost_history: [[2]] },
                                current_step: 'fit_a' })
       .mockResolvedValueOnce({ state: 'done', lines: ['b'], next_offset: 2,
                                step_states: { fit_a: 'done', rest: 'done' },
@@ -344,16 +346,31 @@ describe('useWorkflow', () => {
     getWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow({ intervalMs: 10 })
     await wf.run({ fromStep: 'fit_a', numCores: 2 })
-    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: 'fit_a', only: '', numCores: 2,
-                                               writeCalibrated: false })
+    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: 'fit_a', only: '', toStep: '',
+                                               numCores: 2, writeCalibrated: false })
     expect(wf.running.value).toBe(true)
     expect(wf.currentStep.value).toBe('fit_a')
+    expect(wf.stepInfo.value.fit_a.kind).toBe('calibration')
+    expect(wf.stepProgress.value.step).toBe('fit_a')
     expect(wf.stateOf('rest')).toBe('queued')
     await vi.advanceTimersByTimeAsync(20)
     expect(wf.jobState.value).toBe('done')
     expect(wf.lines.value).toEqual(['a', 'b'])
     expect(getWorkflow).toHaveBeenCalled()
+    // the finished status has no running step, so no step's curves
+    expect(wf.stepProgress.value).toBe(null)
     vi.useRealTimers()
+  })
+
+  it('runs up to a step', async () => {
+    runWorkflow.mockResolvedValueOnce({ job_id: 'j2' })
+    getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+                                              step_states: { fit_a: 'done', rest: 'done' } })
+    getWorkflow.mockResolvedValueOnce(DESCRIBED)
+    const wf = useWorkflow({ intervalMs: 10 })
+    await wf.run({ toStep: 'rest' })
+    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: '', only: '', toStep: 'rest',
+                                               numCores: 1, writeCalibrated: false })
   })
 
   it('follows the tabs\' build until it pauses, then builds all when asked', async () => {

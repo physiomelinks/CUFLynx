@@ -1161,15 +1161,21 @@ export async function saveWorkflowStepInput(stepId, role, content) {
   return data
 }
 
+/**
+ * Run the open workflow: all of it, `fromStep` and every step after it, `only` that step,
+ * or `toStep` and every step it takes from (at most one of the three).
+ */
 export async function runWorkflow({
   fromStep = '',
   only = '',
+  toStep = '',
   numCores = 1,
   writeCalibrated = false,
 } = {}) {
   const { data } = await axios.post(url('/api/workflow/run'), {
     from_step: fromStep,
     only,
+    to_step: toStep,
     num_cores: numCores,
     write_calibrated: writeCalibrated,
   })

@@ -5,7 +5,7 @@
  * Its header picks which of the working dir's workflows is open, starts a new one, and
  * opens a workflow file or run from elsewhere (WorkflowPanel's controls). Below, the open
  * workflow as a chart (WorkflowDiagram): click a step to change its settings in its panel
- * on the left, double-click it to inspect it (WorkflowStepDetail), drag it to move it,
+ * on the left, double-click it to inspect or run it (WorkflowStepDetail), drag it to move it,
  * delete it. "New step" puts a new box on the chart, to place and draw arrows to; the next
  * run, of whatever kind, makes it a step of that kind. Arrows are drawn from a box's handle
  * and changed by double-clicking them (WorkflowLinkEditor).
@@ -289,7 +289,7 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           />
         </div>
       </template>
-      <template #steps>
+      <template #steps="run">
         <div class="wv-new-steps">
           <Button
             label="New step"
@@ -532,7 +532,11 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :state="inspectedStep ? (states[inspectedStep.id] ?? 'not_run') : 'not_run'"
           :busy="busy || running"
           :rename="renameStep ? onRename : null"
+          :can-run="run.canRun"
+          :running="run.running"
           @close="inspected = null"
+          @run="(which) => { inspected = null; run.run(which) }"
+          @cancel="run.cancel()"
           @select="(id) => fromDetail('select-step', id)"
           @open-view="(id) => fromDetail('open-step-view', id)"
           @delete="(id) => fromDetail('delete-step', id)"

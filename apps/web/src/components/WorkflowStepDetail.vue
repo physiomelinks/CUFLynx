@@ -2,8 +2,9 @@
 /**
  * One step of the workflow, inspected (a double-click in the Workflow view's chart): what
  * it is, what set its values, its model and data, what it takes from, its result, and its
- * settings as the workflow file has them. From here the step's settings open in its panel,
- * its model opens as the current study, or the step is deleted.
+ * settings as the workflow file has them. From here the step runs (alone, with the steps it
+ * takes from, or with every step after it), its settings open in its panel, its model opens
+ * as the current study, or the step is deleted.
  */
 import { computed, ref, watch } from 'vue'
 import Button from 'primevue/button'
@@ -24,8 +25,12 @@ const props = defineProps({
   busy: { type: Boolean, default: false },
   // Renames the step: async (step, to) => '' when done, else why not.
   rename: { type: Function, default: null },
+  // Whether a run can start now (WorkflowPanel's canRun), and whether one is running.
+  canRun: { type: Boolean, default: false },
+  running: { type: Boolean, default: false },
 })
-const emit = defineEmits(['close', 'select', 'open-view', 'delete'])
+// run: {only} | {toStep} | {fromStep}, the step's id
+const emit = defineEmits(['close', 'select', 'open-view', 'delete', 'run', 'cancel'])
 
 // the name being typed, and why a rename was refused
 const name = ref('')
@@ -97,6 +102,44 @@ function num(value) {
       <p v-if="renameError" class="sd-error" data-testid="workflow-step-rename-error">{{ renameError }}</p>
       <p class="sd-origin" :data-kind="kind">{{ ORIGIN[kind] ?? kind }} · {{ kind }}</p>
       <p v-if="step.description" class="sd-hint">{{ step.description }}</p>
+      <div class="sd-run" data-testid="workflow-step-detail-run">
+        <Button
+          label="Run this step"
+          icon="pi pi-play"
+          size="small"
+          :disabled="!canRun"
+          title="This step alone, with the results of the steps it takes from as they are"
+          data-testid="workflow-step-run-only"
+          @click="emit('run', { only: step.id })"
+        />
+        <Button
+          label="Run up to this step"
+          size="small"
+          outlined
+          :disabled="!canRun"
+          title="Every step this one takes from, then this one"
+          data-testid="workflow-step-run-to"
+          @click="emit('run', { toStep: step.id })"
+        />
+        <Button
+          label="Run from this step"
+          size="small"
+          outlined
+          :disabled="!canRun"
+          title="This step and every step after it"
+          data-testid="workflow-step-run-from"
+          @click="emit('run', { fromStep: step.id })"
+        />
+        <Button
+          v-if="running"
+          label="Cancel workflow"
+          icon="pi pi-stop-circle"
+          size="small"
+          severity="danger"
+          data-testid="workflow-step-cancel"
+          @click="emit('cancel')"
+        />
+      </div>
       <dl class="sd-kv">
         <template v-if="kind !== 'figure'">
           <dt>Model</dt>
@@ -247,6 +290,12 @@ function num(value) {
   color: #e84a5f;
   font-size: 0.85em;
   margin: -0.3rem 0 0.6rem;
+}
+.sd-run {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
 }
 .sd-kv {
   display: grid;

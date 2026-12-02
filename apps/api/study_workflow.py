@@ -1112,6 +1112,15 @@ def descendants(raw: dict, step_id: str) -> set[str]:
     return found - {step_id}
 
 
+def steps_up_to(path: str, step_id: str) -> list[str]:
+    """``step_id`` and every step it takes from, directly or through others, in CA's order:
+    what "run up to this step" runs, each step alone in turn."""
+    workflow = _checked(read_raw(path), path)
+    workflow.step(step_id)  # CA's error for an unknown id
+    wanted = workflow.ancestors()[step_id] | {step_id}
+    return [s.id for s in workflow.topological_order() if s.id in wanted]
+
+
 def lock():
     """Serialises edits of the workflow file (two panels starting runs at once)."""
     return _lock
