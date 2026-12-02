@@ -743,3 +743,60 @@ describe('WorkflowDiagram', () => {
     expect(src).toContain('<span class="k tocal">to be calibrated</span>')
   })
 })
+
+// Two calibration pipelines in one workflow that share no step (#405): alpha then beta (beta
+// fixing alpha), and gamma then delta (delta fixing gamma), both merged into the target. The
+// steps as the backend test test_two_independent_calibration_pipelines_in_one_workflow_run_by_ca
+// writes them.
+describe('two independent calibration pipelines (#405)', () => {
+  const PARAMS = { 'calibration-1': 'alpha', 'calibration-2': 'beta', 'calibration-3': 'gamma', 'calibration-4': 'delta' }
+  const pipelineSteps = [
+    { id: 'calibration-1' },
+    { id: 'calibration-2', fixed_from: ['calibration-1'] },
+    { id: 'calibration-3' },
+    { id: 'calibration-4', fixed_from: ['calibration-3'] },
+  ]
+  const mountPipelines = () =>
+    mount(WorkflowDiagram, {
+      props: {
+        steps: pipelineSteps,
+        states: Object.fromEntries(pipelineSteps.map((s) => [s.id, 'done'])),
+        details: Object.fromEntries(Object.entries(PARAMS).map(([id, p]) =>
+          [id, { calibrates: [{ model_name: `Lotka_Volterra_module/${p}` }] }])),
+        target: { cellml_model_path: '../inputs/LV.cellml' },
+      },
+    })
+  const arrows = (c) => c.findAll('[data-testid^="workflow-edge-"]')
+    .map((e) => e.attributes('data-testid').slice('workflow-edge-'.length)).sort()
+
+  it('shows every step once, with arrows only within each pipeline', () => {
+    const c = mountPipelines()
+    for (const id of Object.keys(PARAMS)) expect(c.findAll(`[data-testid="workflow-node-${id}"]`)).toHaveLength(1)
+    expect(c.findAll('[data-testid="workflow-node-target"]')).toHaveLength(1)
+    expect(arrows(c)).toEqual([
+      'calibration-1-calibration-2', 'calibration-2-target',
+      'calibration-3-calibration-4', 'calibration-4-target',
+      'model-calibration-1', 'model-calibration-3',
+    ])
+  })
+
+  it('gives a step\'s name the header: its copy and delete buttons sit over the corner', () => {
+    // in the header's flow they took the room the name needed, so calibration-1 and
+    // calibration-3 both read "calibrati..."
+    const node = mountPipelines().find('[data-testid="workflow-node-calibration-3"]')
+    expect(node.find('.wf-row1 > .wf-delete').exists()).toBe(false)
+    expect(node.find('.wf-actions [data-testid="workflow-copy-calibration-3"]').exists()).toBe(true)
+    expect(node.find('.wf-actions [data-testid="workflow-delete-calibration-3"]').exists()).toBe(true)
+  })
+
+  it('lays each pipeline out in its own row', () => {
+    const placed = layoutSteps(pipelineSteps)
+    expect(placed['calibration-1'].col).toBe(0)
+    expect(placed['calibration-3'].col).toBe(0)
+    expect(placed['calibration-2'].col).toBe(1)
+    expect(placed['calibration-4'].col).toBe(1)
+    expect(placed['calibration-1'].row).toBe(placed['calibration-2'].row)
+    expect(placed['calibration-3'].row).toBe(placed['calibration-4'].row)
+    expect(placed['calibration-1'].row).not.toBe(placed['calibration-3'].row)
+  })
+})
