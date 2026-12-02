@@ -954,6 +954,41 @@ describe('a recorded trace carried at weight zero', () => {
   })
 })
 
+// A time-of-peak item and a recorded series belong to their sub-experiment too, as CA
+// scores them (#376): the issue's example, 0..20 s over sub-experiments [10, 10] with
+// peaks at 3 s (sub 0) and 15 s (sub 1).
+describe('vertical items and recorded series use their own sub-experiment (#376)', () => {
+  const time = [...Array(21).keys()]
+  const x = time.map((t) => (t === 3 ? 10 : t === 15 ? 5 : 0))
+  const dataItems = [
+    { variable: 'x', operation: 'first_peak_time', plot_type: 'vertical', data_type: 'constant',
+      value: 15, subexperiment_idx: 1, name_for_plotting: 'fpt' },
+    { variable: 'x', data_type: 'series', obs_dt: 1, value: [0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0],
+      subexperiment_idx: 1, name_for_plotting: 'rec' },
+  ]
+  const xs = (datasets, kind) => datasets.find((d) => d.kind === kind).data.map((p) => p.x)
+
+  it('finds the peak time within the item\'s sub-experiment, where CA scores it', () => {
+    const { datasets } = buildChartData({ time, outputs: { x } }, { dataItems, subexpTimes: [10, 10] })
+    expect(xs(datasets, 'obs-vertical')).toEqual([15, 15])
+    expect(xs(datasets, 'calc-vertical')).toEqual([15, 15])
+  })
+
+  it('draws a recorded series from the start of its sub-experiment', () => {
+    const { datasets } = buildChartData({ time, outputs: { x } }, { dataItems, subexpTimes: [10, 10] })
+    expect(xs(datasets, 'obs-series')).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
+  })
+
+  it('keeps the whole run with a single sub-experiment', () => {
+    const { datasets } = buildChartData({ time, outputs: { x } }, {
+      dataItems: dataItems.map((d) => ({ ...d, subexperiment_idx: 0, value: d.data_type === 'series' ? d.value : 3 })),
+      subexpTimes: [20],
+    })
+    expect(xs(datasets, 'calc-vertical')).toEqual([3, 3])
+    expect(xs(datasets, 'obs-series')[0]).toBe(0)
+  })
+})
+
 // A reference line has to describe the window its operation actually reduced
 // (#347). Drawn across the whole experiment, a value measured on the second
 // sub-experiment sits over the first as well -- which is how a max measured on
