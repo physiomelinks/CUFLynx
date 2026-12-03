@@ -13,14 +13,17 @@
  * (`edit-edge`); the bin deletes it. New steps not yet run (`drafts`) are dashed boxes,
  * and arrows to or from them dashed until a run makes them steps. The step the next run
  * changes or makes is outlined, and the steps a delete would take with it (`doomed`) are
- * marked until it is confirmed or cancelled.
+ * marked until it is confirmed or cancelled. A right-click opens a menu: on a step, its
+ * settings, a run of it alone or from it (`run-only`, `run-from`), inspect, rename, delete;
+ * on a new step, configure or delete; on empty space, a new step there, as a drop makes.
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { figureFunction } from '../lib/workflowFigures'
 
 import { figureInputs, figureReads, layoutSteps, modelShort, referencesOf, stepsAfterTarget } from '../lib/workflowTarget'
 import { routeEdges } from '../lib/workflowRoutes'
+import { STATE_ICONS } from '../lib/workflowRunState'
 
 const props = defineProps({
   // The workflow file's steps ({id, kind, result_from, settings, ...}), in order.
@@ -48,10 +51,14 @@ const props = defineProps({
   // links: [{source, target, key, options}] (arrows with a new step at an end)}.
   layout: { type: Object, default: null },
   busy: { type: Boolean, default: false },
+  // Whether a run can start now (the panel's Run buttons' own test), for the right-click menu.
+  canRun: { type: Boolean, default: false },
+  // Whether a step can be renamed (the right-click menu's Rename).
+  canRename: { type: Boolean, default: false },
 })
-const emit = defineEmits(['select', 'inspect', 'delete', 'place', 'place-many', 'add-draft',
+const emit = defineEmits(['select', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
-  'figure', 'origin', 'refused', 'notice'])
+  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename'])
 
 const W = 250
 const H = 78
@@ -60,6 +67,8 @@ const ROW_GAP = 16
 const PAD = 8
 // room above and below the boxes for the corridors of arrows that skip columns
 const PAD_Y = 28
+// the header row above the columns (what each column is), above the arrows' top corridor
+const HEAD_H = 24
 
 // An arrow's label: short, as it sits in the gap between two columns (the full words are in
 // its tooltip and the step's detail).
@@ -135,6 +144,16 @@ function sweepRuns(sweep) {
   return sweep.design === 'one_at_a_time' ? counts.reduce((a, b) => a + b, 0)
     : counts.reduce((a, b) => a * b, 1)
 }
+// The step a run is on, scrolled into view as the run reaches it.
+const runningStep = computed(() =>
+  Object.keys(props.states).find((id) => props.states[id] === 'running') ?? null)
+watch(runningStep, async (id) => {
+  if (!id) return
+  await nextTick()
+  chart.value?.querySelector(`[data-node="${CSS.escape(id)}"]`)
+    ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
+})
+
 const STATE_WORDS = { stale: 'stale', not_run: 'not run', queued: 'queued', running: 'running',
   failed: 'failed', cancelled: 'cancelled' }
 
@@ -330,7 +349,7 @@ const rowsIn = computed(() => {
 })
 const height = computed(() => {
   const most = Math.max(1, ...Object.values(rowsIn.value))
-  return PAD_Y * 2 + most * H + (most - 1) * ROW_GAP
+  return HEAD_H + PAD_Y * 2 + most * H + (most - 1) * ROW_GAP
 })
 
 function colX(col) {
@@ -341,8 +360,39 @@ function colX(col) {
 function colY(col, row) {
   const n = rowsIn.value[col] ?? 1
   const block = n * H + (n - 1) * ROW_GAP
-  return (height.value - block) / 2 + row * (H + ROW_GAP)
+  return HEAD_H + (height.value - HEAD_H - block) / 2 + row * (H + ROW_GAP)
 }
+
+const HEAD_TIPS = {
+  inputs: "Where the model's values come from, before any step runs.",
+  model: "The workflow's model, as its file gives it.",
+  stage: "Runs after the stages to its left. Steps in one stage don't depend on each other.",
+  target: 'The model with the calibrated and hand-set values merged in.',
+  outputs: 'Runs on the merged target: simulations, sweeps and figures.',
+}
+
+/** One header per occupied column, saying what it holds: `[{col, text, tip}]`. */
+const heads = computed(() => {
+  const byCol = {}
+  for (const [id, c] of Object.entries(cells.value)) (byCol[c.col] ??= []).push({ id, ...c })
+  const stepById = Object.fromEntries([...props.steps, ...drafts.value].map((s) => [s.id, s]))
+  return Object.keys(byCol).map(Number).sort((a, b) => a - b).map((col) => {
+    const kinds = new Set(byCol[col].map((c) => c.kind))
+    if (kinds.has('model')) {
+      return kinds.has('origin')
+        ? { col, text: 'Inputs · Model', tip: `${HEAD_TIPS.inputs} ${HEAD_TIPS.model}` }
+        : { col, text: 'Model', tip: HEAD_TIPS.model }
+    }
+    if (kinds.has('origin')) return { col, text: 'Inputs', tip: HEAD_TIPS.inputs }
+    if (kinds.has('target')) return { col, text: 'Target', tip: HEAD_TIPS.target }
+    if (hasTarget.value && col > targetCol.value) return { col, text: 'Outputs', tip: HEAD_TIPS.outputs }
+    const words = [...new Set(byCol[col].map((c) => {
+      const k = kindOf(stepById[c.id])
+      return k === 'draft' ? 'new step' : k
+    }))]
+    return { col, text: `Stage ${col - colOffset.value + 1} · ${words.join(', ')}`, tip: HEAD_TIPS.stage }
+  })
+})
 
 function at(id) {
   const c = cells.value[id]
@@ -432,7 +482,7 @@ const routes = computed(() =>
       to: { x: e.toBox.x, y: e.toBox.y, w: W, h: H },
     })),
     Object.values(cells.value).map((c) => ({ col: c.col, x: colX(c.col), y: colY(c.col, c.row), w: W, h: H })),
-    { colGap: COL_GAP, height: height.value },
+    { colGap: COL_GAP, height: height.value, top: HEAD_H },
   ),
 )
 
@@ -546,7 +596,7 @@ function zoneAt(x, y, id = null) {
   const others = mainSteps.value.filter((s) => s.id !== id && placed.value[s.id]?.col === col)
     .map((s) => at(s.id).y).sort((a, b) => a - b)
   const i = others.filter((oy) => oy + H / 2 < y).length
-  const bar = !others.length ? height.value / 2
+  const bar = !others.length ? (height.value + HEAD_H) / 2
     : i === 0 ? others[0] - ROW_GAP / 2
       : i === others.length ? others[others.length - 1] + H + ROW_GAP / 2
         : others[i - 1] + H + ROW_GAP / 2
@@ -653,6 +703,11 @@ function onDropNew(event) {
     if (zone.kind !== 'after') emit('notice', why)
     return
   }
+  addAt(zone, box)
+}
+
+/** A new step (a model or action box: `box`) put in drop place `zone` (zoneAt). */
+function addAt(zone, box = {}) {
   if (zone.kind === 'after') {
     if (Object.keys(box).length) {
       emit('refused', 'After the target goes Simulate, Sweep or Draw figures: drop a model or other action box into a column, or a gap between columns.')
@@ -672,6 +727,11 @@ function onBoxClick(step) {
     justMoved = false
     return
   }
+  openBox(step)
+}
+
+/** What a click on a box does (and the right-click menu's Edit settings / Configure). */
+function openBox(step) {
   // a new step after the target is set up in its form; another is made by the next run
   if (step.draft && step.on_target && !step.action) emit('setup-sweep', step.id)
   else emit(step.draft ? 'select-draft' : 'select', step.id)
@@ -682,6 +742,18 @@ function boxStyle(b) {
   const dx = m?.id === b.step.id ? m.dx : 0
   const dy = m?.id === b.step.id ? m.dy : 0
   return { left: `${b.x + dx}px`, top: `${b.y + dy}px`, width: `${W}px`, height: `${H}px` }
+}
+
+/** A box's handle: centred on its outer right edge, half way down -- where an arrow starts. */
+const PORT = 14
+function portStyle(b) {
+  const box = boxStyle(b)
+  return {
+    left: `${parseFloat(box.left) + W - PORT / 2}px`,
+    top: `${parseFloat(box.top) + H / 2 - PORT / 2}px`,
+    width: `${PORT}px`,
+    height: `${PORT}px`,
+  }
 }
 
 // -- drawing an arrow: from a box's handle, dropped on another box -------------------------
@@ -829,10 +901,88 @@ function onPanEnd(event) {
   if (drawing.value) finishDrawing(event)
   panning.value = null
 }
+
+// -- the right-click menu: on a step, a new step, or empty space in a column ---------------
+// Drawn here rather than with PrimeVue's ContextMenu, which needs matchMedia and a portal
+// that jsdom does not give the tests.
+const wrap = ref(null)
+const menuEl = ref(null)
+const menu = ref(null) // {x, y, items: [{id, label, icon, disabled, act}]} while open
+
+const ADD_WORDS = { cell: 'Add a step to this column', gap: 'Add a step in a new column here',
+  after: 'Add a simulation of the target' }
+
+function menuItems(event) {
+  const id = event.target.closest?.('[data-node]')?.getAttribute('data-node')
+  const step = id ? byId.value[id]?.step : null
+  if (step?.draft) {
+    return [
+      { id: 'configure', label: 'Configure', icon: 'pi pi-cog', act: () => openBox(step) },
+      { id: 'delete', label: 'Delete', icon: 'pi pi-trash', danger: true, disabled: props.busy,
+        act: () => emit('delete-draft', step.id) },
+    ]
+  }
+  if (step) {
+    const noRun = props.busy || !props.canRun
+    return [
+      { id: 'edit', label: 'Edit settings', icon: 'pi pi-pencil', act: () => openBox(step) },
+      { id: 'run-only', label: 'Run only this step', icon: 'pi pi-play', disabled: noRun,
+        act: () => emit('run-only', step.id) },
+      { id: 'run-from', label: 'Run from here', icon: 'pi pi-forward', disabled: noRun,
+        title: 'Rerun it and every step after it', act: () => emit('run-from', step.id) },
+      { id: 'inspect', label: 'Inspect', icon: 'pi pi-search', act: () => emit('inspect', step.id) },
+      ...(props.canRename ? [{ id: 'rename', label: 'Rename', icon: 'pi pi-tag',
+        disabled: props.busy, act: () => emit('rename', step.id) }] : []),
+      { id: 'delete', label: 'Delete', icon: 'pi pi-trash', danger: true, disabled: props.busy,
+        act: () => emit('delete', step.id) },
+    ]
+  }
+  // another box or an arrow has its own clicks; empty space adds a step where a drop would
+  if (event.target.closest?.('.wf-box, .wf-hit, .wf-port')) return []
+  const p = chartPoint(event)
+  const zone = zoneAt(p.x, p.y)
+  return [{ id: 'add', label: ADD_WORDS[zone.kind], icon: 'pi pi-plus', disabled: props.busy,
+    act: () => addAt(zone) }]
+}
+
+function onContextMenu(event) {
+  const items = menuItems(event)
+  if (!items.length) {
+    closeMenu()
+    return
+  }
+  const r = wrap.value.getBoundingClientRect()
+  menu.value = { x: event.clientX - r.left, y: event.clientY - r.top, items }
+  window.addEventListener('pointerdown', onAwayDown, true)
+  window.addEventListener('keydown', onMenuKey, true)
+  nextTick(() => menuEl.value?.querySelector('button:not([disabled])')?.focus())
+}
+
+function closeMenu() {
+  menu.value = null
+  window.removeEventListener('pointerdown', onAwayDown, true)
+  window.removeEventListener('keydown', onMenuKey, true)
+}
+
+function onAwayDown(event) {
+  if (!menuEl.value?.contains(event.target)) closeMenu()
+}
+
+function onMenuKey(event) {
+  if (event.key === 'Escape') closeMenu()
+}
+
+function choose(item) {
+  if (item.disabled) return
+  closeMenu()
+  item.act()
+}
+
+onBeforeUnmount(closeMenu)
 </script>
 
 <template>
-  <div class="wf-chart-wrap" data-testid="workflow-diagram">
+  <div ref="wrap" class="wf-chart-wrap" data-testid="workflow-diagram">
     <div class="wf-zoom" role="toolbar" aria-label="Zoom">
       <button type="button" title="Zoom out" aria-label="Zoom out"
         data-testid="workflow-zoom-out" @click="zoomBy(1 / 1.2)"><i class="pi pi-minus" /></button>
@@ -859,6 +1009,8 @@ function onPanEnd(event) {
       @dragleave="onDragLeaveNew"
       @drop="onDropNew"
       @wheel="onWheel"
+      @contextmenu.prevent="onContextMenu"
+      @scroll="closeMenu"
     >
     <!-- the scaled chart's size, so the pane scrolls over exactly what is drawn -->
     <div class="wf-sizer" :style="{ width: `${width * scale}px`, height: `${height * scale}px` }">
@@ -869,6 +1021,21 @@ function onPanEnd(event) {
       :style="{ width: `${width}px`, height: `${height}px`, transform: `scale(${scale})`, '--wf-scale': scale }"
       data-testid="workflow-chart"
     >
+      <!-- what each column is: in the flow, so it sticks while the chart scrolls down, but
+           taking no room from the boxes, which are placed below it -->
+      <div
+        class="wf-heads"
+        :style="{ width: `${width}px`, height: `${HEAD_H}px`, marginBottom: `${-HEAD_H}px` }"
+      >
+        <div
+          v-for="h in heads"
+          :key="`head-${h.col}`"
+          class="wf-col-head"
+          :style="{ left: `${colX(h.col)}px`, maxWidth: `${W}px` }"
+          :title="h.tip"
+          :data-testid="`workflow-col-head-${h.col}`"
+        >{{ h.text }}</div>
+      </div>
       <svg class="wf-edges" :width="width" :height="height" aria-hidden="true">
         <defs>
           <marker id="wf-arrow" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="7" markerHeight="7" orient="auto">
@@ -934,12 +1101,12 @@ function onPanEnd(event) {
         <div class="wf-tag">{{ originTag(ob.origin) }}</div>
       </div>
 
+      <template v-for="b in boxes" :key="b.step.id">
       <div
-        v-for="b in boxes"
-        :key="b.step.id"
         class="wf-box wf-node"
         :class="[classOf(b.step), {
           editing: b.step.id === editing,
+          running: !b.step.draft && states[b.step.id] === 'running',
           doomed: doomed.includes(b.step.id),
           moving: moving?.id === b.step.id && moving.moved,
           over: drawing && drawing.over === b.step.id && drawing.source !== b.step.id && !drawing.blocked,
@@ -954,12 +1121,6 @@ function onPanEnd(event) {
         @click="onBoxClick(b.step)"
         @dblclick="b.step.draft ? (b.step.on_target && !b.step.action && emit('setup-sweep', b.step.id)) : emit('inspect', b.step.id)"
       >
-        <span
-          class="wf-port"
-          title="Drag onto another step to draw an arrow"
-          :data-testid="`workflow-port-${b.step.id}`"
-          @pointerdown.stop="onPortDown($event, b.step.id)"
-        />
         <template v-if="b.step.draft">
           <div class="wf-row1">
             <strong class="wf-id">{{ b.step.id }}</strong>
@@ -983,9 +1144,26 @@ function onPanEnd(event) {
         </template>
         <template v-else>
         <div class="wf-row1">
-          <span class="wf-dot" :data-state="states[b.step.id] ?? 'not_run'" />
+          <i
+            v-if="STATE_ICONS[states[b.step.id]]"
+            :class="['wf-mark', 'pi', STATE_ICONS[states[b.step.id]]]"
+            :data-state="states[b.step.id]"
+            :data-testid="`workflow-mark-${b.step.id}`"
+          />
+          <span v-else class="wf-dot" :data-state="states[b.step.id] ?? 'not_run'" />
           <strong class="wf-id">{{ b.step.id }}</strong>
           <span class="wf-num">{{ cost(b.step) }}</span>
+          <!-- over the box's corner, so the step's name keeps its room when they are hidden -->
+          <span class="wf-actions">
+          <button
+            class="wf-delete pi pi-copy"
+            type="button"
+            title="Copy this step: the copy goes right below it, with its own obs_data and params_for_id (also Ctrl+C, Ctrl+V)"
+            :disabled="busy"
+            :data-testid="`workflow-copy-${b.step.id}`"
+            @click.stop="emit('copy', b.step.id)"
+            @dblclick.stop
+          />
           <button
             class="wf-delete pi pi-trash"
             type="button"
@@ -995,6 +1173,7 @@ function onPanEnd(event) {
             @click.stop="emit('delete', b.step.id)"
             @dblclick.stop
           />
+          </span>
         </div>
         <div class="wf-row2">
           <span class="wf-detail">{{ line2(b.step) }}</span>
@@ -1009,6 +1188,16 @@ function onPanEnd(event) {
         </div>
         </template>
       </div>
+      <!-- beside the box, not in it: the box clips its text, and the handle sits on its edge -->
+      <span
+        class="wf-port"
+        title="Drag to another step to pass results"
+        :style="portStyle(b)"
+        :data-node="b.step.id"
+        :data-testid="`workflow-port-${b.step.id}`"
+        @pointerdown.stop="onPortDown($event, b.step.id)"
+      />
+      </template>
 
       <div
         v-for="fb in figureBoxes"
@@ -1074,6 +1263,29 @@ function onPanEnd(event) {
     </div>
     </div>
     </div>
+    <ul
+      v-if="menu"
+      ref="menuEl"
+      class="wf-menu"
+      role="menu"
+      :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
+      data-testid="workflow-context-menu"
+      @contextmenu.prevent
+    >
+      <li v-for="item in menu.items" :key="item.id" role="none">
+        <button
+          type="button"
+          role="menuitem"
+          :class="{ danger: item.danger }"
+          :disabled="item.disabled"
+          :title="item.title"
+          :data-testid="`workflow-menu-${item.id}`"
+          @click="choose(item)"
+        >
+          <span :class="item.icon" aria-hidden="true" />{{ item.label }}
+        </button>
+      </li>
+    </ul>
     <div class="wf-key" aria-label="Colour key">
       <span class="k cal">calibrated: an optimiser fitted it</span>
       <span class="k hand">set by hand</span>
@@ -1089,7 +1301,8 @@ function onPanEnd(event) {
     <p class="wf-help">
       Drag the chart to move along it · Ctrl/⌘ + scroll or the buttons to zoom · click a step to change its settings · double-click to
       inspect it · drag a step to move it · drag from a step's right-hand handle onto another
-      to draw an arrow · double-click an arrow to change what it passes · the bin deletes it
+      to draw an arrow · double-click an arrow to change what it passes · the bin deletes it ·
+      right-click a step to run, rename or delete it, or empty space in a column to add a step
     </p>
   </div>
 </template>
@@ -1104,7 +1317,46 @@ function onPanEnd(event) {
   --inherited: #8b949c;
   --measured: #2f9e5b;
   --derived: #2a9d9f;
+  position: relative;
   min-width: 0;
+}
+/* the right-click menu, where the pointer was */
+.wf-menu {
+  position: absolute;
+  z-index: 20;
+  margin: 0;
+  padding: 0.25rem 0;
+  list-style: none;
+  min-width: 12rem;
+  background: var(--p-content-background, #fff);
+  border: 1px solid var(--p-content-border-color, #ddd);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+}
+.wf-menu button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.35rem 0.75rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wf-menu button:hover:not(:disabled),
+.wf-menu button:focus-visible {
+  background: var(--p-content-hover-background, #f1f3f5);
+  outline: none;
+}
+.wf-menu button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.wf-menu button.danger {
+  color: var(--p-red-600, #c8372d);
 }
 /* the chart moves by dragging it (and by a trackpad or wheel), with thin scroll bars to say
    there is more; its height is capped so the key, help and run controls stay in view */
@@ -1179,6 +1431,32 @@ function onPanEnd(event) {
 }
 .wf-chart {
   position: relative;
+}
+.wf-heads {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+/* The zoom draws the chart with transform: scale(--wf-scale); the header text is counter-scaled
+   so it stays readable when zoomed out, up to 2.5x (scale 0.4), where it still ends above the
+   first boxes (HEAD_H + PAD_Y down). Without the variable (no zoom) the factor is 1. */
+.wf-col-head {
+  --wf-head-k: max(var(--wf-scale, 1), 0.4);
+  position: absolute;
+  top: 3px;
+  box-sizing: border-box;
+  padding: calc(2px / var(--wf-head-k)) calc(8px / var(--wf-head-k));
+  border-radius: calc(4px / var(--wf-head-k));
+  background: color-mix(in srgb, var(--p-content-background, #1e1e1e) 88%, transparent);
+  color: var(--p-text-muted-color, #888);
+  font-size: calc(0.72rem / var(--wf-head-k));
+  line-height: 1.3;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
 }
 .wf-edges {
   position: absolute;
@@ -1266,8 +1544,22 @@ function onPanEnd(event) {
 .wf-node:hover {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--p-primary-color, #4f8cff) 40%, transparent);
 }
+.wf-mark {
+  font-size: 0.75rem;
+  flex: none;
+}
+.wf-mark[data-state='done'],
+.wf-mark[data-state='reused'] { color: #3fb950; }
+.wf-mark[data-state='failed'] { color: #e84a5f; font-weight: 700; }
+.wf-mark[data-state='running'],
+.wf-mark[data-state='queued'] { color: #ffc000; }
+.wf-mark[data-state='cancelled'] { color: #d29922; }
 .wf-node.editing {
   box-shadow: 0 0 0 3px var(--p-primary-color, #4f8cff);
+}
+/* the step a run is on: outlined over any other mark, as the box the run has selected */
+.wf-node.running {
+  box-shadow: 0 0 0 3px #ffc000;
 }
 .wf-node.doomed {
   background: color-mix(in srgb, var(--hand) 14%, var(--p-content-background, #1e1e1e));
@@ -1292,13 +1584,11 @@ function onPanEnd(event) {
   border: 2px dashed var(--p-primary-color, #4f8cff);
   background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 6%, var(--p-content-background, #1e1e1e));
 }
-/* the handle an arrow is drawn from: a dot on the right edge, shown on hover */
+/* the handle an arrow is drawn from: a dot centred on a box's right edge, shown on hover.
+   It is the box's next sibling (portStyle places it), since the box clips what crosses it. */
 .wf-port {
   position: absolute;
-  right: 2px;
-  top: calc(50% - 7px);
-  width: 14px;
-  height: 14px;
+  box-sizing: border-box;
   border-radius: 50%;
   border: 2px solid var(--p-primary-color, #4f8cff);
   background: var(--p-content-background, #1e1e1e);
@@ -1307,7 +1597,8 @@ function onPanEnd(event) {
   transition: opacity 0.1s;
   z-index: 2;
 }
-.wf-node:hover .wf-port,
+.wf-node:hover + .wf-port,
+.wf-port:hover,
 .wf-port:focus-visible {
   opacity: 1;
 }
@@ -1416,6 +1707,24 @@ function onPanEnd(event) {
 }
 .wf-badge.danger {
   background: color-mix(in srgb, var(--hand) 35%, transparent);
+}
+.wf-actions {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  display: flex;
+  background: var(--p-content-background, #1e1e1e);
+  border-radius: 4px;
+  opacity: 0;
+}
+.wf-node:hover .wf-actions,
+.wf-actions:focus-within {
+  opacity: 1;
+}
+/* the cost they cover */
+.wf-node:hover .wf-row1 > .wf-num,
+.wf-row1:has(.wf-actions:focus-within) > .wf-num {
+  visibility: hidden;
 }
 .wf-delete {
   border: none;

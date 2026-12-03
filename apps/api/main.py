@@ -139,6 +139,7 @@ from sensitivity import sensitivity
 import workflow_manager
 import symbol_mapping
 import working_dir
+import unit_options
 from wire_aliases import WorkingDirAliases
 from workflow_manager import workflow
 from emulator import emulator
@@ -2176,8 +2177,8 @@ def phlynx_send(req: PhlynxSendRequest):
 
     Every member of the archive the study was loaded from is returned
     byte-for-byte except the model (flattened, with the chosen values
-    substituted; a modular model keeps its imports) and params_for_id (refreshed from the study). obs_data is never
-    replaced, only added when the archive has none. See :mod:`omex_export`.
+    substituted; a modular model keeps its imports) and params_for_id and obs_data (both refreshed from the study). See
+    :mod:`omex_export`.
     """
     record = _get_model(req.model_id)
     if record.path.suffix.lower() != ".cellml":
@@ -2506,6 +2507,16 @@ def get_variables(model_id: str) -> dict:
         # qname -> CellML units identifier, used to label plot axes (#125).
         "units": m.units,
     }
+
+
+@app.get("/api/models/{model_id}/unit_options")
+def get_unit_options(model_id: str) -> dict:
+    """The common units each of the model's units can be plotted in, with factors (#136).
+
+    ``{"options": {model unit: [{unit, factor}]}}``, empty for a model that is not CellML.
+    """
+    record = _get_model(model_id)
+    return {"options": unit_options.unit_options(record.path, record.meta.units.values())}
 
 
 @app.get("/api/models/{model_id}/source")
@@ -4910,7 +4921,9 @@ def _study_emulation(record, config: dict, configured: str) -> list:
         plan, notes = _study_plan(record, configured, config, flavour="emulation")
         if plan is None:
             return notes
-        emu = _emulator_settings(study_workflow.options(settings), "", _analysis_seed)
+        emu = _emulator_settings(
+            study_workflow.options(settings, keep=study_workflow.EMULATOR_USE_SETTINGS), "",
+            _analysis_seed)
         emu.pop("emulator_dir", None)     # CA trains a step's emulator in its step dir
         inputs = _study_inputs(config)
         inputs.pop("emulator_dir", None)
@@ -5108,6 +5121,8 @@ class WorkflowViewRequest(BaseModel):
 class WorkflowRunRequest(BaseModel):
     from_step: str = ""
     only: str = ""
+    # this step and every step it takes from
+    to_step: str = ""
     num_cores: int = 1
     # Write the merged values beside the target (CA's <prefix>_calibrated_parameters.json)
     # when the run completes.
@@ -5121,6 +5136,41 @@ _workflow_view_models: dict[str, str] = {}
 #: box returns the same study, so neither CA's model generation (seconds: a Myokit compile
 #: to validate it) nor the live simulation's compile runs again.
 _workflow_view_cache: dict[tuple, dict] = {}
+#: The model each tab was last built as, by :func:`_tab_of`; and the models a later build of
+#: their tab replaced (a run, a rerun or an edit changes what a tab is built from), which
+#: :func:`_drop_superseded` forgets at the next click on a box.
+_tab_models: dict[tuple, str] = {}
+_superseded: set[str] = set()
+
+
+def _tab_of(key: tuple) -> tuple:
+    """A tab, whatever it was built from: its workflow file, view, inputs and inputs_from."""
+    return (key[0], *key[-3:])
+
+
+def _note_tab_model(key: tuple, model_id: str) -> None:
+    old = _tab_models.get(_tab_of(key))
+    _tab_models[_tab_of(key)] = model_id
+    if old and old != model_id:
+        _superseded.add(old)
+
+
+def _drop_superseded(keep: str) -> None:
+    """Forget the models of tabs built again since, all but ``keep``, the one a click has
+    just opened. The page asks for a tab's model by clicking its box, which returns the
+    tab's latest model, so once it has clicked a box it names no replaced one again; until
+    then the box open when its tab was rebuilt (by a run, or the warm-up after it) keeps
+    working. Their files stay in the uploads dir, pruned with it."""
+    dropped = _superseded - {keep}
+    if not dropped:
+        return
+    for model_id in dropped:
+        _models.pop(model_id, None)
+        _workflow_view_models.pop(model_id, None)
+        workflow.view_models.pop(model_id, None)
+    for key in [k for k, v in _workflow_view_cache.items() if v["model_id"] in dropped]:
+        del _workflow_view_cache[key]
+    _superseded.intersection_update({keep})
 
 
 def _view_key(req) -> tuple | None:
@@ -5343,18 +5393,25 @@ def workflow_edge(source: str, target: str, key: str = "") -> dict:
 
 @app.post("/api/workflow/step/delete")
 def workflow_step_delete(req: WorkflowStepDeleteRequest) -> dict:
-    """Delete a step of the open workflow, reconnecting the steps that took from it to what
-    it took from (``study_workflow.delete_plan``).
+    """Delete a step of the open workflow; the steps that took values from it stay, on the
+    model's own values in their place (``study_workflow.delete_plan``).
 
-    When some step has nothing to reconnect to, it would be deleted too: then nothing
-    changes until the request is made again with ``confirm``, and ``applied`` is false with
-    ``deleted`` naming every step that would go. The steps' results stay in the run
-    directory.
+    When other steps would lose values, or go too (a reduction without its sensitivity
+    step), nothing changes until the request is made again with ``confirm``: ``applied`` is
+    false, ``deleted`` names every step that would go and each ``dropped`` reference names
+    its ``parameters`` (those that revert). The steps' results stay in the run directory.
     """
+    import workflow_edges  # noqa: PLC0415
+
     path = _editable_workflow()
     with study_workflow.lock():
         try:
+            raw = study_workflow.read_raw(path)
             result = study_workflow.delete_step(path, req.step, confirm=req.confirm)
+            for change in result["dropped"]:
+                change["parameters"] = workflow_edges.values_passed(
+                    workflow.output_dir or "", raw, change["from"], change["step"],
+                    change["key"])
             if result["applied"]:
                 import workflow_layout  # noqa: PLC0415
 
@@ -5363,6 +5420,41 @@ def workflow_step_delete(req: WorkflowStepDeleteRequest) -> dict:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     described = _reopen_edited(path) if result["applied"] else _workflow_http(workflow.describe)
     return {**result, "workflow": described}
+
+
+class NewWindowRequest(BaseModel):
+    #: The working dir the new window opens on.
+    working_dir: str = ""
+
+
+@app.post("/api/window/new")
+def window_new(req: NewWindowRequest) -> dict:
+    """Start a second CUFLynx server on a free port for another working dir, so a run here
+    keeps going on this one (``new_window.start``); returns ``{url}``, which the page opens
+    in a new tab from a link the user clicks."""
+    import new_window  # noqa: PLC0415
+
+    try:
+        return {"url": new_window.start(req.working_dir.strip())}
+    except (new_window.NewWindowError, OSError) as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/workflow/step/copy")
+def workflow_step_copy(req: WorkflowStepDeleteRequest) -> dict:
+    """Paste a copy of a step of the open workflow right below it on the chart, with its own
+    copies of the step's data files (``study_workflow.copy_step``). Returns the workflow, and
+    the copy's id as ``copied``."""
+    import workflow_layout  # noqa: PLC0415
+
+    path = _editable_workflow()
+    with study_workflow.lock():
+        try:
+            new = study_workflow.copy_step(path, req.step)
+            workflow_layout.place_below(path, req.step, new)
+        except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**_reopen_edited(path), "copied": new}
 
 
 @app.post("/api/workflow/step/rename")
@@ -5687,7 +5779,9 @@ def workflow_step_move(req: WorkflowStepMoveRequest) -> dict:
 def workflow_view(req: WorkflowViewRequest) -> dict:
     """Load one tab of the workflow -- a step, or the target -- as the current study (see
     :func:`_workflow_view`)."""
-    return _workflow_view(req)
+    result = _workflow_view(req)
+    _drop_superseded(result["model_id"])
+    return result
 
 
 #: One tab's model is generated at a time: Myokit changes the process's directory while it
@@ -5772,8 +5866,10 @@ def _ca_view(req: WorkflowViewRequest, key: tuple | None) -> tuple[dict, Path | 
     view = _rebased_view(_workflow_http(workflow.view, req.view, str(work_dir)))
     if base is None:
         return view, work_dir
-    if len(_workflow_ca_views) > 64:
-        _workflow_ca_views.clear()
+    # one per tab: a rebuild (after a run, or an edit) replaces the tab's earlier model
+    for old in [k for k in _workflow_ca_views if (k[0], k[-1]) == (base[0], base[-1])
+                or len(_workflow_ca_views) > 64]:
+        shutil.rmtree(_workflow_ca_views.pop(old)[1], ignore_errors=True)
     _workflow_ca_views[base] = (copy.deepcopy(view), work_dir)
     return view, None
 
@@ -5827,6 +5923,8 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     # A sensitivity, emulation or identifiability step's own results, as a loaded working
     # dir reports them.
     result["workflow_view"]["step_outputs"] = load_outputs.step_outputs(view.get("result"))
+    if key:
+        _note_tab_model(key, result["model_id"])
     if key and not (view.get("model") or {}).get("external_model_path"):
         if len(_workflow_view_cache) > 64:
             _workflow_view_cache.clear()
@@ -6128,16 +6226,15 @@ def workflow_value_origin(req: WorkflowValueOriginRequest) -> dict:
 
 @app.post("/api/workflow/run")
 def workflow_run(req: WorkflowRunRequest) -> dict:
-    """Run the open workflow -- all of it, from a step, or one step -- with CA."""
-    if req.from_step and req.only:
-        raise HTTPException(status_code=422, detail="give from_step or only, not both")
+    """Run the open workflow with CA: all of it, from a step, one step, or up to a step."""
     # Opened with no working dir, the workflow would run into the uploads dir.
     if workflow.loaded and workflow.output_dir and \
             working_dir.is_inside(UPLOAD_DIR, workflow.output_dir):
         raise HTTPException(status_code=422, detail=working_dir.REQUIRED_MESSAGE
                             + " Then open the workflow again.")
     job_id = _workflow_http(workflow.start, from_step=req.from_step or None,
-                            only=req.only or None, num_cores=req.num_cores,
+                            only=req.only or None, to_step=req.to_step or None,
+                            num_cores=req.num_cores,
                             python=calibration.python,
                             write_calibrated=req.write_calibrated)
     return {"job_id": job_id}
