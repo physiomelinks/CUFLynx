@@ -1,6 +1,6 @@
 """A module-library archive opens at the library's calibrated values.
 
-circulatory-autogen-modules ships ``<instance>_calibration.json`` (with
+physiome-modules ships ``<instance>_calibration.json`` (with
 ``calibrated_parameters`` and ``cost``) and ``<instance>_calibrated_parameters.csv``
 in each instance's archive. Neither is the study's obs_data or params_for_id --
 the CSV's name contains "param" and the JSON is a leftover JSON the obs_data

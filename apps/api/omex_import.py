@@ -333,7 +333,7 @@ def why_not_obs_data(blob: bytes | None) -> str:
 def looks_like_calibration(blob: bytes | None) -> bool:
     """Whether a JSON member is a module-library calibration result.
 
-    The module library (circulatory-autogen-modules) writes one per calibrated
+    The module library (physiome-modules) writes one per calibrated
     instance as ``<instance>_calibration.json``: an object whose
     ``calibrated_parameters`` maps parameter names to values, beside ``cost``,
     ``method`` and ``date``. Matched by content as well as by name, so a renamed
