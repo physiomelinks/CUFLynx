@@ -136,3 +136,65 @@ def test_a_click_goes_before_the_warm_ups_next_box(open_workflow, monkeypatch):
     main._warm_thread.join(5)
     assert order == ["slow", "clicked", "next"]
     assert main._clicks_waiting == 0
+
+
+def _rerun(step="whole_cell"):
+    """A step ran again: its result changes, so every tab is built from something new."""
+    out = os.path.join(workflow_manager.workflow.output_dir, step)
+    os.makedirs(out, exist_ok=True)
+    path = os.path.join(out, "step_result.json")
+    previous = os.stat(path).st_mtime_ns if os.path.isfile(path) else 0
+    with open(path, "w") as f:
+        json.dump({"step": step, "at": time.time()}, f)
+    os.utime(path, ns=(previous + 10**9, previous + 10**9))
+
+
+@pytest.fixture
+def tabs(open_workflow, monkeypatch):
+    _load_stub(monkeypatch)
+    monkeypatch.setattr(main, "_tab_models", {}, raising=False)
+    monkeypatch.setattr(main, "_superseded", set(), raising=False)
+    return open_workflow
+
+
+def _click(view, inputs_from=""):
+    return main.workflow_view(main.WorkflowViewRequest(view=view, inputs_from=inputs_from))["model_id"]
+
+
+def test_a_tab_rebuilt_after_a_run_forgets_its_old_model_at_the_next_click(tabs):
+    """Each tab keeps one model: the one a run replaced is forgotten once a box is clicked
+    (T-0417), and until then the box open during the run keeps working."""
+    first = _click("target")
+    on_target = _click("target", "fig16_sweep")
+    _rerun()
+    # the warm-up builds the boxes again while the target's box is still open
+    rebuilt = main._workflow_view(main.WorkflowViewRequest(view="target"), background=True)
+    assert rebuilt["model_id"] != first and first in main._models
+    assert main._get_model(first) is main._models[first]  # the open box still answers
+    clicked = _click("target", "fig16_sweep")
+    assert clicked != on_target
+    assert first not in main._models and on_target not in main._models
+    assert {rebuilt["model_id"], clicked} <= set(main._models)
+    assert not any(v["model_id"] in (first, on_target) for v in main._workflow_view_cache.values())
+    # clicking back to a box returns its current model, built once
+    assert _click("target") == rebuilt["model_id"]
+
+
+def test_reruns_leave_one_model_per_tab_after_a_click(tabs):
+    built = []
+    for _ in range(3):
+        built.append(main._workflow_view(main.WorkflowViewRequest(view="target"),
+                                         background=True)["model_id"])
+        _rerun()
+    built += [_click("target"), _click("target", "fig16_sweep")]
+    assert [m for m in built if m in main._models] == built[-2:]
+    assert not main._superseded
+
+
+def test_cas_model_of_a_tab_is_kept_once_and_its_old_folder_removed(tabs):
+    _click("target")
+    (first,) = main._workflow_ca_views.values()
+    _rerun()
+    _click("target")
+    (second,) = main._workflow_ca_views.values()
+    assert second[1] != first[1] and second[1].is_dir() and not first[1].exists()

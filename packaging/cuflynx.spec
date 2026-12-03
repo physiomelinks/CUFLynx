@@ -143,6 +143,9 @@ import examples  # noqa: E402 - needs API_DIR on sys.path
 
 datas += examples.example_datas()
 
+# UCUM's definitions and table of common units, read by unit_options (the plot's unit menu).
+datas.append((str(API_DIR / "ucum"), "ucum"))
+
 # CPython's development headers. Myokit compiles a *CPython extension module* at
 # run time, inside this frozen process — so the bundle has to carry Python.h and
 # friends. distutils finds them via sysconfig's include path, and that path differs

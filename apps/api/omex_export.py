@@ -6,7 +6,7 @@ the constants, and **every other member of the archive comes back untouched** --
 PhLynx's ``flow.json`` / ``changes.json`` editor state, its SED-ML and
 ``simulation.json``, and anything CUFLynx has never heard of.
 
-So the rule this module implements is *copy everything, replace two things*:
+So the rule this module implements is *copy everything, replace three things*:
 
 * the model CellML, by CUFLynx's flattened copy with the current parameter
   values substituted into its ``initial_value`` attributes -- or, when the
@@ -14,11 +14,12 @@ So the rule this module implements is *copy everything, replace two things*:
   archive's own model with the values written into it, its imports and every
   imported file kept;
 * params_for_id, by the study's own, so range and selection edits made in the
-  params editor travel back.
+  params editor travel back;
+* obs_data, by the study's own, so edits made in the observations and protocol
+  editors travel back (#371). It keeps the archive's member name; an archive
+  with none gets the study's under its own name.
 
-**obs_data is never replaced.** It passes through verbatim when the archive
-carries one, and is only *added* when the study has one and the archive does not
--- which is not a replacement. PhLynx's own state files are never parsed, never
+PhLynx's own state files are never parsed, never
 authored and never mutated: whichever of them arrived is exactly what leaves, and
 none is invented when absent. #287 has not settled whether ``flow.json`` or
 ``module_config.json`` is authoritative, and this is what keeps CUFLynx from
@@ -348,9 +349,10 @@ def build_archive(
         old = (parts["roles"]["params"] or [None])[0] if parts else None
         _replace_member(members, entries, old, params_name, params_bytes)
 
-    # obs_data: added when the archive has none, never replaced when it has one.
-    if obs_bytes is not None and not (parts and parts["roles"]["obs"]):
-        _replace_member(members, entries, None, obs_name, obs_bytes)
+    # obs_data: the study's, under the archive's member name when it has one.
+    if obs_bytes is not None:
+        old = (parts["roles"]["obs"] or [None])[0] if parts else None
+        _replace_member(members, entries, None, old or obs_name, obs_bytes)
 
     if workflow_files is not None:
         _embed_workflow(members, entries, workflow_files)

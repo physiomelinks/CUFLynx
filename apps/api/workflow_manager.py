@@ -316,6 +316,8 @@ class WorkflowJob:
         self.sim_failures: dict[str, int] = {}
         # the step a failure before any step started is put on (only / from_step)
         self.first_step: str | None = None
+        # {step id: {kind, started_at, best_cost, duration_s}}, from CA's step events
+        self.step_info: dict[str, dict] = {}
         self.proc: subprocess.Popen | None = None
         self.config_path: str | None = None
         self.started_at = time.time()
@@ -899,7 +901,11 @@ class WorkflowManager:
 
     def start(self, from_step: str | None = None, only: str | None = None,
               num_cores: int = 1, python: str | None = None,
-              write_calibrated: bool = False) -> str:
+              write_calibrated: bool = False, to_step: str | None = None) -> str:
+        """Run the open workflow: all of it, ``from_step`` and every step after it, ``only``
+        that step, or ``to_step`` and every step it takes from (each alone, in CA's order)."""
+        if len([s for s in (from_step, only, to_step) if s]) > 1:
+            raise WorkflowError("give one of from_step, only and to_step")
         with self._lock:
             if not self.loaded:
                 raise WorkflowError("no workflow is open")
@@ -909,8 +915,9 @@ class WorkflowManager:
                 raise RuntimeError("a workflow is already running")
             if calibration.busy:
                 raise RuntimeError("a calibration is running; a workflow runs after it")
+            run_steps = self._steps_up_to(to_step) if to_step else None
             config = {
-                "workflow": self.path, "output_dir": self.output_dir,
+                "workflow": self.path, "output_dir": self.output_dir, "run_steps": run_steps,
                 "module_library_dirs": self.module_library_dirs,
                 "from_step": from_step or None, "only": only or None,
                 "num_cores": num_cores, "python": python,
@@ -921,6 +928,8 @@ class WorkflowManager:
             job = WorkflowJob(uuid.uuid4().hex, self.output_dir)
             job.config_path = config_path
             job.first_step = only or from_step or None
+            # queued from the start: each of run_steps is a run of its own, naming only itself
+            job.step_states.update({s: "queued" for s in run_steps or []})
             env = runner_launch_env(python or calibration.python)
             job.proc = subprocess.Popen(
                 self.build_command(config, config_path),
@@ -937,6 +946,14 @@ class WorkflowManager:
             self._job = job
         threading.Thread(target=self._reader, args=(job,), daemon=True).start()
         return job.id
+
+    def _steps_up_to(self, step_id: str) -> list[str]:
+        import study_workflow  # noqa: PLC0415
+
+        try:
+            return study_workflow.steps_up_to(self.path, step_id)
+        except (study_workflow.StudyWorkflowError, ValueError, KeyError, OSError) as exc:
+            raise WorkflowError(str(exc)) from exc
 
     def _reader(self, job: WorkflowJob) -> None:
         from workflow_runner import EVENT_MARKER  # noqa: PLC0415
@@ -970,9 +987,12 @@ class WorkflowManager:
         elif kind == "step_started":
             job.current_step = step
             job.step_states[step] = "running"
+            job.step_info[step] = {"kind": event.get("kind"), "started_at": time.time()}
         elif kind == "step_finished":
             job.step_states[step] = "done"
             job.current_step = None
+            job.step_info.setdefault(step, {}).update(
+                best_cost=event.get("best_cost"), duration_s=event.get("duration_s"))
         elif kind == "step_failed":
             job.step_states[step] = "failed"
             job.step_errors[step] = str(event.get("error") or "failed")
@@ -1092,7 +1112,26 @@ class WorkflowManager:
                 "step_errors": dict(job.step_errors), "step_warnings": self.step_warnings(job),
                 "error": job.error, "warning": job.warning,
                 "unset_parameters": job.unset_parameters,
+                "step_info": {k: dict(v) for k, v in job.step_info.items()},
+                "step_progress": self._step_progress(job),
             }
+
+    @staticmethod
+    def _step_progress(job: WorkflowJob) -> dict | None:
+        """The running calibration step's progress, as CA's run history has it so far (the
+        Progress tab's curves); None for any other step, or before it has written one."""
+        step = job.current_step
+        if not step or (job.step_info.get(step) or {}).get("kind") != "calibration":
+            return None
+        # CA's param_id_output_dir for a calibration step (calibration.study_read_dir)
+        read_dir = os.path.join(job.output_dir, step, "param_id")
+        if not os.path.isdir(read_dir):
+            return None
+        try:
+            progress = ca_run_history.progress_history(read_dir)
+        except (OSError, ValueError):
+            return None
+        return {"step": step, **progress} if progress.get("cost_history") else None
 
     def cancel(self, job_id: str) -> bool:
         job = self._job

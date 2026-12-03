@@ -797,13 +797,16 @@ export function buildChartData(simResult, options = {}) {
     if (item.data_type === 'series') {
       const dt = item.obs_dt ?? 1
       const values = item.value ?? item.values ?? []
+      // a recorded series starts where its sub-experiment does, as CA compares it (#376)
+      const { lo: start } = constantLineRange({ subexperiment_idx: item.subexperiment_idx },
+        { xMin, xMax, subexpTimes })
       datasets.push({
         label: name,
         mathLabel: name,
         suffix: 'obs',
         legendStyle: 'point',
         kind: 'obs-series',
-        data: values.map((y, i) => ({ x: i * dt, y })),
+        data: values.map((y, i) => ({ x: start + i * dt, y })),
         type: 'scatter',
         showLine: false,
         pointRadius: 3,
@@ -815,12 +818,9 @@ export function buildChartData(simResult, options = {}) {
 
     const fullSeries = outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? []
     // Both the value and the line drawn for it come from this window, so they
-    // cannot disagree.
+    // cannot disagree; a time-of-peak item is searched for in it too, as CA does (#376).
     const { lo: lineLo, hi: lineHi } = windowOf(item)
-    const windowed =
-      overlayPlotType(item) === 'vertical'
-        ? { time, values: fullSeries }
-        : sliceByTime(time, fullSeries, lineLo, lineHi)
+    const windowed = sliceByTime(time, fullSeries, lineLo, lineHi)
     const series = windowed.values
     const feature = computeFeature(op, windowed.time, series)
 
