@@ -165,6 +165,28 @@ describe('WorkflowView: the boxes of values by origin', () => {
   })
 })
 
+describe("WorkflowView: the chart's right-click menu", () => {
+  it("runs a step alone or from it through the panel's own run, and renames in the inspect dialog", async () => {
+    const run = vi.fn()
+    const panel = { setup: () => ({ run }),
+      template: '<div><slot name="steps" :run="run" :can-run="true" /></div>' }
+    const steps = [{ id: 'calibration-1' }]
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps, renameStep: vi.fn() },
+      global: { stubs: { ...stubs, WorkflowPanel: panel } },
+    })
+    const chart = v.findComponent({ name: 'WorkflowDiagram' })
+    expect(chart.props('canRun')).toBe(true)
+    expect(chart.props('canRename')).toBe(true)
+    chart.vm.$emit('run-only', 'calibration-1')
+    chart.vm.$emit('run-from', 'calibration-1')
+    expect(run.mock.calls).toEqual([[{ only: 'calibration-1' }], [{ fromStep: 'calibration-1' }]])
+    chart.vm.$emit('rename', 'calibration-1')
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toEqual(steps[0])
+  })
+})
+
 describe('WorkflowView: running a step from its window', () => {
   it("runs through the panel's run, and closes the window to show the chart run", async () => {
     const run = vi.fn()

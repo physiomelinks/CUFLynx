@@ -8,7 +8,9 @@
  * on the left, double-click it to inspect or run it (WorkflowStepDetail), drag it to move it,
  * delete it. "New step" puts a new box on the chart, to place and draw arrows to; the next
  * run, of whatever kind, makes it a step of that kind. Arrows are drawn from a box's handle
- * and changed by double-clicking them (WorkflowLinkEditor).
+ * and changed by double-clicking them (WorkflowLinkEditor). Right-clicking a step runs it
+ * (alone or from it, through the panel's own run), inspects, renames (in the inspect dialog)
+ * or deletes it; right-clicking empty space in a column adds a step there.
  *
  * Every other prop and event is WorkflowPanel's (run, export, provenance, ...), passed
  * through.
@@ -466,8 +468,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :doomed="doomed"
           :layout="layout"
           :busy="busy || running"
+          :can-run="!!run.canRun"
+          :can-rename="!!renameStep"
           @select="(id) => emit('select-step', id)"
           @inspect="(id) => (inspected = id)"
+          @rename="(id) => (inspected = id)"
+          @run-only="(id) => run.run({ only: id })"
+          @run-from="(id) => run.run({ fromStep: id })"
           @delete="(id) => emit('delete-step', id)"
           @copy="onCopy"
           @place="({ node, col, row }) => onEdit('place', node, col, row)"
