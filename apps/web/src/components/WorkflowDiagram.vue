@@ -52,6 +52,9 @@ const props = defineProps({
   // links: [{source, target, key, options}] (arrows with a new step at an end)}.
   layout: { type: Object, default: null },
   busy: { type: Boolean, default: false },
+  // What the open workflow is (its file's path): the columns folded are remembered under it,
+  // in this browser. None: not remembered.
+  storageKey: { type: String, default: null },
   // Whether a run can start now (the panel's Run buttons' own test), for the right-click menu.
   canRun: { type: Boolean, default: false },
   // Whether a step can be renamed (the right-click menu's Rename).
@@ -343,9 +346,93 @@ const cells = computed(() => {
   }
   return col
 })
+
+// -- folding a column: its boxes drawn as one summary box ------------------------------------
+// Stage columns and the outputs columns right of the target fold; the inputs, model and target
+// columns do not, nor does a column of one box. A stage's fold is kept by its column in the
+// layout's own numbering (`raw`), so it stays on the same steps when the chart closes up an
+// emptied column; an outputs column has no layout number and is kept as `out:<n>`, its n-th
+// column after the target.
+const FOLD_STORE = 'cuflynx-workflow-folds:'
+const folded = ref(new Set()) // fold keys
+const isFoldKey = (k) => Number.isFinite(k) || (typeof k === 'string' && /^out:\d+$/.test(k))
+
+/** Each column that can fold (two boxes or more), by its fold key: `{drawn: key}`. */
+const foldKeys = computed(() => {
+  const out = {}
+  for (const s of mainSteps.value) {
+    const p = placed.value[s.id]
+    if (p) out[p.col + colOffset.value] = p.raw
+  }
+  const boxesIn = {}
+  for (const c of Object.values(cells.value)) {
+    boxesIn[c.col] = (boxesIn[c.col] ?? 0) + 1
+    if (hasTarget.value && c.col > targetCol.value) out[c.col] = `out:${c.col - targetCol.value}`
+  }
+  for (const col of Object.keys(out)) if ((boxesIn[col] ?? 0) < 2) delete out[col]
+  return out
+})
+/** The drawn columns folded: `{drawn: [box ids, top to bottom]}` (step ids, `figure:<id>`). */
+const foldedCols = computed(() => {
+  const out = {}
+  for (const [col, key] of Object.entries(foldKeys.value)) {
+    if (folded.value.has(key)) out[col] = []
+  }
+  for (const [id, c] of Object.entries(cells.value)) {
+    if ((c.kind === 'step' || c.kind === 'figure') && out[c.col]) out[c.col].push(id)
+  }
+  return out
+})
+
+function loadFolds(key) {
+  if (!key) return new Set()
+  try {
+    const raw = JSON.parse(globalThis.localStorage?.getItem(FOLD_STORE + key) ?? '[]')
+    return new Set(Array.isArray(raw) ? raw.filter(isFoldKey) : [])
+  } catch {
+    return new Set()
+  }
+}
+function saveFolds(next) {
+  folded.value = next
+  if (!props.storageKey) return
+  try {
+    if (next.size) globalThis.localStorage?.setItem(FOLD_STORE + props.storageKey, JSON.stringify([...next]))
+    else globalThis.localStorage?.removeItem(FOLD_STORE + props.storageKey)
+  } catch {
+    // storage full or off: the fold holds for this view only
+  }
+}
+watch(() => props.storageKey, (key) => { folded.value = loadFolds(key) }, { immediate: true })
+// a folded column emptied or left with one box (its steps moved or deleted) is unfolded and
+// forgotten; not while the workflow switches, when the steps are still the last one's
+watch([foldKeys, () => props.storageKey], ([cols, key], [before, keyBefore]) => {
+  if (key !== keyBefore || !before) return
+  const now = new Set(Object.values(cols))
+  const gone = [...folded.value].filter((raw) => !now.has(raw) && Object.values(before).includes(raw))
+  if (gone.length) saveFolds(new Set([...folded.value].filter((raw) => !gone.includes(raw))))
+})
+
+function toggleFold(col) {
+  const key = foldKeys.value[col]
+  if (key == null) return
+  const next = new Set(folded.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  saveFolds(next)
+}
+function foldAll() {
+  saveFolds(new Set(Object.values(foldKeys.value)))
+}
+function unfoldAll() {
+  saveFolds(new Set())
+}
+
 const rowsIn = computed(() => {
   const out = {}
   for (const c of Object.values(cells.value)) out[c.col] = Math.max(out[c.col] ?? 0, c.row + 1)
+  // a folded column is its one summary box
+  for (const col of Object.keys(foldedCols.value)) out[col] = 1
   return out
 })
 const height = computed(() => {
@@ -401,10 +488,51 @@ function at(id) {
 }
 
 const boxes = computed(() => [...props.steps, ...drafts.value].map((s) => ({ step: s, ...at(s.id) })))
+// the boxes drawn: none of a folded column's
+const shownBoxes = computed(() => boxes.value.filter((b) => !foldOf(b.step.id)))
+
+// a folded column's state: its worst step's (failed, then running, stale, not run, done)
+const WORST = { failed: 5, running: 4, queued: 4, stale: 3, not_run: 2, cancelled: 2, done: 1 }
+const WORST_AS = { queued: 'running', cancelled: 'not_run' }
+const COUNT_ORDER = ['done', 'failed', 'running', 'queued', 'stale', 'cancelled', 'not_run']
+
+/** The summary box id a step is folded into, or null. */
+function foldOf(id) {
+  const c = cells.value[id]
+  return c && foldedCols.value[c.col]?.includes(id) ? `fold-${c.col}` : null
+}
+
+/** One box per folded column: what it holds, its steps' states counted, their worst state
+ * (an external figure has no state: a column of them only is `none`). */
+const summaries = computed(() => Object.entries(foldedCols.value).map(([key, ids]) => {
+  const col = Number(key)
+  const stateOf = (id) => props.states[id] ?? 'not_run'
+  const steps = ids.filter((id) => cells.value[id]?.kind === 'step')
+  const figures = ids.length - steps.length
+  const counts = {}
+  for (const id of steps) counts[stateOf(id)] = (counts[stateOf(id)] ?? 0) + 1
+  const worst = !steps.length ? 'none'
+    : steps.map(stateOf).reduce((a, b) => ((WORST[b] ?? 0) > (WORST[a] ?? 0) ? b : a), 'done')
+  const order = [...COUNT_ORDER, ...Object.keys(counts).filter((k) => !COUNT_ORDER.includes(k))]
+  const noun = !figures ? 'step' : !steps.length ? 'figure' : 'item'
+  const where = typeof foldKeys.value[col] === 'string' ? 'Outputs' : `Stage ${col - colOffset.value + 1}`
+  return {
+    id: `fold-${col}`, col, x: colX(col), y: colY(col, 0),
+    title: `${where} · ${ids.length} ${noun}s`,
+    counts: order.filter((k) => counts[k]).map((k) => `${counts[k]} ${STATE_WORDS[k] ?? k}`).join(' · '),
+    worst: WORST_AS[worst] ?? worst,
+    tip: [...ids.map((id) => (id.startsWith('figure:') ? `${id.slice(7)}: external figures`
+      : `${id}: ${STATE_WORDS[stateOf(id)] ?? stateOf(id)}`)),
+    'Click to show them.'].join('\n'),
+  }
+}))
+const summaryById = computed(() => Object.fromEntries(summaries.value.map((s) => [s.id, s])))
 const byId = computed(() => Object.fromEntries(boxes.value.map((b) => [b.step.id, b])))
 const modelBox = computed(() => (hasModel.value ? at('model') : null))
 const targetBox = computed(() => (hasTarget.value ? at('target') : null))
 const figureBoxes = computed(() => props.figures.map((f) => ({ figure: f, ...at(`figure:${f.id}`) })))
+// the figure boxes drawn: none of a folded column's
+const shownFigures = computed(() => figureBoxes.value.filter((fb) => !foldOf(`figure:${fb.figure.id}`)))
 const originBoxes = computed(() =>
   hasModel.value ? (props.origins?.boxes ?? []).map((o) => ({ origin: o, ...at(`origin:${o.id}`) })) : [],
 )
@@ -470,8 +598,33 @@ const links = computed(() => {
       }
     }
   }
-  return out.filter((e) => e.fromCol != null && e.toCol != null && e.toCol > e.fromCol)
+  return foldLinks(out.filter((e) => e.fromCol != null && e.toCol != null && e.toCol > e.fromCol))
 })
+
+/** Arrows with an end on a folded step end on its summary box instead: one arrow per pair of
+ * boxes, and none inside a summary box. */
+function foldLinks(list) {
+  if (!summaries.value.length) return list
+  const out = []
+  const seen = new Set()
+  for (const e of list) {
+    const from = foldOf(e.from)
+    const to = foldOf(e.to)
+    if (!from && !to) {
+      out.push(e)
+      continue
+    }
+    if (from && from === to) continue
+    const f = { ...e, folded: true }
+    if (from) Object.assign(f, { from, fromBox: summaryById.value[from] })
+    if (to) Object.assign(f, { to, toBox: summaryById.value[to] })
+    const pair = `${f.from}->${f.to}`
+    if (seen.has(pair)) continue
+    seen.add(pair)
+    out.push({ ...f, id: `${pair}:folded` })
+  }
+  return out
+}
 
 // each arrow's own route: ports spread along the boxes, a lane of its own in each gap, and a
 // corridor clear of the boxes when it skips columns (lib/workflowRoutes)
@@ -482,7 +635,9 @@ const routes = computed(() =>
       from: { x: e.fromBox.x, y: e.fromBox.y, w: W, h: H },
       to: { x: e.toBox.x, y: e.toBox.y, w: W, h: H },
     })),
-    Object.values(cells.value).map((c) => ({ col: c.col, x: colX(c.col), y: colY(c.col, c.row), w: W, h: H })),
+    [...Object.entries(cells.value).filter(([id]) => !foldOf(id))
+      .map(([, c]) => ({ col: c.col, x: colX(c.col), y: colY(c.col, c.row), w: W, h: H })),
+    ...summaries.value.map((b) => ({ col: b.col, x: b.x, y: b.y, w: W, h: H }))],
     { colGap: COL_GAP, height: height.value, top: HEAD_H },
   ),
 )
@@ -522,6 +677,8 @@ function editable(e) {
 }
 
 function onEdgeClick(e) {
+  // an arrow to or from a folded column stands for several: show the steps to choose one
+  if (e.folded) return
   if (editable(e)) emit('edit-edge', { source: e.from, target: e.to, key: e.key, pending: e.kind === 'pending' })
   else if (e.kind === 'origin') emit('origin', e.from.replace(/^origin:/, ''))
   else emit('edge', { source: e.from, target: e.to, key: e.key, files: e.files ?? null })
@@ -768,7 +925,7 @@ const pan = ref(null)
 const panning = ref(null) // {x, y, left, top, id} while the chart is held
 
 function onPanStart(event) {
-  if (event.button !== 0 || event.target.closest('.wf-node, .wf-hit, .wf-figure, .wf-origin, .wf-port')) return
+  if (event.button !== 0 || event.target.closest('.wf-node, .wf-hit, .wf-figure, .wf-origin, .wf-port, .wf-summary, .wf-fold')) return
   const el = pan.value
   panning.value = { x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop,
                     id: event.pointerId }
@@ -953,6 +1110,15 @@ onBeforeUnmount(closeMenu)
 
 <template>
   <div ref="wrap" class="wf-chart-wrap" data-testid="workflow-diagram">
+    <!-- above the chart, not in its header row: there they covered the last column's header,
+         and were scaled with the chart -->
+    <div v-if="Object.keys(foldKeys).length" class="wf-fold-all">
+      <button type="button" class="wf-fold" data-testid="workflow-fold-all"
+              title="Fold every column of two boxes or more into one box" @click.stop="foldAll">Collapse all</button>
+      ·
+      <button type="button" class="wf-fold" data-testid="workflow-unfold-all"
+              title="Show every folded column's boxes" @click.stop="unfoldAll">Expand all</button>
+    </div>
     <div class="wf-zoom" role="toolbar" aria-label="Zoom">
       <button type="button" title="Zoom out" aria-label="Zoom out"
         data-testid="workflow-zoom-out" @click="zoomBy(1 / 1.2)"><i class="pi pi-minus" /></button>
@@ -1004,7 +1170,15 @@ onBeforeUnmount(closeMenu)
           :style="{ left: `${colX(h.col)}px`, maxWidth: `${W}px` }"
           :title="h.tip"
           :data-testid="`workflow-col-head-${h.col}`"
-        >{{ h.text }}</div>
+        ><button
+          v-if="foldKeys[h.col] != null"
+          type="button"
+          class="wf-fold"
+          :title="foldedCols[h.col] ? 'Show this column\'s boxes' : 'Fold this column into one box'"
+          :aria-label="foldedCols[h.col] ? 'Expand column' : 'Collapse column'"
+          :data-testid="`workflow-col-fold-${h.col}`"
+          @click.stop="toggleFold(h.col)"
+        ><i class="pi" :class="foldedCols[h.col] ? 'pi-chevron-right' : 'pi-chevron-down'" /></button>{{ h.text }}</div>
       </div>
       <!-- the column under a drag, lit under its boxes, with its stage's name -->
       <div
@@ -1046,7 +1220,8 @@ onBeforeUnmount(closeMenu)
             @click.stop="onEdgeClick(e)"
             @dblclick.stop="onEdgeDblclick(e)"
           >
-            <title>{{ e.from }} → {{ e.to }}: {{ LONG_WORDS[e.key] ?? e.key }}.{{ e.kind === 'pending' ? ' Waiting for the new step to run.' : ' Click to see what passes.' }}{{ DRAWN.includes(e.key) && (e.kind === 'step' || e.kind === 'pending') ? ' Double-click to change it.' : '' }}</title>
+            <title v-if="e.folded">{{ e.from }} → {{ e.to }}: arrows to or from a folded stage. Click its box to show them.</title>
+            <title v-else>{{ e.from }} → {{ e.to }}: {{ LONG_WORDS[e.key] ?? e.key }}.{{ e.kind === 'pending' ? ' Waiting for the new step to run.' : ' Click to see what passes.' }}{{ DRAWN.includes(e.key) && (e.kind === 'step' || e.kind === 'pending') ? ' Double-click to change it.' : '' }}</title>
           </path>
         </g>
       </svg>
@@ -1079,7 +1254,25 @@ onBeforeUnmount(closeMenu)
         <div class="wf-tag">{{ originTag(ob.origin) }}</div>
       </div>
 
-      <template v-for="b in boxes" :key="b.step.id">
+      <div
+        v-for="sb in summaries"
+        :key="sb.id"
+        class="wf-box wf-summary"
+        :class="`worst-${sb.worst}`"
+        :style="{ left: `${sb.x}px`, top: `${sb.y}px`, width: `${W}px`, height: `${H}px` }"
+        :title="sb.tip"
+        :data-testid="`workflow-col-summary-${sb.col}`"
+        @click="toggleFold(sb.col)"
+      >
+        <div class="wf-row1">
+          <span v-if="sb.worst !== 'none'" class="wf-dot" :data-state="sb.worst" />
+          <strong class="wf-id">{{ sb.title }}</strong>
+        </div>
+        <div class="wf-row2"><span class="wf-detail">{{ sb.counts }}</span></div>
+        <div class="wf-tag">folded · click to show them</div>
+      </div>
+
+      <template v-for="b in shownBoxes" :key="b.step.id">
       <div
         class="wf-box wf-node"
         :class="[classOf(b.step), {
@@ -1178,7 +1371,7 @@ onBeforeUnmount(closeMenu)
       </template>
 
       <div
-        v-for="fb in figureBoxes"
+        v-for="fb in shownFigures"
         :key="fb.figure.id"
         class="wf-box sim wf-figure"
         :style="{ left: `${fb.x}px`, top: `${fb.y}px`, width: `${W}px`, height: `${H}px` }"
@@ -1839,6 +2032,32 @@ onBeforeUnmount(closeMenu)
 .wf-dot[data-state='running'],
 .wf-dot[data-state='queued'] { background: #ffc000; }
 .wf-dot[data-state='failed'] { background: #e84a5f; }
+/* a folded stage: one box, bordered by its worst step's state */
+.wf-summary { cursor: pointer; border-style: double; border-width: 4px; color: var(--p-text-color, #ddd); }
+.wf-summary.worst-done { border-color: #3fb950; }
+.wf-summary.worst-stale { border-color: #d29922; }
+.wf-summary.worst-running { border-color: #ffc000; }
+.wf-summary.worst-failed { border-color: #e84a5f; }
+.wf-summary.worst-not_run { border-color: #888; }
+.wf-fold {
+  border: 0;
+  padding: 0 4px 0 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+/* the chevron is counter-scaled with the header's text (--wf-head-k, set on .wf-col-head) */
+.wf-fold .pi { font-size: calc(0.7rem / var(--wf-head-k, 1)); }
+.wf-fold:hover { color: var(--p-text-color, #ddd); }
+.wf-fold-all {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.3rem;
+  margin-bottom: 0.2rem;
+  color: var(--p-text-muted-color, #888);
+  font-size: 0.72rem;
+}
 .wf-key {
   display: flex;
   flex-wrap: wrap;

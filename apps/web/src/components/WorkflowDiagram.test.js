@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import { mount } from '@vue/test-utils'
 import WorkflowDiagram from './WorkflowDiagram.vue'
@@ -987,6 +987,250 @@ describe('WorkflowDiagram', () => {
     ] } })
     expect(c.find('[data-testid="workflow-col-head-0"]').text()).toBe('Inputs · Model')
     expect(c.find('[data-testid="workflow-col-head-1"]').text()).toBe('Stage 1 · set, sensitivity')
+  })
+
+  describe('folding a stage', () => {
+    // two fits; three steps in one stage taking from fit; then d taking from two of them, and e
+    const wide = [
+      { id: 'fit', settings: {} },
+      { id: 'fit2', settings: {} },
+      { id: 'a', kind: 'sensitivity', result_from: 'fit' },
+      { id: 'b', kind: 'sensitivity', result_from: 'fit' },
+      { id: 'c', kind: 'uq', result_from: 'fit' },
+      { id: 'd', kind: 'uq', result_from: 'fit', fixed_from: ['a', 'b'] },
+      { id: 'e', kind: 'uq', result_from: 'fit2' },
+    ]
+    const folds = (props = {}) => chart({
+      steps: wide,
+      details: {},
+      results: {},
+      states: { fit: 'done', a: 'done', b: 'failed', c: 'stale' },
+      layout: { positions: { d: { col: 2, row: 0 }, e: { col: 2, row: 1 } }, drafts: [], links: [] },
+      ...props,
+    })
+    const at = (c, id) => c.find(`[data-testid="${id}"]`)
+    beforeEach(() => localStorage.clear())
+
+    it('folds a column into one box with its steps counted, coloured by the worst state', async () => {
+      const c = folds()
+      // only stage columns fold: not the model's, nor the target's
+      expect(at(c, 'workflow-col-fold-0').exists()).toBe(false)
+      expect(at(c, 'workflow-col-fold-1').exists()).toBe(true)
+      expect(at(c, 'workflow-col-fold-4').exists()).toBe(false)
+      await at(c, 'workflow-col-fold-2').trigger('click')
+      const box = at(c, 'workflow-col-summary-2')
+      expect(box.exists()).toBe(true)
+      expect(box.text()).toContain('Stage 2 · 3 steps')
+      expect(box.text()).toContain('1 done · 1 failed · 1 stale')
+      expect(box.classes()).toContain('worst-failed')
+      expect(box.attributes('title')).toContain('b: failed')
+      expect(box.attributes('title')).toContain('a: done')
+      for (const id of ['a', 'b', 'c']) expect(at(c, `workflow-node-${id}`).exists()).toBe(false)
+      expect(at(c, 'workflow-node-fit').exists()).toBe(true)
+      expect(at(c, 'workflow-node-d').exists()).toBe(true)
+      expect(box.find('.wf-tag').text()).toBe('folded · click to show them')
+      // the same size as a box, centred in the column
+      expect(box.attributes('style')).toContain('width: 250px')
+      expect(box.attributes('style')).toContain('height: 78px')
+    })
+
+    it('a click on the summary box shows the steps again', async () => {
+      const c = folds()
+      await at(c, 'workflow-col-fold-2').trigger('click')
+      await at(c, 'workflow-col-summary-2').trigger('click')
+      expect(at(c, 'workflow-col-summary-2').exists()).toBe(false)
+      for (const id of ['a', 'b', 'c']) expect(at(c, `workflow-node-${id}`).exists()).toBe(true)
+      expect(at(c, 'workflow-edge-a-d').exists()).toBe(true)
+    })
+
+    it('arrows to and from folded steps end on the summary box, one per pair of boxes', async () => {
+      const c = folds()
+      await at(c, 'workflow-col-fold-2').trigger('click')
+      // fit -> a, b, c become one arrow; a -> d and b -> d become one
+      expect(c.findAll('[data-testid="workflow-edge-fit-fold-2"]')).toHaveLength(1)
+      expect(c.findAll('[data-testid="workflow-edge-fold-2-d"]')).toHaveLength(1)
+      expect(at(c, 'workflow-edge-fit-a').exists()).toBe(false)
+      expect(at(c, 'workflow-edge-a-d').exists()).toBe(false)
+      // fit -> d skips the folded column and is drawn as it was
+      expect(at(c, 'workflow-edge-fit-d').exists()).toBe(true)
+      // a folded arrow stands for several: a click opens nothing
+      await at(c, 'workflow-edge-fold-2-d').trigger('click')
+      expect(c.emitted('edit-edge')).toBeUndefined()
+      expect(c.emitted('edge')).toBeUndefined()
+      // two neighbouring folded columns: the arrows between them are one; none inside one
+      await at(c, 'workflow-col-fold-1').trigger('click')
+      expect(c.findAll('[data-testid="workflow-edge-fold-1-fold-2"]')).toHaveLength(1)
+      expect(c.findAll('[data-testid^="workflow-edge-fold-2-fold-2"]')).toHaveLength(0)
+    })
+
+    it('Collapse all folds every stage and Expand all shows them again', async () => {
+      const c = folds()
+      await at(c, 'workflow-fold-all').trigger('click')
+      for (const col of [1, 2, 3]) expect(at(c, `workflow-col-summary-${col}`).exists()).toBe(true)
+      expect(at(c, 'workflow-col-summary-4').exists()).toBe(false)
+      expect(at(c, 'workflow-node-target').exists()).toBe(true)
+      await at(c, 'workflow-unfold-all').trigger('click')
+      expect(c.findAll('.wf-summary')).toHaveLength(0)
+      expect(c.findAll('.wf-node')).toHaveLength(7)
+    })
+
+    it('the fold buttons hold their icon in an <i>, not on the button itself', async () => {
+      // a pi class on a button whose font is overridden draws the wrong glyph
+      const c = folds()
+      const btn = at(c, 'workflow-col-fold-2')
+      expect(btn.element.tagName).toBe('BUTTON')
+      expect(btn.classes().some((k) => k.startsWith('pi'))).toBe(false)
+      expect(btn.find('i.pi.pi-chevron-down').exists()).toBe(true)
+      await btn.trigger('click')
+      expect(at(c, 'workflow-col-fold-2').find('i.pi.pi-chevron-right').exists()).toBe(true)
+      for (const b of c.findAll('button.wf-fold')) {
+        expect(b.classes().some((k) => k.startsWith('pi'))).toBe(false)
+      }
+      // the chevron counter-scales with the header text
+      const src = fs.readFileSync('src/components/WorkflowDiagram.vue', 'utf8')
+      expect(src).toContain('.wf-fold .pi { font-size: calc(0.7rem / var(--wf-head-k, 1)); }')
+    })
+
+    it('a column of one box has no chevron, and Collapse all leaves it alone', async () => {
+      const c = chart({
+        steps: [
+          { id: 'fit', settings: {} },
+          { id: 'a', kind: 'sensitivity', result_from: 'fit' },
+          { id: 'b', kind: 'sensitivity', result_from: 'fit' },
+        ],
+        details: {}, results: {}, states: {},
+      })
+      expect(at(c, 'workflow-col-fold-1').exists()).toBe(false)
+      expect(at(c, 'workflow-col-fold-2').exists()).toBe(true)
+      await at(c, 'workflow-fold-all').trigger('click')
+      expect(at(c, 'workflow-col-summary-1').exists()).toBe(false)
+      expect(at(c, 'workflow-node-fit').exists()).toBe(true)
+      expect(at(c, 'workflow-col-summary-2').exists()).toBe(true)
+      // the two links sit above the chart, not in its header row, where they covered the
+      // last column's header (and its chevron) and were scaled with the chart
+      expect(c.find('.wf-heads [data-testid="workflow-fold-all"]').exists()).toBe(false)
+      expect(c.find('.wf-chart [data-testid="workflow-unfold-all"]').exists()).toBe(false)
+      // nothing to fold anywhere: no Collapse all either
+      const one = chart({ steps: [{ id: 'fit', settings: {} }], details: {}, results: {}, states: {} })
+      expect(at(one, 'workflow-fold-all').exists()).toBe(false)
+    })
+
+    it('remembers the folds per workflow, by its column in the layout', async () => {
+      const first = folds({ storageKey: '/w/one.json' })
+      await at(first, 'workflow-col-fold-2').trigger('click')
+      first.unmount()
+      expect(at(folds({ storageKey: '/w/one.json' }), 'workflow-col-summary-2').exists()).toBe(true)
+      expect(at(folds({ storageKey: '/w/two.json' }), 'workflow-col-summary-2').exists()).toBe(false)
+      expect(at(folds(), 'workflow-col-summary-2').exists()).toBe(false)
+      // unfolded again, the key goes
+      const again = folds({ storageKey: '/w/one.json' })
+      await at(again, 'workflow-col-summary-2').trigger('click')
+      expect(localStorage.getItem('cuflynx-workflow-folds:/w/one.json')).toBeNull()
+    })
+
+    it('forgets a fold whose column is emptied', async () => {
+      const c = folds({ storageKey: '/w/one.json' })
+      await at(c, 'workflow-col-fold-3').trigger('click')
+      expect(JSON.parse(localStorage.getItem('cuflynx-workflow-folds:/w/one.json'))).toEqual([2])
+      await c.setProps({ steps: wide.filter((s) => !['d', 'e'].includes(s.id)) })
+      expect(localStorage.getItem('cuflynx-workflow-folds:/w/one.json')).toBeNull()
+    })
+
+    it('unfolds and forgets a fold whose column drops to one box', async () => {
+      const c = folds({ storageKey: '/w/one.json' })
+      await at(c, 'workflow-col-fold-3').trigger('click')
+      expect(at(c, 'workflow-col-summary-3').exists()).toBe(true)
+      await c.setProps({ steps: wide.filter((s) => s.id !== 'e') })
+      expect(at(c, 'workflow-col-summary-3').exists()).toBe(false)
+      expect(at(c, 'workflow-node-d').exists()).toBe(true)
+      expect(at(c, 'workflow-col-fold-3').exists()).toBe(false)
+      expect(localStorage.getItem('cuflynx-workflow-folds:/w/one.json')).toBeNull()
+      // and the fold does not come back if the column fills again
+      await c.setProps({ steps: wide })
+      expect(at(c, 'workflow-col-summary-3').exists()).toBe(false)
+    })
+  })
+
+  describe('folding an outputs column', () => {
+    // a fit merged into the target; two sweeps on it, then a figure step and an external figure
+    const outs = (props = {}) => chart({
+      steps: [
+        { id: 'fit', settings: {} },
+        { id: 'scan', kind: 'sweep', on_target: true },
+        { id: 'once', kind: 'simulate', on_target: true },
+        { id: 'pics', kind: 'figure', function: 'figures/mine.py:draw', inputs: { s: { values: 'scan' } } },
+      ],
+      figures: [{ id: 'paper', reads: ['scan/out.csv'], writes: ['paper.png'], command: 'python p.py' }],
+      details: {},
+      results: {},
+      states: { fit: 'done', scan: 'done', once: 'failed' },
+      ...props,
+    })
+    const at = (c, id) => c.find(`[data-testid="${id}"]`)
+    beforeEach(() => localStorage.clear())
+
+    it('folds the steps after the target into "Outputs · k steps", counting their states', async () => {
+      const c = outs()
+      // model 0, fit 1, target 2: none of them folds (one box each)
+      for (const col of [0, 1, 2]) expect(at(c, `workflow-col-fold-${col}`).exists()).toBe(false)
+      expect(at(c, 'workflow-col-head-3').text()).toBe('Outputs')
+      await at(c, 'workflow-col-fold-3').trigger('click')
+      const box = at(c, 'workflow-col-summary-3')
+      expect(box.text()).toContain('Outputs · 2 steps')
+      expect(box.text()).toContain('1 done · 1 failed')
+      expect(box.classes()).toContain('worst-failed')
+      expect(at(c, 'workflow-node-scan').exists()).toBe(false)
+      expect(at(c, 'workflow-node-once').exists()).toBe(false)
+      // the arrows from the target end on the summary, one of them
+      expect(c.findAll('[data-testid="workflow-edge-target-fold-3"]')).toHaveLength(1)
+      expect(at(c, 'workflow-edge-target-scan').exists()).toBe(false)
+    })
+
+    it('a column of a figure step and an external figure is "k items"; arrows into it attach to it', async () => {
+      const c = outs()
+      expect(at(c, 'workflow-figure-paper').exists()).toBe(true)
+      await at(c, 'workflow-col-fold-4').trigger('click')
+      const box = at(c, 'workflow-col-summary-4')
+      expect(box.text()).toContain('Outputs · 2 items')
+      expect(box.attributes('title')).toContain('paper: external figures')
+      expect(at(c, 'workflow-figure-paper').exists()).toBe(false)
+      expect(at(c, 'workflow-node-pics').exists()).toBe(false)
+      expect(c.findAll('[data-testid="workflow-edge-scan-fold-4"]')).toHaveLength(1)
+      // both outputs columns folded: one arrow between the summaries
+      await at(c, 'workflow-col-fold-3').trigger('click')
+      expect(c.findAll('[data-testid="workflow-edge-fold-3-fold-4"]')).toHaveLength(1)
+    })
+
+    it('a column of external figures only reads "k figures", with no state dot', async () => {
+      const c = outs({
+        steps: [{ id: 'fit', settings: {} }],
+        figures: [{ id: 'f1', from: 'target', writes: [] }, { id: 'f2', from: 'target', writes: [] }],
+      })
+      await at(c, 'workflow-col-fold-3').trigger('click')
+      const box = at(c, 'workflow-col-summary-3')
+      expect(box.text()).toContain('Outputs · 2 figures')
+      expect(box.find('.wf-dot').exists()).toBe(false)
+    })
+
+    it('Collapse all folds the outputs columns too; the target stays', async () => {
+      const c = outs()
+      await at(c, 'workflow-fold-all').trigger('click')
+      expect(at(c, 'workflow-col-summary-3').exists()).toBe(true)
+      expect(at(c, 'workflow-col-summary-4').exists()).toBe(true)
+      expect(at(c, 'workflow-node-target').exists()).toBe(true)
+      await at(c, 'workflow-unfold-all').trigger('click')
+      expect(c.findAll('.wf-summary')).toHaveLength(0)
+    })
+
+    it('remembers an outputs fold as out:<n>, its place after the target', async () => {
+      const first = outs({ storageKey: '/w/out.json' })
+      await at(first, 'workflow-col-fold-4').trigger('click')
+      expect(JSON.parse(localStorage.getItem('cuflynx-workflow-folds:/w/out.json'))).toEqual(['out:2'])
+      first.unmount()
+      const again = outs({ storageKey: '/w/out.json' })
+      expect(at(again, 'workflow-col-summary-4').exists()).toBe(true)
+      expect(at(again, 'workflow-col-summary-3').exists()).toBe(false)
+    })
   })
 })
 

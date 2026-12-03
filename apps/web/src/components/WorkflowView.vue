@@ -459,6 +459,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :steps="steps"
           :details="details"
           :states="states"
+          :storage-key="openPath"
           :results="results"
           :target="workflowTarget"
           :figures="figures"
