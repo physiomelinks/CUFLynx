@@ -206,13 +206,16 @@ const convertHeader = computed(() =>
 // unit and its factor; the choice shows only while both still match it, so a factor
 // edited by hand reads as a typed conversion, not as the unit it came from.
 const editOptions = computed(() => props.unitOptions?.[editing.value.original.value] ?? [])
+// The common unit the dialog holds, if any: its UCUM name shows under the list.
+const chosenOption = computed(() => {
+  const factor = Number(newFactor.value)
+  return editOptions.value.find(
+    (o) => o.unit === newUnit.value && Math.abs(o.factor - factor) <= 1e-9 * Math.abs(o.factor),
+  )
+})
 const unitChoice = computed({
   get() {
-    const factor = Number(newFactor.value)
-    const hit = editOptions.value.find(
-      (o) => o.unit === newUnit.value && Math.abs(o.factor - factor) <= 1e-9 * Math.abs(o.factor),
-    )
-    return hit ? hit.unit : ''
+    return chosenOption.value?.unit ?? ''
   },
   set(unit) {
     const option = editOptions.value.find((o) => o.unit === unit)
@@ -486,11 +489,27 @@ defineExpose({
         <!-- A native select: one list, and the panel's tests mount without PrimeVue. -->
         <label v-if="editOptions.length" class="convert-row">
           <span>Convert to</span>
-          <select v-model="unitChoice" class="convert-choice" data-testid="convert-unit-choice">
+          <select
+            v-model="unitChoice"
+            class="convert-choice"
+            :title="chosenOption?.name"
+            data-testid="convert-unit-choice"
+          >
             <option value="">type your own…</option>
-            <option v-for="o in editOptions" :key="o.unit" :value="o.unit">{{ o.unit }}</option>
+            <!-- the familiar symbol; UCUM's name and code on hover -->
+            <option
+              v-for="o in editOptions"
+              :key="o.unit"
+              :value="o.unit"
+              :title="o.ucum ? `${o.name} (UCUM ${o.ucum})` : undefined"
+            >
+              {{ o.unit }}
+            </option>
           </select>
         </label>
+        <p v-if="chosenOption?.ucum" class="convert-hint" data-testid="convert-unit-ucum">
+          {{ chosenOption.name }} · UCUM <code>{{ chosenOption.ucum }}</code>
+        </p>
         <label class="convert-row">
           <span>New unit</span>
           <InputText v-model="newUnit" size="small" data-testid="convert-unit-name" />

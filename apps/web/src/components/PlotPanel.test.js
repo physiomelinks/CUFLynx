@@ -315,8 +315,8 @@ describe('PlotPanel', () => {
     describe('a list of common units (#136)', () => {
       const OPTIONS = {
         J_per_m3: [
-          { unit: 'Pa', factor: 1 },
-          { unit: 'mmHg', factor: 0.0075006168 },
+          { unit: 'Pa', factor: 1, ucum: 'Pa', name: 'Pascal' },
+          { unit: 'mmHg', factor: 0.0075006168, ucum: 'mm[Hg]', name: 'millimeter of mercury' },
         ],
       }
 
@@ -335,6 +335,26 @@ describe('PlotPanel', () => {
         expect(wrapper.vm.displayData.datasets[0].data.map((p) => p.y)).toEqual(
           original.map((y) => y * 0.0075006168),
         )
+      })
+
+      it("shows each unit's UCUM name on hover, and the picked one's under the list", async () => {
+        const wrapper = mountWithUnit({ unitOptions: OPTIONS })
+        await wrapper.find('[data-testid="plot-unit"]').trigger('click')
+        const choice = wrapper.find('[data-testid="convert-unit-choice"]')
+        expect(choice.findAll('option').map((o) => o.attributes('title'))).toEqual([
+          undefined,
+          'Pascal (UCUM Pa)',
+          'millimeter of mercury (UCUM mm[Hg])',
+        ])
+        expect(wrapper.find('[data-testid="convert-unit-ucum"]').exists()).toBe(false)
+        await choice.setValue('mmHg')
+        expect(choice.attributes('title')).toBe('millimeter of mercury')
+        expect(wrapper.find('[data-testid="convert-unit-ucum"]').text()).toBe(
+          'millimeter of mercury · UCUM mm[Hg]',
+        )
+        // a hand-edited factor is no longer that unit
+        await wrapper.find('[data-testid="convert-unit-factor"]').setValue(0.0075)
+        expect(wrapper.find('[data-testid="convert-unit-ucum"]').exists()).toBe(false)
       })
 
       it('shows "type your own" once the factor is edited by hand', async () => {
