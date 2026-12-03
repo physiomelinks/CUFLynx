@@ -39,6 +39,18 @@ export function storeWorkingDir(dir) {
   }
 }
 
+/**
+ * The working dir a page was opened on (`?working_dir=`: a new window started for a second
+ * working dir while a run goes on in the first), or ''.
+ */
+export function workingDirFromUrl(search = globalThis.location?.search ?? '') {
+  try {
+    return (new URLSearchParams(search).get('working_dir') ?? '').trim()
+  } catch {
+    return ''
+  }
+}
+
 /** The message to show when a run needs a working dir and none is set, else null. */
 export function workingDirRefusal(dir) {
   return String(dir || '').trim() ? null : NO_WORKING_DIR_MESSAGE

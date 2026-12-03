@@ -110,6 +110,66 @@ def test_a_stopped_run_with_no_best_so_far_writes_no_errors(tmp_path):
     assert job.errors_proc is None  # nothing was started
 
 
+TORN_NPY = b"\x93NUMPY\x01\x00v\x00{'descr': '<f8', 'fortran_order': False, 'shape': (4,), }"
+
+
+def _stopped_job(tmp_path, vals):
+    import numpy as np
+
+    sub = tmp_path / "out" / "genetic_algorithm_m_obs"
+    sub.mkdir(parents=True)
+    np.save(sub / "best_param_vals.npy", np.array(vals))
+    csv = tmp_path / "p.csv"
+    csv.write_text("vessel_name, param_name, param_type, min, max, name_for_plotting\n"
+                   "global, a, const, 0, 10, a\n"
+                   "aortic, b, const, 0, 10, b\n")
+    mgr = calibration_mod.CalibrationManager()
+    job = calibration_mod.CalibrationJob("j", str(tmp_path / "out"), model_id="m",
+                                         params_path=str(csv))
+    mgr._job = job
+    return mgr, job, sub / "best_param_vals.npy"
+
+
+def test_a_run_stopped_while_ca_rewrites_its_best_keeps_the_one_before(tmp_path):
+    """Stopping kills the runner wherever it is, and CA rewrites best_param_vals.npy in
+    place on every improvement: a stop inside that write leaves a torn file. The best
+    as it read when the stop was asked for is put back, so the stopped run still has
+    its best so far and its error vectors."""
+    mgr, job, npy = _stopped_job(tmp_path, [1.5, 2.0])
+    assert mgr.cancel("j")
+    npy.write_bytes(TORN_NPY)  # the runner died inside np.save
+    mgr._finalize(job, code=-15)
+    assert job.state == "cancelled"
+    assert job.best_params == {"global/a": 1.5, "aortic/b": 2.0}
+    assert any("restored" in line for line in job.lines)
+
+
+def test_a_later_whole_best_is_not_replaced(tmp_path):
+    import numpy as np
+
+    mgr, job, npy = _stopped_job(tmp_path, [1.5, 2.0])
+    assert mgr.cancel("j")
+    np.save(npy, np.array([3.0, 4.0]))  # an improvement written whole before it stopped
+    mgr._finalize(job, code=-15)
+    assert job.best_params == {"global/a": 3.0, "aortic/b": 4.0}
+    assert not any("restored" in line for line in job.lines)
+
+
+def test_best_so_far_waits_out_a_half_written_file(tmp_path, monkeypatch):
+    import numpy as np
+
+    sub = tmp_path / "genetic_algorithm_m_obs"
+    sub.mkdir()
+    npy = sub / "best_param_vals.npy"
+    npy.write_bytes(TORN_NPY)
+    assert ca_run_history.best_so_far(str(tmp_path), attempts=2, wait=0) is None
+    sleeps = []
+    monkeypatch.setattr("time.sleep", lambda s: (sleeps.append(s),
+                                                 np.save(npy, np.array([1.0]))))
+    path, data = ca_run_history.best_so_far(str(tmp_path), attempts=3, wait=0.01)
+    assert path == str(npy) and data == npy.read_bytes() and sleeps == [0.01]
+
+
 def test_only_this_runs_error_vectors_count(tmp_path):
     import numpy as np
 

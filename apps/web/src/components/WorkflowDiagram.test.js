@@ -94,6 +94,24 @@ describe('WorkflowDiagram', () => {
     expect(c.findAll('.wf-edge.target')).toHaveLength(1)
   })
 
+  it('marks a run on the boxes: the running one outlined and spinning, ticks and crosses', () => {
+    const c = chart({ states: { 'sliders-1': 'done', 'calibration-1': 'running',
+                                'mcmc-1': 'queued', 'sobol-1': 'failed' } })
+    const mark = (id) => c.find(`[data-testid="workflow-mark-${id}"]`).classes()
+    expect(c.find('[data-testid="workflow-node-calibration-1"]').classes()).toContain('running')
+    expect(c.find('[data-testid="workflow-node-mcmc-1"]').classes()).not.toContain('running')
+    expect(mark('calibration-1')).toEqual(expect.arrayContaining(['pi-spin', 'pi-spinner']))
+    expect(mark('sliders-1')).toContain('pi-check')
+    expect(mark('sobol-1')).toContain('pi-times')
+    expect(mark('mcmc-1')).toContain('pi-clock')
+  })
+
+  it('keeps the plain dot for a step not run or stale', () => {
+    const c = chart()
+    expect(c.find('[data-testid="workflow-mark-mcmc-1"]').exists()).toBe(false)
+    expect(c.find('[data-testid="workflow-node-mcmc-1"] .wf-dot').attributes('data-state')).toBe('stale')
+  })
+
   it('says in each box what set its values, its cost, time and state', () => {
     const c = chart()
     const cal = c.find('[data-testid="workflow-node-calibration-1"]')
@@ -169,6 +187,30 @@ describe('WorkflowDiagram', () => {
     expect(c.emitted('connect')).toEqual([[{ source: 'calibration-1', target: 'mcmc-1' }]])
     expect(c.find('[data-testid="workflow-drawing"]').exists()).toBe(false)
     delete document.elementFromPoint
+  })
+
+  it('centres a box\'s handle on its right edge, where an arrow drawn from it starts', async () => {
+    const px = (style, key) => parseFloat(style.match(new RegExp(`${key}: (-?[\\d.]+)px`))[1])
+    const c = chart()
+    const node = c.find('[data-testid="workflow-node-calibration-1"]')
+    const port = c.find('[data-testid="workflow-port-calibration-1"]')
+    // the box clips its text (overflow: hidden), so a handle inside it can never sit on the
+    // edge: it is drawn beside the box instead (#462)
+    expect(node.element.contains(port.element)).toBe(false)
+    const box = node.attributes('style')
+    const dot = port.attributes('style')
+    const size = px(dot, 'width')
+    const edge = px(box, 'left') + px(box, 'width')
+    const middle = px(box, 'top') + px(box, 'height') / 2
+    expect(px(dot, 'left') + size / 2).toBe(edge)
+    expect(px(dot, 'top') + size / 2).toBe(middle)
+    // and the line being drawn starts at the handle's centre
+    pointers(c)
+    await port.trigger('pointerdown', { button: 0, clientX: 5, clientY: 5, pointerId: 6 })
+    const d = c.find('[data-testid="workflow-drawing"]').attributes('d')
+    expect(d.startsWith(`M${edge},${middle} `)).toBe(true)
+    // a drop on the handle of another box is a drop on that box
+    expect(c.find('[data-testid="workflow-port-mcmc-1"]').attributes('data-node')).toBe('mcmc-1')
   })
 
   it('shows new steps and the arrows waiting for them dashed; double-click edits an arrow', async () => {
@@ -723,6 +765,113 @@ describe('WorkflowDiagram', () => {
     expect(src).toMatch(/\.wf-box\.tocal \.wf-tag \{ color: var\(--inherited\); \}/)
     expect(src).toMatch(/\.wf-key \.tocal::before \{ border-color: var\(--inherited\); \}/)
     expect(src).toContain('<span class="k tocal">to be calibrated</span>')
+  })
+
+  it('labels every column: inputs, model, each stage by its kinds, target, outputs', () => {
+    const c = chart({
+      steps: [
+        { id: 'fit', settings: {} },
+        { id: 'sobol', kind: 'sensitivity', result_from: 'fit' },
+        { id: 'refit', start_from: 'fit' },
+        { id: 'pics', kind: 'figure', function: 'figures/mine.py:draw', inputs: { fit: { values: 'refit' } } },
+      ],
+      details: {},
+      origins: { boxes: [
+        { id: '__set_by_hand__', title: 'Values set by hand', mark: 'set_by_hand', to: ['model'], values: [] },
+      ] },
+      layout: { positions: {}, drafts: [{ id: 'new-1' }], links: [{ source: 'fit', target: 'new-1', key: 'start_from' }] },
+    })
+    const head = (col) => c.find(`[data-testid="workflow-col-head-${col}"]`)
+    expect(head(0).text()).toBe('Inputs')
+    expect(head(1).text()).toBe('Model')
+    expect(head(2).text()).toBe('Stage 1 · calibration')
+    expect(head(3).text()).toBe('Stage 2 · sensitivity, calibration, new step')
+    expect(head(3).attributes('title')).toBe(
+      "Runs after the stages to its left. Steps in one stage don't depend on each other.")
+    expect(head(4).text()).toBe('Target')
+    expect(head(5).text()).toBe('Outputs')
+    expect(c.find('[data-testid="workflow-col-head-6"]').exists()).toBe(false)
+    for (const col of [0, 1, 2, 4, 5]) expect(head(col).attributes('title')).toBeTruthy()
+    // a header sits over its column, and above every box
+    const px = (w, k) => parseFloat(w.attributes('style').match(new RegExp(`${k}: ([\\d.-]+)px`))[1])
+    expect(px(head(4), 'left')).toBe(px(c.find('[data-testid="workflow-node-target"]'), 'left'))
+    for (const w of c.findAll('.wf-box')) expect(px(w, 'top')).toBeGreaterThanOrEqual(24 + 28)
+  })
+
+  it('counter-scales the column headers against the zoom, capped at 2.5x, truncating in the column', () => {
+    // jsdom computes no styles, so the rule is read from the stylesheet
+    const src = fs.readFileSync('src/components/WorkflowDiagram.vue', 'utf8')
+    const rule = src.match(/\.wf-col-head \{[^}]*\}/)[0]
+    expect(rule).toContain('--wf-head-k: max(var(--wf-scale, 1), 0.4);')
+    expect(rule).toContain('font-size: calc(0.72rem / var(--wf-head-k));')
+    expect(rule).toContain('text-overflow: ellipsis;')
+    const c = chart({})
+    expect(c.find('[data-testid="workflow-col-head-0"]').attributes('style')).toContain('max-width: 250px')
+  })
+
+  it('the model shares its header with the origin boxes in its column', () => {
+    const c = chart({ origins: { boxes: [
+      { id: '__measured__', title: 'Measured values', mark: 'measured', to: ['calibration-1'], values: [] },
+    ] } })
+    expect(c.find('[data-testid="workflow-col-head-0"]').text()).toBe('Inputs · Model')
+    expect(c.find('[data-testid="workflow-col-head-1"]').text()).toBe('Stage 1 · set, sensitivity')
+  })
+})
+
+// Two calibration pipelines in one workflow that share no step (#405): alpha then beta (beta
+// fixing alpha), and gamma then delta (delta fixing gamma), both merged into the target. The
+// steps as the backend test test_two_independent_calibration_pipelines_in_one_workflow_run_by_ca
+// writes them.
+describe('two independent calibration pipelines (#405)', () => {
+  const PARAMS = { 'calibration-1': 'alpha', 'calibration-2': 'beta', 'calibration-3': 'gamma', 'calibration-4': 'delta' }
+  const pipelineSteps = [
+    { id: 'calibration-1' },
+    { id: 'calibration-2', fixed_from: ['calibration-1'] },
+    { id: 'calibration-3' },
+    { id: 'calibration-4', fixed_from: ['calibration-3'] },
+  ]
+  const mountPipelines = () =>
+    mount(WorkflowDiagram, {
+      props: {
+        steps: pipelineSteps,
+        states: Object.fromEntries(pipelineSteps.map((s) => [s.id, 'done'])),
+        details: Object.fromEntries(Object.entries(PARAMS).map(([id, p]) =>
+          [id, { calibrates: [{ model_name: `Lotka_Volterra_module/${p}` }] }])),
+        target: { cellml_model_path: '../inputs/LV.cellml' },
+      },
+    })
+  const arrows = (c) => c.findAll('[data-testid^="workflow-edge-"]')
+    .map((e) => e.attributes('data-testid').slice('workflow-edge-'.length)).sort()
+
+  it('shows every step once, with arrows only within each pipeline', () => {
+    const c = mountPipelines()
+    for (const id of Object.keys(PARAMS)) expect(c.findAll(`[data-testid="workflow-node-${id}"]`)).toHaveLength(1)
+    expect(c.findAll('[data-testid="workflow-node-target"]')).toHaveLength(1)
+    expect(arrows(c)).toEqual([
+      'calibration-1-calibration-2', 'calibration-2-target',
+      'calibration-3-calibration-4', 'calibration-4-target',
+      'model-calibration-1', 'model-calibration-3',
+    ])
+  })
+
+  it('gives a step\'s name the header: its copy and delete buttons sit over the corner', () => {
+    // in the header's flow they took the room the name needed, so calibration-1 and
+    // calibration-3 both read "calibrati..."
+    const node = mountPipelines().find('[data-testid="workflow-node-calibration-3"]')
+    expect(node.find('.wf-row1 > .wf-delete').exists()).toBe(false)
+    expect(node.find('.wf-actions [data-testid="workflow-copy-calibration-3"]').exists()).toBe(true)
+    expect(node.find('.wf-actions [data-testid="workflow-delete-calibration-3"]').exists()).toBe(true)
+  })
+
+  it('lays each pipeline out in its own row', () => {
+    const placed = layoutSteps(pipelineSteps)
+    expect(placed['calibration-1'].col).toBe(0)
+    expect(placed['calibration-3'].col).toBe(0)
+    expect(placed['calibration-2'].col).toBe(1)
+    expect(placed['calibration-4'].col).toBe(1)
+    expect(placed['calibration-1'].row).toBe(placed['calibration-2'].row)
+    expect(placed['calibration-3'].row).toBe(placed['calibration-4'].row)
+    expect(placed['calibration-1'].row).not.toBe(placed['calibration-3'].row)
   })
 })
 

@@ -1,0 +1,4 @@
+# UCUM files ship byte for byte (their license allows only unchanged copies).
+apps/api/ucum/ucum-essence.xml -text
+apps/api/ucum/LICENSE.md -text
+apps/api/ucum/*.xlsx binary
