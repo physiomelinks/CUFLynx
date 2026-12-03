@@ -6,7 +6,8 @@
  * opens a workflow file or run from elsewhere (WorkflowPanel's controls). Below, the open
  * workflow as a chart (WorkflowDiagram): click a step to select it, double-click it to open
  * it (`open-step`: App goes into the step, its plots, progress and analysis), "Change its
- * settings" in its details to change them in its panel on the left (`select-step`), drag it
+ * settings" in its details to change them in its panel on the left (`select-step`; an output
+ * step -- figure, simulate, sweep -- has no panel: its own form opens, `editStep`), drag it
  * to move it,
  * delete it. "New step" puts a new box on the chart, to place and draw arrows to; the next
  * run, of whatever kind, makes it a step of that kind. Arrows are drawn from a box's handle
@@ -200,6 +201,30 @@ const combineInputs = computed(() => (props.layout?.links ?? [])
 const figureDraft = ref(null)
 // the Sweep box whose form is open
 const sweepDraft = ref(null)
+
+// An existing output step whose form is open, by id: a figure step in the Draw figures form,
+// a simulate or sweep step in the Sweep form (a simulate may become a sweep and back).
+const OUTPUT_FORMS = { figure: 'figure', simulate: 'sweep', sweep: 'sweep' }
+const editedFigure = ref(null)
+const editedSweep = ref(null)
+const stepById = (id) => (id ? props.steps.find((s) => s.id === id) ?? null : null)
+const editedFigureStep = computed(() => stepById(editedFigure.value))
+const editedSweepStep = computed(() => stepById(editedSweep.value))
+
+/**
+ * Edit the settings of the step `id`: the one entry for "change this step's settings" (a
+ * click on its box, and a chart menu's Edit settings). An output step opens its own form here
+ * and the form's Save rewrites it in place; any other step is selected, so its panel on the
+ * left opens on it (`select-step`). Returns which form opened ('figure', 'sweep') or null.
+ */
+function editStep(id) {
+  const form = OUTPUT_FORMS[stepById(id)?.kind]
+  if (form === 'figure') editedFigure.value = id
+  else if (form === 'sweep') editedSweep.value = id
+  else emit('select-step', id)
+  return form ?? null
+}
+defineExpose({ editStep })
 function openSweep(id) {
   sweepDraft.value = id
   emit('draft-action', { draft: id, model: null, sweep: true })
@@ -498,7 +523,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @pick="(id) => (picked = id)"
           :can-run="!!run.canRun"
           :can-rename="!!renameStep"
-          @select="(id) => emit('select-step', id)"
+          @select="editStep"
+          @edit-step="editStep"
           @inspect="(id) => (inspected = id)"
           @rename="(id) => (inspected = id)"
           @run-only="(id) => run.run({ only: id })"
@@ -562,6 +588,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         />
         <WorkflowFigureForm
           :draft="figureDraft"
+          :step="editedFigureStep"
           :steps="steps"
           :load="() => editor ? editor.figureFunctions() : Promise.reject(new Error('editing is not available'))"
           :save="(form) => editor ? editor.makeFigure(form) : Promise.resolve('editing is not available')"
@@ -569,17 +596,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :write-script="(form) => editor ? editor.writeFigureScript(form) : Promise.reject(new Error('editing is not available'))"
           :plot="(form) => editor ? editor.plotFigure(form) : Promise.reject(new Error('editing is not available'))"
           :busy="busy || running"
-          @close="figureDraft = null"
+          @close="figureDraft = null; editedFigure = null"
         />
         <WorkflowSweepForm
           :draft="sweepDraft"
+          :step="editedSweepStep"
           :load="studyHasParams && editor ? () => editor.reductionCandidates() : null"
           :parameters-offered="parametersOffered"
           :obs-data="studyObsData"
           :save="(form) => editor ? editor.makeSweep(form) : Promise.resolve('editing is not available')"
           :busy="busy || running"
           @edit-obs-data="emit('edit-obs-data')"
-          @close="sweepDraft = null"
+          @close="sweepDraft = null; editedSweep = null"
         />
         <WorkflowLinkEditor
           :arrow="editedArrow"
@@ -613,7 +641,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @close="inspected = null"
           @run="(which) => { inspected = null; run.run(which) }"
           @cancel="run.cancel()"
-          @select="(id) => fromDetail('select-step', id)"
+          @select="(id) => { inspected = null; editStep(id) }"
           @open-view="(id) => fromDetail('open-step-view', id)"
           @delete="(id) => fromDetail('delete-step', id)"
           @copy="(id) => { inspected = null; onCopy(id) }"

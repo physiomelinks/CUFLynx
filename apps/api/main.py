@@ -5561,7 +5561,9 @@ class WorkflowChooseParametersRequest(BaseModel):
 
 class WorkflowSweepRequest(BaseModel):
     #: The new step (a Simulate or Sweep box, or a model box's Simulation) this makes.
-    draft: str
+    draft: str | None = None
+    #: Or the simulate or sweep step this edits in place (exactly one of the two).
+    step_id: str | None = None
     #: The protocol's obs_data file; absent: the study's (``model_id``) current obs_data.
     obs_data: str | None = None
     model_id: str | None = None
@@ -5602,7 +5604,9 @@ class WorkflowCombineRequest(BaseModel):
 
 
 class WorkflowFigureRequest(BaseModel):
-    draft: str
+    #: The figure action box this makes, or the figure step this edits (exactly one).
+    draft: str | None = None
+    step_id: str | None = None
     #: ``<script>:<function>``, the script relative to the workflow file
     function: str
     #: {parameter: {kind, step}}
@@ -5620,6 +5624,13 @@ class WorkflowFigureScriptRequest(BaseModel):
     #: to write or plot: the script's text
     text: str | None = None
     function: str = ""
+
+
+def _one_step(draft: str | None, step_id: str | None) -> None:
+    """A form makes a new step (``draft``) or edits one (``step_id``): exactly one."""
+    if bool(draft) == bool(step_id):
+        raise HTTPException(status_code=422, detail=(
+            "give either the new step (draft) or the step to edit (step_id)"))
 
 
 def _layout_edit(fn, *args, **kwargs) -> dict:
@@ -5682,18 +5693,21 @@ def workflow_positions(req: WorkflowPositionsRequest) -> dict:
 def workflow_sweep(req: WorkflowSweepRequest) -> dict:
     """Make a Simulate or Sweep box (after the target, or a model box's Simulation) a step:
     CA's ``simulate`` step when no parameter is swept, else its ``sweep`` step
-    (``workflow_layout.make_sweep``), checked by CA. The workflow's Run runs it."""
+    (``workflow_layout.make_sweep``), checked by CA. The workflow's Run runs it. With
+    ``step_id``, that simulate or sweep step is edited in place, keeping its own obs_data
+    unless one is given."""
+    _one_step(req.draft, req.step_id)
     obs = req.obs_data
-    if not obs and req.model_id:
+    if not obs and req.model_id and not req.step_id:
         record = _get_model(req.model_id)
         obs = str(record.obs_path) if record.obs_path else None
-    if not obs:
+    if not obs and not req.step_id:
         raise HTTPException(status_code=422, detail=(
             "a simulation needs a protocol: load an obs_data in the study, or give its file"))
     dt = req.dt if req.dt is not None else engine.dt
     return _layout_edit("make_sweep", req.draft, obs_data=obs, outputs=req.outputs,
                         parameters=req.parameters, design=req.design, zip_groups=req.zip,
-                        settings={"dt": float(dt)} if dt else None)
+                        settings={"dt": float(dt)} if dt else None, step_id=req.step_id)
 
 
 @app.post("/api/workflow/set_values")
@@ -5753,8 +5767,11 @@ def workflow_figure_functions() -> dict:
 @app.post("/api/workflow/figure_step")
 def workflow_figure(req: WorkflowFigureRequest) -> dict:
     """Make a figure action box CA's figure step: a function and the step each of its
-    parameters reads, checked by CA (script included). The workflow's Run draws it."""
-    return _layout_edit("make_figure", req.draft, req.function, req.inputs, req.description)
+    parameters reads, checked by CA (script included). The workflow's Run draws it. With
+    ``step_id``, that figure step is edited in place."""
+    _one_step(req.draft, req.step_id)
+    return _layout_edit("make_figure", req.draft, req.function, req.inputs, req.description,
+                        step_id=req.step_id)
 
 
 def _figure_script_call(fn, *args):

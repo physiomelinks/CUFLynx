@@ -16,6 +16,7 @@ const stubs = {
   WorkflowDraftChoice: true,
   WorkflowSetValuesForm: true,
   WorkflowSweepForm: true,
+  WorkflowFigureForm: true,
   WorkflowStepPrep: true,
   Select: true,
   Message: { template: '<div v-bind="$attrs"><slot /></div>' },
@@ -162,6 +163,75 @@ describe('WorkflowView: the boxes of values by origin', () => {
     v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('origin', 'unrecorded')
     await flushPromises()
     expect(v.findComponent({ name: 'WorkflowEdgeDetail' }).props('originKinds')).toEqual([])
+  })
+})
+
+describe('WorkflowView: an output step edited with its own form', () => {
+  const STEPS = [{ id: 'calibration-1' },
+    { id: 'run', kind: 'simulate', on_target: true, simulate: { outputs: ['m/x'] } },
+    { id: 'scan', kind: 'sweep', on_target: true, sweep: { parameters: { 'm/a': { values: [1] } } } },
+    { id: 'fig16', kind: 'figure', function: 'figures/mine.py:draw', inputs: {} }]
+  const sweepForm = (v) => v.findComponent({ name: 'WorkflowSweepForm' })
+  const figureForm = (v) => v.findComponent({ name: 'WorkflowFigureForm' })
+
+  it("the step window's Change its settings opens an output step's form, another step's panel", async () => {
+    const v = view({ steps: STEPS, editor: { makeSweep: vi.fn(), makeFigure: vi.fn() } })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('inspect', 'run')
+    await flushPromises()
+    v.findComponent({ name: 'WorkflowStepDetail' }).vm.$emit('select', 'run')
+    await flushPromises()
+    expect(sweepForm(v).props('step')).toEqual(STEPS[1])
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toBe(null)
+    expect(v.emitted('select-step')).toBeUndefined()
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('inspect', 'calibration-1')
+    await flushPromises()
+    v.findComponent({ name: 'WorkflowStepDetail' }).vm.$emit('select', 'calibration-1')
+    expect(v.emitted('select-step')).toEqual([['calibration-1']])
+  })
+
+  it("Edit settings (the box's menu) on a figure, simulate or sweep step opens its form; others' panels open", async () => {
+    const makeSweep = vi.fn().mockResolvedValue('')
+    const makeFigure = vi.fn().mockResolvedValue('')
+    const v = view({ steps: STEPS, editor: { makeSweep, makeFigure } })
+    const chart = v.findComponent({ name: 'WorkflowDiagram' })
+
+    chart.vm.$emit('select', 'fig16')
+    await flushPromises()
+    expect(figureForm(v).props('step')).toEqual(STEPS[3])
+    expect(figureForm(v).props('draft')).toBe(null)
+    expect(v.emitted('select-step')).toBeUndefined()
+    await figureForm(v).props('save')({ stepId: 'fig16', function: 'f.py:g', inputs: {} })
+    expect(makeFigure).toHaveBeenCalledWith({ stepId: 'fig16', function: 'f.py:g', inputs: {} })
+    figureForm(v).vm.$emit('close')
+    await flushPromises()
+    expect(figureForm(v).props('step')).toBe(null)
+
+    for (const id of ['run', 'scan']) {
+      chart.vm.$emit('select', id)
+      await flushPromises()
+      expect(sweepForm(v).props('step')).toEqual(STEPS.find((s) => s.id === id))
+      sweepForm(v).vm.$emit('close')
+      await flushPromises()
+      expect(sweepForm(v).props('step')).toBe(null)
+    }
+    expect(v.emitted('select-step')).toBeUndefined()
+
+    // a calibration has a panel: it is selected, and no form opens
+    chart.vm.$emit('select', 'calibration-1')
+    await flushPromises()
+    expect(v.emitted('select-step')).toEqual([['calibration-1']])
+    expect(sweepForm(v).props('step')).toBe(null)
+    expect(figureForm(v).props('step')).toBe(null)
+  })
+
+  it('editStep is the one entry: the chart can ask for it by event, and it is exposed', async () => {
+    const v = view({ steps: STEPS })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('edit-step', 'scan')
+    await flushPromises()
+    expect(sweepForm(v).props('step').id).toBe('scan')
+    expect(v.vm.editStep('fig16')).toBe('figure')
+    expect(v.vm.editStep('calibration-1')).toBe(null)
+    expect(v.emitted('select-step')).toEqual([['calibration-1']])
   })
 })
 
