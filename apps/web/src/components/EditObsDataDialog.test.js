@@ -195,6 +195,18 @@ describe('EditObsDataDialog', () => {
     expect(saveButton(wrapper).attributes('disabled')).toBeDefined()
   })
 
+  it("accepts the data_reference libcuflynx writes on data and prediction items (CA #618)", async () => {
+    getObsDataDocument.mockResolvedValue({
+      ...STUDY_OBS,
+      data_items: [{ ...STUDY_OBS.data_items[0], data_reference: 'Smith et al. 2020, Fig. 3' }],
+      prediction_items: [{ variable: 'm/y', unit: 'dimensionless', experiment_idx: 0, data_reference: 'doi:10.1000/xyz' }],
+    })
+    const wrapper = mountDialog()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="eo-problems"]').exists()).toBe(false)
+    expect(saveButton(wrapper).attributes('disabled')).toBeUndefined()
+  })
+
   it('offers Custom funcs beside the data items', async () => {
     const wrapper = mountDialog()
     await flushPromises()
