@@ -335,8 +335,28 @@ export function useWorkflow(options = {}) {
     }
   }
 
+  // Every time the chart is set, counted: a re-read answered after an edit is out of date.
+  let shown = 0
+  watch(described, () => { shown += 1 }, { flush: 'sync' })
+
+  /**
+   * Re-read the open workflow in the background. It is not an edit, so it leaves `busy`
+   * alone (that would grey out every box's controls for as long as the server takes, and
+   * a server building the boxes' views can take many seconds), and an answer that arrives
+   * after an edit has set the chart is dropped: it was described before the edit, so it
+   * would put back a box just deleted.
+   */
   async function refresh() {
-    const d = await guarded(getWorkflow)
+    const at = shown
+    error.value = ''
+    let d
+    try {
+      d = await getWorkflow()
+    } catch (e) {
+      error.value = errorMessage(e)
+      return null
+    }
+    if (shown !== at) return described.value
     if (d) described.value = d
     return d
   }
