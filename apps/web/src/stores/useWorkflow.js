@@ -4,6 +4,7 @@ import { runTargetFor, targetAfterRun } from '../lib/workflowTarget'
 import {
   cancelWorkflow,
   closeWorkflow,
+  copyWorkflowStep,
   deleteWorkflowStep,
   listWorkflows,
   moveWorkflowStep,
@@ -249,7 +250,7 @@ export function workflowTabs(described) {
 /**
  * A step's state for its tab dot: the live run's word wins while there is one,
  * then CA's record of the run directory (done / not run, and stale when an input
- * changed since).
+ * changed since), with the last run's failed / cancelled the server keeps beside it.
  */
 export function stepState(described, jobStates, stepId) {
   const live = jobStates?.[stepId]
@@ -257,7 +258,25 @@ export function stepState(described, jobStates, stepId) {
   const recorded = described?.status?.steps?.[stepId]
   if (!recorded) return 'not_run'
   if (recorded.status === 'done') return recorded.stale ? 'stale' : 'done'
+  if (recorded.status === 'failed' || recorded.status === 'cancelled') return recorded.status
   return 'not_run'
+}
+
+/**
+ * Each step's status row (CA's, with the last run's saved `error` and `warning`), with the
+ * live run's errors and solver warnings over it: a step the live run has reached shows
+ * only what this run said of it.
+ */
+export function stepResults(described, jobStates = {}, jobErrors = {}, jobWarnings = {}) {
+  const rows = { ...(described?.status?.steps ?? {}) }
+  for (const id of Object.keys(jobStates ?? {})) {
+    if (!rows[id] || ['queued', 'reused'].includes(jobStates[id])) continue
+    const { error, warning, ...rest } = rows[id]
+    rows[id] = rest
+  }
+  for (const [id, error] of Object.entries(jobErrors ?? {})) rows[id] = { ...rows[id], error }
+  for (const [id, warning] of Object.entries(jobWarnings ?? {})) rows[id] = { ...rows[id], warning }
+  return rows
 }
 
 /** The provenance files CA writes into a workflow run, as the server serves them. */
@@ -302,6 +321,13 @@ export function useWorkflow(options = {}) {
 
   const jobState = ref('idle') // idle | running | done | error | cancelled
   const jobStates = ref({})
+  // the live run's {step: error} of every failed step, and {step: "N simulations failed"}
+  const jobErrors = ref({})
+  const jobWarnings = ref({})
+  // This run's steps: {id: {kind, started_at, best_cost, duration_s}} (CA's step events), and
+  // the running calibration step's progress ({step, cost_history, ...}) or null.
+  const stepInfo = ref({})
+  const stepProgress = ref(null)
   const currentStep = ref(null)
   const lines = ref([])
   const jobError = ref('')
@@ -317,6 +343,9 @@ export function useWorkflow(options = {}) {
   )
   // The run's provenance diagram and graph, by URL, once CA has written them.
   const provenance = computed(() => provenanceLinks(described.value))
+  // each step's status row with its error and solver warning (stepResults)
+  const results = computed(() =>
+    stepResults(described.value, jobStates.value, jobErrors.value, jobWarnings.value))
 
   async function guarded(fn) {
     busy.value = true
@@ -331,8 +360,28 @@ export function useWorkflow(options = {}) {
     }
   }
 
+  // Every time the chart is set, counted: a re-read answered after an edit is out of date.
+  let shown = 0
+  watch(described, () => { shown += 1 }, { flush: 'sync' })
+
+  /**
+   * Re-read the open workflow in the background. It is not an edit, so it leaves `busy`
+   * alone (that would grey out every box's controls for as long as the server takes, and
+   * a server building the boxes' views can take many seconds), and an answer that arrives
+   * after an edit has set the chart is dropped: it was described before the edit, so it
+   * would put back a box just deleted.
+   */
   async function refresh() {
-    const d = await guarded(getWorkflow)
+    const at = shown
+    error.value = ''
+    let d
+    try {
+      d = await getWorkflow()
+    } catch (e) {
+      error.value = errorMessage(e)
+      return null
+    }
+    if (shown !== at) return described.value
     if (d) described.value = d
     return d
   }
@@ -414,16 +463,21 @@ export function useWorkflow(options = {}) {
     offset = 0
     jobState.value = 'idle'
     jobStates.value = {}
+    jobErrors.value = {}
+    jobWarnings.value = {}
+    stepInfo.value = {}
+    stepProgress.value = null
     currentStep.value = null
     lines.value = []
     jobError.value = ''
   }
 
-  async function run({ fromStep = '', only = '', numCores = 1, writeCalibrated = false } = {}) {
+  async function run({ fromStep = '', only = '', toStep = '', numCores = 1,
+    writeCalibrated = false } = {}) {
     resetJob()
     jobState.value = 'running'
     try {
-      const { job_id } = await runWorkflow({ fromStep, only, numCores, writeCalibrated })
+      const { job_id } = await runWorkflow({ fromStep, only, toStep, numCores, writeCalibrated })
       jobId = job_id
       await poll()
     } catch (e) {
@@ -441,6 +495,10 @@ export function useWorkflow(options = {}) {
         offset = s.next_offset
       }
       jobStates.value = s.step_states ?? {}
+      jobErrors.value = s.step_errors ?? {}
+      jobWarnings.value = s.step_warnings ?? {}
+      stepInfo.value = s.step_info ?? {}
+      stepProgress.value = s.step_progress ?? null
       currentStep.value = s.current_step ?? null
       if (s.unset_parameters) unset.value = s.unset_parameters
       if (s.state === 'running') {
@@ -501,8 +559,8 @@ export function useWorkflow(options = {}) {
   const target = ref({ mode: 'default' })
   // The working dir's workflows ({path, name, steps, modified}).
   const workflows = ref([])
-  // A delete that would take more steps with it, waiting to be confirmed:
-  // {step, deleted, rewired, dropped}.
+  // A delete that changes other steps, waiting to be confirmed: {step, deleted, dropped}
+  // (the steps that go with it; the references that go, with the parameters that revert).
   const pendingDelete = ref(null)
 
   function newWorkflow() {
@@ -541,8 +599,8 @@ export function useWorkflow(options = {}) {
   }
 
   /**
-   * Delete a step: done at once when the neighbours can be reconnected; else the steps that
-   * would go with it wait in `pendingDelete` for `confirmDelete`.
+   * Delete a step: done at once when no other step takes from it; else what changes waits in
+   * `pendingDelete` for `confirmDelete`.
    */
   async function deleteStep(stepId, confirm = false) {
     const result = await guarded(() => deleteWorkflowStep(stepId, confirm))
@@ -563,6 +621,22 @@ export function useWorkflow(options = {}) {
   }
   function cancelDelete() {
     pendingDelete.value = null
+  }
+
+
+  /**
+   * Paste a copy of a step right below it; returns '' when done (the copy selected), else
+   * why not (the server's reason).
+   */
+  async function copyStep(stepId) {
+    try {
+      const result = await copyWorkflowStep(stepId)
+      described.value = result
+      selected.value = result.copied ?? selected.value
+      return ''
+    } catch (e) {
+      return errorMessage(e)
+    }
   }
 
   /**
@@ -660,6 +734,7 @@ export function useWorkflow(options = {}) {
     moveStep,
     renameStep,
     saveStepSettings,
+    copyStep,
     addDraft,
     chooseDraft,
     deleteDraft,
@@ -688,6 +763,11 @@ export function useWorkflow(options = {}) {
     unset,
     jobState,
     jobStates,
+    jobErrors,
+    jobWarnings,
+    results,
+    stepInfo,
+    stepProgress,
     currentStep,
     lines,
     jobError,

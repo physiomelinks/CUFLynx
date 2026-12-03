@@ -26,6 +26,31 @@ function view(props) {
   return mount(WorkflowView, { props: { target: { mode: 'default' }, ...props }, global: { stubs } })
 }
 
+describe('WorkflowView: New step', () => {
+  it('opens the step prep box with its two labelled groups, and places a chosen box', async () => {
+    const addDraft = vi.fn().mockResolvedValue('new-3')
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, stepKinds: ['calibration', 'set'], editor: { addDraft },
+        described: { workflow: { target: 'm.cellml', steps: [] } } },
+      global: { stubs: { ...stubs, WorkflowStepPrep: false } },
+      attachTo: document.body,
+    })
+    expect(v.find('[data-testid="workflow-step-prep"]').exists()).toBe(false)
+    await v.find('[data-testid="workflow-new-step"]').trigger('click')
+    const prep = v.find('[data-testid="workflow-step-prep"]')
+    expect(prep.find('[data-testid="workflow-prep-group-models"] h4').text()).toBe('Analyse a model')
+    expect(prep.find('[data-testid="workflow-prep-group-actions"] h4').text()).toBe('Act on results')
+    await prep.find('[data-testid="workflow-prep-actions"]').trigger('click')
+    expect(prep.find('[data-testid="workflow-prep-reason-action:sweep"]').text())
+      .toContain("no 'sweep' step")
+    await prep.find('[data-testid="workflow-prep-option-action:set"]').trigger('click')
+    await prep.find('[data-testid="workflow-prep-place"]').trigger('click')
+    await flushPromises()
+    expect(addDraft).toHaveBeenCalledWith(null, null, false, null, 'set')
+    v.unmount()
+  })
+})
+
 describe('WorkflowView: a simulation waiting for its obs_data', () => {
   it('says what varies, and adds the simulation once the study has an obs_data', async () => {
     const makeSweep = vi.fn().mockResolvedValue('')
@@ -154,9 +179,152 @@ describe("WorkflowView: a step's dialog configures it", () => {
     expect(dialog.props('calibrationDefaults')).toEqual(calibrationDefaults)
     expect(dialog.props('adAvailable')).toBe(true)
     dialog.vm.$emit('edit-input', { stepId: 'calibration-1', role: 'obs_data', preselect: [] })
-    dialog.vm.$emit('run', 'calibration-1')
     await flushPromises()
     expect(v.emitted('edit-input')).toEqual([[{ stepId: 'calibration-1', role: 'obs_data', preselect: [] }]])
-    expect(v.emitted('run-step')).toEqual([['calibration-1']])
+  })
+})
+
+describe("WorkflowView: the chart's right-click menu", () => {
+  it("runs a step alone or from it through the panel's own run, and renames in the inspect dialog", async () => {
+    const run = vi.fn()
+    const panel = { setup: () => ({ run }),
+      template: '<div><slot name="steps" :run="run" :can-run="true" /></div>' }
+    const steps = [{ id: 'calibration-1' }]
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps, renameStep: vi.fn() },
+      global: { stubs: { ...stubs, WorkflowPanel: panel } },
+    })
+    const chart = v.findComponent({ name: 'WorkflowDiagram' })
+    expect(chart.props('canRun')).toBe(true)
+    expect(chart.props('canRename')).toBe(true)
+    chart.vm.$emit('run-only', 'calibration-1')
+    chart.vm.$emit('run-from', 'calibration-1')
+    expect(run.mock.calls).toEqual([[{ only: 'calibration-1' }], [{ fromStep: 'calibration-1' }]])
+    chart.vm.$emit('rename', 'calibration-1')
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toEqual(steps[0])
+  })
+})
+
+describe('WorkflowView: running a step from its window', () => {
+  it("runs through the panel's run, and closes the window to show the chart run", async () => {
+    const run = vi.fn()
+    const cancel = vi.fn()
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps: [{ id: 'fit' }] },
+      global: { stubs: { ...stubs,
+        WorkflowPanel: {
+          setup: () => ({ run, cancel }),
+          template: '<div><slot name="steps" :run="run" :can-run="true" :running="true" :cancel="cancel" /></div>',
+        } } },
+    })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('inspect', 'fit')
+    await flushPromises()
+    const detail = v.findComponent({ name: 'WorkflowStepDetail' })
+    expect(detail.props('step')).toEqual({ id: 'fit' })
+    expect(detail.props('canRun')).toBe(true)
+    expect(detail.props('running')).toBe(true)
+    detail.vm.$emit('cancel')
+    expect(cancel).toHaveBeenCalled()
+    detail.vm.$emit('run', { toStep: 'fit' })
+    await flushPromises()
+    expect(run).toHaveBeenCalledWith({ toStep: 'fit' })
+    expect(detail.props('step')).toBe(null)
+  })
+})
+
+describe('WorkflowView: copy and paste a step, and what a delete changes', () => {
+  const steps = [{ id: 'calibration-1' }, { id: 'mcmc-1', kind: 'uq' }]
+
+  it("the box's Copy pastes a copy; Ctrl+C then Ctrl+V on a selected box does too", async () => {
+    const copyStep = vi.fn().mockResolvedValue('')
+    const v = mount(WorkflowView, { attachTo: document.body, props: {
+      target: { mode: 'default' }, steps, copyStep, selected: 'calibration-1' }, global: { stubs } })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('copy', 'mcmc-1')
+    await flushPromises()
+    expect(copyStep).toHaveBeenLastCalledWith('mcmc-1')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true }))
+    await flushPromises()
+    expect(copyStep).toHaveBeenLastCalledWith('calibration-1')
+    expect(copyStep).toHaveBeenCalledTimes(2)
+    v.unmount()
+    // unmounted, the keys do nothing
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true }))
+    expect(copyStep).toHaveBeenCalledTimes(2)
+  })
+
+  it('a paste with nothing copied does nothing, and a refused copy says why', async () => {
+    const copyStep = vi.fn().mockResolvedValue('CA says no')
+    const v = mount(WorkflowView, { attachTo: document.body, props: {
+      target: { mode: 'default' }, steps, copyStep }, global: { stubs } })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', metaKey: true }))
+    expect(copyStep).not.toHaveBeenCalled()
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('copy', 'calibration-1')
+    await flushPromises()
+    expect(v.find('[data-testid="workflow-edit-error"]').text()).toContain('CA says no')
+    v.unmount()
+  })
+
+  it('the delete dialog names the parameters that revert and the steps that go', () => {
+    const v = view({ steps, pendingDelete: { step: 'calibration-1', deleted: ['calibration-1'],
+      dropped: [{ step: 'mcmc-1', key: 'result_from', from: 'calibration-1', parameters: ['alpha'] }] } })
+    expect(v.find('[data-testid="workflow-delete-revert"]').text()).toBe(
+      "mcmc-1 uses the model's own value for alpha (from calibration-1 until now).")
+    expect(v.find('[data-testid="workflow-delete-also"]').exists()).toBe(false)
+    expect(v.find('[data-testid="workflow-confirm-delete-yes"]').text()).toBe('Delete')
+  })
+})
+
+describe('WorkflowView: going into a step (#467)', () => {
+  const steps = [{ id: 'calib-1' }, { id: 'sobol-1', kind: 'sensitivity' }]
+
+  it('a step double-clicked in the chart is opened, not inspected', async () => {
+    const v = view({ steps })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('open', 'calib-1')
+    await flushPromises()
+    expect(v.emitted('open-step')).toEqual([['calib-1']])
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toBe(null)
+  })
+
+  it('a real double-click (two clicks, then dblclick) asks once to open, and never to edit', async () => {
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps },
+      global: { stubs: { ...stubs, WorkflowDiagram: false } },
+    })
+    const box = v.find('[data-testid="workflow-node-calib-1"]')
+    await box.trigger('click')
+    await box.trigger('click')
+    await box.trigger('dblclick')
+    expect(v.emitted('open-step')).toEqual([['calib-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
+  })
+
+  it('a step named in an origin is opened, not marked for editing', async () => {
+    const v = view({ steps })
+    v.findComponent({ name: 'WorkflowEdgeDetail' }).vm.$emit('step', 'calib-1')
+    await flushPromises()
+    expect(v.emitted('open-step')).toEqual([['calib-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
+  })
+
+  it("shows the details of the step asked for (the bar's Details)", () => {
+    const v = view({ steps, inspect: 'sobol-1' })
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toEqual(steps[1])
+  })
+})
+
+describe('WorkflowView: copy follows the box last clicked', () => {
+  it('Ctrl+C copies the box clicked in the chart, not the step being edited', async () => {
+    const copyStep = vi.fn().mockResolvedValue('')
+    const v = mount(WorkflowView, { attachTo: document.body, props: {
+      target: { mode: 'default' }, steps: [{ id: 'calibration-1' }, { id: 'mcmc-1', kind: 'uq' }],
+      copyStep, selected: 'calibration-1' }, global: { stubs } })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('pick', 'mcmc-1')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true }))
+    await flushPromises()
+    expect(copyStep).toHaveBeenCalledWith('mcmc-1')
+    v.unmount()
   })
 })

@@ -42,6 +42,23 @@ describe('WorkflowStepDetail', () => {
     expect(text).toContain('"num_calls_to_function": 30')
   })
 
+  it('runs the step alone, up to it, or from it', async () => {
+    const d = detail(steps[1], { canRun: true })
+    for (const id of ['only', 'to', 'from']) {
+      await d.find(`[data-testid="workflow-step-run-${id}"]`).trigger('click')
+    }
+    expect(d.emitted('run').map(([w]) => w)).toEqual([
+      { only: 'calibration-1' }, { toStep: 'calibration-1' }, { fromStep: 'calibration-1' }])
+    expect(d.find('[data-testid="workflow-step-cancel"]').exists()).toBe(false)
+  })
+
+  it('cannot start a run while one runs, and can cancel it', async () => {
+    const d = detail(steps[1], { canRun: false, running: true })
+    expect(d.find('[data-testid="workflow-step-run-only"]').attributes('disabled')).toBeDefined()
+    await d.find('[data-testid="workflow-step-cancel"]').trigger('click')
+    expect(d.emitted('cancel')).toHaveLength(1)
+  })
+
   it('changes the settings, opens the model, or deletes', async () => {
     const d = detail(steps[1])
     await d.find('[data-testid="workflow-step-detail-edit"]').trigger('click')
@@ -119,7 +136,7 @@ describe('WorkflowStepDetail', () => {
       await d.find('[data-testid="workflow-step-save-run"]').trigger('click')
       await flushPromises()
       expect(saveSettings).toHaveBeenCalledTimes(2)
-      expect(d.emitted('run')).toEqual([['calibration-1']])
+      expect(d.emitted('run')).toEqual([[{ fromStep: 'calibration-1' }]])
     })
 
     it('edits its obs_data in the protocol editor, and takes a params_for_id file', async () => {

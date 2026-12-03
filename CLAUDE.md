@@ -181,12 +181,32 @@ which holds the workflow it ran, so reopening that directory reopens the workflo
 CUFLynx keeps which workflow is open, runs `workflow_runner.py` like the other
 runners (one job; refused while a calibration runs, and vice versa), and loads each
 tab through CA's `workflow_model` -> `import_omex_bytes`, so a step tab is an
-ordinary study. A step's `kind` (calibration, sensitivity, reduction, emulation,
+ordinary study. The workflow is the level **above** a step (`workflowLevel` in `App.vue`,
+#467): `'chart'` gives the centre column to the chart (no plots tabs); double-clicking a box
+(or a `WorkflowMiniMap.vue` dot) goes into the step (`'step'`: `WorkflowBar`'s breadcrumb +
+Details, the mini map, and its Output plots / Progress / Analysis, whose tabs stay inside the
+step); `null` is the plain study. A click on a box only selects it; opening a step
+(`onOpenWorkflowStep`) loads it once, to look at: it never calls `wf.editStep` (only the
+details' "Change its settings", `onSelectWorkflowStep`, does), and a step that has run is
+held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output
+plots' Simulate is pressed, which shows its saved results meanwhile. While a workflow is loaded the column is always in it (no
+toggle): loading one goes to `'chart'`, and only the bar's Close workflow (`wf.close()`) leaves.
+With none loaded the bar is one entry, "Workflows: open or start one", to the chart's open/new
+controls, with "Back to the study". **A step's failure is kept on the step** (#465): the job keeps every
+`step_failed` as `step_errors`, puts a failure before any step started on the step about to
+run (`only` / `from_step` / first queued), cancels queued steps on cancel, and counts CA's
+`simulation failed` lines per step as `step_warnings`. CA's `workflow_status` knows only done
+and not run, so the last run's failed/cancelled steps, errors and warnings are saved in the run
+directory as `cuflynx_step_status.json` (`STEP_STATUS_FILE`; a step that later finishes drops
+its entry, and the file goes when empty) and merged into `describe()`'s status rows
+(`status`, `error`, `warning`), which the chart's boxes read; drop it once CA records failures.
+Not yet: a failed run started from a panel (study workflow) is not marked on its step.
+A step's `kind` (calibration, sensitivity, reduction, emulation,
 identifiability; CA #585) is shown in the step list with what it takes from where; a
 reduction has no model, so no tab. Neither has a `figure` step (CA #705): its arrows are its
 inputs (`input:<parameter>`, `figureInputs`), describe's status lists the files a done one drew
 (`ca_run_history.step_figures`, rebased onto the run dir), `/api/workflow/figure` serves only
-those, and Analysis shows them (`lib/workflowFigures.js`). A **Draw figures** action box makes one (`WorkflowFigureForm.vue`, `workflow_layout.figure_functions` / `make_figure`, `POST /api/workflow/figure_step`): a function of libcuflynx's standard figures (copied beside the workflow by its `write_standard_figures` when first named) or of a script under `figures/`, and per parameter a step and one of CA's `INPUT_KINDS` that step's kind gives; CA declares no kind per parameter, so the form only guesses one named like the parameter (or a one-input function), and the user picks the rest. `make_figure` runs CA's `check_script` too, which `parse_workflow` does not. A `simulate` step is shown like a sweep. The chart's boxes of where values come from cover every value of the target, each in one box by the origin its parameters file records, from CA's plan (`target_values`, `workflow_edges.parameter_origins`): a value a step calibrates stays in its origin's box, marked "calibrated in <step>", and one with none (or inherited) that a step calibrates is "to be calibrated"; a libcuflynx without `target_values` gives the provenance graph's boxes. **Export .omex** (`/api/workflow/export`) puts the
+those, and Analysis shows them (`lib/workflowFigures.js`). A **Draw figures** action box makes one (`WorkflowFigureForm.vue`, `workflow_layout.figure_functions` / `make_figure`, `POST /api/workflow/figure_step`): a function of libcuflynx's standard figures (copied beside the workflow by its `write_standard_figures` when first named) or of a script under `figures/`, and per parameter a step and one of CA's `INPUT_KINDS` that step's kind gives; CA declares no kind per parameter, so the form only guesses one named like the parameter (or a one-input function), and the user picks the rest. `make_figure` runs CA's `check_script` too, which `parse_workflow` does not. A `simulate` step is shown like a sweep. A stage or outputs column of the chart holding two boxes or more folds into one summary box (its header's chevron; arrows to its boxes end on that box; a column left with one box unfolds); the folds are a viewing preference, kept only in the browser (`localStorage` `cuflynx-workflow-folds:<workflow path>`, a stage by the layout's raw column, an outputs column as `out:<n>` after the target), never in the layout file. The chart's boxes of where values come from cover every value of the target, each in one box by the origin its parameters file records, from CA's plan (`target_values`, `workflow_edges.parameter_origins`): a value a step calibrates stays in its origin's box, marked "calibrated in <step>", and one with none (or inherited) that a step calibrates is "to be calibrated"; a libcuflynx without `target_values` gives the provenance graph's boxes. **Export .omex** (`/api/workflow/export`) puts the
 target model and the workflow as CA's `pack_workflow` packs it under `workflow/` in an
 archive (no results), and a study sent from a workflow tab carries the pack too; an
 imported archive's `workflow/` is unpacked whole into the uploads dir and offered, so

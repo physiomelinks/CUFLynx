@@ -16,8 +16,10 @@ vi.mock('../lib/api', () => ({
   moveWorkflowStep: vi.fn(),
   renameWorkflowStep: vi.fn(),
   saveWorkflowStepSettings: vi.fn(),
+  copyWorkflowStep: vi.fn(),
   addWorkflowDraft: vi.fn(),
   drawWorkflowLink: vi.fn(),
+  deleteWorkflowDraft: vi.fn(),
   getWorkflowWarmUp: vi.fn(),
   buildWorkflowTabs: vi.fn(),
   workflowProvenanceUrl: (name, v) => `/api/workflow/provenance/${name}?v=${v}`,
@@ -32,8 +34,10 @@ import {
   moveWorkflowStep,
   renameWorkflowStep,
   saveWorkflowStepSettings,
+  copyWorkflowStep,
   addWorkflowDraft,
   drawWorkflowLink,
+  deleteWorkflowDraft,
   buildWorkflowTabs,
   getWorkflowWarmUp,
   followWorkingDir,
@@ -53,6 +57,7 @@ import {
   provenanceLinks,
   reductionWords,
   selectionWords,
+  stepResults,
   stepState,
   useWorkflow,
   workflowTabs,
@@ -276,6 +281,36 @@ describe('stepState', () => {
     expect(stepState(DESCRIBED, { fit_a: 'reused' }, 'fit_a')).toBe('done')
     expect(stepState({ loaded: true }, {}, 'fit_a')).toBe('not_run')
   })
+
+  it('reads the failed and cancelled the server kept from the last run (#465)', () => {
+    const saved = { loaded: true, status: { steps: {
+      fit_a: { status: 'failed', error: 'no data' },
+      rest: { status: 'cancelled' } } } }
+    expect(stepState(saved, {}, 'fit_a')).toBe('failed')
+    expect(stepState(saved, {}, 'rest')).toBe('cancelled')
+  })
+})
+
+describe('stepResults', () => {
+  const saved = { loaded: true, status: { steps: {
+    fit_a: { status: 'failed', error: 'no data', warning: '2 simulations failed' },
+    rest: { status: 'done', best_cost: 1 } } } }
+
+  it('gives each step the saved error and warning', () => {
+    const rows = stepResults(saved)
+    expect(rows.fit_a.error).toBe('no data')
+    expect(rows.fit_a.warning).toBe('2 simulations failed')
+    expect(rows.rest).toEqual({ status: 'done', best_cost: 1 })
+  })
+
+  it('shows only what the live run says of a step it reached', () => {
+    expect(stepResults(saved, { fit_a: 'running' }).fit_a).toEqual({ status: 'failed' })
+    expect(stepResults(saved, { fit_a: 'queued' }).fit_a.error).toBe('no data')
+    const rows = stepResults(saved, { fit_a: 'failed', rest: 'failed' },
+      { fit_a: 'again', rest: 'too' }, { rest: '1 simulation failed' })
+    expect(rows.fit_a.error).toBe('again')
+    expect(rows.rest).toMatchObject({ best_cost: 1, error: 'too', warning: '1 simulation failed' })
+  })
 })
 
 describe('useWorkflow', () => {
@@ -339,6 +374,8 @@ describe('useWorkflow', () => {
     getWorkflowStatus
       .mockResolvedValueOnce({ state: 'running', lines: ['a'], next_offset: 1,
                                step_states: { fit_a: 'running', rest: 'queued' },
+                               step_info: { fit_a: { kind: 'calibration', started_at: 5 } },
+                               step_progress: { step: 'fit_a', cost_history: [[2]] },
                                current_step: 'fit_a' })
       .mockResolvedValueOnce({ state: 'done', lines: ['b'], next_offset: 2,
                                step_states: { fit_a: 'done', rest: 'done' },
@@ -346,16 +383,31 @@ describe('useWorkflow', () => {
     getWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow({ intervalMs: 10 })
     await wf.run({ fromStep: 'fit_a', numCores: 2 })
-    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: 'fit_a', only: '', numCores: 2,
-                                               writeCalibrated: false })
+    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: 'fit_a', only: '', toStep: '',
+                                               numCores: 2, writeCalibrated: false })
     expect(wf.running.value).toBe(true)
     expect(wf.currentStep.value).toBe('fit_a')
+    expect(wf.stepInfo.value.fit_a.kind).toBe('calibration')
+    expect(wf.stepProgress.value.step).toBe('fit_a')
     expect(wf.stateOf('rest')).toBe('queued')
     await vi.advanceTimersByTimeAsync(20)
     expect(wf.jobState.value).toBe('done')
     expect(wf.lines.value).toEqual(['a', 'b'])
     expect(getWorkflow).toHaveBeenCalled()
+    // the finished status has no running step, so no step's curves
+    expect(wf.stepProgress.value).toBe(null)
     vi.useRealTimers()
+  })
+
+  it('runs up to a step', async () => {
+    runWorkflow.mockResolvedValueOnce({ job_id: 'j2' })
+    getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+                                              step_states: { fit_a: 'done', rest: 'done' } })
+    getWorkflow.mockResolvedValueOnce(DESCRIBED)
+    const wf = useWorkflow({ intervalMs: 10 })
+    await wf.run({ toStep: 'rest' })
+    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: '', only: '', toStep: 'rest',
+                                               numCores: 1, writeCalibrated: false })
   })
 
   it('follows the tabs\' build until it pauses, then builds all when asked', async () => {
@@ -503,7 +555,7 @@ describe('useWorkflow: the Workflow view', () => {
     wf.described.value = STUDY
     wf.editStep('mcmc-1')
     deleteWorkflowStep.mockResolvedValueOnce({
-      applied: false, deleted: ['calibration-1', 'mcmc-1'], rewired: [], dropped: [],
+      applied: false, deleted: ['calibration-1', 'mcmc-1'], dropped: [],
     })
     await wf.deleteStep('calibration-1')
     expect(wf.pendingDelete.value.deleted).toEqual(['calibration-1', 'mcmc-1'])
@@ -511,7 +563,7 @@ describe('useWorkflow: the Workflow view', () => {
 
     const after = { ...STUDY, workflow: { workflow_name: 'study', steps: [] } }
     deleteWorkflowStep.mockResolvedValueOnce({
-      applied: true, deleted: ['calibration-1', 'mcmc-1'], rewired: [], dropped: [], workflow: after,
+      applied: true, deleted: ['calibration-1', 'mcmc-1'], dropped: [], workflow: after,
     })
     await wf.confirmDelete()
     expect(deleteWorkflowStep).toHaveBeenLastCalledWith('calibration-1', true)
@@ -568,6 +620,19 @@ describe('useWorkflow: the Workflow view', () => {
     expect(wf.described.value).toEqual(saved)
   })
 
+  it('a pasted copy is shown and selected; a refused one says why', async () => {
+    const wf = useWorkflow()
+    wf.described.value = STUDY
+    const pasted = { ...STUDY, copied: 'calibration-1-copy' }
+    copyWorkflowStep.mockResolvedValueOnce(pasted)
+    expect(await wf.copyStep('calibration-1')).toBe('')
+    expect(copyWorkflowStep).toHaveBeenCalledWith('calibration-1')
+    expect(wf.described.value).toEqual(pasted)
+    expect(wf.selected.value).toBe('calibration-1-copy')
+    copyWorkflowStep.mockRejectedValueOnce({ response: { data: { detail: 'CA says no' } } })
+    expect(await wf.copyStep('calibration-1')).toBe('CA says no')
+  })
+
   it('New step puts a box on the chart that the next run makes; a refused arrow says why', async () => {
     const wf = useWorkflow()
     wf.described.value = STUDY
@@ -605,5 +670,50 @@ describe('useWorkflow: the Workflow view', () => {
     wf.described.value = { loaded: false }
     await wf.listIn('/w')
     expect(loadWorkflow).not.toHaveBeenCalled()
+  })
+})
+
+describe('re-reading the open workflow', () => {
+  const withDraft = { loaded: true, layout: { drafts: [{ id: 'new-1' }] } }
+  const without = { loaded: true, layout: { drafts: [] } }
+
+  it('drops an answer described before an edit, so a deleted box stays deleted', async () => {
+    const wf = useWorkflow()
+    wf.described.value = withDraft
+    let answer
+    getWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const reading = wf.refresh()
+    deleteWorkflowDraft.mockResolvedValueOnce(without)
+    expect(await wf.deleteDraft('new-1')).toBe('')
+    answer(withDraft) // the slow re-read lands after the delete
+    await reading
+    expect(wf.described.value).toEqual(without)
+  })
+
+  it('still shows the answer when nothing was edited meanwhile', async () => {
+    const wf = useWorkflow()
+    wf.described.value = withDraft
+    getWorkflow.mockResolvedValueOnce(without)
+    expect(await wf.refresh()).toEqual(without)
+    expect(wf.described.value).toEqual(without)
+  })
+
+  it('leaves busy alone, so a slow re-read does not grey out the boxes', async () => {
+    const wf = useWorkflow()
+    let answer
+    getWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const reading = wf.refresh()
+    expect(wf.busy.value).toBe(false)
+    answer(without)
+    await reading
+  })
+
+  it('reports a failed re-read and keeps the chart', async () => {
+    const wf = useWorkflow()
+    wf.described.value = withDraft
+    getWorkflow.mockRejectedValueOnce(new Error('server gone'))
+    expect(await wf.refresh()).toBeNull()
+    expect(wf.error.value).toBe('server gone')
+    expect(wf.described.value).toEqual(withDraft)
   })
 })

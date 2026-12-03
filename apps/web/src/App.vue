@@ -10,10 +10,12 @@ import CalibrationPanel from './components/CalibrationPanel.vue'
 import EmulatorPanel from './components/EmulatorPanel.vue'
 import ProgressPanel from './components/ProgressPanel.vue'
 import { applyReopenedProgress } from './lib/runProgress'
+import { runSteps } from './lib/workflowRunState'
 import SensitivityPanel from './components/SensitivityPanel.vue'
 import UQPanel from './components/UQPanel.vue'
 import WorkflowBar from './components/WorkflowBar.vue'
 import WorkflowView from './components/WorkflowView.vue'
+import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
 import { PANEL_KINDS, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { workflowFigures } from './lib/workflowFigures'
 import EditObsDataDialog from './components/EditObsDataDialog.vue'
@@ -31,7 +33,7 @@ import Dialog from 'primevue/dialog'
 import FileBrowserDialog from './components/FileBrowserDialog.vue'
 import TourOverlay from './components/TourOverlay.vue'
 import { TOUR_STEPS } from './lib/tourSteps'
-import { readStoredWorkingDir, storeWorkingDir, workingDirRefusal } from './lib/workingDir'
+import { readStoredWorkingDir, storeWorkingDir, workingDirFromUrl, workingDirRefusal } from './lib/workingDir'
 
 import { useModel } from './stores/useModel'
 import { useSliders, shouldUseLog } from './stores/useSliders'
@@ -39,6 +41,7 @@ import { useSimResult } from './stores/useSimResult'
 import { useObsData } from './stores/useObsData'
 import { useParamsForId } from './stores/useParamsForId'
 import { useCalibration, applyBestParams, expandBestFitParams } from './stores/useCalibration'
+import { pointToSliderValues } from './lib/pointParams'
 import { useEmulator } from './stores/useEmulator'
 import { useSensitivity } from './stores/useSensitivity'
 import { useUQ } from './stores/useUQ'
@@ -46,6 +49,7 @@ import { anyRunEnded, useWorkflow } from './stores/useWorkflow'
 import { useParamReduction, useIdentifiabilityAnalysis } from './stores/useIdentifiability'
 import {
   getVariables,
+  getUnitOptions,
   // No `simulate`: a run is a protocol run now, because the run window is the
   // protocol's and a single run has no other way to say how long it lasts.
   runProtocol,
@@ -93,6 +97,8 @@ import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
 import WorkflowChoiceDialog from './components/WorkflowChoiceDialog.vue'
+import WorkingDirSwitchDialog from './components/WorkingDirSwitchDialog.vue'
+import { useWorkingDirSwitch } from './stores/useWorkingDirSwitch'
 import { requestNotificationPermission } from './lib/notify'
 import { useRunNotifications } from './stores/useRunNotifications'
 import { useSavedRuns } from './stores/useSavedRuns'
@@ -147,8 +153,11 @@ const canRun = computed(() => model.hasModel.value && obs.hasProtocol.value)
 // The working dir: every input and output of the study is kept there. Chosen at
 // startup (see the working-dir prompt) and remembered across sessions; runs are
 // refused until one is set.
-const workingDir = ref(readStoredWorkingDir())
-watch(workingDir, (v) => storeWorkingDir(v))
+const workingDir = ref(workingDirFromUrl() || readStoredWorkingDir())
+watch(workingDir, (v) => storeWorkingDir(v), { immediate: true })
+
+// A new working dir while a workflow runs asks first (cancel and switch, or a new window).
+const dirSwitch = useWorkingDirSwitch(workingDir, wf)
 
 // The workflow bar shows the working dir's study workflow: a new working dir (or a
 // reload with one stored) closes another folder's and opens this one's. Debounced, as
@@ -160,7 +169,9 @@ watch(
     clearTimeout(followTimer)
     const dir = (v || '').trim()
     if (dir && !/^([a-zA-Z]:)?[\\/]/.test(dir)) return
-    followTimer = setTimeout(() => wf.followWorkingDir(dir), 400)
+    followTimer = setTimeout(() => {
+      dirSwitch.follow(dir)
+    }, 400)
   },
   { immediate: true },
 )
@@ -663,7 +674,8 @@ const workflowFileSteps = computed(() =>
 )
 const workflowDetails = computed(() => Object.fromEntries(wf.tabs.value.map((t) => [t.id, t])))
 // CA's status of each step ({status, stale, best_cost, duration_s, ...}), for the chart's boxes.
-const workflowResults = computed(() => wf.described.value?.status?.steps ?? {})
+// with the last run's error and solver warning of each step (useWorkflow.stepResults)
+const workflowResults = computed(() => wf.results.value)
 // what the workflow's figure steps drew, for the Analysis tab
 const workflowFigureList = computed(() => workflowFigures(workflowFileSteps.value, workflowResults.value))
 
@@ -677,10 +689,11 @@ const PANEL_REFS = { calibration: calibrationPanel, sensitivity: sensitivityPane
   emulator: emulatorPanel, ia: iaPanel }
 
 /**
- * A step clicked in the Workflow view: it is selected and its view opens as the study.
- * A step a panel makes also opens that panel on the left with its settings, and the next
- * run from it changes this step (and reruns what takes from it); a run of another kind
- * leaves it alone (runTargetFor).
+ * A step's settings to change (its details' "Change its settings"): the next run from its
+ * panel changes this step (and reruns what takes from it); a run of another kind leaves it
+ * alone (runTargetFor). Its panel opens on the left with its settings, and the step loads as
+ * the study (loadWorkflowStep). Only this marks a step "Editing": opening one to look at it
+ * (onOpenWorkflowStep) does not.
  */
 async function onSelectWorkflowStep(stepId) {
   const step = workflowFileSteps.value.find((s) => s.id === stepId)
@@ -698,17 +711,70 @@ async function onSelectWorkflowStep(stepId) {
     await nextTick()
     fill()
   }
-  // the step becomes the current study, so Imports show its model, obs_data and
-  // params_for_id; a sweep or simulation on the target shows the target's model with its own
-  // obs_data and params_for_id, and a step with no model at all (a set, a figure, a
-  // reduction) has nothing to load
+  const loaded = await loadWorkflowStep(step)
+  // a study loaded may re-seed a panel's defaults: fill it again, if still this step's
+  if (loaded && fill && wf.target.value?.step === stepId) fill()
+}
+
+// A step that has run, opened: its saved results are what is shown (Progress, Analysis), and
+// the Output plots say so (`savedView`, the step's id) rather than starting a live run of
+// the model it loaded. `liveHold` keeps the debounced watcher from running while the load
+// is in ('loading'), then while the parameters and obs_data are still the ones it loaded
+// (`{params, obs}`): a slider moved, a value changed or Simulate runs it as always.
+const savedView = ref(null)
+let liveHold = null
+let holdSeq = 0
+function releaseLiveHold() {
+  liveHold = null
+  savedView.value = null
+}
+function liveRunHeld() {
+  if (!liveHold) return false
+  if (liveHold === 'loading') return true
+  if (liveHold.params === JSON.stringify(sliders.paramDict.value)
+    && liveHold.obs === obs.obsData.value) return true
+  releaseLiveHold()
+  return false
+}
+/** The Output plots' Simulate, on a step's saved results: the live run at these values. */
+function onSimulateSavedStep() {
+  releaseLiveHold()
+  runSimulation()
+}
+
+/**
+ * Load a step as the current study, so Imports show its model, obs_data and params_for_id;
+ * a sweep or simulation on the target shows the target's model with its own obs_data and
+ * params_for_id, and a step with no model at all (a set, a figure, a reduction) has nothing
+ * to load. A step that has run (done, or stale) is held from the live run (`liveHold`).
+ */
+async function loadWorkflowStep(step) {
+  const stepId = step.id
   const view = workflowDetails.value[stepId]?.viewable !== false ? stepId
     : step.on_target ? 'target' : null
-  if (view) {
-    const loaded = await onSelectWorkflowTab(view, view === stepId ? {} : { inputsFrom: stepId })
-    // a study loaded may re-seed a panel's defaults: fill it again, if still this step's
-    if (loaded && fill && wf.target.value?.step === stepId) fill()
+  if (!view) return false
+  const mine = ++holdSeq
+  const hold = ['done', 'stale'].includes(wf.stateOf(stepId))
+  if (hold) {
+    liveHold = 'loading'
+    savedView.value = null
+  } else releaseLiveHold()
+  let loaded = false
+  try {
+    loaded = await onSelectWorkflowTab(view, view === stepId ? {} : { inputsFrom: stepId })
+  } finally {
+    if (hold && mine === holdSeq) {
+      if (loaded) {
+        // the watchers the load set off have run (and been held) by the next tick
+        await nextTick()
+        if (mine === holdSeq) {
+          liveHold = { params: JSON.stringify(sliders.paramDict.value), obs: obs.obsData.value }
+          savedView.value = stepId
+        }
+      } else liveHold = null
+    }
   }
+  return loaded
 }
 
 /** "New step": the next run, of whatever kind, is added as a step. */
@@ -876,6 +942,16 @@ function refuseWithoutWorkingDir(store, stateKey = 'state', errorKey = 'error') 
   store[errorKey].value = refusal
   return true
 }
+
+// The workflow run for the Progress tab: each step it runs, in the workflow's order.
+const workflowRun = computed(() => (wf.jobState.value === 'idle' ? null : {
+  steps: runSteps(workflowFileSteps.value.map((s) => s.id), wf.jobStates.value, wf.stepInfo.value),
+  state: wf.jobState.value,
+  error: wf.jobError.value,
+}))
+// A running calibration step's curves are the Calibration section's (no calibration of the
+// panel's can run beside a workflow).
+watch(() => wf.stepProgress.value, (p) => { if (p) calib.applyProgress(p) })
 
 function onRunWorkflow(which) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
@@ -1240,9 +1316,62 @@ for (const [job, kind] of [[calib, 'calibration'], [sa, 'sensitivity'], [uq, 'uq
   )
 }
 
-// The Workflow view, dropped down over the centre column from the Workflow bar (the
-// Output plots, Progress and Analysis tabs wait minimised at the bottom).
-const workflowOpen = ref(false)
+// The Workflow view's level in the centre column: null (the plain study, with no workflow
+// loaded), 'chart' (the whole chart and its run controls, no plots tabs) or 'step' (inside
+// one step, `workflowStep`: the bar's breadcrumb, the mini map, and its Output plots,
+// Progress and Analysis tabs, which then stay inside the step). While a workflow is loaded
+// the column is always in it: only the bar's Close workflow, which closes it, gets out.
+const workflowLevel = ref(null)
+const workflowStep = ref(null)
+// The step whose details the chart shows (the bar's Details, inside a step), or null.
+const workflowInspect = ref(null)
+// Whether the Workflow view is open, at either level: opening it goes to the chart. It is
+// closed only with no workflow loaded.
+const workflowOpen = computed({
+  get: () => workflowLevel.value !== null,
+  set: (open) => {
+    if (open) workflowLevel.value = workflowLevel.value ?? 'chart'
+    else if (!wf.loaded.value) workflowLevel.value = null
+  },
+})
+// A workflow loaded (opened, made by a run, restored on a reload): to its chart. Closed
+// (or gone): back to the study.
+watch(() => wf.loaded.value, (loaded, before) => {
+  if (loaded && workflowLevel.value === null) workflowLevel.value = 'chart'
+  else if (!loaded && before) workflowLevel.value = null
+}, { immediate: true })
+/** The bar's Close workflow: close it, back to the plain study. */
+async function onCloseWorkflow() {
+  await wf.close()
+  if (!wf.loaded.value) workflowLevel.value = null
+}
+/**
+ * Into a step (a double-click in the chart, a dot of the mini map): it opens as the study,
+ * once, to look at. It is not marked for editing (wf.target stays as it was) and its panel
+ * is left alone; one that has run shows its saved results with no live run (loadWorkflowStep).
+ */
+async function onOpenWorkflowStep(stepId) {
+  // the step already open: nothing to load again
+  if (workflowLevel.value === 'step' && workflowStep.value === stepId) return
+  workflowInspect.value = null
+  workflowStep.value = stepId
+  workflowLevel.value = 'step'
+  const step = workflowFileSteps.value.find((s) => s.id === stepId)
+  if (!step) return
+  wf.error.value = ''
+  await loadWorkflowStep(step)
+}
+/** The bar's Details, inside a step: back to the chart, with the step's details open. */
+function onWorkflowStepDetails() {
+  workflowInspect.value = workflowStep.value
+  workflowLevel.value = 'chart'
+}
+// a step gone (deleted, another workflow opened): back to the chart
+watch(workflowFileSteps, (steps) => {
+  if (workflowLevel.value === 'step' && !steps.some((st) => st.id === workflowStep.value)) {
+    workflowLevel.value = 'chart'
+  }
+})
 watch(workflowOpen, async (open) => {
   if (open) {
     await wf.refresh()
@@ -2082,7 +2211,10 @@ onMounted(() => {
   // waiting on arrived last, after everything they could not see. Nothing below
   // feeds this dialog -- it opens at $HOME and only ever *writes* workingDir --
   // so it does not have to wait for any of it.
-  workingDirSetupOpen.value = true
+  // A window opened on a working dir (New window, ?working_dir=) has its answer already,
+  // and opens what is there as its Load would.
+  workingDirSetupOpen.value = !workingDirFromUrl()
+  if (workingDirFromUrl()) loadOutputsFromDirectory()
 
   // ...and the six are independent of each other too, so they go out together
   // rather than in a chain: the wait is now the slowest one, not the sum. Each
@@ -2737,12 +2869,17 @@ watch(
   },
 )
 
+// model unit -> [{ unit, factor }], for each plot's unit converter (#136)
+const unitOptions = ref({})
+
 async function onModelLoaded(data) {
   // Not awaited: the solver settings an import adopted only need to reach the
   // Settings dialog, and the model must not wait on them.
   refreshConfig()
   // a reload's summary describes what it loaded: not a model loaded after it
   loadedOutputsSummary.value = ''
+  // any model but a step's own load (loadWorkflowStep) runs live as always
+  if (liveHold !== 'loading') releaseLiveHold()
   model.setModel(data)
   // An archive that carries a calibration_workflow.json: offer it in the Workflow
   // tab rather than opening it, which would replace this study with its tabs --
@@ -2767,6 +2904,14 @@ async function onModelLoaded(data) {
   // The backend is a property of the model for an external python one, so it is
   // set here rather than left to the user (and left locked in Settings).
   syncFormatToModel()
+  // The common units each variable can be plotted in (#136); a plot without them
+  // still converts by a typed unit and factor.
+  unitOptions.value = {}
+  getUnitOptions(data.model_id)
+    .then((res) => {
+      if (model.modelId.value === data.model_id) unitOptions.value = res?.options ?? {}
+    })
+    .catch(() => {})
   try {
     const vars = await getVariables(data.model_id)
     model.setVariables(vars)
@@ -2832,6 +2977,31 @@ function onResetUqMedian() {
   if (!median) return
   applyBestParams(sliders, paramsForId.paramSpecs.value, median)
   runSimulation()
+}
+
+// A point clicked in a Progress or emulator plot sets the sliders to its parameters
+// (#272), through the best-fit write-back so a group lands on its one slider.
+// Parameters without a slider are named rather than given a new one.
+const pointNotice = ref(null)
+
+function onSetParamsFromPoint({ labels, values, source }) {
+  const { values: found, unmatched } = pointToSliderValues(
+    labels,
+    values,
+    sliders.sliders,
+    paramsForId.paramSpecs.value,
+  )
+  const count = Object.keys(found).length
+  if (count) {
+    applyBestParams(sliders, paramsForId.paramSpecs.value, found)
+    runSimulation()
+  }
+  pointNotice.value = {
+    text: count
+      ? `Parameters set to ${source} (${count} value${count === 1 ? '' : 's'}).`
+      : `Nothing set from ${source}: none of its parameters has a slider.`,
+    unmatched,
+  }
 }
 
 // --- Save / load slider values to a file (.npy default, .csv) — issue #106 ---
@@ -3043,6 +3213,8 @@ function onObsDataLoaded(payload) {
 let timer = null
 function scheduleRun() {
   if (!canRun.value) return
+  // a step opened on its saved results, until something is changed (liveHold)
+  if (liveRunHeld()) return
   clearTimeout(timer)
   // Drop any pending or in-flight gradient first: the parameters it is about
   // have just changed, and left running it would hold the engine while the user
@@ -3086,6 +3258,8 @@ async function runSimulation() {
   // purpose: the top bar already says what is missing, and a failed request or a
   // spinner left turning would present it as a fault instead.
   if (!canRun.value) return
+  // a live run replaces a step's saved results in the plots
+  releaseLiveHold()
   sim.setRunning()
   const started = performance.now()
   // The parameters this run is about, for the em cost beside it to be checked
@@ -3647,15 +3821,30 @@ watch(() => obs.obsData.value, scheduleRun)
         </div>
       </aside>
 
-      <section class="col col-center" :class="{ 'wf-open': workflowOpen }">
+      <section class="col col-center" :class="{ 'wf-open': workflowLevel === 'chart' }">
         <WorkflowBar
           :name="wf.name.value"
-          :open="workflowOpen"
+          :loaded="wf.loaded.value"
+          :level="workflowLevel"
+          :step="workflowLevel === 'step' ? workflowStep : null"
           :summary="workflowSummary"
-          @toggle="workflowOpen = !workflowOpen"
+          @enter="workflowOpen = true"
+          @leave="workflowOpen = false"
+          @back="workflowLevel = 'chart'"
+          @details="onWorkflowStepDetails"
+          @close="onCloseWorkflow"
+        />
+        <WorkflowMiniMap
+          v-if="workflowLevel === 'step'"
+          :steps="workflowFileSteps"
+          :states="workflowStates"
+          :current="workflowStep"
+          :layout="wf.described.value?.layout ?? null"
+          @open="onOpenWorkflowStep"
         />
         <WorkflowView
-          v-if="workflowOpen"
+          v-if="workflowLevel === 'chart'"
+          :inspect="workflowInspect"
           :workflows="wf.workflows.value"
           :open-path="wf.loaded.value ? (wf.described.value?.path ?? null) : null"
           :target="wf.target.value"
@@ -3671,6 +3860,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :calibration-defaults="calibDefaults"
           :gradient-sources="gradientSources"
           :ad-available="adAvailable"
+          :copy-step="(step) => wf.copyStep(step)"
           :layout="wf.described.value?.layout ?? null"
           :link-kinds="wf.described.value?.link_kinds ?? {}"
           :fixed-parameters="!!wf.described.value?.fixed_parameters"
@@ -3694,6 +3884,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :view="wf.view.value"
           :job-state="wf.jobState.value"
           :current-step="wf.currentStep.value"
+          :job-states="wf.jobStates.value"
           :job-error="wf.jobError.value"
           :lines="wf.lines.value"
           :error="wf.error.value"
@@ -3712,16 +3903,16 @@ watch(() => obs.obsData.value, scheduleRun)
           @edit-obs-data="openObsDataEditor"
           @reduction-made="onReductionMade"
           @select-step="onSelectWorkflowStep"
+          @open-step="onOpenWorkflowStep"
           @delete-step="(id) => wf.deleteStep(id)"
           @confirm-delete="wf.confirmDelete()"
           @cancel-delete="wf.cancelDelete()"
           @move-step="({ step, index }) => wf.moveStep(step, index)"
           @open-step-view="onSelectWorkflowTab"
           @open="onOpenWorkflow"
-          @close="wf.close()"
+          @close="onCloseWorkflow"
           @select="onSelectWorkflowTab"
           @run="onRunWorkflow"
-          @run-step="(id) => onRunWorkflow({ fromStep: id })"
           @cancel="wf.cancel()"
           @open-settings="settingsOpen = true"
           @edit-input="onEditStepInput"
@@ -3745,17 +3936,17 @@ watch(() => obs.obsData.value, scheduleRun)
         <div class="left-tabs center-tabs" data-testid="center-tabs">
           <button
             class="left-tab"
-            :class="{ active: centerTab === 'plots' && !workflowOpen }"
+            :class="{ active: centerTab === 'plots' && workflowLevel !== 'chart' }"
             data-testid="tab-plots"
-            @click="centerTab = 'plots'; workflowOpen = false"
+            @click="centerTab = 'plots'"
           >
             Output plots
           </button>
           <button
             class="left-tab"
-            :class="{ active: centerTab === 'progress' && !workflowOpen }"
+            :class="{ active: centerTab === 'progress' && workflowLevel !== 'chart' }"
             data-testid="tab-progress"
-            @click="centerTab = 'progress'; workflowOpen = false"
+            @click="centerTab = 'progress'"
           >
             Progress
             <span
@@ -3766,9 +3957,9 @@ watch(() => obs.obsData.value, scheduleRun)
           </button>
           <button
             class="left-tab"
-            :class="{ active: centerTab === 'analysis' && !workflowOpen }"
+            :class="{ active: centerTab === 'analysis' && workflowLevel !== 'chart' }"
             data-testid="tab-analysis"
-            @click="centerTab = 'analysis'; workflowOpen = false"
+            @click="centerTab = 'analysis'"
           >
             Analysis
             <span
@@ -3797,6 +3988,28 @@ watch(() => obs.obsData.value, scheduleRun)
         </Message>
 
         <Message
+          v-if="pointNotice"
+          severity="info"
+          closable
+          class="warn-banner"
+          data-testid="point-notice"
+          @close="pointNotice = null"
+        >
+          {{ pointNotice.text }}
+          <template v-if="pointNotice.unmatched.length">
+            Not set (no slider): {{ pointNotice.unmatched.join(', ') }}.
+          </template>
+          <Button
+            v-if="centerTab !== 'plots'"
+            label="Show output plots"
+            text
+            size="small"
+            data-testid="point-notice-plots"
+            @click="centerTab = 'plots'"
+          />
+        </Message>
+
+        <Message
           v-if="loadedOutputsWarnings.length"
           severity="warn"
           :closable="false"
@@ -3807,7 +4020,7 @@ watch(() => obs.obsData.value, scheduleRun)
         </Message>
 
         <Message
-          v-if="centerTab === 'plots' && sim.warnings.value.length"
+          v-if="centerTab === 'plots' && !savedView && sim.warnings.value.length"
           severity="warn"
           :closable="false"
           class="warn-banner"
@@ -3822,7 +4035,7 @@ watch(() => obs.obsData.value, scheduleRun)
           data was left to the eye.
         -->
         <div
-          v-if="centerTab === 'plots' && currentCost"
+          v-if="centerTab === 'plots' && !savedView && currentCost"
           class="cost-line"
           data-testid="cost-line"
         >
@@ -3905,6 +4118,21 @@ watch(() => obs.obsData.value, scheduleRun)
           :class="{ 'has-maximized': effectiveMaximized }"
           data-testid="plot-groups"
         >
+          <!-- a step opened on its saved results: no live run until one is asked for -->
+          <div v-if="savedView" class="saved-view" data-testid="workflow-step-saved">
+            <p>
+              Showing {{ savedView }}'s saved results in Progress and Analysis. Simulate to run
+              the model at these values.
+            </p>
+            <Button
+              label="Simulate"
+              icon="pi pi-play"
+              size="small"
+              data-testid="workflow-step-simulate"
+              @click="onSimulateSavedStep"
+            />
+          </div>
+          <template v-else>
           <section
             v-for="g in plotGroups"
             v-show="!effectiveMaximized || g.cells.some((c) => c.key === effectiveMaximized)"
@@ -3934,6 +4162,7 @@ watch(() => obs.obsData.value, scheduleRun)
                 @toggle-maximize="toggleMaximizePlot(cell.key)"
               />
               <PlotPanel
+                :unit-options="unitOptions"
                 v-else
                 v-show="!effectiveMaximized || effectiveMaximized === cell.key"
                 class="plot-cell"
@@ -3978,6 +4207,7 @@ watch(() => obs.obsData.value, scheduleRun)
           <p v-if="plotGroups.length === 0" class="empty-hint">
             Upload a CellML model and run a simulation.
           </p>
+          </template>
         </div>
         <div v-show="centerTab === 'progress'" class="plot-groups">
           <ProgressPanel
@@ -3999,6 +4229,9 @@ watch(() => obs.obsData.value, scheduleRun)
             :profile-progress="iaJob.progress.value"
             :sensitivity-progress="sa.progress.value"
             :sensitivity-sobol="sa.sobolProgress.value"
+            :workflow-run="workflowRun"
+            :workflow-step="wf.stepProgress.value?.step ?? null"
+            @set-params="onSetParamsFromPoint"
           />
         </div>
         <div v-show="centerTab === 'analysis'" class="plot-groups">
@@ -4006,6 +4239,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :focus="analysisFocus"
             :reduction="reduction.reduction.value"
             @adopt-reduction="onAdoptReduction"
+            @set-params="onSetParamsFromPoint"
             :indices="sa.indices.value"
             :param-names="sa.paramNames.value"
             :output-names="sa.outputNames.value"
@@ -4535,6 +4769,15 @@ watch(() => obs.obsData.value, scheduleRun)
       @select="(d) => (workingDir = d)"
     />
 
+    <WorkingDirSwitchDialog
+      :ask="dirSwitch.ask.value"
+      :url="dirSwitch.window.value.url"
+      :starting="dirSwitch.window.value.starting"
+      :error="dirSwitch.window.value.error"
+      @cancel-and-switch="dirSwitch.cancelAndSwitch()"
+      @new-window="dirSwitch.newWindow()"
+      @close="dirSwitch.close()"
+    />
     <WorkflowChoiceDialog
       :ask="workflowChoice"
       @choose="onChooseWorkflow"
@@ -5024,14 +5267,10 @@ watch(() => obs.obsData.value, scheduleRun)
   display: flex;
   flex-direction: column;
 }
-/* The Workflow view open: the plots' tabs wait at the bottom, their content hidden. */
-.col-center.wf-open > :not(.workflow-bar):not(.workflow-view):not(.center-tabs) {
+/* The Workflow view at its chart: the chart has the column, with no plots tabs (a step's
+   are inside it). */
+.col-center.wf-open > :not(.workflow-bar):not(.workflow-view) {
   display: none !important;
-}
-.col-center.wf-open > .center-tabs {
-  order: 99;
-  margin-top: auto;
-  border-top: 1px solid var(--p-content-border-color, #444);
 }
 .warn-banner {
   margin: 0.5rem;
@@ -5091,6 +5330,17 @@ watch(() => obs.obsData.value, scheduleRun)
 .empty-hint {
   opacity: 0.6;
   padding: 1rem;
+}
+.saved-view {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 1rem;
+}
+.saved-view p {
+  margin: 0;
+  opacity: 0.8;
 }
 .add-plot-row {
   display: flex;

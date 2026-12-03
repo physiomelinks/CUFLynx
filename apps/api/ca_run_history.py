@@ -1737,6 +1737,55 @@ def read_run_history(output_dir: str, param_id_info: dict | None = None) -> dict
 #: continued from (#83). Deliberately spared by ``clear_run_history``.
 BEST_PARAM_VALS_FILE = "best_param_vals.npy"
 
+
+def _whole_npy(data: bytes) -> bool:
+    try:
+        import io  # noqa: PLC0415
+
+        import numpy as np  # noqa: PLC0415
+
+        return np.load(io.BytesIO(data)).size > 0
+    except Exception:  # noqa: BLE001 - a torn or empty file
+        return False
+
+
+def best_so_far(output_dir: str, attempts: int = 20, wait: float = 0.01):
+    """``(path, bytes)`` of a running calibration's ``best_param_vals.npy`` once it reads
+    whole, or None. CA rewrites it in place on every improvement, so a read can meet it
+    half-written; that read is retried."""
+    import time  # noqa: PLC0415
+
+    for attempt in range(attempts):
+        run_dir = find_run_dir(output_dir)
+        path = os.path.join(run_dir, BEST_PARAM_VALS_FILE) if run_dir else None
+        try:
+            data = Path(path).read_bytes() if path else None
+        except OSError:
+            data = None
+        if data is not None and _whole_npy(data):
+            return path, data
+        if attempt + 1 < attempts:
+            time.sleep(wait)
+    return None
+
+
+def restore_best_so_far(saved) -> bool:
+    """Write :func:`best_so_far`'s copy back when the file no longer reads whole: a run
+    stopped while CA was rewriting it. A file that reads whole (a later best) is kept.
+    Returns whether it restored."""
+    if not saved:
+        return False
+    path, data = saved
+    try:
+        if _whole_npy(Path(path).read_bytes()):
+            return False
+    except OSError:
+        pass
+    tmp = f"{path}.restore"
+    Path(tmp).write_bytes(data)
+    os.replace(tmp, path)
+    return True
+
 #: The empty progress payload. Its shape is the contract with the Progress tab,
 #: so it is written once here rather than reconstructed at each early return.
 _EMPTY_PROGRESS = {
