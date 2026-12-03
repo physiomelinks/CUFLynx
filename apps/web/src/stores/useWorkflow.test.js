@@ -55,6 +55,7 @@ import {
   provenanceLinks,
   reductionWords,
   selectionWords,
+  stepResults,
   stepState,
   useWorkflow,
   workflowTabs,
@@ -277,6 +278,36 @@ describe('stepState', () => {
     // a step the run reused shows what CA recorded for it
     expect(stepState(DESCRIBED, { fit_a: 'reused' }, 'fit_a')).toBe('done')
     expect(stepState({ loaded: true }, {}, 'fit_a')).toBe('not_run')
+  })
+
+  it('reads the failed and cancelled the server kept from the last run (#465)', () => {
+    const saved = { loaded: true, status: { steps: {
+      fit_a: { status: 'failed', error: 'no data' },
+      rest: { status: 'cancelled' } } } }
+    expect(stepState(saved, {}, 'fit_a')).toBe('failed')
+    expect(stepState(saved, {}, 'rest')).toBe('cancelled')
+  })
+})
+
+describe('stepResults', () => {
+  const saved = { loaded: true, status: { steps: {
+    fit_a: { status: 'failed', error: 'no data', warning: '2 simulations failed' },
+    rest: { status: 'done', best_cost: 1 } } } }
+
+  it('gives each step the saved error and warning', () => {
+    const rows = stepResults(saved)
+    expect(rows.fit_a.error).toBe('no data')
+    expect(rows.fit_a.warning).toBe('2 simulations failed')
+    expect(rows.rest).toEqual({ status: 'done', best_cost: 1 })
+  })
+
+  it('shows only what the live run says of a step it reached', () => {
+    expect(stepResults(saved, { fit_a: 'running' }).fit_a).toEqual({ status: 'failed' })
+    expect(stepResults(saved, { fit_a: 'queued' }).fit_a.error).toBe('no data')
+    const rows = stepResults(saved, { fit_a: 'failed', rest: 'failed' },
+      { fit_a: 'again', rest: 'too' }, { rest: '1 simulation failed' })
+    expect(rows.fit_a.error).toBe('again')
+    expect(rows.rest).toMatchObject({ best_cost: 1, error: 'too', warning: '1 simulation failed' })
   })
 })
 

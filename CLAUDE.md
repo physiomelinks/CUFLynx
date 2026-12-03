@@ -192,7 +192,16 @@ held from the live run (`liveHold` in `scheduleRun`) until a value changes or th
 plots' Simulate is pressed, which shows its saved results meanwhile. While a workflow is loaded the column is always in it (no
 toggle): loading one goes to `'chart'`, and only the bar's Close workflow (`wf.close()`) leaves.
 With none loaded the bar is one entry, "Workflows: open or start one", to the chart's open/new
-controls, with "Back to the study". A step's `kind` (calibration, sensitivity, reduction, emulation,
+controls, with "Back to the study". **A step's failure is kept on the step** (#465): the job keeps every
+`step_failed` as `step_errors`, puts a failure before any step started on the step about to
+run (`only` / `from_step` / first queued), cancels queued steps on cancel, and counts CA's
+`simulation failed` lines per step as `step_warnings`. CA's `workflow_status` knows only done
+and not run, so the last run's failed/cancelled steps, errors and warnings are saved in the run
+directory as `cuflynx_step_status.json` (`STEP_STATUS_FILE`; a step that later finishes drops
+its entry, and the file goes when empty) and merged into `describe()`'s status rows
+(`status`, `error`, `warning`), which the chart's boxes read; drop it once CA records failures.
+Not yet: a failed run started from a panel (study workflow) is not marked on its step.
+A step's `kind` (calibration, sensitivity, reduction, emulation,
 identifiability; CA #585) is shown in the step list with what it takes from where; a
 reduction has no model, so no tab. Neither has a `figure` step (CA #705): its arrows are its
 inputs (`input:<parameter>`, `figureInputs`), describe's status lists the files a done one drew

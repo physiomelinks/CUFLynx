@@ -192,6 +192,9 @@ function num(value) {
           <template v-if="result?.best_cost != null"> · cost {{ num(result.best_cost) }}</template>
           <template v-if="result?.duration_s != null"> · {{ num(result.duration_s) }} s</template>
           <template v-if="result?.finished"> · finished {{ result.finished }}</template>
+          <template v-if="result?.warning"> · {{ result.warning }}</template>
+          <div v-if="result?.error" class="wf-step-error" data-testid="workflow-step-detail-error">
+            {{ result.error }}</div>
         </dd>
         <template v-if="detail?.calibrates?.length">
           <dt>Calibrates</dt>
@@ -254,6 +257,13 @@ function num(value) {
 </template>
 
 <style scoped>
+.wf-step-error {
+  margin-top: 0.3rem;
+  color: #e84a5f;
+  white-space: pre-wrap;
+  font-family: ui-monospace, monospace;
+  font-size: 0.75rem;
+}
 .sd-origin {
   margin: 0 0 0.4rem;
   font-size: 0.75rem;

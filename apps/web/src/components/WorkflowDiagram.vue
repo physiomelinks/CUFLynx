@@ -210,6 +210,12 @@ function line2(step) {
   return [own ? '' : model, m, obs].filter(Boolean).join(' · ')
 }
 
+/** A step's error on one line: its first line, cut to fit the box (the title has all). */
+function shortError(text) {
+  const first = String(text).trim().split('\n')[0]
+  return first.length > 60 ? `${first.slice(0, 57)}...` : first
+}
+
 function cost(step) {
   const c = props.results[step.id]?.best_cost
   return typeof c === 'number' ? `cost ${c.toPrecision(3)}` : ''
@@ -231,6 +237,8 @@ function data(step) {
   if (step.obs_data) out.push(`obs_data: ${typeof step.obs_data === 'string' ? fileName(step.obs_data) : 'inline'}`)
   if (step.params_for_id) out.push(`params_for_id: ${typeof step.params_for_id === 'string' ? fileName(step.params_for_id) : 'inline'}`)
   if (step.description) out.push(step.description)
+  if (props.results[step.id]?.error) out.push(`failed: ${props.results[step.id].error}`)
+  if (props.results[step.id]?.warning) out.push(props.results[step.id].warning)
   out.push('Click: select it. Double-click: open it, with its saved results. Drag onto another step: move it there.')
   return out.join('\n')
 }
@@ -1295,6 +1303,7 @@ onBeforeUnmount(closeMenu)
           over: drawing && drawing.over === b.step.id && drawing.source !== b.step.id && !drawing.blocked,
           blocked: drawing && drawing.over === b.step.id && drawing.blocked,
           'set-action': b.step.action === 'set',
+          failed: !b.step.draft && (states[b.step.id] === 'failed' || !!results[b.step.id]?.error),
         }]"
         :style="boxStyle(b)"
         :title="b.step.draft ? draftHelp : data(b.step)"
@@ -1366,9 +1375,21 @@ onBeforeUnmount(closeMenu)
           {{ tag(b.step) }}
           <span v-if="STATE_WORDS[states[b.step.id]]" class="wf-state">
             · {{ STATE_WORDS[states[b.step.id]] }}</span>
+          <span
+            v-if="results[b.step.id]?.warning"
+            class="wf-badge warn"
+            :title="results[b.step.id].warning"
+            :data-testid="`workflow-step-warning-${b.step.id}`"
+          >⚠ {{ results[b.step.id].warning.split(' ')[0] }}</span>
           <span v-if="b.step.id === editing" class="wf-badge" title="the next run changes this step">next run</span>
           <span v-if="doomed.includes(b.step.id)" class="wf-badge danger" title="a delete waiting for a confirmation would delete it">deleted?</span>
         </div>
+        <div
+          v-if="results[b.step.id]?.error"
+          class="wf-error"
+          :title="results[b.step.id].error"
+          :data-testid="`workflow-step-error-${b.step.id}`"
+        >{{ shortError(results[b.step.id].error) }}</div>
         </template>
       </div>
       <!-- beside the box, not in it: the box clips its text, and the handle sits on its edge -->
@@ -1997,6 +2018,18 @@ onBeforeUnmount(closeMenu)
   letter-spacing: 0;
   color: var(--p-text-color, #ddd);
   background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 30%, transparent);
+}
+.wf-badge.warn {
+  background: color-mix(in srgb, #d29922 40%, transparent);
+}
+.wf-box.wf-node.failed { border-color: #e84a5f; }
+.wf-error {
+  font-size: 0.64rem;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #e84a5f;
 }
 .wf-badge.danger {
   background: color-mix(in srgb, var(--hand) 35%, transparent);
