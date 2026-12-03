@@ -705,3 +705,160 @@ def test_a_path_in_the_workflow_file_uses_forward_slashes(monkeypatch):
         m.setattr(workflow_layout.os, "sep", "\\")
         rel = workflow_layout._relative(r"C:\w\data\new-1_obs_data.json", r"C:\w")
     assert rel == "data/new-1_obs_data.json"
+
+
+# -- an output step edited with its own form ------------------------------------------------
+
+def _digest(work, step_id) -> str:
+    """The settings digest CA records for ``step_id`` when it runs: a result recorded under
+    another one is stale (CA's workflow_status), so an edited step is run again."""
+    from ca_imports import ca_from  # noqa: PLC0415
+    digest = ca_from("calibration_workflow.runner", "step_settings_digest")
+    path = study_workflow.workflow_path(str(work))
+    parsed = study_workflow._checked(study_workflow.read_raw(path), path)
+    return digest(parsed, parsed.step(step_id))
+
+
+def _sweep_steps(client, model_id):
+    """A simulate step and a sweep step after the target, the simulate step placed."""
+    sim = client.post("/api/workflow/draft",
+                      json={"on_target": True, "action": "simulate"}).json()["draft"]
+    sweep = client.post("/api/workflow/draft",
+                        json={"on_target": True, "action": "sweep"}).json()["draft"]
+    assert client.post("/api/workflow/sweep",
+                       json={"draft": sim, "model_id": model_id}).status_code == 200
+    r = client.post("/api/workflow/sweep", json={
+        "draft": sweep, "model_id": model_id,
+        "parameters": {f"{MODULE}/alpha": {"values": [1.0, 2.0]}}})
+    assert r.status_code == 200, r.text
+    client.post("/api/workflow/position", json={"node": sim, "col": 3, "row": 1})
+    return sim, sweep
+
+
+def test_a_sweep_step_is_edited_in_place_by_its_form(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    sim, sweep = _sweep_steps(client, model_id)
+    before = [s["id"] for s in workflow_layout.study_workflow.read_raw(
+        study_workflow.workflow_path(str(work)))["steps"]]
+    old = _steps(work)
+    digests = {s: _digest(work, s) for s in old}
+
+    r = client.post("/api/workflow/sweep", json={
+        "step_id": sweep, "model_id": model_id, "design": "one_at_a_time",
+        "parameters": {f"{MODULE}/alpha": {"values": [3.0]},
+                       f"{MODULE}/beta": {"factors": [0.5, 2.0]}}})
+    assert r.status_code == 200, r.text
+    steps = _steps(work)
+    assert list(steps) == before
+    assert steps[sweep]["sweep"]["parameters"] == {
+        f"{MODULE}/alpha": {"values": [3.0]}, f"{MODULE}/beta": {"factors": [0.5, 2.0]}}
+    assert steps[sweep]["sweep"]["design"] == "one_at_a_time"
+    # its own obs_data, model and outputs kept; every other step untouched
+    assert steps[sweep]["obs_data"] == old[sweep]["obs_data"]
+    assert steps[sweep]["on_target"] is True
+    assert steps[sweep]["sweep"]["outputs"] == old[sweep]["sweep"]["outputs"]
+    assert {k: v for k, v in steps.items() if k != sweep} == \
+        {k: v for k, v in old.items() if k != sweep}
+    # CA sees the edited step's definition changed (its result is stale), and no other's
+    assert {s: _digest(work, s) != digests[s] for s in old} == {s: s == sweep for s in old}
+
+
+def test_a_simulate_step_becomes_a_sweep_and_back_in_place(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    sim, _ = _sweep_steps(client, model_id)
+    # a key its form does not write stays (an arrow into it would too, but CA lets a step on
+    # the target take none: it runs on every calibrated value)
+    raw_path = study_workflow.workflow_path(str(work))
+    raw = study_workflow.read_raw(raw_path)
+    next(s for s in raw["steps"] if s["id"] == sim)["description"] = "the protocol"
+    study_workflow._write_raw(raw_path, raw)
+    old = _steps(work)[sim]
+    order = list(_steps(work))
+
+    r = client.post("/api/workflow/sweep", json={
+        "step_id": sim, "parameters": {f"{MODULE}/gamma": {"values": [1.0, 2.0]}}})
+    assert r.status_code == 200, r.text
+    step = _steps(work)[sim]
+    assert step["kind"] == "sweep" and "simulate" not in step
+    assert step["sweep"]["outputs"] == old["simulate"]["outputs"]
+    assert step["obs_data"] == old["obs_data"] and step["description"] == "the protocol"
+    assert list(_steps(work)) == order
+    assert r.json()["layout"]["positions"][sim] == {"col": 3, "row": 1.0}
+
+    r = client.post("/api/workflow/sweep", json={"step_id": sim})
+    assert r.status_code == 200, r.text
+    step = _steps(work)[sim]
+    assert step["kind"] == "simulate" and "sweep" not in step
+    assert step["simulate"] == old["simulate"] and step["description"] == "the protocol"
+
+
+def test_an_edit_names_one_step_of_a_kind_its_form_makes(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    sim, _ = _sweep_steps(client, model_id)
+    draft = _draft(client)
+    before = _steps(work)
+    for body in ({"model_id": model_id}, {"draft": draft, "step_id": sim, "model_id": model_id}):
+        r = client.post("/api/workflow/sweep", json=body)
+        assert r.status_code == 422 and "step_id" in r.json()["detail"], body
+    r = client.post("/api/workflow/sweep", json={"step_id": "calibration-1"})
+    assert r.status_code == 422 and "calibration step" in r.json()["detail"]
+    r = client.post("/api/workflow/sweep", json={"step_id": "nowhere"})
+    assert r.status_code == 422 and "no step 'nowhere'" in r.json()["detail"]
+    figure = {"function": "figures/standard_figures.py:best_fit",
+              "inputs": {"fit": {"kind": "best_fit", "step": "calibration-1"}}}
+    for body in ({**figure}, {**figure, "draft": draft, "step_id": sim}):
+        r = client.post("/api/workflow/figure_step", json=body)
+        assert r.status_code == 422 and "step_id" in r.json()["detail"], body
+    r = client.post("/api/workflow/figure_step", json={**figure, "step_id": sim})
+    assert r.status_code == 422 and "simulate step" in r.json()["detail"]
+    r = client.post("/api/workflow/figure_step", json={**figure, "step_id": "nowhere"})
+    assert r.status_code == 422 and "no step 'nowhere'" in r.json()["detail"]
+    assert _steps(work) == before
+
+
+def test_a_figure_step_is_edited_in_place_by_its_form(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    r = client.post("/api/workflow/draft", json={"action": "figure"})
+    if "figure" not in r.json()["step_kinds"]:
+        pytest.skip("this CA has no figure step (CA #705)")
+    fig = r.json()["draft"]
+    sim, _ = _sweep_steps(client, model_id)
+    here = _workflow_dir(work)
+    (here / "figures").mkdir()
+    (here / "figures" / "mine.py").write_text(
+        "def draw(fit, out_dir):\n    return []\n\n\ndef main(argv=None):\n    pass\n")
+    r = client.post("/api/workflow/figure_step", json={
+        "draft": fig, "function": "figures/standard_figures.py:best_fit",
+        "inputs": {"fit": {"kind": "best_fit", "step": "calibration-1"}},
+        "description": "the fit"})
+    assert r.status_code == 200, r.text
+    client.post("/api/workflow/position", json={"node": fig, "col": 4, "row": 2})
+    order = list(_steps(work))
+    others = {k: v for k, v in _steps(work).items() if k != fig}
+    digest = _digest(work, fig)
+
+    # CA refuses what it would refuse for a new one, and the step stays as it was
+    r = client.post("/api/workflow/figure_step", json={
+        "step_id": fig, "function": "figures/standard_figures.py:best_fit",
+        "inputs": {"fit": {"kind": "sensitivity", "step": "calibration-1"}}})
+    assert r.status_code == 422
+    assert _steps(work)[fig]["inputs"] == {"fit": {"best_fit": "calibration-1"}}
+
+    r = client.post("/api/workflow/figure_step", json={
+        "step_id": fig, "function": "figures/mine.py:draw",
+        "inputs": {"fit": {"kind": "values", "step": "calibration-1"}}})
+    assert r.status_code == 200, r.text
+    assert _steps(work)[fig] == {"id": fig, "kind": "figure", "function": "figures/mine.py:draw",
+                                 "inputs": {"fit": {"values": "calibration-1"}}}
+    assert list(_steps(work)) == order
+    assert {k: v for k, v in _steps(work).items() if k != fig} == others
+    assert r.json()["layout"]["positions"][fig] == {"col": 4, "row": 2.0}
+    assert _digest(work, fig) != digest

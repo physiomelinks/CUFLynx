@@ -240,28 +240,88 @@ def obs_data_variables(obs_data_path: str) -> list:
     return out
 
 
-def make_sweep(workflow_path: str, draft: str, *, obs_data: str | None, outputs: list,
-               parameters: dict | None = None, design: str | None = None,
-               zip_groups: list | None = None, settings: dict | None = None) -> str:
+#: The kinds an output step's form edits: a figure's, and a simulation's (a simulate step may
+#: become a sweep and back).
+FIGURE_KINDS = ("figure",)
+SIMULATION_KINDS = ("simulate", "sweep")
+#: The keys of a step each form writes; an edited step keeps every other key (its arrows,
+#: description, ...) as it was.
+_SWEEP_KEYS = ("kind", "simulate", "sweep", "obs_data", "settings", "model", "on_target")
+_FIGURE_KEYS = ("kind", "function", "inputs", "description")
+
+
+def _one_of(draft: str | None, step_id: str | None) -> None:
+    if bool(draft) == bool(step_id):
+        raise StudyWorkflowError("give either the new step (draft) or the step to edit (step_id)")
+
+
+def _existing(raw: dict, step_id: str, kinds: tuple, form: str) -> dict:
+    """The step ``step_id`` of ``raw``, refused unless it is one of ``kinds``."""
+    step = next((s for s in raw.get("steps") or [] if s.get("id") == step_id), None)
+    if step is None:
+        raise StudyWorkflowError(f"the workflow has no step {step_id!r}")
+    kind = step.get("kind") or "calibration"
+    if kind not in kinds:
+        raise StudyWorkflowError(f"{step_id!r} is a {kind} step: the {form} form edits a "
+                                 f"{' or '.join(kinds)} step")
+    return step
+
+
+def _put(raw: dict, step: dict, old: dict | None, owned: tuple) -> None:
+    """Add ``step`` to ``raw``, or put it in place of ``old`` (same place in the list),
+    keeping every key of ``old`` the form does not write."""
+    steps = raw.setdefault("steps", [])
+    if old is None:
+        steps.append(step)
+        return
+    kept = {k: v for k, v in old.items() if k != "id" and k not in owned}
+    steps[steps.index(old)] = {**step, **kept}
+
+
+def _drop_draft(workflow_path: str, layout: dict, draft: str | None) -> None:
+    if draft:
+        layout["drafts"] = [d for d in layout["drafts"] if d.get("id") != draft]
+        write(workflow_path, layout)
+
+
+def make_sweep(workflow_path: str, draft: str | None = None, *, obs_data: str | None,
+               outputs: list, parameters: dict | None = None, design: str | None = None,
+               zip_groups: list | None = None, settings: dict | None = None,
+               step_id: str | None = None) -> str:
     """Make the draft ``draft`` (after the target, or a model box) a run of its model through
     the protocol of ``obs_data`` (a path, written relative to the workflow file), recording
     the variables ``outputs`` over time: with ``parameters`` swept
     (``{"<vessel>/<param>": range}``, CA's sweep_range) a sweep step, else CA's simulate step
     (one run; a sweep of no parameters where CA has no simulate kind). A Sweep action box
-    needs a parameter. Checked by CA. Returns the step id (the draft's)."""
+    needs a parameter. Checked by CA. Returns the step id (the draft's).
+
+    With ``step_id`` instead of ``draft``, the simulate or sweep step ``step_id`` is rewritten
+    in place (a simulate may become a sweep and back): same id and place, its model, arrows
+    and other keys kept, its obs_data kept when none is given."""
+    _one_of(draft, step_id)
     layout = read(workflow_path)
-    entry = next((d for d in layout["drafts"] if d.get("id") == draft), None)
-    if entry is None:
-        raise StudyWorkflowError(f"there is no new step {draft!r}")
-    if entry.get("action") == "sweep" and not parameters:
-        raise StudyWorkflowError("a sweep varies at least one parameter: choose one, with its "
-                                 "range")
     raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
+    base = os.path.dirname(os.path.abspath(workflow_path))
+    old = None
+    if draft:
+        entry = next((d for d in layout["drafts"] if d.get("id") == draft), None)
+        if entry is None:
+            raise StudyWorkflowError(f"there is no new step {draft!r}")
+        if entry.get("action") == "sweep" and not parameters:
+            raise StudyWorkflowError("a sweep varies at least one parameter: choose one, with "
+                                     "its range")
+    else:
+        old = _existing(raw, step_id, SIMULATION_KINDS, "simulation")
+        entry = {"model": old.get("model")}
+        if not obs_data and isinstance(old.get("obs_data"), str):
+            obs_data = os.path.join(base, old["obs_data"])
+        settings = {**(old.get("settings") or {}), **(settings or {})}
+    new_id = draft or step_id
     if not outputs and obs_data:
         outputs = obs_data_variables(obs_data)
     outputs = [str(o) for o in outputs or []]
     if not parameters and "simulate" in step_kinds():
-        step = {"id": draft, "kind": "simulate"}
+        step = {"id": new_id, "kind": "simulate"}
         if outputs:
             step["simulate"] = {"outputs": outputs}
     else:
@@ -274,7 +334,7 @@ def make_sweep(workflow_path: str, draft: str, *, obs_data: str | None, outputs:
             sweep["design"] = design
         if zip_groups:
             sweep["zip"] = zip_groups
-        step = {"id": draft, "kind": "sweep", "sweep": sweep}
+        step = {"id": new_id, "kind": "sweep", "sweep": sweep}
     # after the target it runs on the merged target; a model box runs on its own model
     if entry.get("model"):
         step["model"] = copy.deepcopy(entry["model"])
@@ -283,21 +343,19 @@ def make_sweep(workflow_path: str, draft: str, *, obs_data: str | None, outputs:
     if settings:
         step["settings"] = dict(settings)
     if obs_data:
-        base = os.path.dirname(os.path.abspath(workflow_path))
         source = os.path.abspath(obs_data)
         if os.path.commonpath([source, base]) != base:
             # the step depends on it, so it lives beside the workflow (``data/<step>_obs_data
             # .json``, as CA's builder writes one), not in a session's uploads, which are pruned
-            kept = os.path.join(base, "data", f"{draft}_obs_data.json")
+            kept = os.path.join(base, "data", f"{new_id}_obs_data.json")
             os.makedirs(os.path.dirname(kept), exist_ok=True)
             shutil.copyfile(source, kept)
             source = kept
         step["obs_data"] = _relative(source, base)
-    raw.setdefault("steps", []).append(step)
+    _put(raw, step, old, _SWEEP_KEYS)
     _write_checked(workflow_path, raw)
-    layout["drafts"] = [d for d in layout["drafts"] if d.get("id") != draft]
-    write(workflow_path, layout)
-    return draft
+    _drop_draft(workflow_path, layout, draft)
+    return new_id
 
 
 def make_set(workflow_path: str, draft: str, entries: list, point: bool = False) -> str:
@@ -549,17 +607,27 @@ def write_figure_script(workflow_path: str, name: str, text: str) -> dict:
     return {"script": script, "path": path, "functions": functions}
 
 
-def make_figure(workflow_path: str, draft: str, function: str, inputs: dict,
-                description: str | None = None) -> str:
+def make_figure(workflow_path: str, draft: str | None, function: str, inputs: dict,
+                description: str | None = None, step_id: str | None = None) -> str:
     """Make the action box ``draft`` a figure step (CA's ``kind: figure``): ``function``
     (``<script>:<name>``, the script relative to the workflow file) called with one input per
     parameter, ``inputs`` ``{parameter: {"kind": <input kind>, "step": <step id>}}``. A
     standard figure's script is copied beside the workflow first (libcuflynx's
     ``write_standard_figures``; an existing copy is kept), so it is hashed and packed with the
-    workflow. Checked by CA, script included. Returns the step id (the draft's)."""
+    workflow. Checked by CA, script included. Returns the step id (the draft's).
+
+    With ``step_id`` instead of ``draft``, the figure step ``step_id`` is rewritten in place:
+    same id and place, its other keys kept."""
+    _one_of(draft, step_id)
     layout = read(workflow_path)
-    if not any(d.get("id") == draft for d in layout["drafts"]):
-        raise StudyWorkflowError(f"there is no new step {draft!r}")
+    raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
+    old = None
+    if draft:
+        if not any(d.get("id") == draft for d in layout["drafts"]):
+            raise StudyWorkflowError(f"there is no new step {draft!r}")
+    else:
+        old = _existing(raw, step_id, FIGURE_KINDS, "figure")
+    new_id = draft or step_id
     script, _, name = str(function or "").rpartition(":")
     if not script or not name:
         raise StudyWorkflowError("choose the figure to draw")
@@ -573,21 +641,19 @@ def make_figure(workflow_path: str, draft: str, function: str, inputs: dict,
     base = os.path.dirname(os.path.abspath(workflow_path))
     if script == f"{FIGURE_SCRIPTS_DIR}/{figures.STANDARD_FIGURES}":
         figures.write_standard_figures(os.path.join(base, FIGURE_SCRIPTS_DIR))
-    raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
-    step = {"id": draft, "kind": "figure", "function": f"{script}:{name}", "inputs": given}
+    step = {"id": new_id, "kind": "figure", "function": f"{script}:{name}", "inputs": given}
     if str(description or "").strip():
         step["description"] = str(description).strip()
-    raw.setdefault("steps", []).append(step)
+    _put(raw, step, old, _FIGURE_KEYS)
     parsed = study_workflow._checked(raw, workflow_path)
     try:
-        figures.check_script(parsed.step(draft))
+        figures.check_script(parsed.step(new_id))
     except (ValueError, KeyError, TypeError) as exc:
         raise StudyWorkflowError(str(exc)) from exc
     _write_checked(workflow_path, raw)
-    layout["drafts"] = [d for d in layout["drafts"] if d.get("id") != draft]
-    write(workflow_path, layout)
+    _drop_draft(workflow_path, layout, draft)
     apply_pending(workflow_path)
-    return draft
+    return new_id
 
 
 def _workflow_schema() -> dict:

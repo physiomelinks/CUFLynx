@@ -27,7 +27,8 @@ async function form(props) {
   const f = mount(WorkflowFigureForm, {
     props: { draft: 'new-1', steps: STEPS, load: vi.fn(async () => OFFERED),
       save: vi.fn(async () => ''), ...props },
-    global: { plugins: [PrimeVue], stubs: { Dialog: { template: '<div><slot /><slot name="footer" /></div>' } } },
+    global: { plugins: [PrimeVue], stubs: { Dialog: { props: ['header'],
+      template: '<div><h2 data-testid="header">{{ header }}</h2><slot /><slot name="footer" /></div>' } } },
   })
   await flushPromises()
   return f
@@ -164,6 +165,38 @@ describe('WorkflowFigureForm', () => {
         inputs: { sweep: { kind: 'sweep', step: 'scan' }, fit: { kind: 'values', step: 'fit-a' } },
         description: '' })
       expect(f.emitted('close')).toHaveLength(1)
+    })
+  })
+
+  describe('editing a figure step', () => {
+    const STEP = { id: 'fig16', kind: 'figure', function: 'figures/mine.py:draw',
+      inputs: { scan: { sweep: 'scan' }, fit: { values: 'fit-a' } }, description: 'scan and fit' }
+
+    it('opens on the step: its function, each input and its description; Save sends its id', async () => {
+      const save = vi.fn(async () => '')
+      const f = await form({ draft: null, step: STEP, save })
+      expect(f.find('[data-testid="header"]').text()).toBe('Edit fig16')
+      expect(f.find('[data-testid="workflow-figure-function"]').element.value).toBe('figures/mine.py:draw')
+      expect(f.find('[data-testid="workflow-figure-step-scan"]').element.value).toBe('scan')
+      expect(f.find('[data-testid="workflow-figure-kind-scan"]').element.value).toBe('sweep')
+      expect(f.find('[data-testid="workflow-figure-step-fit"]').element.value).toBe('fit-a')
+      expect(f.find('[data-testid="workflow-figure-kind-fit"]').element.value).toBe('values')
+      expect(f.find('[data-testid="workflow-figure-description"]').element.value).toBe('scan and fit')
+      const button = f.find('[data-testid="workflow-figure-save"]')
+      expect(button.text()).toBe('Save')
+      await pick(f, 'workflow-figure-kind-fit', 'best_fit')
+      await button.trigger('click')
+      await flushPromises()
+      expect(save).toHaveBeenCalledWith({ stepId: 'fig16', function: 'figures/mine.py:draw',
+        inputs: { scan: { step: 'scan', kind: 'sweep' }, fit: { step: 'fit-a', kind: 'best_fit' } },
+        description: 'scan and fit' })
+      expect(f.emitted('close')).toHaveLength(1)
+    })
+
+    it("still shows a step whose function is no longer listed, with the step's inputs", async () => {
+      const f = await form({ draft: null, step: { ...STEP, function: 'figures/gone.py:plot' } })
+      expect(f.find('[data-testid="workflow-figure-function"]').element.value).toBe('figures/gone.py:plot')
+      expect(f.find('[data-testid="workflow-figure-step-fit"]').element.value).toBe('fit-a')
     })
   })
 
