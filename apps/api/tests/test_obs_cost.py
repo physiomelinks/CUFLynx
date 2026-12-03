@@ -14,7 +14,7 @@ import pytest
 def _item(**over):
     item = {
         "data_item_name": "pressure",
-        "name_for_plotting": "u_{AR}",
+        "trace_name_for_plotting": "u_{AR}",
         "operation": "max",
         "operands": ["a/u"],
         "value": 10.0,
@@ -160,7 +160,7 @@ def test_a_cost_func_that_takes_no_std_is_not_handed_one(monkeypatch):
 
 def _obs_data(**over):
     item = {
-        "data_item_name": "a/u", "name_for_plotting": "u", "operation": "max",
+        "data_item_name": "a/u", "trace_name_for_plotting": "u", "operation": "max",
         "operands": ["a/u"], "unit": "dimensionless", "value": 10.0, "std": 1.0,
         "weight": 1.0, "experiment_idx": 0, "subexperiment_idx": 0,
         "data_type": "constant", "cost_type": "tolerant",
@@ -170,7 +170,25 @@ def _obs_data(**over):
             "data_items": [item]}
 
 
-def test_cost_kwargs_survive_cas_own_parser_and_change_the_cost(tmp_path):
+@pytest.fixture
+def ca_cost():
+    """CA's cost engine can be built here. Skips only when circulatory_autogen's ParamID
+    cannot be imported (the light unit-test job lacks pint, ...): CA refusing a test's
+    obs_data is then a failure, so the next schema change fails loudly instead of skipping."""
+    try:
+        from ca_imports import ca_first_of, ensure_ca_path
+
+        ensure_ca_path()
+        ca_first_of("param_id.paramID", "ParamID")
+    except ImportError as exc:
+        pytest.skip(f"circulatory_autogen's ParamID cannot be imported here ({exc})")
+
+
+def _refused(obs):
+    return f"circulatory_autogen refused this obs_data: {obs}"
+
+
+def test_cost_kwargs_survive_cas_own_parser_and_change_the_cost(tmp_path, ca_cost):
     """End to end on the path the panel actually takes: a user cost func with a
     keyword argument, CA's parser, CA's registry, CA's cost. If the kwarg did not
     reach the func the editor would be offering an input that changes nothing --
@@ -189,8 +207,7 @@ def test_cost_kwargs_survive_cas_own_parser_and_change_the_cost(tmp_path):
     run = {0: {"a/u": [1.0, 8.0]}}  # max -> 8, observed 10, so |err| = 2
 
     plain = obs_cost._ca_evaluate(_obs_data(), run, out_dir, 0.01)
-    if plain is None:
-        pytest.skip("circulatory_autogen could not be reached")
+    assert plain is not None, _refused(_obs_data())
     assert plain["cost"] == pytest.approx(2.0)  # the kwarg's default, 0
 
     tuned = obs_cost._ca_evaluate(
@@ -198,14 +215,6 @@ def test_cost_kwargs_survive_cas_own_parser_and_change_the_cost(tmp_path):
     assert tuned["cost"] == pytest.approx(0.5)
     # The per-item column is computed from the same call, so it has to move too.
     assert tuned["items"][0]["cost"] == pytest.approx(0.5)
-
-
-def _doc(**over):
-    """``_obs_data`` with only keys every CA's obs_data schema allows (libcuflynx 0.8 refuses
-    ``name_for_plotting``), so these tests run on any CA rather than skip."""
-    doc = _obs_data(**over)
-    doc["data_items"][0].pop("name_for_plotting")
-    return doc
 
 
 def _tolerant(out_dir, body="float(np.abs(output - desired_mean) - tolerance) * weight"):
@@ -218,20 +227,12 @@ def _tolerant(out_dir, body="float(np.abs(output - desired_mean) - tolerance) * 
 
 
 @pytest.fixture
-def parses(monkeypatch):
+def parses(monkeypatch, ca_cost):
     """How many times CA has parsed an obs_data, from an empty engine cache (#335)."""
-    from ca_imports import ca_first_of, ca_from
+    from ca_imports import ca_from
 
     monkeypatch.setattr(obs_cost, "_ENGINES", {}, raising=False)
-    try:
-        from ca_imports import ensure_ca_path
-
-        ensure_ca_path()
-        parser = ca_from("parsers.PrimitiveParsers", "ObsAndParamDataParser")
-        # The engine is a ParamID, whose imports (pint, ...) the light unit-test job lacks.
-        ca_first_of("param_id.paramID", "ParamID")
-    except ImportError as exc:
-        pytest.skip(f"circulatory_autogen's ParamID cannot be imported here ({exc})")
+    parser = ca_from("parsers.PrimitiveParsers", "ObsAndParamDataParser")
     calls = []
     real = parser.parse_obs_data_json
 
@@ -250,10 +251,10 @@ def test_the_obs_data_is_parsed_once_however_often_the_cost_is_evaluated(tmp_pat
     out_dir = str(tmp_path)
     _tolerant(out_dir)
     for top in (8.0, 9.0, 7.0):
-        out = obs_cost._ca_evaluate(_doc(), {0: {"a/u": [1.0, top]}}, out_dir, 0.01)
+        out = obs_cost._ca_evaluate(_obs_data(), {0: {"a/u": [1.0, top]}}, out_dir, 0.01)
         assert out["cost"] == pytest.approx(10.0 - top)
     assert len(parses) == 1
-    out = obs_cost._ca_evaluate(_doc(value=12.0), {0: {"a/u": [1.0, 8.0]}}, out_dir, 0.01)
+    out = obs_cost._ca_evaluate(_obs_data(value=12.0), {0: {"a/u": [1.0, 8.0]}}, out_dir, 0.01)
     assert out["cost"] == pytest.approx(4.0)
     assert len(parses) == 2
 
@@ -264,9 +265,9 @@ def test_an_edited_cost_func_is_used_at_once(tmp_path, parses):
     out_dir = str(tmp_path)
     _tolerant(out_dir)
     run = {0: {"a/u": [1.0, 8.0]}}
-    assert obs_cost._ca_evaluate(_doc(), run, out_dir, 0.01)["cost"] == pytest.approx(2.0)
+    assert obs_cost._ca_evaluate(_obs_data(), run, out_dir, 0.01)["cost"] == pytest.approx(2.0)
     _tolerant(out_dir, body="float(np.abs(output - desired_mean)) * weight * 3")
-    assert obs_cost._ca_evaluate(_doc(), run, out_dir, 0.01)["cost"] == pytest.approx(6.0)
+    assert obs_cost._ca_evaluate(_obs_data(), run, out_dir, 0.01)["cost"] == pytest.approx(6.0)
 
 
 def test_a_reused_engine_scores_a_solver_run_after_an_emulator_one(tmp_path, parses):
@@ -276,10 +277,10 @@ def test_a_reused_engine_scores_a_solver_run_after_an_emulator_one(tmp_path, par
     out_dir = str(tmp_path)
     _tolerant(out_dir)
     run = {0: {"a/u": [1.0, 8.0]}}
-    assert obs_cost._ca_evaluate(_doc(), run, out_dir, 0.01)["cost"] == pytest.approx(2.0)
+    assert obs_cost._ca_evaluate(_obs_data(), run, out_dir, 0.01)["cost"] == pytest.approx(2.0)
     (engine,) = obs_cost._ENGINES.values()
     engine.emulates_features = True  # as an emulator evaluation leaves it
-    assert obs_cost._ca_evaluate(_doc(), run, out_dir, 0.01)["cost"] == pytest.approx(2.0)
+    assert obs_cost._ca_evaluate(_obs_data(), run, out_dir, 0.01)["cost"] == pytest.approx(2.0)
     assert engine.emulates_features is False
 
 
@@ -574,21 +575,20 @@ def test_without_ca_the_panel_still_reports(monkeypatch):
 # is what these pin.
 # ---------------------------------------------------------------------------
 def _ca_labels(obs):
-    """CA's own feature labels for an obs_data, or a skip when CA is unreachable.
+    """CA's own feature labels for an obs_data (use with the ``ca_cost`` fixture).
 
     Taken from CA rather than written out here on purpose: the emulator records
     these strings when it is trained, and the match has to be against *those*.
     """
     pid = obs_cost._ca_engine(obs, None, 0.01)
-    if pid is None:
-        pytest.skip("circulatory_autogen could not be reached")
+    assert pid is not None, _refused(obs)
     labels = obs_cost._ca_feature_labels(pid.obs_info)
     if labels is None:
         pytest.skip("this circulatory_autogen has no emulator feature labels")
     return labels
 
 
-def test_the_emulator_cost_is_the_solver_cost_when_the_features_agree():
+def test_the_emulator_cost_is_the_solver_cost_when_the_features_agree(ca_cost):
     """The strong form of "same arithmetic": feed the emulated path the very
     values the run produced and every number must come back identical -- cost,
     denominator, per-observable rows and all. Anything less and the gap between
@@ -596,15 +596,14 @@ def test_the_emulator_cost_is_the_solver_cost_when_the_features_agree():
     surrogate's error."""
     obs = _obs_data(cost_type="MSE")
     solver = obs_cost._ca_evaluate(obs, {0: {"a/u": [1.0, 8.0]}}, None, 0.01)
-    if solver is None:
-        pytest.skip("circulatory_autogen could not be reached")
+    assert solver is not None, _refused(obs)
     (label,) = _ca_labels(obs)
 
     emulated = obs_cost.evaluate_features({label: solver["items"][0]["model"]}, obs)
     assert emulated == solver
 
 
-def test_a_prediction_that_differs_scores_differently():
+def test_a_prediction_that_differs_scores_differently(ca_cost):
     """...and by exactly the cost func's own amount: MSE of 6 against 10 is 16,
     where the run's 8 was 4. A number that did not move with the prediction would
     be describing something other than the emulator."""
@@ -616,28 +615,29 @@ def test_a_prediction_that_differs_scores_differently():
     assert out["items"][0]["percent_error"] == pytest.approx(-40.0)
 
 
-def test_predictions_are_matched_by_cas_own_disambiguated_labels():
-    """A plotting name can repeat across experiments, and CA then appends
-    "[exp e, sub s]". Matching on the bare name would score one experiment's
-    prediction against another's data -- silently, and only for the studies where
-    it matters most."""
+def test_predictions_are_matched_by_cas_own_labels_not_the_plotting_name(ca_cost):
+    """A plotting name can repeat across experiments; CA labels each feature by its
+    item's own `data_item_name`, which may not. Matching on the plotting name would
+    score one experiment's prediction against another's data -- silently, and only
+    for the studies where it matters most."""
     item = _obs_data(cost_type="MSE")["data_items"][0]
     obs = {
         "protocol_info": {"pre_times": [0.0, 0.0], "sim_times": [[1.0], [1.0]]},
-        "data_items": [dict(item), dict(item, experiment_idx=1, value=4.0)],
+        "data_items": [dict(item, data_item_name="u exp 0"),
+                       dict(item, data_item_name="u exp 1", experiment_idx=1, value=4.0)],
     }
     labels = _ca_labels(obs)
-    assert labels == ["u (max a/u) [exp 0, sub 0]", "u (max a/u) [exp 1, sub 0]"]
+    assert labels == ["u exp 0", "u exp 1"]
 
     both = obs_cost.evaluate_features({labels[0]: 8.0, labels[1]: 3.0}, obs)
     # CA's mean per weighted observable over both experiments: (16 + 1) / 2 is
     # not it -- 8 against 10 is 4, 3 against 4 is 1, so 2.5.
     assert both["cost"] == pytest.approx(2.5)
-    # The undisambiguated name matches nothing, and nothing is scored at all.
+    # The shared plotting name matches nothing, and nothing is scored at all.
     assert obs_cost.evaluate_features({"u": 8.0}, obs) is None
 
 
-def test_a_feature_the_emulator_has_no_value_for_scores_nothing():
+def test_a_feature_the_emulator_has_no_value_for_scores_nothing(ca_cost):
     """Not a partial cost: an unscored observable in a mean would read as a
     better fit than the solver's over the same data."""
     obs = _obs_data(cost_type="MSE")
@@ -658,15 +658,14 @@ def test_without_ca_there_is_no_emulator_cost(monkeypatch):
     assert obs_cost.evaluate_features({"u (max a/u)": 8.0}, _obs_data(cost_type="MSE")) is None
 
 
-def test_the_solver_cost_is_untouched_by_the_emulated_path():
+def test_the_solver_cost_is_untouched_by_the_emulated_path(ca_cost):
     """The default call is byte-for-byte the call it always was: no features, no
     change. `evaluate` is what every run route uses, and the emulator being off
     must leave it exactly as it was."""
     obs = _obs_data(cost_type="MSE")
     run = {0: {"a/u": [1.0, 8.0]}}
     direct = obs_cost._ca_evaluate(obs, run, None, 0.01)
-    if direct is None:
-        pytest.skip("circulatory_autogen could not be reached")
+    assert direct is not None, _refused(obs)
     assert obs_cost.evaluate(obs["data_items"], run, None, obs_data=obs) == direct
 
 
