@@ -181,7 +181,18 @@ which holds the workflow it ran, so reopening that directory reopens the workflo
 CUFLynx keeps which workflow is open, runs `workflow_runner.py` like the other
 runners (one job; refused while a calibration runs, and vice versa), and loads each
 tab through CA's `workflow_model` -> `import_omex_bytes`, so a step tab is an
-ordinary study. A step's `kind` (calibration, sensitivity, reduction, emulation,
+ordinary study. The workflow is the level **above** a step (`workflowLevel` in `App.vue`,
+#467): `'chart'` gives the centre column to the chart (no plots tabs); double-clicking a box
+(or a `WorkflowMiniMap.vue` dot) goes into the step (`'step'`: `WorkflowBar`'s breadcrumb +
+Details, the mini map, and its Output plots / Progress / Analysis, whose tabs stay inside the
+step); `null` is the plain study. A click on a box only selects it; opening a step
+(`onOpenWorkflowStep`) loads it once, to look at: it never calls `wf.editStep` (only the
+details' "Change its settings", `onSelectWorkflowStep`, does), and a step that has run is
+held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output
+plots' Simulate is pressed, which shows its saved results meanwhile. While a workflow is loaded the column is always in it (no
+toggle): loading one goes to `'chart'`, and only the bar's Close workflow (`wf.close()`) leaves.
+With none loaded the bar is one entry, "Workflows: open or start one", to the chart's open/new
+controls, with "Back to the study". A step's `kind` (calibration, sensitivity, reduction, emulation,
 identifiability; CA #585) is shown in the step list with what it takes from where; a
 reduction has no model, so no tab. Neither has a `figure` step (CA #705): its arrows are its
 inputs (`input:<parameter>`, `figureInputs`), describe's status lists the files a done one drew

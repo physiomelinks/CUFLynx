@@ -126,15 +126,28 @@ describe('WorkflowDiagram', () => {
     expect(c.find('[data-testid="workflow-node-mcmc-1"] .wf-dot').attributes('data-state')).toBe('stale')
   })
 
-  it('click selects, double-click inspects, the bin deletes without selecting', async () => {
+  it('click only selects (outlined, nothing emitted), double-click opens once, the bin deletes', async () => {
     const c = chart()
-    await c.find('[data-testid="workflow-node-calibration-1"]').trigger('click')
-    await c.find('[data-testid="workflow-node-calibration-1"]').trigger('dblclick')
-    expect(c.emitted('select')).toEqual([['calibration-1']])
-    expect(c.emitted('inspect')).toEqual([['calibration-1']])
+    const node = c.find('[data-testid="workflow-node-calibration-1"]')
+    // a double-click is two clicks and a dblclick: only the dblclick asks for anything
+    await node.trigger('click')
+    await node.trigger('click')
+    expect(node.classes()).toContain('picked')
+    expect(c.emitted('select')).toBeUndefined()
+    expect(c.emitted('open')).toBeUndefined()
+    await node.trigger('dblclick')
+    expect(c.emitted('open')).toEqual([['calibration-1']])
+    expect(c.emitted('inspect')).toBeUndefined()
+    // another box clicked moves the outline
+    await c.find('[data-testid="workflow-node-sobol-1"]').trigger('click')
+    expect(node.classes()).not.toContain('picked')
     await c.find('[data-testid="workflow-delete-mcmc-1"]').trigger('click')
     expect(c.emitted('delete')).toEqual([['mcmc-1']])
-    expect(c.emitted('select')).toHaveLength(1)
+    expect(c.find('[data-testid="workflow-node-mcmc-1"]').classes()).not.toContain('picked')
+    // the help and the tooltips say so
+    expect(c.find('.wf-help').text()).toContain('click a step to select it')
+    expect(c.find('.wf-help').text()).not.toContain('change its settings ·')
+    expect(node.attributes('title')).toContain('Click: select it. Double-click: open it')
   })
 
   function pointers(c) {
@@ -160,9 +173,9 @@ describe('WorkflowDiagram', () => {
     expect(typeof placed.row).toBe('number')
     // the click that ends a move does not select; the next one does
     await node.trigger('click')
-    expect(c.emitted('select')).toBeUndefined()
+    expect(node.classes()).not.toContain('picked')
     await node.trigger('click')
-    expect(c.emitted('select')).toEqual([['sobol-1']])
+    expect(node.classes()).toContain('picked')
   })
 
   it('draws a box where it was moved to in its column, not in file order', () => {
@@ -1306,6 +1319,19 @@ describe('WorkflowDiagram: the right-click menu', () => {
     })
   }
   const labels = (c) => c.findAll('[data-testid="workflow-context-menu"] button').map((b) => b.text())
+
+  it('a click only picks the box (outlined, `pick`); Edit settings in the menu selects it', async () => {
+    const c = chart()
+    const node = c.find('[data-testid="workflow-node-calibration-1"]')
+    await node.trigger('click')
+    expect(c.emitted('pick')).toEqual([['calibration-1']])
+    expect(c.emitted('select')).toBeUndefined()
+    expect(node.classes()).toContain('picked')
+    await node.trigger('contextmenu')
+    await c.find('[data-testid="workflow-menu-edit"]').trigger('click')
+    expect(c.emitted('select')).toEqual([['calibration-1']])
+    c.unmount()
+  })
 
   it('on a step: its settings, a run of it alone or from it, inspect, rename, delete', async () => {
     const c = chart()

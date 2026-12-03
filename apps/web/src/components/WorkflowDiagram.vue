@@ -6,7 +6,9 @@
  * box is coloured by what set its values, as CA's provenance diagram is: calibrated (an
  * optimiser fitted it), set by hand, an analysis, a surrogate.
  *
- * Click a box to change that step's settings in its panel; double-click it to inspect it;
+ * Click a box to select it (outlined: it loads nothing); double-click it to open it (`open`:
+ * its plots, progress and analysis, which App loads once, to look at -- its settings are
+ * changed from its details);
  * drag it to move it (to another row, or further right: never left of what it takes from,
  * so every arrow still points right); drag from the handle on its right edge onto another
  * box to draw an arrow (`connect`), and double-click an arrow to change what it passes
@@ -60,7 +62,7 @@ const props = defineProps({
   // Whether a step can be renamed (the right-click menu's Rename).
   canRename: { type: Boolean, default: false },
 })
-const emit = defineEmits(['select', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
+const emit = defineEmits(['select', 'open', 'pick', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
   'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename'])
 
@@ -229,7 +231,7 @@ function data(step) {
   if (step.obs_data) out.push(`obs_data: ${typeof step.obs_data === 'string' ? fileName(step.obs_data) : 'inline'}`)
   if (step.params_for_id) out.push(`params_for_id: ${typeof step.params_for_id === 'string' ? fileName(step.params_for_id) : 'inline'}`)
   if (step.description) out.push(step.description)
-  out.push('Click: change its settings. Double-click: inspect it. Drag onto another step: move it there.')
+  out.push('Click: select it. Double-click: open it, with its saved results. Drag onto another step: move it there.')
   return out.join('\n')
 }
 
@@ -847,16 +849,25 @@ function onDropNew(event) {
   carryOut(planDrop(zone, { model: what.model, action: what.action }, dropCtx.value))
 }
 
+// The step box last clicked, outlined. A click only selects: opening (a double-click, which
+// also fires two clicks) is what loads a step, so a click loads nothing.
+const picked = ref(null)
+
 /** A click on a box selects it, unless the box was just moved. */
 function onBoxClick(step) {
   if (justMoved) {
     justMoved = false
     return
   }
-  openBox(step)
+  if (step.draft) {
+    openBox(step)
+  } else {
+    picked.value = step.id
+    emit('pick', step.id)
+  }
 }
 
-/** What a click on a box does (and the right-click menu's Edit settings / Configure). */
+/** A new step's click, and the right-click menu's Edit settings / Configure: its settings. */
 function openBox(step) {
   // a new step after the target is set up in its form; another is made by the next run
   if (step.draft && step.on_target && !step.action) emit('setup-sweep', step.id)
@@ -1277,6 +1288,7 @@ onBeforeUnmount(closeMenu)
         class="wf-box wf-node"
         :class="[classOf(b.step), {
           editing: b.step.id === editing,
+          picked: b.step.id === picked,
           running: !b.step.draft && states[b.step.id] === 'running',
           doomed: doomed.includes(b.step.id),
           moving: moving?.id === b.step.id && moving.moved,
@@ -1290,7 +1302,7 @@ onBeforeUnmount(closeMenu)
         :data-testid="`workflow-node-${b.step.id}`"
         @pointerdown="onBoxDown($event, b.step.id)"
         @click="onBoxClick(b.step)"
-        @dblclick="b.step.draft ? (b.step.on_target && !b.step.action && emit('setup-sweep', b.step.id)) : emit('inspect', b.step.id)"
+        @dblclick="b.step.draft ? (b.step.on_target && !b.step.action && emit('setup-sweep', b.step.id)) : emit('open', b.step.id)"
       >
         <template v-if="b.step.draft">
           <div class="wf-row1">
@@ -1488,10 +1500,11 @@ onBeforeUnmount(closeMenu)
       <span class="k unrecorded">origin not recorded</span>
     </div>
     <p class="wf-help">
-      Drag the chart to move along it · Ctrl/⌘ + scroll or the buttons to zoom · click a step to change its settings · double-click to
-      inspect it · drag a step to move it · drag from a step's right-hand handle onto another
-      to draw an arrow · double-click an arrow to change what it passes · the bin deletes it ·
-      right-click a step to run, rename or delete it, or empty space in a column to add a step
+      Drag the chart to move along it · Ctrl/⌘ + scroll or the buttons to zoom · click a step to select it ·
+      double-click to open it and see its results (Details there changes its settings) · drag a step to move it ·
+      drag from a step's right-hand handle onto another to draw an arrow · double-click an arrow to change what
+      it passes · the bin deletes it · right-click a step to run, rename or delete it, or empty space in a
+      column to add a step
     </p>
   </div>
 </template>
@@ -1732,6 +1745,9 @@ onBeforeUnmount(closeMenu)
 }
 .wf-node:hover {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--p-primary-color, #4f8cff) 40%, transparent);
+}
+.wf-node.picked {
+  box-shadow: 0 0 0 2px var(--p-text-muted-color, #aaa);
 }
 .wf-mark {
   font-size: 0.75rem;

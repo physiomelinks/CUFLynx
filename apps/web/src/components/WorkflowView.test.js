@@ -256,3 +256,56 @@ describe('WorkflowView: copy and paste a step, and what a delete changes', () =>
     expect(v.find('[data-testid="workflow-confirm-delete-yes"]').text()).toBe('Delete')
   })
 })
+
+describe('WorkflowView: going into a step (#467)', () => {
+  const steps = [{ id: 'calib-1' }, { id: 'sobol-1', kind: 'sensitivity' }]
+
+  it('a step double-clicked in the chart is opened, not inspected', async () => {
+    const v = view({ steps })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('open', 'calib-1')
+    await flushPromises()
+    expect(v.emitted('open-step')).toEqual([['calib-1']])
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toBe(null)
+  })
+
+  it('a real double-click (two clicks, then dblclick) asks once to open, and never to edit', async () => {
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps },
+      global: { stubs: { ...stubs, WorkflowDiagram: false } },
+    })
+    const box = v.find('[data-testid="workflow-node-calib-1"]')
+    await box.trigger('click')
+    await box.trigger('click')
+    await box.trigger('dblclick')
+    expect(v.emitted('open-step')).toEqual([['calib-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
+  })
+
+  it('a step named in an origin is opened, not marked for editing', async () => {
+    const v = view({ steps })
+    v.findComponent({ name: 'WorkflowEdgeDetail' }).vm.$emit('step', 'calib-1')
+    await flushPromises()
+    expect(v.emitted('open-step')).toEqual([['calib-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
+  })
+
+  it("shows the details of the step asked for (the bar's Details)", () => {
+    const v = view({ steps, inspect: 'sobol-1' })
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toEqual(steps[1])
+  })
+})
+
+describe('WorkflowView: copy follows the box last clicked', () => {
+  it('Ctrl+C copies the box clicked in the chart, not the step being edited', async () => {
+    const copyStep = vi.fn().mockResolvedValue('')
+    const v = mount(WorkflowView, { attachTo: document.body, props: {
+      target: { mode: 'default' }, steps: [{ id: 'calibration-1' }, { id: 'mcmc-1', kind: 'uq' }],
+      copyStep, selected: 'calibration-1' }, global: { stubs } })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('pick', 'mcmc-1')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true }))
+    await flushPromises()
+    expect(copyStep).toHaveBeenCalledWith('mcmc-1')
+    v.unmount()
+  })
+})
