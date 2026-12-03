@@ -133,6 +133,15 @@ describe('WorkflowPanel', () => {
     ])
   })
 
+  it('runs nothing of the open workflow while a new one is blank (#479)', async () => {
+    const panel = mountPanel({ described, tabs, selected: 'rest', runBlocked: true })
+    for (const id of ['workflow-run', 'workflow-run-from', 'workflow-run-only']) {
+      expect(panel.find(`[data-testid="${id}"]`).attributes('disabled')).toBeDefined()
+    }
+    await panel.setProps({ runBlocked: false })
+    expect(panel.find('[data-testid="workflow-run"]').attributes('disabled')).toBeUndefined()
+  })
+
   it('writes the calibrated values beside an external target unless told not to', async () => {
     const external = { ...described, plan: { target: { external_model_path: '/w/heat1d_model.py' } } }
     const panel = mountPanel({ described: external, tabs })

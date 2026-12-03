@@ -109,6 +109,8 @@ const emit = defineEmits([
   'open-step',
   'open-workflow',
   'new-workflow',
+  // New workflow put off: the open workflow is shown again
+  'cancel-new-workflow',
   'new-step',
   'select-step',
   'delete-step',
@@ -133,6 +135,10 @@ const emit = defineEmits([
   'pick-input',
 ])
 const attrs = useAttrs()
+
+// New workflow chosen: the chart is blank until the next panel run makes the workflow, so
+// nothing on it, and no run or New step, acts on the open workflow, which is not shown.
+const blank = computed(() => props.target?.mode === 'new_workflow')
 
 // The step being inspected (a step's Details in the Workflow bar), or null.
 const inspected = ref(null)
@@ -191,6 +197,9 @@ async function onEdit(action, ...args) {
 // The step prep box (New step), the model box whose choice is open, and the Set values by
 // hand box whose form is open.
 const prepOpen = ref(false)
+watch(blank, (now) => {
+  if (now) prepOpen.value = false
+})
 const choosing = ref(null)
 const setDraft = ref(null)
 // the Choose a parameter set by cost box whose form is open, and the steps drawn into it
@@ -325,7 +334,7 @@ function onKey(e) {
   const id = picked.value ?? attrs.selected
   if (key === 'c' && props.steps.some((s) => s.id === id) && !window.getSelection()?.toString()) {
     clipboard.value = id
-  } else if (key === 'v' && clipboard.value && !props.busy && !props.running) {
+  } else if (key === 'v' && clipboard.value && !props.busy && !props.running && !blank.value) {
     e.preventDefault()
     onCopy(clipboard.value)
   }
@@ -339,6 +348,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <WorkflowPanel
       v-bind="$attrs"
       :busy="busy"
+      :run-blocked="blank"
       @edit-input="(p) => emit('edit-input', p)"
       @pick-input="(p) => emit('pick-input', p)"
     >
@@ -375,7 +385,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             icon="pi pi-plus"
             size="small"
             :outlined="target.mode !== 'new_step'"
-            :disabled="running"
+            :disabled="running || blank"
             title="Click: choose a model box or an action box to drag onto the chart. Drag this button: a plain new step (after the target: a simulation)."
             draggable="true"
             class="wv-new-step"
@@ -383,7 +393,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             @dragstart="onNewStepDragStart"
             @click="prepOpen = !prepOpen"
           />
-          <span class="wv-hint">
+          <span v-if="!blank" class="wv-hint">
             <template v-if="target.mode === 'new_step' && target.draft">
               Waiting: whatever you run next (a calibration, an analysis, a surrogate) becomes
               <strong>{{ target.draft }}</strong>, with the arrows drawn to it.
@@ -397,8 +407,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             </template>
           </span>
         </div>
+        <Message
+          v-if="blank"
+          severity="info"
+          :closable="false"
+          data-testid="workflow-new-blank"
+        >
+          New workflow: run a panel (Calibration, Sensitivity, Uncertainty, …) to make its
+          first step. The open workflow is kept.
+          <div class="wv-confirm">
+            <Button
+              label="Cancel"
+              size="small"
+              text
+              data-testid="workflow-new-cancel"
+              @click="emit('cancel-new-workflow')"
+            />
+          </div>
+        </Message>
         <WorkflowStepPrep
-          v-if="prepOpen"
+          v-if="prepOpen && !blank"
           :workflow="$attrs.described?.workflow ?? null"
           :step-kinds="stepKinds"
           @place="(box) => onAddDraft(box)"
@@ -506,22 +534,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           {{ editNotice }}
         </Message>
         <WorkflowDiagram
-          :steps="steps"
-          :details="details"
-          :states="states"
+          :steps="blank ? [] : steps"
+          :details="blank ? {} : details"
+          :states="blank ? {} : states"
           :storage-key="openPath"
-          :results="results"
-          :target="workflowTarget"
-          :figures="figures"
+          :results="blank ? {} : results"
+          :target="blank ? null : workflowTarget"
+          :figures="blank ? [] : figures"
           :active="clickedEdge"
-          :origins="origins"
-          :editing="editing"
-          :doomed="doomed"
-          :layout="layout"
-          :busy="busy || running"
+          :origins="blank ? null : origins"
+          :editing="blank ? null : editing"
+          :doomed="blank ? [] : doomed"
+          :layout="blank ? null : layout"
+          :busy="busy || running || blank"
           @open="(id) => emit('open-step', id)"
           @pick="(id) => (picked = id)"
-          :can-run="!!run.canRun"
+          :can-run="!!run.canRun && !blank"
           :can-rename="!!renameStep"
           @select="editStep"
           @edit-step="editStep"
