@@ -81,6 +81,44 @@ describe('WorkflowStepPrep', () => {
     prep.unmount()
   })
 
+  it('groups the boxes into "Analyse a model" and "Act on results", each described', async () => {
+    const prep = mount(WorkflowStepPrep, { props: { workflow, stepKinds: ['calibration', 'set', 'sweep'] },
+      attachTo: document.body })
+    const models = prep.find('[data-testid="workflow-prep-group-models"]')
+    const acts = prep.find('[data-testid="workflow-prep-group-actions"]')
+    expect(models.find('h4').text()).toBe('Analyse a model')
+    expect(models.find('.sp-group-about').text()).toContain('train a surrogate, or check identifiability')
+    expect(acts.find('h4').text()).toBe('Act on results')
+    expect(acts.find('.sp-group-about').text()).toContain('from steps that have already run')
+    // each drop-down sits in its own group
+    expect(models.find('[data-testid="workflow-prep-models"]').exists()).toBe(true)
+    expect(acts.find('[data-testid="workflow-prep-actions"]').exists()).toBe(true)
+
+    // a model box says the analysis is chosen once it is placed, and names the analyses
+    await prep.find('[data-testid="workflow-prep-models"]').trigger('click')
+    for (const box of prep.findAll('[data-testid="workflow-prep-models-list"] .sp-option')) {
+      expect(box.text()).toContain('choose the analysis after placing it')
+      expect(box.find('.sp-about').text()).toContain('calibrate, sensitivity, uncertainty, surrogate or identifiability')
+    }
+
+    // every action says what it does; one this libcuflynx lacks says why, visibly and as a tooltip
+    await prep.find('[data-testid="workflow-prep-actions"]').trigger('click')
+    const boxes = prep.findAll('[data-testid="workflow-prep-actions-list"] .sp-option')
+    expect(boxes).toHaveLength(5)
+    for (const box of boxes) expect(box.find('.sp-about').text().length).toBeGreaterThan(10)
+    const combine = prep.find('[data-testid="workflow-prep-option-action:combine"]')
+    const reason = "This libcuflynx has no 'combine' step"
+    expect(combine.find('[data-testid="workflow-prep-reason-action:combine"]').text()).toContain(reason)
+    expect(combine.attributes('title')).toContain(reason)
+    const sweep = prep.find('[data-testid="workflow-prep-option-action:sweep"]')
+    expect(sweep.find('.sp-reason').exists()).toBe(false)
+    expect(sweep.attributes('title')).toContain('drag it straight onto the chart')
+    // the chosen action's box shows what it does
+    await sweep.trigger('click')
+    expect(prep.find('[data-testid="workflow-prep-actions"]').text()).toContain('over ranges of parameters')
+    prep.unmount()
+  })
+
   it('offers a Draw figures box where CA has the figure step', async () => {
     const prep = mount(WorkflowStepPrep, { props: { workflow: { target: 'm.cellml', steps: [] },
       stepKinds: ['calibration', 'figure'] }, attachTo: document.body })
