@@ -4,12 +4,16 @@
  *
  * Its header picks which of the working dir's workflows is open, starts a new one, and
  * opens a workflow file or run from elsewhere (WorkflowPanel's controls). Below, the open
- * workflow as a chart (WorkflowDiagram): click a step to change its settings in its panel
- * on the left, double-click it to inspect or run it (WorkflowStepDetail), drag it to move it,
+ * workflow as a chart (WorkflowDiagram): click a step to select it, double-click it to open
+ * it (`open-step`: App goes into the step, its plots, progress and analysis), "Change its
+ * settings" in its details to change them in its panel on the left (`select-step`; an output
+ * step -- figure, simulate, sweep -- has no panel: its own form opens, `editStep`), drag it
+ * to move it,
  * delete it. "New step" puts a new box on the chart, to place and draw arrows to; the next
  * run, of whatever kind, makes it a step of that kind. Arrows are drawn from a box's handle
  * and changed by double-clicking them (WorkflowLinkEditor). Right-clicking a step runs it
- * (alone or from it, through the panel's own run), inspects, renames (in the inspect dialog)
+ * (alone or from it, through the panel's own run), changes its settings, inspects, renames (in
+ * its details window)
  * or deletes it; right-clicking empty space in a column adds a step there.
  *
  * Every other prop and event is WorkflowPanel's (run, export, provenance, ...), passed
@@ -18,7 +22,7 @@
 import Button from 'primevue/button'
 import Message from 'primevue/message'
 import Select from 'primevue/select'
-import { computed, onBeforeUnmount, onMounted, ref, useAttrs } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useAttrs, watch } from 'vue'
 import WorkflowDiagram from './WorkflowDiagram.vue'
 import WorkflowPanel from './WorkflowPanel.vue'
 import WorkflowStepDetail from './WorkflowStepDetail.vue'
@@ -91,10 +95,22 @@ const props = defineProps({
   pendingDelete: { type: Object, default: null },
   busy: { type: Boolean, default: false },
   running: { type: Boolean, default: false },
+  // Saves a calibration step's settings from its dialog: async (step, settings) => '' when
+  // done, else why not; and what the Calibration panel is given, for that dialog's form.
+  saveStepSettings: { type: Function, default: null },
+  calibrationDefaults: { type: Object, default: () => ({}) },
+  gradientSources: { type: Array, default: () => [] },
+  adAvailable: { type: Boolean, default: false },
+  // A step whose details (WorkflowStepDetail) to show: a step's Details in the Workflow bar.
+  inspect: { type: String, default: null },
 })
 const emit = defineEmits([
+  // a step double-clicked: go into it
+  'open-step',
   'open-workflow',
   'new-workflow',
+  // New workflow put off: the open workflow is shown again
+  'cancel-new-workflow',
   'new-step',
   'select-step',
   'delete-step',
@@ -113,11 +129,20 @@ const emit = defineEmits([
   'simulation-made',
   // the waiting Choose parameters box was made (or put off: true)
   'reduction-made',
+  // a step's input, from its list entry or its dialog: {stepId, role: 'obs_data',
+  // preselect} to edit, {stepId, role, file} to give it a file
+  'edit-input',
+  'pick-input',
 ])
 const attrs = useAttrs()
 
-// The step being inspected (a double-click in the chart), or null.
+// New workflow chosen: the chart is blank until the next panel run makes the workflow, so
+// nothing on it, and no run or New step, acts on the open workflow, which is not shown.
+const blank = computed(() => props.target?.mode === 'new_workflow')
+
+// The step being inspected (a step's Details in the Workflow bar), or null.
 const inspected = ref(null)
+watch(() => props.inspect, (id) => { if (id) inspected.value = id }, { immediate: true })
 const inspectedStep = computed(() => props.steps.find((s) => s.id === inspected.value) ?? null)
 // The clicked arrow ({source, target, key, files}) or external figure, or null.
 const clickedEdge = ref(null)
@@ -172,6 +197,9 @@ async function onEdit(action, ...args) {
 // The step prep box (New step), the model box whose choice is open, and the Set values by
 // hand box whose form is open.
 const prepOpen = ref(false)
+watch(blank, (now) => {
+  if (now) prepOpen.value = false
+})
 const choosing = ref(null)
 const setDraft = ref(null)
 // the Choose a parameter set by cost box whose form is open, and the steps drawn into it
@@ -182,6 +210,30 @@ const combineInputs = computed(() => (props.layout?.links ?? [])
 const figureDraft = ref(null)
 // the Sweep box whose form is open
 const sweepDraft = ref(null)
+
+// An existing output step whose form is open, by id: a figure step in the Draw figures form,
+// a simulate or sweep step in the Sweep form (a simulate may become a sweep and back).
+const OUTPUT_FORMS = { figure: 'figure', simulate: 'sweep', sweep: 'sweep' }
+const editedFigure = ref(null)
+const editedSweep = ref(null)
+const stepById = (id) => (id ? props.steps.find((s) => s.id === id) ?? null : null)
+const editedFigureStep = computed(() => stepById(editedFigure.value))
+const editedSweepStep = computed(() => stepById(editedSweep.value))
+
+/**
+ * Edit the settings of the step `id`: the one entry for "change this step's settings" (a
+ * click on its box, and a chart menu's Edit settings). An output step opens its own form here
+ * and the form's Save rewrites it in place; any other step is selected, so its panel on the
+ * left opens on it (`select-step`). Returns which form opened ('figure', 'sweep') or null.
+ */
+function editStep(id) {
+  const form = OUTPUT_FORMS[stepById(id)?.kind]
+  if (form === 'figure') editedFigure.value = id
+  else if (form === 'sweep') editedSweep.value = id
+  else emit('select-step', id)
+  return form ?? null
+}
+defineExpose({ editStep })
 function openSweep(id) {
   sweepDraft.value = id
   emit('draft-action', { draft: id, model: null, sweep: true })
@@ -266,8 +318,10 @@ const doomed = computed(() => props.pendingDelete?.deleted ?? [])
 const deleting = computed(() => deleteLines(props.pendingDelete))
 
 // Copy and paste a step: the box's and the step window's Copy paste a copy right below it;
-// Ctrl/Cmd+C on a selected box copies it and Ctrl/Cmd+V pastes it (not while typing).
+// Ctrl/Cmd+C on the box last clicked (else the step being edited) copies it and Ctrl/Cmd+V
+// pastes it (not while typing).
 const clipboard = ref(null)
+const picked = ref(null)
 async function onCopy(id) {
   editError.value = props.copyStep ? await props.copyStep(id) : 'copying is not available'
 }
@@ -277,10 +331,10 @@ function isTyping(el) {
 function onKey(e) {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || isTyping(e.target)) return
   const key = e.key.toLowerCase()
-  const picked = attrs.selected
-  if (key === 'c' && props.steps.some((s) => s.id === picked) && !window.getSelection()?.toString()) {
-    clipboard.value = picked
-  } else if (key === 'v' && clipboard.value && !props.busy && !props.running) {
+  const id = picked.value ?? attrs.selected
+  if (key === 'c' && props.steps.some((s) => s.id === id) && !window.getSelection()?.toString()) {
+    clipboard.value = id
+  } else if (key === 'v' && clipboard.value && !props.busy && !props.running && !blank.value) {
     e.preventDefault()
     onCopy(clipboard.value)
   }
@@ -291,7 +345,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <template>
   <div class="workflow-view" data-testid="workflow-view-pane">
-    <WorkflowPanel v-bind="$attrs" :busy="busy">
+    <WorkflowPanel
+      v-bind="$attrs"
+      :busy="busy"
+      :run-blocked="blank"
+      @edit-input="(p) => emit('edit-input', p)"
+      @pick-input="(p) => emit('pick-input', p)"
+    >
       <template #header>
         <div class="wv-pick">
           <Select
@@ -325,7 +385,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             icon="pi pi-plus"
             size="small"
             :outlined="target.mode !== 'new_step'"
-            :disabled="running"
+            :disabled="running || blank"
             title="Click: choose a model box or an action box to drag onto the chart. Drag this button: a plain new step (after the target: a simulation)."
             draggable="true"
             class="wv-new-step"
@@ -333,7 +393,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             @dragstart="onNewStepDragStart"
             @click="prepOpen = !prepOpen"
           />
-          <span class="wv-hint">
+          <span v-if="!blank" class="wv-hint">
             <template v-if="target.mode === 'new_step' && target.draft">
               Waiting: whatever you run next (a calibration, an analysis, a surrogate) becomes
               <strong>{{ target.draft }}</strong>, with the arrows drawn to it.
@@ -347,8 +407,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             </template>
           </span>
         </div>
+        <Message
+          v-if="blank"
+          severity="info"
+          :closable="false"
+          data-testid="workflow-new-blank"
+        >
+          New workflow: run a panel (Calibration, Sensitivity, Uncertainty, …) to make its
+          first step. The open workflow is kept.
+          <div class="wv-confirm">
+            <Button
+              label="Cancel"
+              size="small"
+              text
+              data-testid="workflow-new-cancel"
+              @click="emit('cancel-new-workflow')"
+            />
+          </div>
+        </Message>
         <WorkflowStepPrep
-          v-if="prepOpen"
+          v-if="prepOpen && !blank"
           :workflow="$attrs.described?.workflow ?? null"
           :step-kinds="stepKinds"
           @place="(box) => onAddDraft(box)"
@@ -456,21 +534,25 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           {{ editNotice }}
         </Message>
         <WorkflowDiagram
-          :steps="steps"
-          :details="details"
-          :states="states"
-          :results="results"
-          :target="workflowTarget"
-          :figures="figures"
+          :steps="blank ? [] : steps"
+          :details="blank ? {} : details"
+          :states="blank ? {} : states"
+          :storage-key="openPath"
+          :results="blank ? {} : results"
+          :target="blank ? null : workflowTarget"
+          :figures="blank ? [] : figures"
           :active="clickedEdge"
-          :origins="origins"
-          :editing="editing"
-          :doomed="doomed"
-          :layout="layout"
-          :busy="busy || running"
-          :can-run="!!run.canRun"
+          :origins="blank ? null : origins"
+          :editing="blank ? null : editing"
+          :doomed="blank ? [] : doomed"
+          :layout="blank ? null : layout"
+          :busy="busy || running || blank"
+          @open="(id) => emit('open-step', id)"
+          @pick="(id) => (picked = id)"
+          :can-run="!!run.canRun && !blank"
           :can-rename="!!renameStep"
-          @select="(id) => emit('select-step', id)"
+          @select="editStep"
+          @edit-step="editStep"
           @inspect="(id) => (inspected = id)"
           @rename="(id) => (inspected = id)"
           @run-only="(id) => run.run({ only: id })"
@@ -500,7 +582,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :origin-kinds="origins?.editable && editor ? (origins.origins ?? []) : []"
           :save-origin="(form) => editor ? editor.setValueOrigin(form) : Promise.resolve('editing is not available')"
           @close="clickedEdge = null; clickedFigure = null; clickedOrigin = null"
-          @step="(id) => { clickedOrigin = null; emit('select-step', id) }"
+          @step="(id) => { clickedOrigin = null; emit('open-step', id) }"
           @open-origin="onOrigin"
         />
         <WorkflowDraftChoice
@@ -534,6 +616,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         />
         <WorkflowFigureForm
           :draft="figureDraft"
+          :step="editedFigureStep"
           :steps="steps"
           :load="() => editor ? editor.figureFunctions() : Promise.reject(new Error('editing is not available'))"
           :save="(form) => editor ? editor.makeFigure(form) : Promise.resolve('editing is not available')"
@@ -541,17 +624,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :write-script="(form) => editor ? editor.writeFigureScript(form) : Promise.reject(new Error('editing is not available'))"
           :plot="(form) => editor ? editor.plotFigure(form) : Promise.reject(new Error('editing is not available'))"
           :busy="busy || running"
-          @close="figureDraft = null"
+          @close="figureDraft = null; editedFigure = null"
         />
         <WorkflowSweepForm
           :draft="sweepDraft"
+          :step="editedSweepStep"
           :load="studyHasParams && editor ? () => editor.reductionCandidates() : null"
           :parameters-offered="parametersOffered"
           :obs-data="studyObsData"
           :save="(form) => editor ? editor.makeSweep(form) : Promise.resolve('editing is not available')"
           :busy="busy || running"
           @edit-obs-data="emit('edit-obs-data')"
-          @close="sweepDraft = null"
+          @close="sweepDraft = null; editedSweep = null"
         />
         <WorkflowLinkEditor
           :arrow="editedArrow"
@@ -573,12 +657,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :state="inspectedStep ? (states[inspectedStep.id] ?? 'not_run') : 'not_run'"
           :busy="busy || running"
           :rename="renameStep ? onRename : null"
+          :save-settings="saveStepSettings"
+          :described="$attrs.described ?? null"
+          :calibration-defaults="calibrationDefaults"
+          :gradient-sources="gradientSources"
+          :ad-available="adAvailable"
+          @edit-input="(p) => fromDetail('edit-input', p)"
+          @pick-input="(p) => emit('pick-input', p)"
           :can-run="run.canRun"
           :running="run.running"
           @close="inspected = null"
           @run="(which) => { inspected = null; run.run(which) }"
           @cancel="run.cancel()"
-          @select="(id) => fromDetail('select-step', id)"
+          @select="(id) => { inspected = null; editStep(id) }"
           @open-view="(id) => fromDetail('open-step-view', id)"
           @delete="(id) => fromDetail('delete-step', id)"
           @copy="(id) => { inspected = null; onCopy(id) }"

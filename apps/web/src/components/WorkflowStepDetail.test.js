@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import WorkflowStepDetail from './WorkflowStepDetail.vue'
+import CalibrationSettingsForm from './CalibrationSettingsForm.vue'
 
 const DialogStub = {
   props: ['visible', 'header'],
@@ -24,7 +25,8 @@ function detail(step, extra = {}) {
     props: { step, steps, detail: { viewable: true, calibrates: [{ model_name: 'm/a' }] },
              result: { status: 'done', best_cost: 0.25, duration_s: 9.4, finished: '2026-11-18T12:00' },
              state: 'done', ...extra },
-    global: { stubs: { Dialog: DialogStub, Button: ButtonStub } },
+    global: { stubs: { Dialog: DialogStub, Button: ButtonStub, Select: true, InputNumber: true,
+      InputText: true, Checkbox: true } },
   })
 }
 
@@ -85,6 +87,84 @@ describe('WorkflowStepDetail', () => {
     await flushPromises()
     expect(rename).toHaveBeenLastCalledWith('calibration-1', 'fit_lv')
     expect(d.find('[data-testid="workflow-step-rename-error"]').exists()).toBe(false)
+  })
+
+  describe("a calibration step's settings, configured here", () => {
+    const calibrationDefaults = {
+      methods: [
+        { value: 'genetic_algorithm', label: 'GA', options: [
+          { name: 'num_calls_to_function', type: 'int', default: 100 }] },
+        { value: 'CMA-ES', label: 'CMA-ES', options: [
+          { name: 'num_calls_to_function', type: 'int', default: 100 },
+          { name: 'sigma0', type: 'float', default: 0.3 }] },
+      ],
+    }
+    const configured = (extra = {}) => detail(steps[1], {
+      saveSettings: vi.fn().mockResolvedValue(''), calibrationDefaults,
+      described: { workflow: { steps } }, ...extra })
+    const form = (d) => d.findComponent(CalibrationSettingsForm)
+
+    it('shows the form seeded from the step, not the raw settings', () => {
+      const d = configured()
+      expect(d.find('[data-testid="workflow-step-config"]').exists()).toBe(true)
+      expect(d.find('.sd-settings').exists()).toBe(false)
+      expect(form(d).vm.buildSettings()).toMatchObject({
+        param_id_method: 'CMA-ES', num_calls_to_function: 30, sigma0: 0.3 })
+      // where it starts is the arrow from sliders-1, not a setting here
+      expect(d.find('[data-testid="calib-start-from"]').exists()).toBe(false)
+    })
+
+    it('Save posts the settings as the form has them, and runs nothing', async () => {
+      const saveSettings = vi.fn().mockResolvedValue('')
+      const d = configured({ saveSettings })
+      form(d).vm.applySettings({ num_calls_to_function: 250 })
+      await d.vm.$nextTick()
+      await d.find('[data-testid="workflow-step-save"]').trigger('click')
+      await flushPromises()
+      expect(saveSettings).toHaveBeenCalledWith('calibration-1', expect.objectContaining({
+        param_id_method: 'CMA-ES', num_calls_to_function: 250, sigma0: 0.3, DEBUG: false }))
+      expect(d.emitted('run')).toBeFalsy()
+    })
+
+    it("Save & run saves, then runs from the step; a refusal says why and runs nothing", async () => {
+      const saveSettings = vi.fn().mockResolvedValueOnce('CA says no').mockResolvedValueOnce('')
+      const d = configured({ saveSettings })
+      await d.find('[data-testid="workflow-step-save-run"]').trigger('click')
+      await flushPromises()
+      expect(d.find('[data-testid="workflow-step-save-error"]').text()).toBe('CA says no')
+      expect(d.emitted('run')).toBeFalsy()
+      await d.find('[data-testid="workflow-step-save-run"]').trigger('click')
+      await flushPromises()
+      expect(saveSettings).toHaveBeenCalledTimes(2)
+      expect(d.emitted('run')).toEqual([[{ fromStep: 'calibration-1' }]])
+    })
+
+    it('edits its obs_data in the protocol editor, and takes a params_for_id file', async () => {
+      const d = configured()
+      await d.find('[data-testid="workflow-step-edit-obs"]').trigger('click')
+      expect(d.emitted('edit-input')).toEqual([[
+        { stepId: 'calibration-1', role: 'obs_data', preselect: [] }]])
+      const input = d.find('[data-testid="workflow-step-params-file"]')
+      const file = new File(['{}'], 'p.json')
+      Object.defineProperty(input.element, 'files', { value: [file] })
+      await input.trigger('change')
+      expect(d.emitted('pick-input')).toEqual([[
+        { stepId: 'calibration-1', role: 'params_for_id', file }]])
+    })
+
+    it('a step with an analytic gradient keeps it, rather than saving FD', () => {
+      const grad = { value: 'sp_minimize', label: 'GD', gradient_based: true, options: [] }
+      const step = { ...steps[1], settings: { param_id_method: 'sp_minimize', do_ad: true } }
+      const d = detail(step, { saveSettings: vi.fn(), described: { workflow: { steps } },
+        calibrationDefaults: { methods: [grad] },
+        gradientSources: [{ value: 'FD', label: 'FD' }, { value: 'FSA', label: 'FSA' }] })
+      expect(form(d).vm.buildSettings().gradient_method).toBe('FSA')
+    })
+
+    it('other kinds keep the raw settings', () => {
+      const d = detail(steps[0], { saveSettings: vi.fn(), calibrationDefaults })
+      expect(d.find('[data-testid="workflow-step-config"]').exists()).toBe(false)
+    })
   })
 
   it('a set step lists its values and has no panel to change them in', () => {

@@ -15,6 +15,7 @@ vi.mock('../lib/api', () => ({
   deleteWorkflowStep: vi.fn(),
   moveWorkflowStep: vi.fn(),
   renameWorkflowStep: vi.fn(),
+  saveWorkflowStepSettings: vi.fn(),
   copyWorkflowStep: vi.fn(),
   addWorkflowDraft: vi.fn(),
   drawWorkflowLink: vi.fn(),
@@ -32,6 +33,7 @@ import {
   listWorkflows,
   moveWorkflowStep,
   renameWorkflowStep,
+  saveWorkflowStepSettings,
   copyWorkflowStep,
   addWorkflowDraft,
   drawWorkflowLink,
@@ -55,6 +57,7 @@ import {
   provenanceLinks,
   reductionWords,
   selectionWords,
+  stepResults,
   stepState,
   useWorkflow,
   workflowTabs,
@@ -277,6 +280,36 @@ describe('stepState', () => {
     // a step the run reused shows what CA recorded for it
     expect(stepState(DESCRIBED, { fit_a: 'reused' }, 'fit_a')).toBe('done')
     expect(stepState({ loaded: true }, {}, 'fit_a')).toBe('not_run')
+  })
+
+  it('reads the failed and cancelled the server kept from the last run (#465)', () => {
+    const saved = { loaded: true, status: { steps: {
+      fit_a: { status: 'failed', error: 'no data' },
+      rest: { status: 'cancelled' } } } }
+    expect(stepState(saved, {}, 'fit_a')).toBe('failed')
+    expect(stepState(saved, {}, 'rest')).toBe('cancelled')
+  })
+})
+
+describe('stepResults', () => {
+  const saved = { loaded: true, status: { steps: {
+    fit_a: { status: 'failed', error: 'no data', warning: '2 simulations failed' },
+    rest: { status: 'done', best_cost: 1 } } } }
+
+  it('gives each step the saved error and warning', () => {
+    const rows = stepResults(saved)
+    expect(rows.fit_a.error).toBe('no data')
+    expect(rows.fit_a.warning).toBe('2 simulations failed')
+    expect(rows.rest).toEqual({ status: 'done', best_cost: 1 })
+  })
+
+  it('shows only what the live run says of a step it reached', () => {
+    expect(stepResults(saved, { fit_a: 'running' }).fit_a).toEqual({ status: 'failed' })
+    expect(stepResults(saved, { fit_a: 'queued' }).fit_a.error).toBe('no data')
+    const rows = stepResults(saved, { fit_a: 'failed', rest: 'failed' },
+      { fit_a: 'again', rest: 'too' }, { rest: '1 simulation failed' })
+    expect(rows.fit_a.error).toBe('again')
+    expect(rows.rest).toMatchObject({ best_cost: 1, error: 'too', warning: '1 simulation failed' })
   })
 })
 
@@ -560,6 +593,28 @@ describe('useWorkflow: the Workflow view', () => {
     expect(wf.runTarget('calibration')).toEqual({ mode: 'default', workflow: STUDY.path })
   })
 
+  it('New workflow: the run that makes it shows it at once; Cancel or opening one goes back', async () => {
+    const wf = useWorkflow()
+    wf.described.value = STUDY
+    wf.newWorkflow()
+    expect(wf.runTarget('calibration')).toEqual({ mode: 'new_workflow' })
+    wf.useDefault()
+    expect(wf.target.value).toEqual({ mode: 'default' })
+
+    wf.newWorkflow()
+    const made = { ...STUDY, path: '/w/workflow/study-2/calibration_workflow.json' }
+    getWorkflow.mockResolvedValueOnce(made)
+    // the server opened the new workflow when the run started: it is read again then
+    await wf.ranTarget('calibration')
+    expect(wf.target.value).toEqual({ mode: 'default' })
+    expect(wf.described.value).toEqual(made)
+
+    wf.newWorkflow()
+    loadWorkflow.mockResolvedValueOnce(STUDY)
+    await wf.open({ path: STUDY.path })
+    expect(wf.target.value).toEqual({ mode: 'default' })
+  })
+
   it('a rename shows the new workflow, and the step being edited follows it', async () => {
     const wf = useWorkflow()
     wf.described.value = STUDY
@@ -572,6 +627,19 @@ describe('useWorkflow: the Workflow view', () => {
     expect(wf.target.value).toEqual({ mode: 'edit', step: 'fit_lv' })
     renameWorkflowStep.mockRejectedValueOnce({ response: { data: { detail: 'another step is already called' } } })
     expect(await wf.renameStep('fit_lv', 'x')).toBe('another step is already called')
+  })
+
+  it("saving a step's settings shows the workflow it gives, or CA's reason", async () => {
+    const wf = useWorkflow()
+    wf.described.value = STUDY
+    const saved = { ...STUDY, status: { steps: { 'calibration-1': { stale: true } } } }
+    saveWorkflowStepSettings.mockResolvedValueOnce(saved)
+    expect(await wf.saveStepSettings('calibration-1', { param_id_method: 'CMA-ES' })).toBe('')
+    expect(saveWorkflowStepSettings).toHaveBeenCalledWith('calibration-1', { param_id_method: 'CMA-ES' })
+    expect(wf.described.value).toEqual(saved)
+    saveWorkflowStepSettings.mockRejectedValueOnce({ response: { data: { detail: 'CA says no' } } })
+    expect(await wf.saveStepSettings('calibration-1', {})).toBe('CA says no')
+    expect(wf.described.value).toEqual(saved)
   })
 
   it('a pasted copy is shown and selected; a refused one says why', async () => {

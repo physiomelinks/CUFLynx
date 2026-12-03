@@ -31,6 +31,8 @@ const props = defineProps({
   lines: { type: Array, default: () => [] },
   error: { type: String, default: '' },
   busy: { type: Boolean, default: false },
+  // No run of the open workflow now (the Workflow view shows a new, blank one).
+  runBlocked: { type: Boolean, default: false },
   offered: { type: Object, default: null },
   // A step's parameters nothing gives a value ({step_id, names}), for its protocol to set.
   unset: { type: Object, default: null },
@@ -101,7 +103,8 @@ const selectedStep = computed(() =>
   steps.value.find((t) => t.id === props.selected) ?? null,
 )
 const canRun = computed(
-  () => loaded.value && !props.described?.plan_error && !running.value && !props.busy,
+  () => loaded.value && !props.described?.plan_error && !running.value && !props.busy
+    && !props.runBlocked,
 )
 // What CA warns about the workflow itself (steps that give one parameter the same box): CA's
 // own message, shown as a warning. What CA refuses is plan_error, which stops the run.
@@ -375,7 +378,16 @@ const progressText = computed(() => {
         />
       </Message>
 
-      <!-- run, canRun, running, cancel: the panel's own Run, for the chart's right-click menu and a step's window -->
+      <!-- above the chart, where it is seen; each failed step also says its own on its box -->
+      <Message
+        v-if="jobError"
+        severity="error"
+        :closable="false"
+        data-testid="workflow-job-error"
+      >
+        {{ jobError }}
+      </Message>
+
       <slot
         name="steps"
         :run="run"
@@ -514,14 +526,6 @@ const progressText = computed(() => {
           Download {{ exported.filename }}</a>
         <template v-if="!exported.error"> ({{ exported.member_count }} files)</template>
       </p>
-      <Message
-        v-if="jobError"
-        severity="error"
-        :closable="false"
-        data-testid="workflow-job-error"
-      >
-        {{ jobError }}
-      </Message>
       <a v-if="lines.length" href="#" class="wf-hint" @click.prevent="showLog = !showLog">
         {{ showLog ? 'Hide' : 'Show' }} the run's output ({{ lines.length }} lines)
       </a>

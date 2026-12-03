@@ -68,7 +68,7 @@ CA_RUNS_DIR = "workflow_output"
 #: Where older working dirs kept their workflows' runs, ``<W>/workflows/<name>``: still used
 #: for a workflow whose runs are there (:func:`run_dir`).
 LEGACY_RUNS_DIR = "workflows"
-#: Where circulatory-autogen-modules keeps a model's workflow: in the folder of the
+#: Where physiome-modules keeps a model's workflow: in the folder of the
 #: personalisation it calibrates (``parameterisations/default/``, or the personalisation's
 #: name), from a repo root or from the model's own folder, so a working dir set to either
 #: opens it where CAM's tools expect it.
@@ -155,7 +155,7 @@ def workflow_files(working_dir: str) -> list[str]:
     """Every workflow file of the working dir: ``<W>/workflow/<name>/calibration_workflow.json``
     for each workflow, an older layout's ``<W>/workflow/calibration_workflow.json`` and
     the ``calibration_workflow_<name>.json`` files kept beside it, and the workflows kept
-    where circulatory-autogen-modules keeps them (:data:`CAM_WORKFLOW_GLOBS`)."""
+    where physiome-modules keeps them (:data:`CAM_WORKFLOW_GLOBS`)."""
     import glob  # noqa: PLC0415
 
     out = []
@@ -1074,6 +1074,36 @@ def rename_step(path: str, old: str, new: str, run_dir: str | None = None) -> di
     if folder and os.path.isdir(folder) and not os.path.exists(target):
         os.rename(folder, target)
     return raw
+
+
+class UnknownStepError(StudyWorkflowError):
+    """The workflow has no step of that id."""
+
+
+def set_step_settings(path: str, step_id: str, changes: dict) -> dict:
+    """Set ``changes`` over step ``step_id``'s settings in the workflow file, nothing run: a
+    key with a value replaces the step's, a key with None removes it, every other setting
+    stays. CA checks the workflow before it is written, and the step is then stale (its
+    settings are not those it ran with). Returns the step.
+
+    Raises:
+        UnknownStepError: no such step.
+        StudyWorkflowError: CA refuses the result (the file is unchanged).
+    """
+    raw = copy.deepcopy(read_raw(path))
+    step = next((s for s in raw.get("steps") or [] if s["id"] == step_id), None)
+    if step is None:
+        raise UnknownStepError(f"the workflow has no step {step_id!r}")
+    settings = dict(step.get("settings") or {})
+    for key, value in changes.items():
+        if value is None:
+            settings.pop(key, None)
+        else:
+            settings[key] = value
+    step["settings"] = settings
+    _checked(raw, path)
+    _write_raw(path, raw)
+    return step
 
 
 #: A step's own data files, which a copy gets copies of (its model is shared).
