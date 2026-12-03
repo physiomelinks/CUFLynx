@@ -4265,7 +4265,7 @@ watch(() => obs.obsData.value, scheduleRun)
         <div class="settings-row" data-testid="module-libraries">
           <span
             class="settings-label"
-            title="Module libraries (e.g. circulatory-autogen-modules/modules) a calibration workflow's library modules are looked up in"
+            title="Module libraries (e.g. physiome-modules/modules) a calibration workflow's library modules are looked up in"
           >
             Module libraries
           </span>

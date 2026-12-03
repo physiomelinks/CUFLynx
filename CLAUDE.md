@@ -486,7 +486,7 @@ Three traps:
   rather than being written into PhLynx's module.
 
 **A module-library archive opens at its calibrated values**
-(`apps/api/library_calibration.py`). circulatory-autogen-modules ships
+(`apps/api/library_calibration.py`). physiome-modules ships
 `<instance>_calibration.json` (`calibrated_parameters`, `cost`, `method`, `date`)
 and `<instance>_calibrated_parameters.csv`. `omex_import` claims both as the
 `calibration` role -- by `calibrat` in the name, and a JSON by a
