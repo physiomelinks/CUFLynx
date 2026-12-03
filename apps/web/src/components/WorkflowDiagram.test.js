@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import { mount } from '@vue/test-utils'
 import WorkflowDiagram from './WorkflowDiagram.vue'
@@ -94,6 +94,24 @@ describe('WorkflowDiagram', () => {
     expect(c.findAll('.wf-edge.target')).toHaveLength(1)
   })
 
+  it('marks a run on the boxes: the running one outlined and spinning, ticks and crosses', () => {
+    const c = chart({ states: { 'sliders-1': 'done', 'calibration-1': 'running',
+                                'mcmc-1': 'queued', 'sobol-1': 'failed' } })
+    const mark = (id) => c.find(`[data-testid="workflow-mark-${id}"]`).classes()
+    expect(c.find('[data-testid="workflow-node-calibration-1"]').classes()).toContain('running')
+    expect(c.find('[data-testid="workflow-node-mcmc-1"]').classes()).not.toContain('running')
+    expect(mark('calibration-1')).toEqual(expect.arrayContaining(['pi-spin', 'pi-spinner']))
+    expect(mark('sliders-1')).toContain('pi-check')
+    expect(mark('sobol-1')).toContain('pi-times')
+    expect(mark('mcmc-1')).toContain('pi-clock')
+  })
+
+  it('keeps the plain dot for a step not run or stale', () => {
+    const c = chart()
+    expect(c.find('[data-testid="workflow-mark-mcmc-1"]').exists()).toBe(false)
+    expect(c.find('[data-testid="workflow-node-mcmc-1"] .wf-dot').attributes('data-state')).toBe('stale')
+  })
+
   it('says in each box what set its values, its cost, time and state', () => {
     const c = chart()
     const cal = c.find('[data-testid="workflow-node-calibration-1"]')
@@ -182,6 +200,137 @@ describe('WorkflowDiagram', () => {
     expect(c.emitted('connect')).toEqual([[{ source: 'calibration-1', target: 'mcmc-1' }]])
     expect(c.find('[data-testid="workflow-drawing"]').exists()).toBe(false)
     delete document.elementFromPoint
+  })
+
+  it('centres a box\'s handle on its right edge, where an arrow drawn from it starts', async () => {
+    const px = (style, key) => parseFloat(style.match(new RegExp(`${key}: (-?[\\d.]+)px`))[1])
+    const c = chart()
+    const node = c.find('[data-testid="workflow-node-calibration-1"]')
+    const port = c.find('[data-testid="workflow-port-calibration-1"]')
+    // the box clips its text (overflow: hidden), so a handle inside it can never sit on the
+    // edge: it is drawn beside the box instead (#462)
+    expect(node.element.contains(port.element)).toBe(false)
+    const box = node.attributes('style')
+    const dot = port.attributes('style')
+    const size = px(dot, 'width')
+    const edge = px(box, 'left') + px(box, 'width')
+    const middle = px(box, 'top') + px(box, 'height') / 2
+    expect(px(dot, 'left') + size / 2).toBe(edge)
+    expect(px(dot, 'top') + size / 2).toBe(middle)
+    // and the line being drawn starts at the handle's centre
+    pointers(c)
+    await port.trigger('pointerdown', { button: 0, clientX: 5, clientY: 5, pointerId: 6 })
+    const d = c.find('[data-testid="workflow-drawing"]').attributes('d')
+    expect(d.startsWith(`M${edge},${middle} `)).toBe(true)
+    // a drop on the handle of another box is a drop on that box
+    expect(c.find('[data-testid="workflow-port-mcmc-1"]').attributes('data-node')).toBe('mcmc-1')
+  })
+
+  describe('zoom (#458)', () => {
+    const px = (style, key) => parseFloat(style.match(new RegExp(`${key}: (-?[\\d.]+)px`))[1])
+    const scaleOf = (c) => parseFloat(c.find('[data-testid="workflow-chart"]').attributes('style').match(/scale\(([\d.]+)\)/)[1])
+    /** jsdom lays nothing out: give the pane the size a browser would. */
+    function sized(c, w, h) {
+      const el = c.find('[data-testid="workflow-pan"]').element
+      Object.defineProperty(el, 'clientWidth', { configurable: true, value: w })
+      Object.defineProperty(el, 'clientHeight', { configurable: true, value: h })
+      return el
+    }
+
+    it('Fit shows the whole chart in the pane, and never enlarges a small one', async () => {
+      const c = chart()
+      const style = c.find('[data-testid="workflow-chart"]').attributes('style')
+      const [w, h] = [px(style, 'width'), px(style, 'height')]
+      sized(c, w / 2, h * 4)
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      expect(scaleOf(c)).toBeCloseTo(0.5)
+      expect(c.find('[data-testid="workflow-zoom-reset"]').text()).toBe('50%')
+      // the scrolled area is the drawn size, so the scroll bars cover exactly the chart
+      const sizer = c.find('.wf-sizer').attributes('style')
+      expect(px(sizer, 'width')).toBeCloseTo(w / 2)
+      sized(c, w * 3, h * 3)
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      expect(scaleOf(c)).toBe(1)
+    })
+
+    it('the buttons zoom in, out and back to actual size, within limits', async () => {
+      const c = chart()
+      await c.find('[data-testid="workflow-zoom-in"]').trigger('click')
+      expect(scaleOf(c)).toBeCloseTo(1.2)
+      await c.find('[data-testid="workflow-zoom-reset"]').trigger('click')
+      expect(scaleOf(c)).toBe(1)
+      for (let i = 0; i < 20; i++) await c.find('[data-testid="workflow-zoom-out"]').trigger('click')
+      expect(scaleOf(c)).toBe(0.3)
+    })
+
+    it('Ctrl/⌘ + wheel zooms; a plain wheel scrolls as before', async () => {
+      const c = chart()
+      const el = c.find('[data-testid="workflow-pan"]').element
+      const wheel = async (init) => {
+        const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init })
+        el.dispatchEvent(e)
+        await c.vm.$nextTick()
+        return e
+      }
+      expect((await wheel({ deltaY: -100 })).defaultPrevented).toBe(false)
+      expect(scaleOf(c)).toBe(1)
+      expect((await wheel({ deltaY: -100, ctrlKey: true })).defaultPrevented).toBe(true)
+      expect(scaleOf(c)).toBeGreaterThan(1)
+      await wheel({ deltaY: 400, metaKey: true })
+      expect(scaleOf(c)).toBeLessThan(1)
+    })
+
+    it('the toolbar sits in its own row above the chart, with real icons (user testing)', () => {
+      const c = chart()
+      const pan = c.find('[data-testid="workflow-pan"]')
+      const bar = c.find('[role="toolbar"]')
+      expect(pan.find('[role="toolbar"]').exists()).toBe(false)
+      expect(bar.element.compareDocumentPosition(pan.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // an icon class on the button itself is broken by the button's `font: inherit`
+      for (const [id, icon] of [['out', 'pi-minus'], ['in', 'pi-plus']]) {
+        const b = c.find(`[data-testid="workflow-zoom-${id}"]`)
+        expect(b.classes()).not.toContain('pi')
+        expect(b.find(`i.pi.${icon}`).exists()).toBe(true)
+      }
+      const fitBtn = c.find('[data-testid="workflow-zoom-fit"]')
+      expect(fitBtn.find('svg path').exists()).toBe(true)
+      expect(fitBtn.find('svg').attributes('stroke')).toBe('currentColor')
+      expect(fitBtn.text()).toBe('Fit')
+    })
+
+    it('zoomed far out, boxes show their names only, and --wf-scale is set for counter-scaling', async () => {
+      const c = chart()
+      const el = () => c.find('[data-testid="workflow-chart"]')
+      expect(el().classes()).not.toContain('wf-far')
+      expect(el().attributes('style')).toMatch(/--wf-scale: 1/)
+      for (let i = 0; i < 3; i++) await c.find('[data-testid="workflow-zoom-out"]').trigger('click')
+      expect(scaleOf(c)).toBeLessThan(0.6)
+      expect(el().classes()).toContain('wf-far')
+      expect(parseFloat(el().attributes('style').match(/--wf-scale: ([\d.]+)/)[1])).toBeCloseTo(scaleOf(c))
+      // the far-mode CSS hides these under the class (jsdom applies no CSS)
+      const node = el().find('[data-testid="workflow-node-sobol-1"]')
+      expect(node.find('.wf-row2').exists()).toBe(true)
+      expect(node.find('.wf-tag').exists()).toBe(true)
+      expect(node.find('.wf-id').text()).toBe('sobol-1')
+      await c.find('[data-testid="workflow-zoom-reset"]').trigger('click')
+      expect(el().classes()).not.toContain('wf-far')
+    })
+
+    it('a box dragged while zoomed out lands in the column under the pointer', async () => {
+      const c = chart()
+      const style = c.find('[data-testid="workflow-chart"]').attributes('style')
+      sized(c, px(style, 'width') / 2, px(style, 'height') * 4)
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      const s = scaleOf(c)
+      const pan = pointers(c)
+      const node = c.find('[data-testid="workflow-node-sobol-1"]')
+      // two columns right, in screen pixels at this zoom
+      const dx = 2 * (250 + 96) * s
+      await node.trigger('pointerdown', { button: 0, clientX: 10, clientY: 10, pointerId: 7 })
+      await pan.trigger('pointermove', { clientX: 10 + dx, clientY: 10, pointerId: 7 })
+      await pan.trigger('pointerup', { clientX: 10 + dx, clientY: 10, pointerId: 7 })
+      expect(c.emitted('place')[0][0]).toMatchObject({ node: 'sobol-1', col: 2 })
+    })
   })
 
   it('shows new steps and the arrows waiting for them dashed; double-click edits an arrow', async () => {
@@ -484,6 +633,71 @@ describe('WorkflowDiagram', () => {
     expect(c.emitted('notice')[0][0]).toContain('left to right')
   })
 
+  it('says in every zone what a drop there does while a box is moved (#482)', async () => {
+    const c = chart()
+    const pan = pointers(c)
+    await c.find('[data-testid="workflow-node-sobol-1"]').trigger('pointerdown',
+      { button: 0, clientX: 10, clientY: 10, pointerId: 12 })
+    // into the column of mcmc-1, the third stage
+    await pan.trigger('pointermove', { clientX: 10 + 2 * (250 + 96), clientY: 10, pointerId: 12 })
+    const gap = c.find('[data-testid="workflow-drop-gap-1"]')
+    expect(gap.text()).toContain('New stage here')
+    expect(gap.text()).toContain('later stages shift right')
+    expect(c.find('[data-testid="workflow-drop-after"]').text())
+      .toBe('After the target: simulations and figures only')
+    expect(c.find('[data-testid="workflow-drop-col"]').text()).toBe('Stage 3')
+    // beside mcmc-1, a bar; in the empty column after the last stage, a ghost box
+    expect(c.find('[data-testid="workflow-drop-cell"]').classes()).toContain('wf-drop-bar')
+    await pan.trigger('pointermove', { clientX: 10 + 3 * (250 + 96), clientY: 10, pointerId: 12 })
+    expect(c.find('[data-testid="workflow-drop-col"]').text()).toBe('Stage 4')
+    expect(c.find('[data-testid="workflow-drop-cell"]').classes()).toContain('wf-drop-ghost')
+    await pan.trigger('pointerup', { clientX: 10 + 3 * (250 + 96), clientY: 10, pointerId: 12 })
+    expect(c.find('[data-testid="workflow-drop-col"]').exists()).toBe(false)
+  })
+
+  it('the label at the pointer says what releasing does, and the release does it (#482)', async () => {
+    const c = chart()
+    const pan = pointers(c)
+    await c.find('[data-testid="workflow-node-sliders-1"]').trigger('pointerdown',
+      { button: 0, clientX: 10, clientY: 10, pointerId: 13 })
+    await pan.trigger('pointermove', { clientX: 10 + (250 + 96), clientY: 10, pointerId: 13 })
+    const label = c.find('[data-testid="workflow-drop-label"]')
+    expect(label.text()).toMatch(/^Move sliders-1 to Stage 2, row \d · calibration-1 moves right too \(it takes from sliders-1\)$/)
+    expect(label.classes()).not.toContain('refused')
+    expect(label.attributes('style')).toContain(`left: ${10 + (250 + 96)}px`)
+    await pan.trigger('pointerup', { clientX: 10 + (250 + 96), clientY: 10, pointerId: 13 })
+    expect(c.emitted('place')[0][0]).toMatchObject({ node: 'sliders-1', col: 1 })
+    expect(c.emitted('notice')[0][0]).toContain('calibration-1 takes from sliders-1')
+    expect(c.find('[data-testid="workflow-drop-label"]').exists()).toBe(false)
+  })
+
+  it('a zone where a drop is refused is red before release, saying why (#482)', async () => {
+    const c = chart()
+    const pan = pointers(c)
+    await c.find('[data-testid="workflow-node-sobol-1"]').trigger('pointerdown',
+      { button: 0, clientX: 10, clientY: 10, pointerId: 14 })
+    // after the target, where only a simulation of the merged target goes
+    await pan.trigger('pointermove', { clientX: 1400, clientY: 10, pointerId: 14 })
+    const after = c.find('[data-testid="workflow-drop-after"]')
+    expect(after.classes()).toContain('on')
+    expect(after.classes()).toContain('refused')
+    const label = c.find('[data-testid="workflow-drop-label"]')
+    expect(label.classes()).toContain('refused')
+    await pan.trigger('pointerup', { clientX: 1400, clientY: 10, pointerId: 14 })
+    expect(c.emitted('place')).toBeUndefined()
+    const [[why]] = c.emitted('refused')
+    expect(label.text()).toBe(`Can't drop here: ${why}`)
+    // a model box dragged in over it is refused too; a plain new step is not
+    const types = ['application/x-cuflynx-new-step', 'application/x-cuflynx-new-step-kind-model']
+    await pan.trigger('dragover', { clientX: 5000, clientY: 60, dataTransfer: { types } })
+    expect(c.find('[data-testid="workflow-drop-after"]').classes()).toContain('refused')
+    expect(c.find('[data-testid="workflow-drop-label"]').text()).toContain("Can't drop here")
+    await pan.trigger('dragover', { clientX: 5000, clientY: 60,
+      dataTransfer: { types: ['application/x-cuflynx-new-step'] } })
+    expect(c.find('[data-testid="workflow-drop-after"]').classes()).not.toContain('refused')
+    expect(c.find('[data-testid="workflow-drop-label"]').text()).toBe('Add a simulation of the merged target')
+  })
+
   it('a model box and an action box say what they are', () => {
     const c = chart({ layout: { positions: {}, links: [], drafts: [
       { id: 'new-1', model: { module_type: 'i_K1', parameterisation: 'k1998' } },
@@ -736,5 +950,482 @@ describe('WorkflowDiagram', () => {
     expect(src).toMatch(/\.wf-box\.tocal \.wf-tag \{ color: var\(--inherited\); \}/)
     expect(src).toMatch(/\.wf-key \.tocal::before \{ border-color: var\(--inherited\); \}/)
     expect(src).toContain('<span class="k tocal">to be calibrated</span>')
+  })
+
+  it('labels every column: inputs, model, each stage by its kinds, target, outputs', () => {
+    const c = chart({
+      steps: [
+        { id: 'fit', settings: {} },
+        { id: 'sobol', kind: 'sensitivity', result_from: 'fit' },
+        { id: 'refit', start_from: 'fit' },
+        { id: 'pics', kind: 'figure', function: 'figures/mine.py:draw', inputs: { fit: { values: 'refit' } } },
+      ],
+      details: {},
+      origins: { boxes: [
+        { id: '__set_by_hand__', title: 'Values set by hand', mark: 'set_by_hand', to: ['model'], values: [] },
+      ] },
+      layout: { positions: {}, drafts: [{ id: 'new-1' }], links: [{ source: 'fit', target: 'new-1', key: 'start_from' }] },
+    })
+    const head = (col) => c.find(`[data-testid="workflow-col-head-${col}"]`)
+    expect(head(0).text()).toBe('Inputs')
+    expect(head(1).text()).toBe('Model')
+    expect(head(2).text()).toBe('Stage 1 · calibration')
+    expect(head(3).text()).toBe('Stage 2 · sensitivity, calibration, new step')
+    expect(head(3).attributes('title')).toBe(
+      "Runs after the stages to its left. Steps in one stage don't depend on each other.")
+    expect(head(4).text()).toBe('Target')
+    expect(head(5).text()).toBe('Outputs')
+    expect(c.find('[data-testid="workflow-col-head-6"]').exists()).toBe(false)
+    for (const col of [0, 1, 2, 4, 5]) expect(head(col).attributes('title')).toBeTruthy()
+    // a header sits over its column, and above every box
+    const px = (w, k) => parseFloat(w.attributes('style').match(new RegExp(`${k}: ([\\d.-]+)px`))[1])
+    expect(px(head(4), 'left')).toBe(px(c.find('[data-testid="workflow-node-target"]'), 'left'))
+    for (const w of c.findAll('.wf-box')) expect(px(w, 'top')).toBeGreaterThanOrEqual(24 + 28)
+  })
+
+  it('counter-scales the column headers against the zoom, capped at 2.5x, truncating in the column', () => {
+    // jsdom computes no styles, so the rule is read from the stylesheet
+    const src = fs.readFileSync('src/components/WorkflowDiagram.vue', 'utf8')
+    const rule = src.match(/\.wf-col-head \{[^}]*\}/)[0]
+    expect(rule).toContain('--wf-head-k: max(var(--wf-scale, 1), 0.4);')
+    expect(rule).toContain('font-size: calc(0.72rem / var(--wf-head-k));')
+    expect(rule).toContain('text-overflow: ellipsis;')
+    const c = chart({})
+    expect(c.find('[data-testid="workflow-col-head-0"]').attributes('style')).toContain('max-width: 250px')
+  })
+
+  it('the model shares its header with the origin boxes in its column', () => {
+    const c = chart({ origins: { boxes: [
+      { id: '__measured__', title: 'Measured values', mark: 'measured', to: ['calibration-1'], values: [] },
+    ] } })
+    expect(c.find('[data-testid="workflow-col-head-0"]').text()).toBe('Inputs · Model')
+    expect(c.find('[data-testid="workflow-col-head-1"]').text()).toBe('Stage 1 · set, sensitivity')
+  })
+
+  describe('folding a stage', () => {
+    // two fits; three steps in one stage taking from fit; then d taking from two of them, and e
+    const wide = [
+      { id: 'fit', settings: {} },
+      { id: 'fit2', settings: {} },
+      { id: 'a', kind: 'sensitivity', result_from: 'fit' },
+      { id: 'b', kind: 'sensitivity', result_from: 'fit' },
+      { id: 'c', kind: 'uq', result_from: 'fit' },
+      { id: 'd', kind: 'uq', result_from: 'fit', fixed_from: ['a', 'b'] },
+      { id: 'e', kind: 'uq', result_from: 'fit2' },
+    ]
+    const folds = (props = {}) => chart({
+      steps: wide,
+      details: {},
+      results: {},
+      states: { fit: 'done', a: 'done', b: 'failed', c: 'stale' },
+      layout: { positions: { d: { col: 2, row: 0 }, e: { col: 2, row: 1 } }, drafts: [], links: [] },
+      ...props,
+    })
+    const at = (c, id) => c.find(`[data-testid="${id}"]`)
+    beforeEach(() => localStorage.clear())
+
+    it('folds a column into one box with its steps counted, coloured by the worst state', async () => {
+      const c = folds()
+      // only stage columns fold: not the model's, nor the target's
+      expect(at(c, 'workflow-col-fold-0').exists()).toBe(false)
+      expect(at(c, 'workflow-col-fold-1').exists()).toBe(true)
+      expect(at(c, 'workflow-col-fold-4').exists()).toBe(false)
+      await at(c, 'workflow-col-fold-2').trigger('click')
+      const box = at(c, 'workflow-col-summary-2')
+      expect(box.exists()).toBe(true)
+      expect(box.text()).toContain('Stage 2 · 3 steps')
+      expect(box.text()).toContain('1 done · 1 failed · 1 stale')
+      expect(box.classes()).toContain('worst-failed')
+      expect(box.attributes('title')).toContain('b: failed')
+      expect(box.attributes('title')).toContain('a: done')
+      for (const id of ['a', 'b', 'c']) expect(at(c, `workflow-node-${id}`).exists()).toBe(false)
+      expect(at(c, 'workflow-node-fit').exists()).toBe(true)
+      expect(at(c, 'workflow-node-d').exists()).toBe(true)
+      expect(box.find('.wf-tag').text()).toBe('folded · click to show them')
+      // the same size as a box, centred in the column
+      expect(box.attributes('style')).toContain('width: 250px')
+      expect(box.attributes('style')).toContain('height: 78px')
+    })
+
+    it('a click on the summary box shows the steps again', async () => {
+      const c = folds()
+      await at(c, 'workflow-col-fold-2').trigger('click')
+      await at(c, 'workflow-col-summary-2').trigger('click')
+      expect(at(c, 'workflow-col-summary-2').exists()).toBe(false)
+      for (const id of ['a', 'b', 'c']) expect(at(c, `workflow-node-${id}`).exists()).toBe(true)
+      expect(at(c, 'workflow-edge-a-d').exists()).toBe(true)
+    })
+
+    it('arrows to and from folded steps end on the summary box, one per pair of boxes', async () => {
+      const c = folds()
+      await at(c, 'workflow-col-fold-2').trigger('click')
+      // fit -> a, b, c become one arrow; a -> d and b -> d become one
+      expect(c.findAll('[data-testid="workflow-edge-fit-fold-2"]')).toHaveLength(1)
+      expect(c.findAll('[data-testid="workflow-edge-fold-2-d"]')).toHaveLength(1)
+      expect(at(c, 'workflow-edge-fit-a').exists()).toBe(false)
+      expect(at(c, 'workflow-edge-a-d').exists()).toBe(false)
+      // fit -> d skips the folded column and is drawn as it was
+      expect(at(c, 'workflow-edge-fit-d').exists()).toBe(true)
+      // a folded arrow stands for several: a click opens nothing
+      await at(c, 'workflow-edge-fold-2-d').trigger('click')
+      expect(c.emitted('edit-edge')).toBeUndefined()
+      expect(c.emitted('edge')).toBeUndefined()
+      // two neighbouring folded columns: the arrows between them are one; none inside one
+      await at(c, 'workflow-col-fold-1').trigger('click')
+      expect(c.findAll('[data-testid="workflow-edge-fold-1-fold-2"]')).toHaveLength(1)
+      expect(c.findAll('[data-testid^="workflow-edge-fold-2-fold-2"]')).toHaveLength(0)
+    })
+
+    it('Collapse all folds every stage and Expand all shows them again', async () => {
+      const c = folds()
+      await at(c, 'workflow-fold-all').trigger('click')
+      for (const col of [1, 2, 3]) expect(at(c, `workflow-col-summary-${col}`).exists()).toBe(true)
+      expect(at(c, 'workflow-col-summary-4').exists()).toBe(false)
+      expect(at(c, 'workflow-node-target').exists()).toBe(true)
+      await at(c, 'workflow-unfold-all').trigger('click')
+      expect(c.findAll('.wf-summary')).toHaveLength(0)
+      expect(c.findAll('.wf-node')).toHaveLength(7)
+    })
+
+    it('the fold buttons hold their icon in an <i>, not on the button itself', async () => {
+      // a pi class on a button whose font is overridden draws the wrong glyph
+      const c = folds()
+      const btn = at(c, 'workflow-col-fold-2')
+      expect(btn.element.tagName).toBe('BUTTON')
+      expect(btn.classes().some((k) => k.startsWith('pi'))).toBe(false)
+      expect(btn.find('i.pi.pi-chevron-down').exists()).toBe(true)
+      await btn.trigger('click')
+      expect(at(c, 'workflow-col-fold-2').find('i.pi.pi-chevron-right').exists()).toBe(true)
+      for (const b of c.findAll('button.wf-fold')) {
+        expect(b.classes().some((k) => k.startsWith('pi'))).toBe(false)
+      }
+      // the chevron counter-scales with the header text
+      const src = fs.readFileSync('src/components/WorkflowDiagram.vue', 'utf8')
+      expect(src).toContain('.wf-fold .pi { font-size: calc(0.7rem / var(--wf-head-k, 1)); }')
+    })
+
+    it('a column of one box has no chevron, and Collapse all leaves it alone', async () => {
+      const c = chart({
+        steps: [
+          { id: 'fit', settings: {} },
+          { id: 'a', kind: 'sensitivity', result_from: 'fit' },
+          { id: 'b', kind: 'sensitivity', result_from: 'fit' },
+        ],
+        details: {}, results: {}, states: {},
+      })
+      expect(at(c, 'workflow-col-fold-1').exists()).toBe(false)
+      expect(at(c, 'workflow-col-fold-2').exists()).toBe(true)
+      await at(c, 'workflow-fold-all').trigger('click')
+      expect(at(c, 'workflow-col-summary-1').exists()).toBe(false)
+      expect(at(c, 'workflow-node-fit').exists()).toBe(true)
+      expect(at(c, 'workflow-col-summary-2').exists()).toBe(true)
+      // the two links sit above the chart, not in its header row, where they covered the
+      // last column's header (and its chevron) and were scaled with the chart
+      expect(c.find('.wf-heads [data-testid="workflow-fold-all"]').exists()).toBe(false)
+      expect(c.find('.wf-chart [data-testid="workflow-unfold-all"]').exists()).toBe(false)
+      // nothing to fold anywhere: no Collapse all either
+      const one = chart({ steps: [{ id: 'fit', settings: {} }], details: {}, results: {}, states: {} })
+      expect(at(one, 'workflow-fold-all').exists()).toBe(false)
+    })
+
+    it('remembers the folds per workflow, by its column in the layout', async () => {
+      const first = folds({ storageKey: '/w/one.json' })
+      await at(first, 'workflow-col-fold-2').trigger('click')
+      first.unmount()
+      expect(at(folds({ storageKey: '/w/one.json' }), 'workflow-col-summary-2').exists()).toBe(true)
+      expect(at(folds({ storageKey: '/w/two.json' }), 'workflow-col-summary-2').exists()).toBe(false)
+      expect(at(folds(), 'workflow-col-summary-2').exists()).toBe(false)
+      // unfolded again, the key goes
+      const again = folds({ storageKey: '/w/one.json' })
+      await at(again, 'workflow-col-summary-2').trigger('click')
+      expect(localStorage.getItem('cuflynx-workflow-folds:/w/one.json')).toBeNull()
+    })
+
+    it('forgets a fold whose column is emptied', async () => {
+      const c = folds({ storageKey: '/w/one.json' })
+      await at(c, 'workflow-col-fold-3').trigger('click')
+      expect(JSON.parse(localStorage.getItem('cuflynx-workflow-folds:/w/one.json'))).toEqual([2])
+      await c.setProps({ steps: wide.filter((s) => !['d', 'e'].includes(s.id)) })
+      expect(localStorage.getItem('cuflynx-workflow-folds:/w/one.json')).toBeNull()
+    })
+
+    it('unfolds and forgets a fold whose column drops to one box', async () => {
+      const c = folds({ storageKey: '/w/one.json' })
+      await at(c, 'workflow-col-fold-3').trigger('click')
+      expect(at(c, 'workflow-col-summary-3').exists()).toBe(true)
+      await c.setProps({ steps: wide.filter((s) => s.id !== 'e') })
+      expect(at(c, 'workflow-col-summary-3').exists()).toBe(false)
+      expect(at(c, 'workflow-node-d').exists()).toBe(true)
+      expect(at(c, 'workflow-col-fold-3').exists()).toBe(false)
+      expect(localStorage.getItem('cuflynx-workflow-folds:/w/one.json')).toBeNull()
+      // and the fold does not come back if the column fills again
+      await c.setProps({ steps: wide })
+      expect(at(c, 'workflow-col-summary-3').exists()).toBe(false)
+    })
+  })
+
+  describe('folding an outputs column', () => {
+    // a fit merged into the target; two sweeps on it, then a figure step and an external figure
+    const outs = (props = {}) => chart({
+      steps: [
+        { id: 'fit', settings: {} },
+        { id: 'scan', kind: 'sweep', on_target: true },
+        { id: 'once', kind: 'simulate', on_target: true },
+        { id: 'pics', kind: 'figure', function: 'figures/mine.py:draw', inputs: { s: { values: 'scan' } } },
+      ],
+      figures: [{ id: 'paper', reads: ['scan/out.csv'], writes: ['paper.png'], command: 'python p.py' }],
+      details: {},
+      results: {},
+      states: { fit: 'done', scan: 'done', once: 'failed' },
+      ...props,
+    })
+    const at = (c, id) => c.find(`[data-testid="${id}"]`)
+    beforeEach(() => localStorage.clear())
+
+    it('folds the steps after the target into "Outputs · k steps", counting their states', async () => {
+      const c = outs()
+      // model 0, fit 1, target 2: none of them folds (one box each)
+      for (const col of [0, 1, 2]) expect(at(c, `workflow-col-fold-${col}`).exists()).toBe(false)
+      expect(at(c, 'workflow-col-head-3').text()).toBe('Outputs')
+      await at(c, 'workflow-col-fold-3').trigger('click')
+      const box = at(c, 'workflow-col-summary-3')
+      expect(box.text()).toContain('Outputs · 2 steps')
+      expect(box.text()).toContain('1 done · 1 failed')
+      expect(box.classes()).toContain('worst-failed')
+      expect(at(c, 'workflow-node-scan').exists()).toBe(false)
+      expect(at(c, 'workflow-node-once').exists()).toBe(false)
+      // the arrows from the target end on the summary, one of them
+      expect(c.findAll('[data-testid="workflow-edge-target-fold-3"]')).toHaveLength(1)
+      expect(at(c, 'workflow-edge-target-scan').exists()).toBe(false)
+    })
+
+    it('a column of a figure step and an external figure is "k items"; arrows into it attach to it', async () => {
+      const c = outs()
+      expect(at(c, 'workflow-figure-paper').exists()).toBe(true)
+      await at(c, 'workflow-col-fold-4').trigger('click')
+      const box = at(c, 'workflow-col-summary-4')
+      expect(box.text()).toContain('Outputs · 2 items')
+      expect(box.attributes('title')).toContain('paper: external figures')
+      expect(at(c, 'workflow-figure-paper').exists()).toBe(false)
+      expect(at(c, 'workflow-node-pics').exists()).toBe(false)
+      expect(c.findAll('[data-testid="workflow-edge-scan-fold-4"]')).toHaveLength(1)
+      // both outputs columns folded: one arrow between the summaries
+      await at(c, 'workflow-col-fold-3').trigger('click')
+      expect(c.findAll('[data-testid="workflow-edge-fold-3-fold-4"]')).toHaveLength(1)
+    })
+
+    it('a column of external figures only reads "k figures", with no state dot', async () => {
+      const c = outs({
+        steps: [{ id: 'fit', settings: {} }],
+        figures: [{ id: 'f1', from: 'target', writes: [] }, { id: 'f2', from: 'target', writes: [] }],
+      })
+      await at(c, 'workflow-col-fold-3').trigger('click')
+      const box = at(c, 'workflow-col-summary-3')
+      expect(box.text()).toContain('Outputs · 2 figures')
+      expect(box.find('.wf-dot').exists()).toBe(false)
+    })
+
+    it('Collapse all folds the outputs columns too; the target stays', async () => {
+      const c = outs()
+      await at(c, 'workflow-fold-all').trigger('click')
+      expect(at(c, 'workflow-col-summary-3').exists()).toBe(true)
+      expect(at(c, 'workflow-col-summary-4').exists()).toBe(true)
+      expect(at(c, 'workflow-node-target').exists()).toBe(true)
+      await at(c, 'workflow-unfold-all').trigger('click')
+      expect(c.findAll('.wf-summary')).toHaveLength(0)
+    })
+
+    it('remembers an outputs fold as out:<n>, its place after the target', async () => {
+      const first = outs({ storageKey: '/w/out.json' })
+      await at(first, 'workflow-col-fold-4').trigger('click')
+      expect(JSON.parse(localStorage.getItem('cuflynx-workflow-folds:/w/out.json'))).toEqual(['out:2'])
+      first.unmount()
+      const again = outs({ storageKey: '/w/out.json' })
+      expect(at(again, 'workflow-col-summary-4').exists()).toBe(true)
+      expect(at(again, 'workflow-col-summary-3').exists()).toBe(false)
+    })
+  })
+})
+
+// Two calibration pipelines in one workflow that share no step (#405): alpha then beta (beta
+// fixing alpha), and gamma then delta (delta fixing gamma), both merged into the target. The
+// steps as the backend test test_two_independent_calibration_pipelines_in_one_workflow_run_by_ca
+// writes them.
+describe('two independent calibration pipelines (#405)', () => {
+  const PARAMS = { 'calibration-1': 'alpha', 'calibration-2': 'beta', 'calibration-3': 'gamma', 'calibration-4': 'delta' }
+  const pipelineSteps = [
+    { id: 'calibration-1' },
+    { id: 'calibration-2', fixed_from: ['calibration-1'] },
+    { id: 'calibration-3' },
+    { id: 'calibration-4', fixed_from: ['calibration-3'] },
+  ]
+  const mountPipelines = () =>
+    mount(WorkflowDiagram, {
+      props: {
+        steps: pipelineSteps,
+        states: Object.fromEntries(pipelineSteps.map((s) => [s.id, 'done'])),
+        details: Object.fromEntries(Object.entries(PARAMS).map(([id, p]) =>
+          [id, { calibrates: [{ model_name: `Lotka_Volterra_module/${p}` }] }])),
+        target: { cellml_model_path: '../inputs/LV.cellml' },
+      },
+    })
+  const arrows = (c) => c.findAll('[data-testid^="workflow-edge-"]')
+    .map((e) => e.attributes('data-testid').slice('workflow-edge-'.length)).sort()
+
+  it('shows every step once, with arrows only within each pipeline', () => {
+    const c = mountPipelines()
+    for (const id of Object.keys(PARAMS)) expect(c.findAll(`[data-testid="workflow-node-${id}"]`)).toHaveLength(1)
+    expect(c.findAll('[data-testid="workflow-node-target"]')).toHaveLength(1)
+    expect(arrows(c)).toEqual([
+      'calibration-1-calibration-2', 'calibration-2-target',
+      'calibration-3-calibration-4', 'calibration-4-target',
+      'model-calibration-1', 'model-calibration-3',
+    ])
+  })
+
+  it('gives a step\'s name the header: its copy and delete buttons sit over the corner', () => {
+    // in the header's flow they took the room the name needed, so calibration-1 and
+    // calibration-3 both read "calibrati..."
+    const node = mountPipelines().find('[data-testid="workflow-node-calibration-3"]')
+    expect(node.find('.wf-row1 > .wf-delete').exists()).toBe(false)
+    expect(node.find('.wf-actions [data-testid="workflow-copy-calibration-3"]').exists()).toBe(true)
+    expect(node.find('.wf-actions [data-testid="workflow-delete-calibration-3"]').exists()).toBe(true)
+  })
+
+  it('lays each pipeline out in its own row', () => {
+    const placed = layoutSteps(pipelineSteps)
+    expect(placed['calibration-1'].col).toBe(0)
+    expect(placed['calibration-3'].col).toBe(0)
+    expect(placed['calibration-2'].col).toBe(1)
+    expect(placed['calibration-4'].col).toBe(1)
+    expect(placed['calibration-1'].row).toBe(placed['calibration-2'].row)
+    expect(placed['calibration-3'].row).toBe(placed['calibration-4'].row)
+    expect(placed['calibration-1'].row).not.toBe(placed['calibration-3'].row)
+  })
+})
+
+describe('WorkflowDiagram: the right-click menu', () => {
+  function chart(props = {}) {
+    return mount(WorkflowDiagram, {
+      props: {
+        steps,
+        target: { cellml_model_path: '../inputs/LV.cellml' },
+        layout: { drafts: [{ id: 'new-1' }] },
+        canRun: true,
+        canRename: true,
+        ...props,
+      },
+      attachTo: document.body,
+    })
+  }
+  const labels = (c) => c.findAll('[data-testid="workflow-context-menu"] button').map((b) => b.text())
+
+  it('a click only picks the box (outlined, `pick`); Edit settings in the menu selects it', async () => {
+    const c = chart()
+    const node = c.find('[data-testid="workflow-node-calibration-1"]')
+    await node.trigger('click')
+    expect(c.emitted('pick')).toEqual([['calibration-1']])
+    expect(c.emitted('select')).toBeUndefined()
+    expect(node.classes()).toContain('picked')
+    await node.trigger('contextmenu')
+    await c.find('[data-testid="workflow-menu-edit"]').trigger('click')
+    expect(c.emitted('select')).toEqual([['calibration-1']])
+    c.unmount()
+  })
+
+  it('on a step: its settings, a run of it alone or from it, inspect, rename, delete', async () => {
+    const c = chart()
+    const node = c.find('[data-testid="workflow-node-calibration-1"]')
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })
+    node.element.dispatchEvent(event)
+    await c.vm.$nextTick()
+    // the browser's own menu is not shown over the chart
+    expect(event.defaultPrevented).toBe(true)
+    expect(labels(c)).toEqual(['Edit settings', 'Run only this step', 'Run from here', 'Inspect',
+      'Rename', 'Delete'])
+    const expected = { edit: 'select', 'run-only': 'run-only', 'run-from': 'run-from',
+      inspect: 'inspect', rename: 'rename', delete: 'delete' }
+    for (const [item, name] of Object.entries(expected)) {
+      await node.trigger('contextmenu')
+      await c.find(`[data-testid="workflow-menu-${item}"]`).trigger('click')
+      expect(c.emitted(name)).toEqual([['calibration-1']])
+      // a choice closes the menu
+      expect(c.find('[data-testid="workflow-context-menu"]').exists()).toBe(false)
+    }
+    c.unmount()
+  })
+
+  it('cannot run a step while busy or while a run cannot start', async () => {
+    for (const props of [{ busy: true }, { canRun: false }]) {
+      const c = chart(props)
+      await c.find('[data-testid="workflow-node-sobol-1"]').trigger('contextmenu')
+      expect(c.find('[data-testid="workflow-menu-run-only"]').attributes('disabled')).toBeDefined()
+      expect(c.find('[data-testid="workflow-menu-run-from"]').attributes('disabled')).toBeDefined()
+      await c.find('[data-testid="workflow-menu-run-only"]').trigger('click')
+      expect(c.emitted('run-only')).toBeUndefined()
+      c.unmount()
+    }
+  })
+
+  it('offers no Rename where steps cannot be renamed', async () => {
+    const c = chart({ canRename: false })
+    await c.find('[data-testid="workflow-node-sobol-1"]').trigger('contextmenu')
+    expect(labels(c)).not.toContain('Rename')
+    c.unmount()
+  })
+
+  it('on a new step: configure it (as a click does) or delete it', async () => {
+    const c = chart()
+    const node = c.find('[data-testid="workflow-node-new-1"]')
+    await node.trigger('contextmenu')
+    expect(labels(c)).toEqual(['Configure', 'Delete'])
+    await c.find('[data-testid="workflow-menu-configure"]').trigger('click')
+    expect(c.emitted('select-draft')).toEqual([['new-1']])
+    await node.trigger('contextmenu')
+    await c.find('[data-testid="workflow-menu-delete"]').trigger('click')
+    expect(c.emitted('delete-draft')).toEqual([['new-1']])
+    c.unmount()
+  })
+
+  it('on empty space in a column: a new step there, as dropping one there makes', async () => {
+    const c = chart()
+    const pan = c.find('[data-testid="workflow-pan"]')
+    // jsdom has no layout: the chart is at (0, 0); inside step column 1 (calibration-1's)
+    const colX = 8 + 2 * (250 + 96) + 100
+    await pan.trigger('contextmenu', { clientX: colX, clientY: 5 })
+    expect(labels(c)).toEqual(['Add a step to this column'])
+    await c.find('[data-testid="workflow-menu-add"]').trigger('click')
+    await pan.trigger('drop', { clientX: colX, clientY: 5,
+      dataTransfer: { types: ['application/x-cuflynx-new-step'], getData: () => '' } })
+    const [[menu], [drop]] = c.emitted('add-draft')
+    expect(menu).toMatchObject({ col: 1 })
+    expect(menu).toEqual(drop)
+    c.unmount()
+  })
+
+  it('zoomed out, empty space adds the step to the column under the pointer', async () => {
+    const c = chart()
+    await c.find('[data-testid="workflow-zoom-out"]').trigger('click')
+    // step column 1 (calibration-1's), in screen pixels at this zoom
+    const colX = (8 + 2 * (250 + 96) + 100) / 1.2
+    await c.find('[data-testid="workflow-pan"]').trigger('contextmenu', { clientX: colX, clientY: 5 })
+    await c.find('[data-testid="workflow-menu-add"]').trigger('click')
+    expect(c.emitted('add-draft')[0][0]).toMatchObject({ col: 1 })
+    c.unmount()
+  })
+
+  it('closes on Escape and on a press elsewhere', async () => {
+    const c = chart()
+    const node = c.find('[data-testid="workflow-node-sobol-1"]')
+    await node.trigger('contextmenu')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await c.vm.$nextTick()
+    expect(c.find('[data-testid="workflow-context-menu"]').exists()).toBe(false)
+    await node.trigger('contextmenu')
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await c.vm.$nextTick()
+    expect(c.find('[data-testid="workflow-context-menu"]').exists()).toBe(false)
+    expect(c.emitted('select')).toBeUndefined()
+    c.unmount()
   })
 })
