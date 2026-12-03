@@ -25,6 +25,8 @@ const props = defineProps({
   states: { type: Object, default: () => ({}) },
   jobState: { type: String, default: 'idle' },
   currentStep: { type: String, default: null },
+  // This run's state of each step it runs ({id: 'queued' | 'running' | 'done' | ...}).
+  jobStates: { type: Object, default: () => ({}) },
   jobError: { type: String, default: '' },
   lines: { type: Array, default: () => [] },
   error: { type: String, default: '' },
@@ -167,14 +169,17 @@ function fmt(value) {
   return typeof value === 'number' ? value.toPrecision(6) : String(value)
 }
 
+// "Running fit_a (2 of 5)": of the steps this run runs.
 const progressText = computed(() => {
   if (!running.value) return ''
-  const total = steps.value.length
-  const index = steps.value.findIndex((s) => s.id === props.currentStep)
-  return props.currentStep
-    ? `Calibrating ${props.currentStep} (${index + 1} of ${total})`
-    : 'Starting...'
+  if (!props.currentStep) return 'Starting...'
+  const inRun = Object.keys(props.jobStates).filter((id) => props.jobStates[id] !== 'reused')
+  const ids = steps.value.map((s) => s.id).filter((id) => !inRun.length || inRun.includes(id))
+  const index = ids.indexOf(props.currentStep)
+  return index >= 0 ? `Running ${props.currentStep} (${index + 1} of ${ids.length})`
+    : `Running ${props.currentStep}`
 })
+
 </script>
 
 <template>
@@ -281,6 +286,18 @@ const progressText = computed(() => {
           @click="emit('close')"
         />
       </div>
+      <div v-if="running" class="wf-running" data-testid="workflow-running">
+        <i class="pi pi-spin pi-spinner" aria-hidden="true" />
+        <span class="wf-progress" data-testid="workflow-progress">{{ progressText }}</span>
+        <Button
+          label="Cancel workflow"
+          icon="pi pi-stop-circle"
+          size="small"
+          severity="danger"
+          data-testid="workflow-cancel"
+          @click="emit('cancel')"
+        />
+      </div>
       <Message
         v-if="described.upload_hint"
         severity="warn"
@@ -358,7 +375,14 @@ const progressText = computed(() => {
         />
       </Message>
 
-      <slot name="steps">
+      <!-- run, canRun, running, cancel: the panel's own Run, for the chart's right-click menu and a step's window -->
+      <slot
+        name="steps"
+        :run="run"
+        :can-run="canRun && !coresInvalid"
+        :running="running"
+        :cancel="() => emit('cancel')"
+      >
       <ol class="wf-steps">
         <li
           v-for="step in steps"
@@ -455,6 +479,16 @@ const progressText = computed(() => {
         />
         <Button
           v-if="selectedStep"
+          :label="`Run up to ${selectedStep.id}`"
+          size="small"
+          outlined
+          :disabled="!canRun || coresInvalid"
+          title="Every step it takes from, then it"
+          data-testid="workflow-run-to"
+          @click="run({ toStep: selectedStep.id })"
+        />
+        <Button
+          v-if="selectedStep"
           :label="`Run only ${selectedStep.id}`"
           size="small"
           outlined
@@ -473,24 +507,12 @@ const progressText = computed(() => {
           data-testid="workflow-export"
           @click="exportArchive()"
         />
-        <Button
-          v-if="running"
-          label="Cancel"
-          size="small"
-          severity="danger"
-          text
-          data-testid="workflow-cancel"
-          @click="emit('cancel')"
-        />
       </div>
       <p v-if="exported" class="wf-hint" data-testid="workflow-exported">
         <template v-if="exported.error">{{ exported.error }}</template>
         <a v-else :href="exported.download_url" :download="exported.filename">
           Download {{ exported.filename }}</a>
         <template v-if="!exported.error"> ({{ exported.member_count }} files)</template>
-      </p>
-      <p v-if="running" class="wf-progress" data-testid="workflow-progress">
-        {{ progressText }}
       </p>
       <Message
         v-if="jobError"
@@ -728,7 +750,24 @@ const progressText = computed(() => {
   align-items: center;
   gap: 0.4rem;
 }
+.wf-running {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.35rem 0.6rem;
+  margin: 0.3rem 0;
+  border-radius: 4px;
+  background: var(--p-content-background, #1e1e1e);
+  border: 1px solid #ffc000;
+}
+.wf-running .pi-spinner {
+  color: #ffc000;
+}
 .wf-progress {
+  flex: 1;
   margin: 0;
   color: #ffc000;
 }

@@ -27,7 +27,11 @@ const props = defineProps({
   guideY: { type: Number, default: null },
   /** Square for parity plots, where a 45 degree line is the point of the plot. */
   square: { type: Boolean, default: false },
+  /** Points can be clicked: emits `point-click` with the point's index. */
+  clickable: { type: Boolean, default: false },
 })
+
+const emit = defineEmits(['point-click'])
 
 const VIEW_W = 320
 const VIEW_H = computed(() => (props.square ? 320 : 210))
@@ -168,9 +172,12 @@ const guideLine = computed(() => {
       v-for="(p, i) in scaled"
       :key="i"
       class="parity-point"
+      :class="{ clickable }"
+      data-testid="chart-point"
       :cx="p.cx"
       :cy="p.cy"
-      r="3"
+      :r="clickable ? 4 : 3"
+      @click="clickable && emit('point-click', i)"
     >
       <title v-if="p.title">{{ p.title }}</title>
     </circle>
@@ -249,6 +256,14 @@ const guideLine = computed(() => {
 .parity-point {
   fill: var(--p-primary-color, #5b9bd5);
   opacity: 0.75;
+}
+.parity-point.clickable {
+  cursor: pointer;
+}
+.parity-point.clickable:hover {
+  opacity: 1;
+  stroke: currentColor;
+  stroke-width: 1;
 }
 .tick {
   font-size: 9px;

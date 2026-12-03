@@ -10,6 +10,7 @@ import CalibrationPanel from './components/CalibrationPanel.vue'
 import EmulatorPanel from './components/EmulatorPanel.vue'
 import ProgressPanel from './components/ProgressPanel.vue'
 import { applyReopenedProgress } from './lib/runProgress'
+import { runSteps } from './lib/workflowRunState'
 import SensitivityPanel from './components/SensitivityPanel.vue'
 import UQPanel from './components/UQPanel.vue'
 import WorkflowBar from './components/WorkflowBar.vue'
@@ -31,7 +32,7 @@ import Dialog from 'primevue/dialog'
 import FileBrowserDialog from './components/FileBrowserDialog.vue'
 import TourOverlay from './components/TourOverlay.vue'
 import { TOUR_STEPS } from './lib/tourSteps'
-import { readStoredWorkingDir, storeWorkingDir, workingDirRefusal } from './lib/workingDir'
+import { readStoredWorkingDir, storeWorkingDir, workingDirFromUrl, workingDirRefusal } from './lib/workingDir'
 
 import { useModel } from './stores/useModel'
 import { useSliders, shouldUseLog } from './stores/useSliders'
@@ -39,6 +40,7 @@ import { useSimResult } from './stores/useSimResult'
 import { useObsData } from './stores/useObsData'
 import { useParamsForId } from './stores/useParamsForId'
 import { useCalibration, applyBestParams, expandBestFitParams } from './stores/useCalibration'
+import { pointToSliderValues } from './lib/pointParams'
 import { useEmulator } from './stores/useEmulator'
 import { useSensitivity } from './stores/useSensitivity'
 import { useUQ } from './stores/useUQ'
@@ -46,6 +48,7 @@ import { anyRunEnded, useWorkflow } from './stores/useWorkflow'
 import { useParamReduction, useIdentifiabilityAnalysis } from './stores/useIdentifiability'
 import {
   getVariables,
+  getUnitOptions,
   // No `simulate`: a run is a protocol run now, because the run window is the
   // protocol's and a single run has no other way to say how long it lasts.
   runProtocol,
@@ -93,6 +96,8 @@ import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
 import WorkflowChoiceDialog from './components/WorkflowChoiceDialog.vue'
+import WorkingDirSwitchDialog from './components/WorkingDirSwitchDialog.vue'
+import { useWorkingDirSwitch } from './stores/useWorkingDirSwitch'
 import { requestNotificationPermission } from './lib/notify'
 import { useRunNotifications } from './stores/useRunNotifications'
 import { useSavedRuns } from './stores/useSavedRuns'
@@ -147,8 +152,11 @@ const canRun = computed(() => model.hasModel.value && obs.hasProtocol.value)
 // The working dir: every input and output of the study is kept there. Chosen at
 // startup (see the working-dir prompt) and remembered across sessions; runs are
 // refused until one is set.
-const workingDir = ref(readStoredWorkingDir())
-watch(workingDir, (v) => storeWorkingDir(v))
+const workingDir = ref(workingDirFromUrl() || readStoredWorkingDir())
+watch(workingDir, (v) => storeWorkingDir(v), { immediate: true })
+
+// A new working dir while a workflow runs asks first (cancel and switch, or a new window).
+const dirSwitch = useWorkingDirSwitch(workingDir, wf)
 
 // The workflow bar shows the working dir's study workflow: a new working dir (or a
 // reload with one stored) closes another folder's and opens this one's. Debounced, as
@@ -160,7 +168,9 @@ watch(
     clearTimeout(followTimer)
     const dir = (v || '').trim()
     if (dir && !/^([a-zA-Z]:)?[\\/]/.test(dir)) return
-    followTimer = setTimeout(() => wf.followWorkingDir(dir), 400)
+    followTimer = setTimeout(() => {
+      dirSwitch.follow(dir)
+    }, 400)
   },
   { immediate: true },
 )
@@ -876,6 +886,16 @@ function refuseWithoutWorkingDir(store, stateKey = 'state', errorKey = 'error') 
   store[errorKey].value = refusal
   return true
 }
+
+// The workflow run for the Progress tab: each step it runs, in the workflow's order.
+const workflowRun = computed(() => (wf.jobState.value === 'idle' ? null : {
+  steps: runSteps(workflowFileSteps.value.map((s) => s.id), wf.jobStates.value, wf.stepInfo.value),
+  state: wf.jobState.value,
+  error: wf.jobError.value,
+}))
+// A running calibration step's curves are the Calibration section's (no calibration of the
+// panel's can run beside a workflow).
+watch(() => wf.stepProgress.value, (p) => { if (p) calib.applyProgress(p) })
 
 function onRunWorkflow(which) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
@@ -2082,7 +2102,10 @@ onMounted(() => {
   // waiting on arrived last, after everything they could not see. Nothing below
   // feeds this dialog -- it opens at $HOME and only ever *writes* workingDir --
   // so it does not have to wait for any of it.
-  workingDirSetupOpen.value = true
+  // A window opened on a working dir (New window, ?working_dir=) has its answer already,
+  // and opens what is there as its Load would.
+  workingDirSetupOpen.value = !workingDirFromUrl()
+  if (workingDirFromUrl()) loadOutputsFromDirectory()
 
   // ...and the six are independent of each other too, so they go out together
   // rather than in a chain: the wait is now the slowest one, not the sum. Each
@@ -2737,6 +2760,9 @@ watch(
   },
 )
 
+// model unit -> [{ unit, factor }], for each plot's unit converter (#136)
+const unitOptions = ref({})
+
 async function onModelLoaded(data) {
   // Not awaited: the solver settings an import adopted only need to reach the
   // Settings dialog, and the model must not wait on them.
@@ -2767,6 +2793,14 @@ async function onModelLoaded(data) {
   // The backend is a property of the model for an external python one, so it is
   // set here rather than left to the user (and left locked in Settings).
   syncFormatToModel()
+  // The common units each variable can be plotted in (#136); a plot without them
+  // still converts by a typed unit and factor.
+  unitOptions.value = {}
+  getUnitOptions(data.model_id)
+    .then((res) => {
+      if (model.modelId.value === data.model_id) unitOptions.value = res?.options ?? {}
+    })
+    .catch(() => {})
   try {
     const vars = await getVariables(data.model_id)
     model.setVariables(vars)
@@ -2832,6 +2866,31 @@ function onResetUqMedian() {
   if (!median) return
   applyBestParams(sliders, paramsForId.paramSpecs.value, median)
   runSimulation()
+}
+
+// A point clicked in a Progress or emulator plot sets the sliders to its parameters
+// (#272), through the best-fit write-back so a group lands on its one slider.
+// Parameters without a slider are named rather than given a new one.
+const pointNotice = ref(null)
+
+function onSetParamsFromPoint({ labels, values, source }) {
+  const { values: found, unmatched } = pointToSliderValues(
+    labels,
+    values,
+    sliders.sliders,
+    paramsForId.paramSpecs.value,
+  )
+  const count = Object.keys(found).length
+  if (count) {
+    applyBestParams(sliders, paramsForId.paramSpecs.value, found)
+    runSimulation()
+  }
+  pointNotice.value = {
+    text: count
+      ? `Parameters set to ${source} (${count} value${count === 1 ? '' : 's'}).`
+      : `Nothing set from ${source}: none of its parameters has a slider.`,
+    unmatched,
+  }
 }
 
 // --- Save / load slider values to a file (.npy default, .csv) — issue #106 ---
@@ -3667,6 +3726,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :figures="wf.described.value?.workflow?.external_figures ?? []"
           :origins="wf.described.value?.value_origins ?? null"
           :rename-step="(step, to) => wf.renameStep(step, to)"
+          :copy-step="(step) => wf.copyStep(step)"
           :layout="wf.described.value?.layout ?? null"
           :link-kinds="wf.described.value?.link_kinds ?? {}"
           :fixed-parameters="!!wf.described.value?.fixed_parameters"
@@ -3690,6 +3750,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :view="wf.view.value"
           :job-state="wf.jobState.value"
           :current-step="wf.currentStep.value"
+          :job-states="wf.jobStates.value"
           :job-error="wf.jobError.value"
           :lines="wf.lines.value"
           :error="wf.error.value"
@@ -3789,6 +3850,28 @@ watch(() => obs.obsData.value, scheduleRun)
             <summary>To enable CVODE_myokit, install a C compiler</summary>
             <pre class="compiler-hint">{{ cppCompiler.hint }}</pre>
           </details>
+        </Message>
+
+        <Message
+          v-if="pointNotice"
+          severity="info"
+          closable
+          class="warn-banner"
+          data-testid="point-notice"
+          @close="pointNotice = null"
+        >
+          {{ pointNotice.text }}
+          <template v-if="pointNotice.unmatched.length">
+            Not set (no slider): {{ pointNotice.unmatched.join(', ') }}.
+          </template>
+          <Button
+            v-if="centerTab !== 'plots'"
+            label="Show output plots"
+            text
+            size="small"
+            data-testid="point-notice-plots"
+            @click="centerTab = 'plots'"
+          />
         </Message>
 
         <Message
@@ -3929,6 +4012,7 @@ watch(() => obs.obsData.value, scheduleRun)
                 @toggle-maximize="toggleMaximizePlot(cell.key)"
               />
               <PlotPanel
+                :unit-options="unitOptions"
                 v-else
                 v-show="!effectiveMaximized || effectiveMaximized === cell.key"
                 class="plot-cell"
@@ -3994,6 +4078,9 @@ watch(() => obs.obsData.value, scheduleRun)
             :profile-progress="iaJob.progress.value"
             :sensitivity-progress="sa.progress.value"
             :sensitivity-sobol="sa.sobolProgress.value"
+            :workflow-run="workflowRun"
+            :workflow-step="wf.stepProgress.value?.step ?? null"
+            @set-params="onSetParamsFromPoint"
           />
         </div>
         <div v-show="centerTab === 'analysis'" class="plot-groups">
@@ -4001,6 +4088,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :focus="analysisFocus"
             :reduction="reduction.reduction.value"
             @adopt-reduction="onAdoptReduction"
+            @set-params="onSetParamsFromPoint"
             :indices="sa.indices.value"
             :param-names="sa.paramNames.value"
             :output-names="sa.outputNames.value"
@@ -4530,6 +4618,15 @@ watch(() => obs.obsData.value, scheduleRun)
       @select="(d) => (workingDir = d)"
     />
 
+    <WorkingDirSwitchDialog
+      :ask="dirSwitch.ask.value"
+      :url="dirSwitch.window.value.url"
+      :starting="dirSwitch.window.value.starting"
+      :error="dirSwitch.window.value.error"
+      @cancel-and-switch="dirSwitch.cancelAndSwitch()"
+      @new-window="dirSwitch.newWindow()"
+      @close="dirSwitch.close()"
+    />
     <WorkflowChoiceDialog
       :ask="workflowChoice"
       @choose="onChooseWorkflow"

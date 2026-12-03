@@ -210,6 +210,21 @@ def rename(workflow_path: str, old: str, new: str) -> None:
     write(workflow_path, layout)
 
 
+def place_below(workflow_path: str, original: str, copy_id: str) -> None:
+    """Put ``copy_id`` right below ``original``: its column, the next row. A box's row is
+    its stored ``row``, else its index in the file (the chart's rule), so the copy's row is
+    half way from the original's to the next row after it."""
+    layout = read(workflow_path)
+    ids = _step_ids(workflow_path)
+    key = {i: (layout["positions"].get(i) or {}).get("row", n) for n, i in enumerate(ids)}
+    mine = float(key[original])
+    later = [float(k) for i, k in key.items() if i not in (original, copy_id) and k > mine]
+    col = (layout["positions"].get(original) or {}).get("col", 0)
+    layout["positions"][copy_id] = {"col": int(col),
+                                    "row": (mine + min(later)) / 2 if later else mine + 1}
+    write(workflow_path, layout)
+
+
 def forget(workflow_path: str, step_ids) -> None:
     """Steps deleted: their positions and pending arrows go too."""
     layout = read(workflow_path)

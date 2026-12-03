@@ -5,10 +5,12 @@
  * Its header picks which of the working dir's workflows is open, starts a new one, and
  * opens a workflow file or run from elsewhere (WorkflowPanel's controls). Below, the open
  * workflow as a chart (WorkflowDiagram): click a step to change its settings in its panel
- * on the left, double-click it to inspect it (WorkflowStepDetail), drag it to move it,
+ * on the left, double-click it to inspect or run it (WorkflowStepDetail), drag it to move it,
  * delete it. "New step" puts a new box on the chart, to place and draw arrows to; the next
  * run, of whatever kind, makes it a step of that kind. Arrows are drawn from a box's handle
- * and changed by double-clicking them (WorkflowLinkEditor).
+ * and changed by double-clicking them (WorkflowLinkEditor). Right-clicking a step runs it
+ * (alone or from it, through the panel's own run), inspects, renames (in the inspect dialog)
+ * or deletes it; right-clicking empty space in a column adds a step there.
  *
  * Every other prop and event is WorkflowPanel's (run, export, provenance, ...), passed
  * through.
@@ -16,7 +18,7 @@
 import Button from 'primevue/button'
 import Message from 'primevue/message'
 import Select from 'primevue/select'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useAttrs } from 'vue'
 import WorkflowDiagram from './WorkflowDiagram.vue'
 import WorkflowPanel from './WorkflowPanel.vue'
 import WorkflowStepDetail from './WorkflowStepDetail.vue'
@@ -28,6 +30,7 @@ import WorkflowCombineForm from './WorkflowCombineForm.vue'
 import WorkflowFigureForm from './WorkflowFigureForm.vue'
 import WorkflowSweepForm from './WorkflowSweepForm.vue'
 import WorkflowChooseParamsForm from './WorkflowChooseParamsForm.vue'
+import { deleteLines, revertWords } from '../lib/workflowDelete.js'
 import WorkflowDraftChoice from './WorkflowDraftChoice.vue'
 import { modelShort } from '../lib/workflowTarget'
 
@@ -55,6 +58,8 @@ const props = defineProps({
   origins: { type: Object, default: null },
   // Renames a step: async (step, to) => '' when done, else why not.
   renameStep: { type: Function, default: null },
+  // (stepId) => '' or why not: paste a copy of the step right below it.
+  copyStep: { type: Function, default: null },
   // The chart as arranged (describe's layout), what an arrow can be (link_kinds), and
   // whether a fixed arrow can name its parameters.
   layout: { type: Object, default: null },
@@ -109,6 +114,7 @@ const emit = defineEmits([
   // the waiting Choose parameters box was made (or put off: true)
   'reduction-made',
 ])
+const attrs = useAttrs()
 
 // The step being inspected (a double-click in the chart), or null.
 const inspected = ref(null)
@@ -257,7 +263,30 @@ const options = computed(() => {
 })
 
 const doomed = computed(() => props.pendingDelete?.deleted ?? [])
-const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendingDelete?.step))
+const deleting = computed(() => deleteLines(props.pendingDelete))
+
+// Copy and paste a step: the box's and the step window's Copy paste a copy right below it;
+// Ctrl/Cmd+C on a selected box copies it and Ctrl/Cmd+V pastes it (not while typing).
+const clipboard = ref(null)
+async function onCopy(id) {
+  editError.value = props.copyStep ? await props.copyStep(id) : 'copying is not available'
+}
+function isTyping(el) {
+  return !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
+}
+function onKey(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || isTyping(e.target)) return
+  const key = e.key.toLowerCase()
+  const picked = attrs.selected
+  if (key === 'c' && props.steps.some((s) => s.id === picked) && !window.getSelection()?.toString()) {
+    clipboard.value = picked
+  } else if (key === 'v' && clipboard.value && !props.busy && !props.running) {
+    e.preventDefault()
+    onCopy(clipboard.value)
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
@@ -289,7 +318,7 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           />
         </div>
       </template>
-      <template #steps>
+      <template #steps="run">
         <div class="wv-new-steps">
           <Button
             label="New step"
@@ -331,21 +360,27 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :closable="false"
           data-testid="workflow-confirm-delete"
         >
-          Deleting <strong>{{ pendingDelete.step }}</strong> also deletes
-          {{ alsoDeleted.join(', ') }}:
-          {{ alsoDeleted.length === 1 ? 'it takes' : 'they take' }} from it, and nothing above
-          it is of a kind {{ alsoDeleted.length === 1 ? 'it' : 'they' }} could take from
-          instead. Results stay in the run directory.
+          Delete <strong>{{ pendingDelete.step }}</strong>?
+          <ul class="wv-delete-lines">
+            <li v-for="row in deleting.reverts" :key="row.step" data-testid="workflow-delete-revert">
+              {{ revertWords(row) }}
+            </li>
+            <li v-if="deleting.also.length" data-testid="workflow-delete-also">
+              {{ deleting.also.join(', ') }} {{ deleting.also.length === 1 ? 'goes' : 'go' }} too:
+              {{ deleting.also.length === 1 ? 'it cannot' : 'they cannot' }} run without it.
+            </li>
+          </ul>
+          Results stay in the run directory.
           <div class="wv-confirm">
             <Button
-              label="Delete them"
+              :label="deleting.also.length ? 'Delete them' : 'Delete'"
               size="small"
               severity="danger"
               data-testid="workflow-confirm-delete-yes"
               @click="emit('confirm-delete')"
             />
             <Button
-              label="Keep them"
+              label="Cancel"
               size="small"
               text
               data-testid="workflow-confirm-delete-no"
@@ -434,9 +469,15 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :doomed="doomed"
           :layout="layout"
           :busy="busy || running"
+          :can-run="!!run.canRun"
+          :can-rename="!!renameStep"
           @select="(id) => emit('select-step', id)"
           @inspect="(id) => (inspected = id)"
+          @rename="(id) => (inspected = id)"
+          @run-only="(id) => run.run({ only: id })"
+          @run-from="(id) => run.run({ fromStep: id })"
           @delete="(id) => emit('delete-step', id)"
+          @copy="onCopy"
           @place="({ node, col, row }) => onEdit('place', node, col, row)"
           @connect="onConnect"
           @edit-edge="onEditEdge"
@@ -533,10 +574,15 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :state="inspectedStep ? (states[inspectedStep.id] ?? 'not_run') : 'not_run'"
           :busy="busy || running"
           :rename="renameStep ? onRename : null"
+          :can-run="run.canRun"
+          :running="run.running"
           @close="inspected = null"
+          @run="(which) => { inspected = null; run.run(which) }"
+          @cancel="run.cancel()"
           @select="(id) => fromDetail('select-step', id)"
           @open-view="(id) => fromDetail('open-step-view', id)"
           @delete="(id) => fromDetail('delete-step', id)"
+          @copy="(id) => { inspected = null; onCopy(id) }"
         />
       </template>
     </WorkflowPanel>
@@ -568,6 +614,10 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
 .wv-hint {
   font-size: 0.78rem;
   opacity: 0.75;
+}
+.wv-delete-lines {
+  margin: 0.3rem 0;
+  padding-left: 1.2rem;
 }
 .wv-confirm {
   display: flex;
