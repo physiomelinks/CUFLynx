@@ -32,6 +32,7 @@ vi.mock('./lib/api', () => ({
   getVariableMapping: vi.fn().mockResolvedValue({ path: '', exists: false, rows: [] }),
   saveVariableMapping: vi.fn().mockResolvedValue({ path: '', exists: true, rows: [] }),
   getVariables: vi.fn().mockResolvedValue({}),
+  getUnitOptions: vi.fn().mockResolvedValue({ options: {} }),
   simulate: vi.fn().mockResolvedValue({ time: [], outputs: {} }),
   runProtocol: vi.fn().mockResolvedValue({ experiments: [] }),
   costSensitivity: vi.fn().mockResolvedValue({
@@ -126,7 +127,27 @@ import {
   adoptReducedParams,
   getParamReductionStatus,
   startParamReduction,
+  getUnitOptions,
 } from './lib/api'
+
+describe('common units for the plot unit converter (#136)', () => {
+  it("fetches a loaded model's unit options and keeps only the current model's", async () => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    let answerFirst
+    getUnitOptions.mockReturnValueOnce(new Promise((resolve) => { answerFirst = resolve }))
+    getUnitOptions.mockResolvedValueOnce({ options: { kPa: [{ unit: 'mmHg', factor: 7.5 }] } })
+    await wrapper.vm.onModelLoaded({ model_id: 'u1', name: 'first' })
+    await wrapper.vm.onModelLoaded({ model_id: 'u2', name: 'second' })
+    await flushPromises()
+    expect(getUnitOptions).toHaveBeenCalledWith('u2')
+    expect(wrapper.vm.unitOptions).toEqual({ kPa: [{ unit: 'mmHg', factor: 7.5 }] })
+    // the first model's late answer does not replace the second's
+    answerFirst({ options: { mM: [{ unit: 'µM', factor: 1000 }] } })
+    await flushPromises()
+    expect(wrapper.vm.unitOptions).toEqual({ kPa: [{ unit: 'mmHg', factor: 7.5 }] })
+  })
+})
 import { setNotificationCtor } from './lib/notify'
 import App from './App.vue'
 import TourOverlay from './components/TourOverlay.vue'
@@ -3898,5 +3919,34 @@ describe('App.vue Identifiability tab', () => {
     expect(wrapper.findComponent({ name: 'FileImport' }).props('loadedFilename')).toBe(
       'reduced_params_for_id.json',
     )
+  })
+})
+
+describe('clicking a plotted point sets the parameters (#272)', () => {
+  it('puts the point on the sliders, a group on its one slider, and says what it did', async () => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.paramsForId.importParams([
+      { qname: 'a/p', min: 0, max: 10, initial_value: 1 },
+      { qname: 'a/k', qnames: ['a/k', 'b/k'], min: 0, max: 1, initial_value: 0.5 },
+    ])
+    wrapper.findComponent({ name: 'ProgressPanel' }).vm.$emit('set-params', {
+      labels: ['a p', 'a/k+b/k', 'c/z'],
+      values: [4, 0.2, 9],
+      source: 'generation 3',
+    })
+    await nextTick()
+
+    expect(wrapper.vm.sliders.sliders['a/p'].value).toBe(4)
+    expect(wrapper.vm.sliders.sliders['a/k'].value).toBe(0.2)
+    // no stray slider for a group member, nor for a parameter without one
+    expect(wrapper.vm.sliders.sliders['b/k']).toBeUndefined()
+    expect(wrapper.vm.sliders.sliders['c/z']).toBeUndefined()
+    // (shallowMount stubs the Message, so its text is read from the state it shows)
+    expect(wrapper.find('[data-testid="point-notice"]').exists()).toBe(true)
+    expect(wrapper.vm.pointNotice).toEqual({
+      text: 'Parameters set to generation 3 (2 values).',
+      unmatched: ['c/z'],
+    })
   })
 })

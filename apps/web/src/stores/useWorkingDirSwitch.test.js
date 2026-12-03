@@ -1,0 +1,77 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick, ref } from 'vue'
+
+vi.mock('../lib/api', () => ({
+  openNewWindow: vi.fn(),
+  errorMessage: (e) => e?.response?.data?.detail ?? String(e),
+}))
+
+import { openNewWindow } from '../lib/api'
+import { useWorkingDirSwitch } from './useWorkingDirSwitch'
+
+function setup(dir = '/a') {
+  const workingDir = ref(dir)
+  const wf = { running: ref(false), cancel: vi.fn().mockResolvedValue(), followWorkingDir: vi.fn() }
+  return { workingDir, wf, s: useWorkingDirSwitch(workingDir, wf) }
+}
+
+async function startRun(wf) {
+  wf.running.value = true
+  await nextTick()
+}
+
+describe('a new working dir while a workflow runs', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('switches at once when nothing runs, or the run is in that working dir', async () => {
+    const { wf, s } = setup()
+    s.follow('/b')
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b')
+    await startRun(wf)
+    s.follow('/a')
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/a')
+    expect(s.ask.value).toBeNull()
+  })
+
+  it('asks; Cancel and switch stops the run, then switches', async () => {
+    const { workingDir, wf, s } = setup()
+    await startRun(wf)
+    workingDir.value = '/b'
+    s.follow('/b')
+    expect(s.ask.value).toEqual({ from: '/a', to: '/b' })
+    expect(wf.followWorkingDir).not.toHaveBeenCalled()
+    await s.cancelAndSwitch()
+    expect(wf.cancel).toHaveBeenCalled()
+    expect(wf.followWorkingDir).toHaveBeenCalledWith('/b')
+    expect(s.ask.value).toBeNull()
+  })
+
+  it('New window opens the new working dir on a second server; this one keeps the run', async () => {
+    const { workingDir, wf, s } = setup()
+    await startRun(wf)
+    workingDir.value = '/b'
+    s.follow('/b')
+    openNewWindow.mockResolvedValueOnce({ url: 'http://127.0.0.1:40123/?working_dir=%2Fb' })
+    await s.newWindow()
+    expect(openNewWindow).toHaveBeenCalledWith('/b')
+    expect(s.window.value.url).toBe('http://127.0.0.1:40123/?working_dir=%2Fb')
+    expect(workingDir.value).toBe('/a')
+    expect(wf.cancel).not.toHaveBeenCalled()
+    s.close()
+    expect(s.ask.value).toBeNull()
+    expect(workingDir.value).toBe('/a')
+  })
+
+  it('a window that cannot start says why; closing keeps this working dir', async () => {
+    const { workingDir, wf, s } = setup()
+    await startRun(wf)
+    workingDir.value = '/b'
+    s.follow('/b')
+    openNewWindow.mockRejectedValueOnce({ response: { data: { detail: 'server stopped' } } })
+    await s.newWindow()
+    expect(s.window.value).toEqual({ url: '', starting: false, error: 'server stopped' })
+    s.close()
+    expect(workingDir.value).toBe('/a')
+    expect(wf.followWorkingDir).not.toHaveBeenCalled()
+  })
+})
