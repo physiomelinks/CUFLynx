@@ -61,6 +61,8 @@ const ROW_GAP = 16
 const PAD = 8
 // room above and below the boxes for the corridors of arrows that skip columns
 const PAD_Y = 28
+// the header row above the columns (what each column is), above the arrows' top corridor
+const HEAD_H = 24
 
 // An arrow's label: short, as it sits in the gap between two columns (the full words are in
 // its tooltip and the step's detail).
@@ -341,7 +343,7 @@ const rowsIn = computed(() => {
 })
 const height = computed(() => {
   const most = Math.max(1, ...Object.values(rowsIn.value))
-  return PAD_Y * 2 + most * H + (most - 1) * ROW_GAP
+  return HEAD_H + PAD_Y * 2 + most * H + (most - 1) * ROW_GAP
 })
 
 function colX(col) {
@@ -352,8 +354,39 @@ function colX(col) {
 function colY(col, row) {
   const n = rowsIn.value[col] ?? 1
   const block = n * H + (n - 1) * ROW_GAP
-  return (height.value - block) / 2 + row * (H + ROW_GAP)
+  return HEAD_H + (height.value - HEAD_H - block) / 2 + row * (H + ROW_GAP)
 }
+
+const HEAD_TIPS = {
+  inputs: "Where the model's values come from, before any step runs.",
+  model: "The workflow's model, as its file gives it.",
+  stage: "Runs after the stages to its left. Steps in one stage don't depend on each other.",
+  target: 'The model with the calibrated and hand-set values merged in.',
+  outputs: 'Runs on the merged target: simulations, sweeps and figures.',
+}
+
+/** One header per occupied column, saying what it holds: `[{col, text, tip}]`. */
+const heads = computed(() => {
+  const byCol = {}
+  for (const [id, c] of Object.entries(cells.value)) (byCol[c.col] ??= []).push({ id, ...c })
+  const stepById = Object.fromEntries([...props.steps, ...drafts.value].map((s) => [s.id, s]))
+  return Object.keys(byCol).map(Number).sort((a, b) => a - b).map((col) => {
+    const kinds = new Set(byCol[col].map((c) => c.kind))
+    if (kinds.has('model')) {
+      return kinds.has('origin')
+        ? { col, text: 'Inputs · Model', tip: `${HEAD_TIPS.inputs} ${HEAD_TIPS.model}` }
+        : { col, text: 'Model', tip: HEAD_TIPS.model }
+    }
+    if (kinds.has('origin')) return { col, text: 'Inputs', tip: HEAD_TIPS.inputs }
+    if (kinds.has('target')) return { col, text: 'Target', tip: HEAD_TIPS.target }
+    if (hasTarget.value && col > targetCol.value) return { col, text: 'Outputs', tip: HEAD_TIPS.outputs }
+    const words = [...new Set(byCol[col].map((c) => {
+      const k = kindOf(stepById[c.id])
+      return k === 'draft' ? 'new step' : k
+    }))]
+    return { col, text: `Stage ${col - colOffset.value + 1} · ${words.join(', ')}`, tip: HEAD_TIPS.stage }
+  })
+})
 
 function at(id) {
   const c = cells.value[id]
@@ -443,7 +476,7 @@ const routes = computed(() =>
       to: { x: e.toBox.x, y: e.toBox.y, w: W, h: H },
     })),
     Object.values(cells.value).map((c) => ({ col: c.col, x: colX(c.col), y: colY(c.col, c.row), w: W, h: H })),
-    { colGap: COL_GAP, height: height.value },
+    { colGap: COL_GAP, height: height.value, top: HEAD_H },
   ),
 )
 
@@ -556,7 +589,7 @@ function zoneAt(x, y, id = null) {
   const others = mainSteps.value.filter((s) => s.id !== id && placed.value[s.id]?.col === col)
     .map((s) => at(s.id).y).sort((a, b) => a - b)
   const i = others.filter((oy) => oy + H / 2 < y).length
-  const bar = !others.length ? height.value / 2
+  const bar = !others.length ? (height.value + HEAD_H) / 2
     : i === 0 ? others[0] - ROW_GAP / 2
       : i === others.length ? others[others.length - 1] + H + ROW_GAP / 2
         : others[i - 1] + H + ROW_GAP / 2
@@ -817,6 +850,21 @@ function onPanEnd(event) {
       @drop="onDropNew"
     >
     <div ref="chart" class="wf-chart" :style="{ width: `${width}px`, height: `${height}px` }">
+      <!-- what each column is: in the flow, so it sticks while the chart scrolls down, but
+           taking no room from the boxes, which are placed below it -->
+      <div
+        class="wf-heads"
+        :style="{ width: `${width}px`, height: `${HEAD_H}px`, marginBottom: `${-HEAD_H}px` }"
+      >
+        <div
+          v-for="h in heads"
+          :key="`head-${h.col}`"
+          class="wf-col-head"
+          :style="{ left: `${colX(h.col)}px`, maxWidth: `${W}px` }"
+          :title="h.tip"
+          :data-testid="`workflow-col-head-${h.col}`"
+        >{{ h.text }}</div>
+      </div>
       <svg class="wf-edges" :width="width" :height="height" aria-hidden="true">
         <defs>
           <marker id="wf-arrow" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="7" markerHeight="7" orient="auto">
@@ -1092,6 +1140,32 @@ function onPanEnd(event) {
 }
 .wf-chart {
   position: relative;
+}
+.wf-heads {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+/* The zoom draws the chart with transform: scale(--wf-scale); the header text is counter-scaled
+   so it stays readable when zoomed out, up to 2.5x (scale 0.4), where it still ends above the
+   first boxes (HEAD_H + PAD_Y down). Without the variable (no zoom) the factor is 1. */
+.wf-col-head {
+  --wf-head-k: max(var(--wf-scale, 1), 0.4);
+  position: absolute;
+  top: 3px;
+  box-sizing: border-box;
+  padding: calc(2px / var(--wf-head-k)) calc(8px / var(--wf-head-k));
+  border-radius: calc(4px / var(--wf-head-k));
+  background: color-mix(in srgb, var(--p-content-background, #1e1e1e) 88%, transparent);
+  color: var(--p-text-muted-color, #888);
+  font-size: calc(0.72rem / var(--wf-head-k));
+  line-height: 1.3;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
 }
 .wf-edges {
   position: absolute;

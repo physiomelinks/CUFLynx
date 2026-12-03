@@ -766,6 +766,56 @@ describe('WorkflowDiagram', () => {
     expect(src).toMatch(/\.wf-key \.tocal::before \{ border-color: var\(--inherited\); \}/)
     expect(src).toContain('<span class="k tocal">to be calibrated</span>')
   })
+
+  it('labels every column: inputs, model, each stage by its kinds, target, outputs', () => {
+    const c = chart({
+      steps: [
+        { id: 'fit', settings: {} },
+        { id: 'sobol', kind: 'sensitivity', result_from: 'fit' },
+        { id: 'refit', start_from: 'fit' },
+        { id: 'pics', kind: 'figure', function: 'figures/mine.py:draw', inputs: { fit: { values: 'refit' } } },
+      ],
+      details: {},
+      origins: { boxes: [
+        { id: '__set_by_hand__', title: 'Values set by hand', mark: 'set_by_hand', to: ['model'], values: [] },
+      ] },
+      layout: { positions: {}, drafts: [{ id: 'new-1' }], links: [{ source: 'fit', target: 'new-1', key: 'start_from' }] },
+    })
+    const head = (col) => c.find(`[data-testid="workflow-col-head-${col}"]`)
+    expect(head(0).text()).toBe('Inputs')
+    expect(head(1).text()).toBe('Model')
+    expect(head(2).text()).toBe('Stage 1 · calibration')
+    expect(head(3).text()).toBe('Stage 2 · sensitivity, calibration, new step')
+    expect(head(3).attributes('title')).toBe(
+      "Runs after the stages to its left. Steps in one stage don't depend on each other.")
+    expect(head(4).text()).toBe('Target')
+    expect(head(5).text()).toBe('Outputs')
+    expect(c.find('[data-testid="workflow-col-head-6"]').exists()).toBe(false)
+    for (const col of [0, 1, 2, 4, 5]) expect(head(col).attributes('title')).toBeTruthy()
+    // a header sits over its column, and above every box
+    const px = (w, k) => parseFloat(w.attributes('style').match(new RegExp(`${k}: ([\\d.-]+)px`))[1])
+    expect(px(head(4), 'left')).toBe(px(c.find('[data-testid="workflow-node-target"]'), 'left'))
+    for (const w of c.findAll('.wf-box')) expect(px(w, 'top')).toBeGreaterThanOrEqual(24 + 28)
+  })
+
+  it('counter-scales the column headers against the zoom, capped at 2.5x, truncating in the column', () => {
+    // jsdom computes no styles, so the rule is read from the stylesheet
+    const src = fs.readFileSync('src/components/WorkflowDiagram.vue', 'utf8')
+    const rule = src.match(/\.wf-col-head \{[^}]*\}/)[0]
+    expect(rule).toContain('--wf-head-k: max(var(--wf-scale, 1), 0.4);')
+    expect(rule).toContain('font-size: calc(0.72rem / var(--wf-head-k));')
+    expect(rule).toContain('text-overflow: ellipsis;')
+    const c = chart({})
+    expect(c.find('[data-testid="workflow-col-head-0"]').attributes('style')).toContain('max-width: 250px')
+  })
+
+  it('the model shares its header with the origin boxes in its column', () => {
+    const c = chart({ origins: { boxes: [
+      { id: '__measured__', title: 'Measured values', mark: 'measured', to: ['calibration-1'], values: [] },
+    ] } })
+    expect(c.find('[data-testid="workflow-col-head-0"]').text()).toBe('Inputs · Model')
+    expect(c.find('[data-testid="workflow-col-head-1"]').text()).toBe('Stage 1 · set, sensitivity')
+  })
 })
 
 // Two calibration pipelines in one workflow that share no step (#405): alpha then beta (beta
