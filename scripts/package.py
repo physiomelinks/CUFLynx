@@ -95,7 +95,16 @@ def check_mpi_is_freezable() -> None:
     that never wanted it.
     """
     try:
-        from mpi4py import MPI  # noqa: PLC0415 - optional, and only needed here
+        import mpi4py  # noqa: PLC0415 - optional, and only needed here
+
+        # Only the library's name is needed, which MPI allows before MPI_Init. Importing
+        # mpi4py.MPI would otherwise initialise MPI in this build process, and its finalize at
+        # exit aborts on macOS with the mpich wheel ("OFI poll failed", #330).
+        rc = getattr(mpi4py, "rc", None)
+        if rc is not None:
+            rc.initialize = False
+            rc.finalize = False
+        from mpi4py import MPI  # noqa: PLC0415
     except Exception as exc:  # noqa: BLE001 - no mpi4py is a legitimate build
         print(
             f"note: mpi4py is not importable ({exc.__class__.__name__}), so this build "

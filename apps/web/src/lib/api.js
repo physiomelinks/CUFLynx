@@ -180,6 +180,12 @@ export async function getVariables(modelId) {
   return data
 }
 
+/** `{ options: { modelUnit: [{ unit, factor }] } }`: units a plot can convert to (#136). */
+export async function getUnitOptions(modelId) {
+  const { data } = await axios.get(url(`/api/models/${modelId}/unit_options`))
+  return data
+}
+
 export async function simulate(modelId, params, options = {}) {
   const body = { model_id: modelId, params }
   if (options.simTime != null) body.sim_time = options.simTime
@@ -946,13 +952,41 @@ export async function getWorkflowEdge(source, target, key) {
 }
 
 /** Rename a step of the open workflow (and every reference to it); its results move with it. */
+/**
+ * Start a second CUFLynx server for `workingDir` (a run goes on in this one); returns
+ * `{url}`, to be opened from a link the user clicks (never window.open: the macOS webview
+ * drops it).
+ */
+export async function openNewWindow(workingDir) {
+  const { data } = await axios.post(url('/api/window/new'), { working_dir: workingDir })
+  return data
+}
+
+/**
+ * Paste a copy of a step right below it, with its own copies of the step's data files.
+ * Returns the workflow's description, with the copy's id as `copied`.
+ */
+export async function copyWorkflowStep(step) {
+  const { data } = await axios.post(url('/api/workflow/step/copy'), { step })
+  return data
+}
+
 export async function renameWorkflowStep(step, to) {
   const { data } = await axios.post(url('/api/workflow/step/rename'), { step, to })
   return data
 }
 
 /**
- * Draw or change an arrow of the open workflow: `target` takes `source` by `key` (CA's key),
+ * Change a calibration step's settings (the Calibration panel's, CalibrationSettingsForm)
+ * without running it; the step is then stale. Returns the workflow's description.
+ */
+export async function saveWorkflowStepSettings(stepId, settings) {
+  const { data } = await axios.post(url('/api/workflow/step/settings'), { step_id: stepId, settings })
+  return data
+}
+
+/**
+ * Draw or change an arrow of the open workflow:`target` takes `source` by `key` (CA's key),
  * with a list key's `options` ({kind, inflate, parameters, objective}); `old_key` when
  * changing what an existing arrow passes. Returns the workflow's description.
  */
@@ -1164,15 +1198,21 @@ export async function saveWorkflowStepInput(stepId, role, content) {
   return data
 }
 
+/**
+ * Run the open workflow: all of it, `fromStep` and every step after it, `only` that step,
+ * or `toStep` and every step it takes from (at most one of the three).
+ */
 export async function runWorkflow({
   fromStep = '',
   only = '',
+  toStep = '',
   numCores = 1,
   writeCalibrated = false,
 } = {}) {
   const { data } = await axios.post(url('/api/workflow/run'), {
     from_step: fromStep,
     only,
+    to_step: toStep,
     num_cores: numCores,
     write_calibrated: writeCalibrated,
   })

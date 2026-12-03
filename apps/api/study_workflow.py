@@ -46,6 +46,7 @@ import inspect
 import json
 import os
 import re
+import shutil
 import threading
 
 import ca_run_history
@@ -90,9 +91,15 @@ LABELS = {"calibration": "calibration", "sobol": "sobol", "local": "local-sa",
 #: Settings keys of a panel that are CUFLynx's own and never reach CA's option dicts. A uq
 #: step's ``posterior_predictive`` / ``posterior_predictive_samples`` do: they are its
 #: ``UQ_options``.
+#: ``working_dir`` / ``output_dir`` / ``outputs_dir`` are ``config_outputs_dir`` under its
+#: wire names (``wire_aliases``): the run's folder, never an option.
 _PANEL_ONLY = {"start_from", "start_from_current", "use_emulator", "emulator_dir", "min_r2",
-               "out_of_bounds", "fd_rel_step", "config_outputs_dir", "python_path",
-               "num_cores"}
+               "out_of_bounds", "fd_rel_step", "config_outputs_dir", "working_dir",
+               "output_dir", "outputs_dir", "python_path", "num_cores"}
+
+#: Settings of a run on the emulator that an emulation step trains with: libcuflynx saves
+#: them in the bundle, and a run on it reads them there unless it sets its own.
+EMULATOR_USE_SETTINGS = ("min_r2", "out_of_bounds", "fd_rel_step")
 
 _lock = threading.Lock()
 
@@ -604,10 +611,10 @@ def step_settings(*, model_type: str, solver: str | None, solver_info: dict | No
     return out
 
 
-def options(settings: dict, reserved=()) -> dict:
-    """A panel's settings without the keys that are CUFLynx's own."""
+def options(settings: dict, reserved=(), keep=()) -> dict:
+    """A panel's settings without the keys that are CUFLynx's own (except those in ``keep``)."""
     return {k: v for k, v in (settings or {}).items()
-            if k not in _PANEL_ONLY and k not in reserved and v is not None}
+            if (k in keep or k not in _PANEL_ONLY) and k not in reserved and v is not None}
 
 
 def first_description(step_id: str) -> str:
@@ -824,9 +831,12 @@ class Plan:
 #: The keys by which a step takes one other step.
 _SINGLE_KEYS = ("emulator_from", "result_from", "sensitivity_from", "params_for_id_from",
                 "start_from")
-#: References that can go with nothing in their place: a calibration with no
-#: ``start_from`` starts from the model's own values.
-_DROPPABLE = ("start_from",)
+#: References a step cannot go without: a reduction reads its sensitivity step, a
+#: calibration or emulation its reduction's parameters. Every other reference passes values,
+#: and without it the step uses the model's own.
+_STRUCTURAL = ("sensitivity_from", "params_for_id_from")
+#: CA's ``of`` for a set entry that scales the model's own value.
+INHERITED = "inherited"
 
 
 def _list_ref(entry) -> str | None:
@@ -863,7 +873,7 @@ def _replace_ref(step: dict, key: str, old: str, new: str | None) -> None:
     if key == "scale_from":
         for entry in step.get("set") or []:
             if isinstance(entry, dict) and entry.get("of") == old:
-                entry["of"] = new
+                entry["of"] = INHERITED if new is None else new
         return
     value = step.get(key)
     entries = value if isinstance(value, list) else [value]
@@ -956,67 +966,43 @@ def move_before(path: str, moved: list[str], before: str) -> None:
         _write_raw(path, raw)
 
 
-def _live_sources(by_id: dict, step_id: str, doomed: set) -> list[str]:
-    """The steps ``step_id`` takes from, nearest first, looking through the doomed ones to
-    what they take from in turn."""
-    out, queue, seen = [], [step_id], {step_id}
-    while queue:
-        current = queue.pop(0)
-        for _, source in references(by_id[current], set(by_id)):
-            if source in seen:
-                continue
-            seen.add(source)
-            if source in doomed:
-                queue.append(source)
-            else:
-                out.append(source)
-    return out
-
-
 def delete_plan(raw: dict, step_id: str) -> dict:
     """What deleting ``step_id`` does to the others, without doing it.
 
-    Each reference to a deleted step is reconnected to the nearest step that step took from
-    (through further deleted ones) of a kind the key takes (CA's ``SOURCE_KINDS``). A
-    ``start_from`` with none goes (the calibration then starts from the model's values); any
-    other reference with none deletes its step as well, and so on down.
+    A step that takes values from a deleted step stays: that reference goes, and the step
+    uses the model's own values in their place (a set entry scaling the deleted step's value
+    scales the model's own, CA's ``inherited``). Only a step that cannot be without its
+    source goes too: a reduction reading a deleted sensitivity step, a step taking its
+    parameters from a deleted reduction, a combine step left with nothing to combine.
 
     Returns:
-        ``{"deleted": [ids, file order], "rewired": [{"step", "key", "from", "to"}],
-        "dropped": [{"step", "key", "from"}]}``.
+        ``{"deleted": [ids, file order], "dropped": [{"step", "key", "from"}]}``.
     """
     steps = raw.get("steps") or []
     by_id = {s["id"]: s for s in steps}
     if step_id not in by_id:
         raise StudyWorkflowError(f"the workflow has no step {step_id!r}")
-    kinds = source_kinds()
     doomed = {step_id}
     while True:
-        rewired, dropped, more = [], [], set()
+        dropped, more = [], set()
         for step in steps:
             if step["id"] in doomed:
                 continue
-            for key, source in references(step, doomed):
-                wanted = kinds.get(key)
-                to = next((c for c in _live_sources(by_id, source, doomed)
-                           if c != step["id"] and (not wanted or by_id[c].get(
-                               "kind", "calibration") in wanted)), None)
-                if to is not None:
-                    rewired.append({"step": step["id"], "key": key, "from": source, "to": to})
-                elif key in _DROPPABLE:
-                    dropped.append({"step": step["id"], "key": key, "from": source})
-                else:
-                    more.add(step["id"])
+            refs = references(step, doomed)
+            combined = [s for k, s in references(step) if k == "combine_from"]
+            if any(k in _STRUCTURAL for k, _ in refs) or (
+                    combined and all(s in doomed for s in combined)):
+                more.add(step["id"])
+            dropped += [{"step": step["id"], "key": k, "from": s} for k, s in refs]
         if not more:
             break
         doomed |= more
-    return {"deleted": [s["id"] for s in steps if s["id"] in doomed],
-            "rewired": rewired, "dropped": dropped}
+    return {"deleted": [s["id"] for s in steps if s["id"] in doomed], "dropped": dropped}
 
 
 def delete_step(path: str, step_id: str, *, confirm: bool = False) -> dict:
-    """Delete ``step_id`` from the workflow file, reconnecting its neighbours
-    (:func:`delete_plan`). When that deletes more than the step itself, nothing changes
+    """Delete ``step_id`` from the workflow file (:func:`delete_plan`). When that deletes
+    more than the step itself, or other steps lose values they take from it, nothing changes
     unless ``confirm``. Returns the plan with ``"applied"``. The steps' results stay in the
     run directory.
 
@@ -1025,7 +1011,7 @@ def delete_step(path: str, step_id: str, *, confirm: bool = False) -> dict:
     """
     raw = read_raw(path)
     plan = delete_plan(raw, step_id)
-    if len(plan["deleted"]) > 1 and not confirm:
+    if (len(plan["deleted"]) > 1 or plan["dropped"]) and not confirm:
         return {**plan, "applied": False}
     doomed = set(plan["deleted"])
     steps = [copy.deepcopy(s) for s in raw.get("steps") or [] if s["id"] not in doomed]
@@ -1033,8 +1019,6 @@ def delete_step(path: str, step_id: str, *, confirm: bool = False) -> dict:
         raise StudyWorkflowError(
             "that would delete every step of the workflow; a workflow keeps at least one")
     by_id = {s["id"]: s for s in steps}
-    for change in plan["rewired"]:
-        _replace_ref(by_id[change["step"]], change["key"], change["from"], change["to"])
     for change in plan["dropped"]:
         _replace_ref(by_id[change["step"]], change["key"], change["from"], None)
     raw = dict(raw, steps=steps)
@@ -1092,6 +1076,88 @@ def rename_step(path: str, old: str, new: str, run_dir: str | None = None) -> di
     return raw
 
 
+class UnknownStepError(StudyWorkflowError):
+    """The workflow has no step of that id."""
+
+
+def set_step_settings(path: str, step_id: str, changes: dict) -> dict:
+    """Set ``changes`` over step ``step_id``'s settings in the workflow file, nothing run: a
+    key with a value replaces the step's, a key with None removes it, every other setting
+    stays. CA checks the workflow before it is written, and the step is then stale (its
+    settings are not those it ran with). Returns the step.
+
+    Raises:
+        UnknownStepError: no such step.
+        StudyWorkflowError: CA refuses the result (the file is unchanged).
+    """
+    raw = copy.deepcopy(read_raw(path))
+    step = next((s for s in raw.get("steps") or [] if s["id"] == step_id), None)
+    if step is None:
+        raise UnknownStepError(f"the workflow has no step {step_id!r}")
+    settings = dict(step.get("settings") or {})
+    for key, value in changes.items():
+        if value is None:
+            settings.pop(key, None)
+        else:
+            settings[key] = value
+    step["settings"] = settings
+    _checked(raw, path)
+    _write_raw(path, raw)
+    return step
+
+
+#: A step's own data files, which a copy gets copies of (its model is shared).
+_DATA_KEYS = ("obs_data", "params_for_id")
+
+
+def _copy_id(step_id: str, ids) -> str:
+    taken = {i.casefold() for i in ids}
+    base = f"{step_id}-copy"
+    new, n = base, 1
+    while new.casefold() in taken:
+        n += 1
+        new = f"{base}{n}"
+    return new
+
+
+def copy_step(path: str, step_id: str) -> str:
+    """Paste a copy of ``step_id`` right after it in the workflow file: a new id
+    (``<id>-copy``), the same sources and settings, and its own copies of the step's data
+    files (``data/<new id>_<name>``), so editing one step's obs_data or params_for_id leaves
+    the other's alone. Steps taking from the original keep the original. Returns the new id.
+
+    Raises:
+        StudyWorkflowError: no such step, or CA refuses the result.
+    """
+    raw = read_raw(path)
+    steps = list(raw.get("steps") or [])
+    ids = [s["id"] for s in steps]
+    if step_id not in ids:
+        raise StudyWorkflowError(f"the workflow has no step {step_id!r}")
+    new = _copy_id(step_id, ids)
+    step = copy.deepcopy(steps[ids.index(step_id)])
+    step["id"] = new
+    base = os.path.dirname(path)
+    for key in _DATA_KEYS:
+        if not isinstance(step.get(key), str):
+            continue
+        source = _abs(step[key], base)
+        if not os.path.isfile(source):
+            continue
+        name = os.path.basename(source)
+        if name.startswith(f"{step_id}_"):
+            name = name[len(step_id) + 1:]
+        os.makedirs(os.path.join(base, "data"), exist_ok=True)
+        relative = os.path.join("data", f"{new}_{name}")
+        shutil.copyfile(source, os.path.join(base, relative))
+        step[key] = relative.replace(os.sep, "/")
+    steps.insert(ids.index(step_id) + 1, step)
+    raw = dict(raw, steps=steps)
+    _checked(raw, path)
+    _write_raw(path, raw)
+    return new
+
+
 def descendants(raw: dict, step_id: str) -> set[str]:
     """Every step that takes from ``step_id``, directly or through others."""
     steps = raw.get("steps") or []
@@ -1104,6 +1170,15 @@ def descendants(raw: dict, step_id: str) -> set[str]:
                 found.add(step["id"])
                 changed = True
     return found - {step_id}
+
+
+def steps_up_to(path: str, step_id: str) -> list[str]:
+    """``step_id`` and every step it takes from, directly or through others, in CA's order:
+    what "run up to this step" runs, each step alone in turn."""
+    workflow = _checked(read_raw(path), path)
+    workflow.step(step_id)  # CA's error for an unknown id
+    wanted = workflow.ancestors()[step_id] | {step_id}
+    return [s.id for s in workflow.topological_order() if s.id in wanted]
 
 
 def lock():

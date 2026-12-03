@@ -4,12 +4,17 @@
  *
  * Its header picks which of the working dir's workflows is open, starts a new one, and
  * opens a workflow file or run from elsewhere (WorkflowPanel's controls). Below, the open
- * workflow as a chart (WorkflowDiagram): click a step to change its settings in its panel
- * on the left (an output step -- figure, simulate, sweep -- has no panel: its own form opens,
- * `editStep`), double-click it to inspect it (WorkflowStepDetail), drag it to move it,
+ * workflow as a chart (WorkflowDiagram): click a step to select it, double-click it to open
+ * it (`open-step`: App goes into the step, its plots, progress and analysis), "Change its
+ * settings" in its details to change them in its panel on the left (`select-step`; an output
+ * step -- figure, simulate, sweep -- has no panel: its own form opens, `editStep`), drag it
+ * to move it,
  * delete it. "New step" puts a new box on the chart, to place and draw arrows to; the next
  * run, of whatever kind, makes it a step of that kind. Arrows are drawn from a box's handle
- * and changed by double-clicking them (WorkflowLinkEditor).
+ * and changed by double-clicking them (WorkflowLinkEditor). Right-clicking a step runs it
+ * (alone or from it, through the panel's own run), changes its settings, inspects, renames (in
+ * its details window)
+ * or deletes it; right-clicking empty space in a column adds a step there.
  *
  * Every other prop and event is WorkflowPanel's (run, export, provenance, ...), passed
  * through.
@@ -17,7 +22,7 @@
 import Button from 'primevue/button'
 import Message from 'primevue/message'
 import Select from 'primevue/select'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useAttrs, watch } from 'vue'
 import WorkflowDiagram from './WorkflowDiagram.vue'
 import WorkflowPanel from './WorkflowPanel.vue'
 import WorkflowStepDetail from './WorkflowStepDetail.vue'
@@ -29,6 +34,7 @@ import WorkflowCombineForm from './WorkflowCombineForm.vue'
 import WorkflowFigureForm from './WorkflowFigureForm.vue'
 import WorkflowSweepForm from './WorkflowSweepForm.vue'
 import WorkflowChooseParamsForm from './WorkflowChooseParamsForm.vue'
+import { deleteLines, revertWords } from '../lib/workflowDelete.js'
 import WorkflowDraftChoice from './WorkflowDraftChoice.vue'
 import { modelShort } from '../lib/workflowTarget'
 
@@ -56,6 +62,8 @@ const props = defineProps({
   origins: { type: Object, default: null },
   // Renames a step: async (step, to) => '' when done, else why not.
   renameStep: { type: Function, default: null },
+  // (stepId) => '' or why not: paste a copy of the step right below it.
+  copyStep: { type: Function, default: null },
   // The chart as arranged (describe's layout), what an arrow can be (link_kinds), and
   // whether a fixed arrow can name its parameters.
   layout: { type: Object, default: null },
@@ -87,8 +95,18 @@ const props = defineProps({
   pendingDelete: { type: Object, default: null },
   busy: { type: Boolean, default: false },
   running: { type: Boolean, default: false },
+  // Saves a calibration step's settings from its dialog: async (step, settings) => '' when
+  // done, else why not; and what the Calibration panel is given, for that dialog's form.
+  saveStepSettings: { type: Function, default: null },
+  calibrationDefaults: { type: Object, default: () => ({}) },
+  gradientSources: { type: Array, default: () => [] },
+  adAvailable: { type: Boolean, default: false },
+  // A step whose details (WorkflowStepDetail) to show: a step's Details in the Workflow bar.
+  inspect: { type: String, default: null },
 })
 const emit = defineEmits([
+  // a step double-clicked: go into it
+  'open-step',
   'open-workflow',
   'new-workflow',
   'new-step',
@@ -109,10 +127,16 @@ const emit = defineEmits([
   'simulation-made',
   // the waiting Choose parameters box was made (or put off: true)
   'reduction-made',
+  // a step's input, from its list entry or its dialog: {stepId, role: 'obs_data',
+  // preselect} to edit, {stepId, role, file} to give it a file
+  'edit-input',
+  'pick-input',
 ])
+const attrs = useAttrs()
 
-// The step being inspected (a double-click in the chart), or null.
+// The step being inspected (a step's Details in the Workflow bar), or null.
 const inspected = ref(null)
+watch(() => props.inspect, (id) => { if (id) inspected.value = id }, { immediate: true })
 const inspectedStep = computed(() => props.steps.find((s) => s.id === inspected.value) ?? null)
 // The clicked arrow ({source, target, key, files}) or external figure, or null.
 const clickedEdge = ref(null)
@@ -282,12 +306,42 @@ const options = computed(() => {
 })
 
 const doomed = computed(() => props.pendingDelete?.deleted ?? [])
-const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendingDelete?.step))
+const deleting = computed(() => deleteLines(props.pendingDelete))
+
+// Copy and paste a step: the box's and the step window's Copy paste a copy right below it;
+// Ctrl/Cmd+C on the box last clicked (else the step being edited) copies it and Ctrl/Cmd+V
+// pastes it (not while typing).
+const clipboard = ref(null)
+const picked = ref(null)
+async function onCopy(id) {
+  editError.value = props.copyStep ? await props.copyStep(id) : 'copying is not available'
+}
+function isTyping(el) {
+  return !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
+}
+function onKey(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || isTyping(e.target)) return
+  const key = e.key.toLowerCase()
+  const id = picked.value ?? attrs.selected
+  if (key === 'c' && props.steps.some((s) => s.id === id) && !window.getSelection()?.toString()) {
+    clipboard.value = id
+  } else if (key === 'v' && clipboard.value && !props.busy && !props.running) {
+    e.preventDefault()
+    onCopy(clipboard.value)
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
   <div class="workflow-view" data-testid="workflow-view-pane">
-    <WorkflowPanel v-bind="$attrs" :busy="busy">
+    <WorkflowPanel
+      v-bind="$attrs"
+      :busy="busy"
+      @edit-input="(p) => emit('edit-input', p)"
+      @pick-input="(p) => emit('pick-input', p)"
+    >
       <template #header>
         <div class="wv-pick">
           <Select
@@ -314,7 +368,7 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           />
         </div>
       </template>
-      <template #steps>
+      <template #steps="run">
         <div class="wv-new-steps">
           <Button
             label="New step"
@@ -356,21 +410,27 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :closable="false"
           data-testid="workflow-confirm-delete"
         >
-          Deleting <strong>{{ pendingDelete.step }}</strong> also deletes
-          {{ alsoDeleted.join(', ') }}:
-          {{ alsoDeleted.length === 1 ? 'it takes' : 'they take' }} from it, and nothing above
-          it is of a kind {{ alsoDeleted.length === 1 ? 'it' : 'they' }} could take from
-          instead. Results stay in the run directory.
+          Delete <strong>{{ pendingDelete.step }}</strong>?
+          <ul class="wv-delete-lines">
+            <li v-for="row in deleting.reverts" :key="row.step" data-testid="workflow-delete-revert">
+              {{ revertWords(row) }}
+            </li>
+            <li v-if="deleting.also.length" data-testid="workflow-delete-also">
+              {{ deleting.also.join(', ') }} {{ deleting.also.length === 1 ? 'goes' : 'go' }} too:
+              {{ deleting.also.length === 1 ? 'it cannot' : 'they cannot' }} run without it.
+            </li>
+          </ul>
+          Results stay in the run directory.
           <div class="wv-confirm">
             <Button
-              label="Delete them"
+              :label="deleting.also.length ? 'Delete them' : 'Delete'"
               size="small"
               severity="danger"
               data-testid="workflow-confirm-delete-yes"
               @click="emit('confirm-delete')"
             />
             <Button
-              label="Keep them"
+              label="Cancel"
               size="small"
               text
               data-testid="workflow-confirm-delete-no"
@@ -449,6 +509,7 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :steps="steps"
           :details="details"
           :states="states"
+          :storage-key="openPath"
           :results="results"
           :target="workflowTarget"
           :figures="figures"
@@ -458,10 +519,18 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :doomed="doomed"
           :layout="layout"
           :busy="busy || running"
+          @open="(id) => emit('open-step', id)"
+          @pick="(id) => (picked = id)"
+          :can-run="!!run.canRun"
+          :can-rename="!!renameStep"
           @select="editStep"
           @edit-step="editStep"
           @inspect="(id) => (inspected = id)"
+          @rename="(id) => (inspected = id)"
+          @run-only="(id) => run.run({ only: id })"
+          @run-from="(id) => run.run({ fromStep: id })"
           @delete="(id) => emit('delete-step', id)"
+          @copy="onCopy"
           @place="({ node, col, row }) => onEdit('place', node, col, row)"
           @connect="onConnect"
           @edit-edge="onEditEdge"
@@ -485,7 +554,7 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :origin-kinds="origins?.editable && editor ? (origins.origins ?? []) : []"
           :save-origin="(form) => editor ? editor.setValueOrigin(form) : Promise.resolve('editing is not available')"
           @close="clickedEdge = null; clickedFigure = null; clickedOrigin = null"
-          @step="(id) => { clickedOrigin = null; emit('select-step', id) }"
+          @step="(id) => { clickedOrigin = null; emit('open-step', id) }"
           @open-origin="onOrigin"
         />
         <WorkflowDraftChoice
@@ -560,10 +629,22 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
           :state="inspectedStep ? (states[inspectedStep.id] ?? 'not_run') : 'not_run'"
           :busy="busy || running"
           :rename="renameStep ? onRename : null"
+          :save-settings="saveStepSettings"
+          :described="$attrs.described ?? null"
+          :calibration-defaults="calibrationDefaults"
+          :gradient-sources="gradientSources"
+          :ad-available="adAvailable"
+          @edit-input="(p) => fromDetail('edit-input', p)"
+          @pick-input="(p) => emit('pick-input', p)"
+          :can-run="run.canRun"
+          :running="run.running"
           @close="inspected = null"
-          @select="(id) => fromDetail('select-step', id)"
+          @run="(which) => { inspected = null; run.run(which) }"
+          @cancel="run.cancel()"
+          @select="(id) => { inspected = null; editStep(id) }"
           @open-view="(id) => fromDetail('open-step-view', id)"
           @delete="(id) => fromDetail('delete-step', id)"
+          @copy="(id) => { inspected = null; onCopy(id) }"
         />
       </template>
     </WorkflowPanel>
@@ -595,6 +676,10 @@ const alsoDeleted = computed(() => doomed.value.filter((s) => s !== props.pendin
 .wv-hint {
   font-size: 0.78rem;
   opacity: 0.75;
+}
+.wv-delete-lines {
+  margin: 0.3rem 0;
+  padding-left: 1.2rem;
 }
 .wv-confirm {
   display: flex;

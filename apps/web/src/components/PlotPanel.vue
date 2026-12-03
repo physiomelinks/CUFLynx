@@ -28,6 +28,8 @@ ChartJS.register(
 )
 
 const props = defineProps({
+  // model unit -> [{ unit, factor }]: the common units the converter offers (#136)
+  unitOptions: { type: Object, default: () => ({}) },
   simResult: { type: Object, default: null },
   dataItems: { type: Array, default: () => [] },
   // { [emulator feature label]: value } when an emulator is in use, so each
@@ -199,6 +201,29 @@ const conversionSummary = computed(() => editing.value.summary.value)
 const convertHeader = computed(() =>
   convertAxis.value === 'x' ? `Convert ${xLabelText.value} unit` : 'Convert unit',
 )
+
+// The common units of the edited axis's model unit (#136). Picking one fills in the
+// unit and its factor; the choice shows only while both still match it, so a factor
+// edited by hand reads as a typed conversion, not as the unit it came from.
+const editOptions = computed(() => props.unitOptions?.[editing.value.original.value] ?? [])
+// The common unit the dialog holds, if any: its UCUM name shows under the list.
+const chosenOption = computed(() => {
+  const factor = Number(newFactor.value)
+  return editOptions.value.find(
+    (o) => o.unit === newUnit.value && Math.abs(o.factor - factor) <= 1e-9 * Math.abs(o.factor),
+  )
+})
+const unitChoice = computed({
+  get() {
+    return chosenOption.value?.unit ?? ''
+  },
+  set(unit) {
+    const option = editOptions.value.find((o) => o.unit === unit)
+    if (!option) return
+    newUnit.value = option.unit
+    newFactor.value = option.factor
+  },
+})
 
 // Prefill with the conversion in force, so the dialog shows what is currently
 // applied and an edit adjusts it rather than starting from a blank slate.
@@ -461,6 +486,30 @@ defineExpose({
           No conversion applied — values are in the model's own unit.
         </p>
         <hr class="convert-sep" />
+        <!-- A native select: one list, and the panel's tests mount without PrimeVue. -->
+        <label v-if="editOptions.length" class="convert-row">
+          <span>Convert to</span>
+          <select
+            v-model="unitChoice"
+            class="convert-choice"
+            :title="chosenOption?.name"
+            data-testid="convert-unit-choice"
+          >
+            <option value="">type your own…</option>
+            <!-- the familiar symbol; UCUM's name and code on hover -->
+            <option
+              v-for="o in editOptions"
+              :key="o.unit"
+              :value="o.unit"
+              :title="o.ucum ? `${o.name} (UCUM ${o.ucum})` : undefined"
+            >
+              {{ o.unit }}
+            </option>
+          </select>
+        </label>
+        <p v-if="chosenOption?.ucum" class="convert-hint" data-testid="convert-unit-ucum">
+          {{ chosenOption.name }} · UCUM <code>{{ chosenOption.ucum }}</code>
+        </p>
         <label class="convert-row">
           <span>New unit</span>
           <InputText v-model="newUnit" size="small" data-testid="convert-unit-name" />

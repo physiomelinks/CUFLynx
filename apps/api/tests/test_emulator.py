@@ -1242,6 +1242,34 @@ def test_a_trained_emulator_can_drive_sensitivity_calibration_and_uq(
 
 
 @pytest.mark.integration
+def test_multi_start_gradient_descent_runs_on_a_trained_emulator(
+    client, requires_simulation, requires_autoemulate, tmp_path
+):
+    """A gradient calibration on the emulator (#356): multi-start gradient descent, with the
+    gradient by finite differences (FD) or asked for as AD, which an emulator answers by finite
+    differences on its own cost. Its descent reaches a parameter's bound, where the FD step
+    has to stay inside the box the emulator was trained in (CA #757)."""
+    from ca_imports import ca_import, ensure_ca_path
+    from test_run_matrix import _wait
+
+    ensure_ca_path()
+    if not hasattr(ca_import("param_id.optimisers"), "fd_gradient_in_box"):
+        pytest.skip("this libcuflynx steps its FD gradient outside the parameter ranges (CA #757)")
+    model_id = _setup_benchmark(client, tmp_path)
+    trained, train_log = _train_emulator(client, model_id, tmp_path)
+    assert trained.get("state") == "done", "\n".join(train_log[-40:])
+    for gradient_method in ("FD", "AD"):
+        resp = client.post("/api/calibration/run", json={"model_id": model_id, "settings": {
+            "param_id_method": "multi_start_sp_minimize", "gradient_method": gradient_method,
+            "num_calls_to_function": 30, "DEBUG": True, "num_cores": 1,
+            "config_outputs_dir": str(tmp_path), "use_emulator": True, "dt": 0.05}})
+        assert resp.status_code == 200, resp.text
+        state, lines = _wait(client, "calibration", resp.json()["job_id"], 900)
+        log = "\n".join(lines)
+        assert state.get("state") == "done", f"{gradient_method}: {state.get('error')}\n{log[-3000:]}"
+
+
+@pytest.mark.integration
 def test_training_runs_across_ranks_when_asked_for_more_than_one(
     client, requires_simulation, requires_autoemulate, tmp_path, recorded_commands
 ):

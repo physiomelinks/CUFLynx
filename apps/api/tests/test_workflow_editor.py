@@ -210,6 +210,66 @@ def test_renaming_or_deleting_a_step_carries_its_place_and_arrows(client, fake_r
     assert r.json()["layout"]["drafts"] == [] and r.json()["layout"]["links"] == []
 
 
+def test_a_calibration_steps_settings_are_changed_without_running_it(
+        client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    before = _steps(work)["calibration-1"]
+    runs = len(fake_runs())
+
+    r = client.post("/api/workflow/step/settings", json={"step_id": "calibration-1", "settings": {
+        "param_id_method": "genetic_algorithm", "num_calls_to_function": 80, "num_elite": 3,
+        "DEBUG": True, "start_from": "best_fit", "num_cores": 4}})
+    assert r.status_code == 200, r.text
+    settings = _steps(work)["calibration-1"]["settings"]
+    assert settings["param_id_method"] == "genetic_algorithm"
+    assert settings["optimiser_options"]["num_calls_to_function"] == 80
+    assert settings["optimiser_options"]["num_elite"] == 3
+    # CA reads the debug options under DEBUG, as a panel run writes them
+    assert settings["DEBUG"] is True
+    assert settings["debug_optimiser_options"] == settings["optimiser_options"]
+    # the run's own settings are not the step's, and what the form does not send stays
+    assert "start_from" not in settings["optimiser_options"]
+    assert "num_cores" not in settings["optimiser_options"]
+    for key in ("model_type", "solver", "solver_info", "dt"):
+        assert settings.get(key) == before["settings"].get(key)
+    # nothing ran, and the described workflow comes back (CA marks the step stale by its
+    # settings' hash, which the fake runner's results do not record)
+    assert len(fake_runs()) == runs
+    assert "calibration-1" in r.json()["status"]["steps"]
+
+    # DEBUG off takes its options away again
+    r = client.post("/api/workflow/step/settings", json={"step_id": "calibration-1", "settings": {
+        "param_id_method": "genetic_algorithm", "num_calls_to_function": 80, "DEBUG": False}})
+    assert r.status_code == 200, r.text
+    settings = _steps(work)["calibration-1"]["settings"]
+    assert "DEBUG" not in settings and "debug_optimiser_options" not in settings
+
+
+def test_a_step_settings_change_names_an_unknown_step_or_cas_refusal(
+        client, fake_runs, tmp_path, monkeypatch):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    before = _steps(work)
+
+    r = client.post("/api/workflow/step/settings",
+                    json={"step_id": "no-such-step", "settings": {"param_id_method": "CMA-ES"}})
+    assert r.status_code == 404
+    assert "no-such-step" in r.json()["detail"]
+
+    def refuse(raw, path):
+        raise study_workflow.StudyWorkflowError("CA's reason for refusing it")
+
+    monkeypatch.setattr(study_workflow, "_checked", refuse)
+    r = client.post("/api/workflow/step/settings",
+                    json={"step_id": "calibration-1", "settings": {"param_id_method": "CMA-ES"}})
+    assert r.status_code == 422
+    assert r.json()["detail"] == "CA's reason for refusing it"
+    assert _steps(work) == before
+
+
 def test_a_box_after_the_target_is_a_sweep_made_from_its_form(client, fake_runs, tmp_path):
     work = tmp_path / "w"
     model_id = _setup(client)
@@ -646,6 +706,111 @@ def test_three_parameters_in_three_calibration_steps_run_by_ca(
     first = json.loads((run_dir / "calibration-1" / "step_result.json").read_text())
     alpha = next(f["value"] for f in third["fixed"] if f["param"] == "alpha")
     assert alpha == pytest.approx(first["calibrated"][0]["value"])
+
+
+#: Two calibration pipelines that share no step (#405): alpha then beta, and gamma then delta,
+#: the second step of each fixing the first's value.
+PIPELINES = (("calibration-1", "calibration-2"), ("calibration-3", "calibration-4"))
+PIPELINE_PARAMS = {"calibration-1": "alpha", "calibration-2": "beta",
+                   "calibration-3": "gamma", "calibration-4": "delta"}
+
+
+def _two_pipelines(client, run, work):
+    """Set up the study, then calibrate two independent pipelines into one target: alpha, then
+    beta with alpha fixed; and, unrelated to them, gamma, then delta with gamma fixed."""
+    model_id = _setup(client)
+    for first, second in PIPELINES:
+        _params_for(client, model_id, PIPELINE_PARAMS[first])
+        # the first step of the second pipeline comes from the model, not from a step
+        target = {} if first == "calibration-1" else {"workflow_target": {"mode": "new_step"}}
+        status = run(model_id, target)
+        assert status["state"] == "done", status["lines"]
+        draft = _draft(client)
+        assert _link(client, first, draft, "fixed_from").status_code == 200
+        _params_for(client, model_id, PIPELINE_PARAMS[second])
+        status = run(model_id, {"workflow_target": {"mode": "new_step", "draft": draft}})
+        assert status["state"] == "done", status["lines"]
+
+    steps = _steps(work)
+    assert list(steps) == list(PIPELINE_PARAMS)
+    assert {s: _calibrated(steps[s], work) for s in steps} == {
+        s: [f"{MODULE}/{p}"] for s, p in PIPELINE_PARAMS.items()}
+    assert steps["calibration-2"]["fixed_from"] == ["calibration-1"]
+    assert steps["calibration-4"]["fixed_from"] == ["calibration-3"]
+    assert not steps["calibration-1"].get("fixed_from") and not steps["calibration-3"].get("fixed_from")
+    described = client.get("/api/workflow").json()
+    assert described["problems"] == []
+    assert described["layout"]["drafts"] == [] and described["layout"]["links"] == []
+    return described
+
+
+@pytest.mark.integration
+def test_two_independent_calibration_pipelines_in_one_workflow_run_by_ca(
+        client, study_workflow_on, tmp_path):
+    """Run by CA (#405): two pipelines in one workflow stay apart in CA's provenance graph,
+    the one the Workflow view's run diagram is: every step once, arrows between steps only
+    within a pipeline, and each pipeline's values in the target, from the step that set them.
+    Staleness keeps them apart too: an edit to one pipeline's step stales only that pipeline."""
+    pytest.importorskip("libcellml")
+    work = tmp_path / "w"
+
+    def run(model_id, extra):
+        r = client.post("/api/calibration/run", json={
+            "model_id": model_id, "settings": {
+                "config_outputs_dir": str(work), "param_id_method": "CMA-ES",
+                "num_calls_to_function": 30, **extra}})
+        assert r.status_code == 200, r.text
+        return _wait(client, "calibration", r.json()["job_id"])
+
+    described = _two_pipelines(client, run, work)
+    assert described["status"]["complete"] is True, described["status"]
+    r = client.get("/api/workflow/provenance/provenance_graph.json")
+    assert r.status_code == 200, r.text
+    graph = r.json()
+
+    ids = [n["id"] for n in graph["nodes"]]
+    assert sorted(i for i in ids if i in PIPELINE_PARAMS) == sorted(PIPELINE_PARAMS)
+    assert len(ids) == len(set(ids)), ids
+    # arrows between steps: each pipeline's own, none across
+    pipeline_of = {s: i for i, pipe in enumerate(PIPELINES) for s in pipe}
+    between = {(e["from"], e["to"]) for e in graph["edges"]
+               if e["from"] in pipeline_of and e["to"] in pipeline_of}
+    assert between == {PIPELINES[0], PIPELINES[1]}, graph["edges"]
+    # neither pipeline's first step takes from a step: each starts from the model source
+    for first, _ in PIPELINES:
+        into = {e["from"] for e in graph["edges"] if e["to"] == first}
+        assert not into & set(pipeline_of), (first, into)
+    # the target holds all four values, each from the step that calibrated it
+    target = next(n for n in graph["nodes"] if n["id"] == "__target__")
+    # (named as in the target model: <parameter>_<component>)
+    values = {p["name"]: p for p in target["parameters"]}
+    assert {n: p["from_step"] for n, p in values.items()} == {
+        f"{p}_{MODULE}": s for s, p in PIPELINE_PARAMS.items()}, target["parameters"]
+    # and each value is that step's best fit
+    run_dir = _study_runs(work)
+    for step_id, name in PIPELINE_PARAMS.items():
+        result = json.loads((run_dir / step_id / "step_result.json").read_text())
+        assert [c["param"] for c in result["calibrated"]] == [name], result
+        assert values[f"{name}_{MODULE}"]["value"] == pytest.approx(result["calibrated"][0]["value"])
+    # the second step of each pipeline fixed its own first step's value, not the other's
+    for first, second in PIPELINES:
+        fixed = json.loads((run_dir / second / "step_result.json").read_text())["fixed"]
+        assert {f["from_step"] for f in fixed} == {first}, fixed
+
+    # staleness, per step: reformatting the workflow file stales nothing; changing one step's
+    # settings stales that step and what takes from it, in its own pipeline only
+    def stale():
+        rows = client.get("/api/workflow").json()["status"]["steps"]
+        return {s for s, row in rows.items() if row.get("stale")}
+
+    path = Path(study_workflow.workflow_path(str(work)))
+    doc = json.loads(path.read_text())
+    path.write_text(json.dumps(doc, indent=4, sort_keys=True))
+    assert stale() == set()
+    first = next(s for s in doc["steps"] if s["id"] == "calibration-1")
+    first["settings"]["optimiser_options"]["num_calls_to_function"] = 31
+    path.write_text(json.dumps(doc, indent=1))
+    assert stale() == {"calibration-1", "calibration-2"}
 
 
 @pytest.mark.integration
