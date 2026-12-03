@@ -105,6 +105,9 @@ function onDragStart(event, box = chosen.value) {
     return
   }
   event.dataTransfer.setData(NEW_STEP_TYPE, JSON.stringify(box.payload))
+  // its kind as a type of its own, which the chart can read during the drag (a drag's data
+  // can be read only once it is dropped), to say what a drop would do
+  event.dataTransfer.setData(`${NEW_STEP_TYPE}-kind-${box.kind}`, '')
   event.dataTransfer.effectAllowed = 'copy'
   // a box dragged from the open list is the one chosen, too
   chosenKey.value = box.key
