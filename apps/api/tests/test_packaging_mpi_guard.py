@@ -55,6 +55,7 @@ def _with_mpi(monkeypatch, banner: str | None, importable: bool = True):
     mpi = types.SimpleNamespace(Get_library_version=lambda: banner)
     module = types.ModuleType("mpi4py")
     module.MPI = mpi
+    module.rc = types.SimpleNamespace(initialize=True, finalize=True)
     monkeypatch.setitem(sys.modules, "mpi4py", module)
     monkeypatch.setitem(sys.modules, "mpi4py.MPI", mpi)
 
@@ -103,3 +104,34 @@ def test_an_unreadable_mpi_version_warns_rather_than_blocking(packager, monkeypa
     packager.check_mpi_is_freezable()  # must not raise
 
     assert "could not identify" in capsys.readouterr().out
+
+
+def test_the_check_reads_the_library_without_starting_mpi(packager, monkeypatch):
+    """The check names the MPI library and nothing more: it tells mpi4py not to initialise
+    MPI, so the build process has no MPI to finalize at exit (#330's "MPI_Finalize failed
+    ... OFI poll failed" printed at the end of a macOS build)."""
+    _with_mpi(monkeypatch, MPICH_BANNER)
+    packager.check_mpi_is_freezable()
+    rc = sys.modules["mpi4py"].rc
+    assert rc.initialize is False and rc.finalize is False
+
+
+def test_with_the_real_mpi4py_the_build_process_never_initialises_mpi():
+    """The same, with the mpi4py installed here, in a process of its own (MPI must not start
+    in the test process)."""
+    import subprocess
+
+    pytest.importorskip("mpi4py")
+    probe = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('p', {str(PACKAGE_SCRIPT)!r})\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "m.check_mpi_is_freezable()\n"
+        "from mpi4py import MPI\n"
+        "print('initialized', MPI.Is_initialized())\n"
+    )
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
+                         timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert "MPI: " in out.stdout
+    assert "initialized False" in out.stdout, out.stdout

@@ -40,6 +40,7 @@ import { useSimResult } from './stores/useSimResult'
 import { useObsData } from './stores/useObsData'
 import { useParamsForId } from './stores/useParamsForId'
 import { useCalibration, applyBestParams, expandBestFitParams } from './stores/useCalibration'
+import { pointToSliderValues } from './lib/pointParams'
 import { useEmulator } from './stores/useEmulator'
 import { useSensitivity } from './stores/useSensitivity'
 import { useUQ } from './stores/useUQ'
@@ -2867,6 +2868,31 @@ function onResetUqMedian() {
   runSimulation()
 }
 
+// A point clicked in a Progress or emulator plot sets the sliders to its parameters
+// (#272), through the best-fit write-back so a group lands on its one slider.
+// Parameters without a slider are named rather than given a new one.
+const pointNotice = ref(null)
+
+function onSetParamsFromPoint({ labels, values, source }) {
+  const { values: found, unmatched } = pointToSliderValues(
+    labels,
+    values,
+    sliders.sliders,
+    paramsForId.paramSpecs.value,
+  )
+  const count = Object.keys(found).length
+  if (count) {
+    applyBestParams(sliders, paramsForId.paramSpecs.value, found)
+    runSimulation()
+  }
+  pointNotice.value = {
+    text: count
+      ? `Parameters set to ${source} (${count} value${count === 1 ? '' : 's'}).`
+      : `Nothing set from ${source}: none of its parameters has a slider.`,
+    unmatched,
+  }
+}
+
 // --- Save / load slider values to a file (.npy default, .csv) — issue #106 ---
 const saveParamsOpen = ref(false)
 const savedParamsBrowserOpen = ref(false)
@@ -3827,6 +3853,28 @@ watch(() => obs.obsData.value, scheduleRun)
         </Message>
 
         <Message
+          v-if="pointNotice"
+          severity="info"
+          closable
+          class="warn-banner"
+          data-testid="point-notice"
+          @close="pointNotice = null"
+        >
+          {{ pointNotice.text }}
+          <template v-if="pointNotice.unmatched.length">
+            Not set (no slider): {{ pointNotice.unmatched.join(', ') }}.
+          </template>
+          <Button
+            v-if="centerTab !== 'plots'"
+            label="Show output plots"
+            text
+            size="small"
+            data-testid="point-notice-plots"
+            @click="centerTab = 'plots'"
+          />
+        </Message>
+
+        <Message
           v-if="loadedOutputsWarnings.length"
           severity="warn"
           :closable="false"
@@ -4032,6 +4080,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :sensitivity-sobol="sa.sobolProgress.value"
             :workflow-run="workflowRun"
             :workflow-step="wf.stepProgress.value?.step ?? null"
+            @set-params="onSetParamsFromPoint"
           />
         </div>
         <div v-show="centerTab === 'analysis'" class="plot-groups">
@@ -4039,6 +4088,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :focus="analysisFocus"
             :reduction="reduction.reduction.value"
             @adopt-reduction="onAdoptReduction"
+            @set-params="onSetParamsFromPoint"
             :indices="sa.indices.value"
             :param-names="sa.paramNames.value"
             :output-names="sa.outputNames.value"
