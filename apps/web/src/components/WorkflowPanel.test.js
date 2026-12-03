@@ -119,14 +119,16 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-step-fit_a"]').text()).toContain('→ A in the target')
   })
 
-  it('runs all, from the selected step, or only it', async () => {
+  it('runs all, from the selected step, up to it, or only it', async () => {
     const panel = mountPanel({ described, tabs, selected: 'rest' })
     await panel.find('[data-testid="workflow-run"]').trigger('click')
     await panel.find('[data-testid="workflow-run-from"]').trigger('click')
+    await panel.find('[data-testid="workflow-run-to"]').trigger('click')
     await panel.find('[data-testid="workflow-run-only"]').trigger('click')
     expect(panel.emitted('run').map(([w]) => w)).toEqual([
       { numCores: 1, writeCalibrated: false },
       { fromStep: 'rest', numCores: 1, writeCalibrated: false },
+      { toStep: 'rest', numCores: 1, writeCalibrated: false },
       { only: 'rest', numCores: 1, writeCalibrated: false },
     ])
   })
@@ -219,10 +221,24 @@ describe('WorkflowPanel', () => {
 
   it('shows progress and lets a run be cancelled', async () => {
     const panel = mountPanel({ described, tabs, jobState: 'running', currentStep: 'rest' })
-    expect(panel.find('[data-testid="workflow-progress"]').text()).toContain('rest (2 of 2)')
+    expect(panel.find('[data-testid="workflow-progress"]').text()).toContain('Running rest (2 of 2)')
+    // above the steps, where it is seen without scrolling past the chart
+    const html = panel.html()
+    expect(html.indexOf('workflow-cancel')).toBeLessThan(html.indexOf('workflow-step-rest'))
+    expect(panel.find('[data-testid="workflow-cancel"]').text()).toContain('Cancel workflow')
     expect(panel.find('[data-testid="workflow-run"]').attributes('disabled')).toBeDefined()
     await panel.find('[data-testid="workflow-cancel"]').trigger('click')
     expect(panel.emitted('cancel')).toHaveLength(1)
+  })
+
+  it('counts only the steps this run runs', () => {
+    const panel = mountPanel({ described, tabs, jobState: 'running', currentStep: 'rest',
+                               jobStates: { fit_a: 'reused', rest: 'running' } })
+    expect(panel.find('[data-testid="workflow-progress"]').text()).toBe('Running rest (1 of 1)')
+  })
+
+  it('shows no Cancel when nothing runs', () => {
+    expect(mountPanel({ described, tabs }).find('[data-testid="workflow-cancel"]').exists()).toBe(false)
   })
 
   it('shows what the open tab was given and found', () => {

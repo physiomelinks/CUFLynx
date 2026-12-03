@@ -14,6 +14,7 @@ import {
 } from 'chart.js'
 import { PALETTE, shadeForStart } from '../lib/plot'
 import MCMCProgress from './MCMCProgress.vue'
+import WorkflowRunProgress from './WorkflowRunProgress.vue'
 import RunPhases from './RunPhases.vue'
 import SobolPairs from './SobolPairs.vue'
 import SobolConvergence from './SobolConvergence.vue'
@@ -117,7 +118,15 @@ const props = defineProps({
   // convergence plots: the reduction's and the Sobol analysis'.
   reductionSobol: { type: Object, default: null },
   sensitivitySobol: { type: Object, default: null },
+  // The last workflow run (WorkflowRunProgress): its steps, state and error; and the step
+  // whose calibration the Calibration section is showing, while one runs.
+  workflowRun: { type: Object, default: null },
+  workflowStep: { type: String, default: null },
 })
+
+// Clicking a point sets the sliders to that point's parameters (#272):
+// { labels, values (real units), source } for App to resolve onto the sliders.
+const emit = defineEmits(['set-params'])
 
 const hasIdentifiability = computed(() => !!(props.reductionProgress || props.profileProgress))
 const hasAnything = computed(
@@ -125,6 +134,7 @@ const hasAnything = computed(
     hasData.value ||
     hasMCMC.value ||
     !!props.emulatorProgress ||
+    !!props.workflowRun?.steps?.length ||
     hasIdentifiability.value ||
     !!props.sensitivityProgress,
 )
@@ -387,6 +397,54 @@ const paramData = computed(() => ({
   })),
 }))
 
+// ---- Click a point to set the parameters to it (#272) ----------------------
+// A single-start run has one parameter set per generation, so the click's
+// generation decides it. With several starts the line nearest the click picks
+// the start; the per-start parameter chart orders its lines parameter-major.
+function emitGeneration(gen) {
+  const row = props.paramHistory[gen]
+  if (!Array.isArray(row)) return
+  const ranges = rangesByGaLabel.value
+  emit('set-params', {
+    labels: props.paramNames,
+    values: props.paramNames.map((n, i) => actualValue(row[i], ranges[n])),
+    source: `generation ${gen}`,
+  })
+}
+
+function emitStart(start, iteration) {
+  const row = props.startParams?.starts?.[start]?.[iteration]
+  if (!Array.isArray(row)) return
+  emit('set-params', {
+    labels: props.startParams.param_names,
+    values: row,
+    source: `start ${start}, iteration ${iteration}`,
+  })
+}
+
+function nearest(evt, chart) {
+  return chart.getElementsAtEventForMode(evt, 'nearest', { intersect: false }, false)[0]
+}
+
+function onCostClick(evt, elements, chart) {
+  if (!multiStart.value) {
+    if (elements[0]) emitGeneration(elements[0].index)
+    return
+  }
+  const hit = nearest(evt, chart)
+  if (hit) emitStart(hit.datasetIndex, hit.index)
+}
+
+function onStartParamClick(evt, _elements, chart) {
+  const hit = nearest(evt, chart)
+  const n = props.startParams?.starts?.length ?? 0
+  if (hit && n) emitStart(hit.datasetIndex % n, hit.index)
+}
+
+function onGenerationClick(_evt, elements) {
+  if (elements[0]) emitGeneration(elements[0].index)
+}
+
 // X axis is "iteration" for multi-start gradient descent, "generation" for GA.
 const xLabel = computed(() => (multiStart.value ? 'iteration' : 'generation'))
 const costOptions = computed(() => ({
@@ -411,6 +469,7 @@ const costOptions = computed(() => ({
     },
   },
   interaction: CURSOR_INTERACTION,
+  onClick: onCostClick,
   plugins: {
     legend: { display: true, position: 'bottom' },
     tooltip: {
@@ -458,6 +517,7 @@ const startParamOptions = {
     },
   },
   interaction: CURSOR_INTERACTION,
+  onClick: onStartParamClick,
   plugins: {
     legend: {
       display: true,
@@ -495,6 +555,7 @@ const paramOptions = {
     },
   },
   interaction: CURSOR_INTERACTION,
+  onClick: onGenerationClick,
   plugins: {
     legend: { display: true, position: 'bottom' },
     tooltip: {
@@ -514,6 +575,13 @@ const paramOptions = {
       Run an analysis to see how far it is: emulator training, parameter reduction, profile
       likelihood, sensitivity, calibration or UQ.
     </p>
+
+    <WorkflowRunProgress
+      v-if="workflowRun"
+      :steps="workflowRun.steps"
+      :state="workflowRun.state"
+      :error="workflowRun.error"
+    />
 
     <!-- The sections follow the Analysis tab's headings, in the order of the left-hand tabs. -->
     <section v-if="emulatorProgress" v-fold class="progress-section" data-testid="progress-emulator">
@@ -553,10 +621,13 @@ const paramOptions = {
     </section>
 
     <section v-if="hasData" v-fold class="progress-section" data-testid="progress-calibration">
-      <h2>Calibration</h2>
+      <h2>Calibration<template v-if="workflowStep">: workflow step {{ workflowStep }}</template></h2>
       <p v-if="!hasCost" class="empty-hint" data-testid="progress-no-cost">
         This method records no cost per generation, only its best parameter values as they
         improve (below). The best cost is under Analysis when the run ends.
+      </p>
+      <p class="click-hint" data-testid="progress-click-hint">
+        Click a point on these plots to set the parameters to it.
       </p>
       <section v-if="hasCost" class="progress-chart">
         <div class="chart-head">
@@ -712,5 +783,13 @@ const paramOptions = {
 .empty-hint {
   opacity: 0.6;
   padding: 1rem;
+}
+.progress-chart .chart-box {
+  cursor: pointer;
+}
+.click-hint {
+  margin: 0;
+  font-size: 0.85rem;
+  opacity: 0.7;
 }
 </style>

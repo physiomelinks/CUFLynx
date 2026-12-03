@@ -2,14 +2,18 @@
 /**
  * One step of the workflow, inspected (a double-click in the Workflow view's chart): what
  * it is, what set its values, its model and data, what it takes from, its result, and its
- * settings as the workflow file has them. From here the step's settings open in its panel,
- * its model opens as the current study, or the step is deleted.
+ * settings as the workflow file has them. From here the step runs (alone, with the steps it
+ * takes from, or with every step after it), its settings open in its panel, its model opens
+ * as the current study, or the step is deleted. A calibration step's settings are a form here
+ * (CalibrationSettingsForm), saved into the step with or without running it from there,
+ * beside its obs_data and params_for_id.
  */
 import { computed, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { modelLabel } from '../stores/useWorkflow'
-import { figureInputs, referencesOf, stepPanel } from '../lib/workflowTarget'
+import CalibrationSettingsForm from './CalibrationSettingsForm.vue'
+import { figureInputs, panelSettings, referencesOf, stepPanel } from '../lib/workflowTarget'
 import { workflowFigures } from '../lib/workflowFigures'
 
 const props = defineProps({
@@ -24,8 +28,29 @@ const props = defineProps({
   busy: { type: Boolean, default: false },
   // Renames the step: async (step, to) => '' when done, else why not.
   rename: { type: Function, default: null },
+  // Saves a calibration step's settings: async (step, settings) => '' when done, else why
+  // not. Without it the settings are shown as the file has them.
+  saveSettings: { type: Function, default: null },
+  // The workflow's description (useWorkflow.described), which panelSettings reads.
+  described: { type: Object, default: null },
+  // What the Calibration panel is given: CA's methods and their options, and the gradient
+  // sources this model has.
+  calibrationDefaults: { type: Object, default: () => ({}) },
+  gradientSources: { type: Array, default: () => [] },
+  adAvailable: { type: Boolean, default: false },
+  // Whether a run can start now (WorkflowPanel's canRun), and whether one is running.
+  canRun: { type: Boolean, default: false },
+  running: { type: Boolean, default: false },
 })
-const emit = defineEmits(['close', 'select', 'open-view', 'delete'])
+const emit = defineEmits([
+  'close', 'select', 'open-view', 'delete', 'copy', 'cancel',
+  // {stepId, role: 'obs_data', preselect}: the step's obs_data in the protocol editor
+  'edit-input',
+  // {stepId, role: 'params_for_id', file}: a file the user picked becomes its params_for_id
+  'pick-input',
+  // {only} | {toStep} | {fromStep}, the step's id (Save & run: {fromStep}, its settings saved)
+  'run',
+])
 
 // the name being typed, and why a rename was refused
 const name = ref('')
@@ -56,6 +81,43 @@ const inputs = computed(() => Object.entries(figureInputs(props.step)))
 const drawn = computed(() =>
   (props.step ? workflowFigures([props.step], { [props.step.id]: props.result })[0]?.files : null) ?? [])
 const settingsText = computed(() => JSON.stringify(props.step?.settings ?? {}, null, 1))
+
+// A calibration step's settings, as the form has them: seeded from the step as the panel
+// would be (panelSettings), and saved into it with or without a run.
+const configurable = computed(() => kind.value === 'calibration' && !!props.saveSettings)
+// A step that takes an analytic gradient (do_ad) keeps it: the model's analytic source (AD or
+// FSA), else saving would write the form's FD and turn it off.
+const initialSettings = computed(() => {
+  if (!props.step) return null
+  const out = panelSettings(props.step, props.described)
+  const analytic = props.gradientSources.find((o) => (o.value === 'AD' || o.value === 'FSA')
+    && (!o.requires_all_differentiable || props.adAvailable))
+  if (props.step.settings?.do_ad && analytic) out.gradient_method = analytic.value
+  return out
+})
+// the form starts again for another step, and once CA's methods have arrived
+const formKey = computed(() => `${props.step?.id}:${!!props.calibrationDefaults?.methods}`)
+const formSettings = ref(null)
+const saving = ref(false)
+const saveError = ref('')
+watch(() => props.step?.id, () => { saveError.value = '' })
+
+async function save(run) {
+  if (!props.saveSettings || !props.step || !formSettings.value) return
+  const id = props.step.id
+  saving.value = true
+  saveError.value = await props.saveSettings(id, formSettings.value)
+  saving.value = false
+  if (!saveError.value && run) emit('run', { fromStep: id })
+}
+
+// The step's params_for_id from a file the user picks (JSON, or a CSV CUFLynx converts).
+const paramsFile = ref(null)
+function onParamsFile(event) {
+  const file = event.target.files?.[0]
+  if (file && props.step) emit('pick-input', { stepId: props.step.id, role: 'params_for_id', file })
+  event.target.value = ''
+}
 
 function path(value) {
   if (typeof value === 'string') return value
@@ -97,6 +159,44 @@ function num(value) {
       <p v-if="renameError" class="sd-error" data-testid="workflow-step-rename-error">{{ renameError }}</p>
       <p class="sd-origin" :data-kind="kind">{{ ORIGIN[kind] ?? kind }} · {{ kind }}</p>
       <p v-if="step.description" class="sd-hint">{{ step.description }}</p>
+      <div class="sd-run" data-testid="workflow-step-detail-run">
+        <Button
+          label="Run this step"
+          icon="pi pi-play"
+          size="small"
+          :disabled="!canRun"
+          title="This step alone, with the results of the steps it takes from as they are"
+          data-testid="workflow-step-run-only"
+          @click="emit('run', { only: step.id })"
+        />
+        <Button
+          label="Run up to this step"
+          size="small"
+          outlined
+          :disabled="!canRun"
+          title="Every step this one takes from, then this one"
+          data-testid="workflow-step-run-to"
+          @click="emit('run', { toStep: step.id })"
+        />
+        <Button
+          label="Run from this step"
+          size="small"
+          outlined
+          :disabled="!canRun"
+          title="This step and every step after it"
+          data-testid="workflow-step-run-from"
+          @click="emit('run', { fromStep: step.id })"
+        />
+        <Button
+          v-if="running"
+          label="Cancel workflow"
+          icon="pi pi-stop-circle"
+          size="small"
+          severity="danger"
+          data-testid="workflow-step-cancel"
+          @click="emit('cancel')"
+        />
+      </div>
       <dl class="sd-kv">
         <template v-if="kind !== 'figure'">
           <dt>Model</dt>
@@ -149,6 +249,9 @@ function num(value) {
           <template v-if="result?.best_cost != null"> · cost {{ num(result.best_cost) }}</template>
           <template v-if="result?.duration_s != null"> · {{ num(result.duration_s) }} s</template>
           <template v-if="result?.finished"> · finished {{ result.finished }}</template>
+          <template v-if="result?.warning"> · {{ result.warning }}</template>
+          <div v-if="result?.error" class="wf-step-error" data-testid="workflow-step-detail-error">
+            {{ result.error }}</div>
         </dd>
         <template v-if="detail?.calibrates?.length">
           <dt>Calibrates</dt>
@@ -164,7 +267,65 @@ function num(value) {
           </dd>
         </template>
       </dl>
-      <details class="sd-settings">
+      <section v-if="configurable" class="sd-config" data-testid="workflow-step-config">
+        <h3>Settings</h3>
+        <CalibrationSettingsForm
+          :key="formKey"
+          :defaults="calibrationDefaults"
+          :gradient-sources="gradientSources"
+          :ad-available="adAvailable"
+          :initial="initialSettings"
+          for-step
+          @change="(s) => (formSettings = s)"
+        />
+        <div class="sd-config-actions">
+          <Button
+            label="Edit obs_data"
+            size="small"
+            outlined
+            :disabled="busy || saving"
+            data-testid="workflow-step-edit-obs"
+            @click="emit('edit-input', { stepId: step.id, role: 'obs_data', preselect: [] })"
+          />
+          <Button
+            label="Edit params_for_id"
+            size="small"
+            outlined
+            :disabled="busy || saving"
+            title="Give this step a params_for_id file of its own (JSON, or a CSV)"
+            data-testid="workflow-step-edit-params"
+            @click="paramsFile?.click()"
+          />
+          <input
+            ref="paramsFile"
+            type="file"
+            accept=".json,.csv"
+            hidden
+            data-testid="workflow-step-params-file"
+            @change="onParamsFile"
+          />
+          <span class="sd-spacer" />
+          <Button
+            label="Save"
+            size="small"
+            :disabled="busy || saving"
+            title="Write these settings into the step without running it: it becomes stale"
+            data-testid="workflow-step-save"
+            @click="save(false)"
+          />
+          <Button
+            label="Save & run"
+            icon="pi pi-play"
+            size="small"
+            :disabled="busy || saving"
+            title="Write these settings into the step, then run the workflow from it"
+            data-testid="workflow-step-save-run"
+            @click="save(true)"
+          />
+        </div>
+        <p v-if="saveError" class="sd-error" data-testid="workflow-step-save-error">{{ saveError }}</p>
+      </section>
+      <details v-else class="sd-settings">
         <summary>Settings, as the workflow file has them</summary>
         <pre>{{ settingsText }}</pre>
       </details>
@@ -189,6 +350,15 @@ function num(value) {
         @click="emit('open-view', step.id)"
       />
       <Button
+        label="Copy"
+        size="small"
+        text
+        :disabled="busy"
+        title="Paste a copy of this step right below it, with its own obs_data and params_for_id"
+        data-testid="workflow-step-detail-copy"
+        @click="emit('copy', step.id)"
+      />
+      <Button
         label="Delete"
         size="small"
         severity="danger"
@@ -202,6 +372,13 @@ function num(value) {
 </template>
 
 <style scoped>
+.wf-step-error {
+  margin-top: 0.3rem;
+  color: #e84a5f;
+  white-space: pre-wrap;
+  font-family: ui-monospace, monospace;
+  font-size: 0.75rem;
+}
 .sd-origin {
   margin: 0 0 0.4rem;
   font-size: 0.75rem;
@@ -248,6 +425,12 @@ function num(value) {
   font-size: 0.85em;
   margin: -0.3rem 0 0.6rem;
 }
+.sd-run {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+}
 .sd-kv {
   display: grid;
   grid-template-columns: max-content 1fr;
@@ -261,6 +444,25 @@ function num(value) {
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.sd-config {
+  border-top: 1px solid var(--p-content-border-color, #ccc);
+  margin-top: 0.6rem;
+  padding-top: 0.4rem;
+}
+.sd-config h3 {
+  margin: 0 0 0.4rem;
+  font-size: 0.85rem;
+}
+.sd-config-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+  margin-top: 0.6rem;
+}
+.sd-spacer {
+  flex: 1;
 }
 .sd-settings pre {
   max-height: 260px;

@@ -352,6 +352,14 @@ def edge_detail(run_dir: str, workflow: dict, source: str, target: str, key: str
     return out
 
 
+def values_passed(run_dir: str, workflow: dict, source: str, target: str, key: str) -> list[str]:
+    """The names of the parameters ``source`` passes ``target`` along ``key``: none for a
+    step that has not run (it has nothing to pass yet), except a set step's own entries."""
+    detail = edge_detail(run_dir, workflow, source, target, key)
+    names = [r["name"] for r in detail["rows"] if r.get("name")]
+    return names or list(detail.get("distribution") or [])
+
+
 def _input_kinds() -> dict:
     """CA's figure input kinds, ``{name: description}``; empty for a CA without them."""
     try:
