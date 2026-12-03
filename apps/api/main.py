@@ -642,7 +642,7 @@ class ConfigRequest(BaseModel):
     #   omitted (None) -> leave unchanged   |   "" -> clear (no seed)   |   int -> use it
     seed: int | str | None = None
     # Module libraries a calibration workflow's library modules are looked up in
-    # (circulatory-autogen-modules and the like).
+    # (physiome-modules and the like).
     #   omitted (None) -> leave unchanged   |   [] -> none
     module_library_dirs: list[str] | None = None
 

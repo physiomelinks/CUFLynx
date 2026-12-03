@@ -22,7 +22,7 @@ const MARGIN = 10 // ports keep this far from a box's corners
 const SPACING = 9 // between lines that run side by side
 const CLEAR = 8 // a line keeps this far from a box it passes
 
-export function routeEdges(edges, boxes, { colGap, height }) {
+export function routeEdges(edges, boxes, { colGap, height, top = 0 }) {
   const inner = (b) => [b.y + MARGIN, b.y + b.h - MARGIN]
   const centre = (b) => b.y + b.h / 2
 
@@ -59,7 +59,7 @@ export function routeEdges(edges, boxes, { colGap, height }) {
     const T = room(e.to, inOrder[e.id])
     const skipped = new Set()
     for (let c = e.fromCol + 1; c < e.toCol; c += 1) skipped.add(c)
-    const free = skipped.size ? freeIntervals(boxes, skipped, 2, height - 2) : [[-Infinity, Infinity]]
+    const free = skipped.size ? freeIntervals(boxes, skipped, top + 2, height - 2) : [[-Infinity, Infinity]]
     const O = meet(S, T)
     let type
     let iv = O && fit(O, free, (centre(e.from) + centre(e.to)) / 2)

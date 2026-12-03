@@ -68,7 +68,7 @@ CA_RUNS_DIR = "workflow_output"
 #: Where older working dirs kept their workflows' runs, ``<W>/workflows/<name>``: still used
 #: for a workflow whose runs are there (:func:`run_dir`).
 LEGACY_RUNS_DIR = "workflows"
-#: Where circulatory-autogen-modules keeps a model's workflow: in the folder of the
+#: Where physiome-modules keeps a model's workflow: in the folder of the
 #: personalisation it calibrates (``parameterisations/default/``, or the personalisation's
 #: name), from a repo root or from the model's own folder, so a working dir set to either
 #: opens it where CAM's tools expect it.
@@ -155,7 +155,7 @@ def workflow_files(working_dir: str) -> list[str]:
     """Every workflow file of the working dir: ``<W>/workflow/<name>/calibration_workflow.json``
     for each workflow, an older layout's ``<W>/workflow/calibration_workflow.json`` and
     the ``calibration_workflow_<name>.json`` files kept beside it, and the workflows kept
-    where circulatory-autogen-modules keeps them (:data:`CAM_WORKFLOW_GLOBS`)."""
+    where physiome-modules keeps them (:data:`CAM_WORKFLOW_GLOBS`)."""
     import glob  # noqa: PLC0415
 
     out = []

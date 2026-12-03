@@ -114,4 +114,18 @@ describe('routeEdges', () => {
     const intoTarget = cal.map((_, i) => routes[`c${i}->target`].end.y)
     expect([...intoTarget].sort((a, b) => a - b)).toEqual(intoTarget)
   })
+
+  it('keeps a corridor below `top`, where the column headers are', () => {
+    // a skipped box with more room above it than below: the corridor goes above, unless the
+    // room above is the header row's
+    const a = box(0, 35)
+    const skip = box(1, 35)
+    const b = box(2, 35)
+    const ys = (r) => r.points.map(([, y]) => y)
+    const free = routeEdges([edge('a->b', a, b)], [a, skip, b], { colGap: GAP, height: 150 })['a->b']
+    expect(free.type).toBe('corridor')
+    expect(Math.min(...ys(free))).toBeLessThan(35)
+    const headed = routeEdges([edge('a->b', a, b)], [a, skip, b], { colGap: GAP, height: 150, top: 30 })['a->b']
+    expect(Math.min(...ys(headed))).toBeGreaterThan(30)
+  })
 })

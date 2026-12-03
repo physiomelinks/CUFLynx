@@ -26,6 +26,31 @@ function view(props) {
   return mount(WorkflowView, { props: { target: { mode: 'default' }, ...props }, global: { stubs } })
 }
 
+describe('WorkflowView: New step', () => {
+  it('opens the step prep box with its two labelled groups, and places a chosen box', async () => {
+    const addDraft = vi.fn().mockResolvedValue('new-3')
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, stepKinds: ['calibration', 'set'], editor: { addDraft },
+        described: { workflow: { target: 'm.cellml', steps: [] } } },
+      global: { stubs: { ...stubs, WorkflowStepPrep: false } },
+      attachTo: document.body,
+    })
+    expect(v.find('[data-testid="workflow-step-prep"]').exists()).toBe(false)
+    await v.find('[data-testid="workflow-new-step"]').trigger('click')
+    const prep = v.find('[data-testid="workflow-step-prep"]')
+    expect(prep.find('[data-testid="workflow-prep-group-models"] h4').text()).toBe('Analyse a model')
+    expect(prep.find('[data-testid="workflow-prep-group-actions"] h4').text()).toBe('Act on results')
+    await prep.find('[data-testid="workflow-prep-actions"]').trigger('click')
+    expect(prep.find('[data-testid="workflow-prep-reason-action:sweep"]').text())
+      .toContain("no 'sweep' step")
+    await prep.find('[data-testid="workflow-prep-option-action:set"]').trigger('click')
+    await prep.find('[data-testid="workflow-prep-place"]').trigger('click')
+    await flushPromises()
+    expect(addDraft).toHaveBeenCalledWith(null, null, false, null, 'set')
+    v.unmount()
+  })
+})
+
 describe('WorkflowView: a simulation waiting for its obs_data', () => {
   it('says what varies, and adds the simulation once the study has an obs_data', async () => {
     const makeSweep = vi.fn().mockResolvedValue('')

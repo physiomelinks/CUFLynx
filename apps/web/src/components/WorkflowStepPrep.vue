@@ -1,12 +1,14 @@
 <script setup>
 /**
  * The step prep box, opened by New step: the boxes a new step can be, to drag onto the
- * chart. Two drop-downs drawn as the boxes they give: Models, one box per model the
- * workflow uses (its target and every step's own; what a model box does is chosen by
- * clicking it on the chart), and Actions, boxes on no model, each made by its own form
- * (values set by hand; a parameter set chosen from several calibrations by cost, figures
- * drawn from other steps' results, and a simulation or a sweep of the merged target, where CA
- * has them). The box chosen in a drop-down is the drop-down itself, and is dragged from there.
+ * chart, in two labelled groups. "Analyse a model": one box per model the workflow uses
+ * (its target and every step's own); which analysis it runs (calibration, sensitivity, UQ,
+ * a surrogate, identifiability) is chosen by clicking it on the chart once placed. "Act on
+ * results": boxes on no model, each made by its own form (values set by hand; a parameter
+ * set chosen from several calibrations by cost, figures drawn from other steps' results, and
+ * a simulation or a sweep of the merged target, where CA has them). An action this CA has no
+ * step kind for is greyed out and says why. Each group is a drop-down drawn as the box it
+ * gives, and the chosen box is dragged from there.
  *
  * A dragged box carries `{model}` or `{action}` as `application/x-cuflynx-new-step`, which
  * the chart (WorkflowDiagram) reads when it is dropped.
@@ -42,30 +44,47 @@ const models = computed(() => {
     if (s.model && !s.on_target) add(s.model, s.id)
   }
   return out.map((m) => ({ ...m, line: `used by ${m.used.join(', ')}`,
-    tag: 'model box · click it on the chart to choose what it does' }))
+    tag: 'model · choose the analysis after placing it',
+    about: 'Once placed, click it on the chart to choose: calibrate, sensitivity, '
+      + 'uncertainty, surrogate or identifiability.' }))
 })
 
+// `about` says what the step does, shown in each action box
 const ACTIONS = [
   { key: 'action:combine', kind: 'combine', title: 'Choose a parameter set by cost',
-    line: 'the lowest-cost set of the calibrations drawn to it', tag: 'action',
-    payload: { action: 'combine' } },
+    about: 'Combines calibrations: keeps the lowest-cost set of those drawn to it.',
+    tag: 'action', payload: { action: 'combine' } },
   { key: 'action:set', kind: 'set', title: 'Set values by hand',
-    line: 'each value with the reason it was chosen', tag: 'action · set by hand',
-    payload: { action: 'set' } },
+    about: 'Fixes parameter values by hand, each with the reason it was chosen.',
+    tag: 'action · set by hand', payload: { action: 'set' } },
   { key: 'action:figure', kind: 'figure', title: 'Draw figures',
-    line: 'from the results of the steps it reads', tag: 'action · figure',
-    payload: { action: 'figure' } },
+    about: 'Draws figures from the results of the steps it reads.',
+    tag: 'action · figure', payload: { action: 'figure' } },
   { key: 'action:simulate', kind: 'simulate', title: 'Simulate',
-    line: 'one run of the merged target through its obs_data', tag: 'action · after the target',
-    payload: { action: 'simulate' } },
+    about: 'Runs the merged target once through its obs_data.',
+    tag: 'action · after the target', payload: { action: 'simulate' } },
   { key: 'action:sweep', kind: 'sweep', title: 'Sweep',
-    line: 'runs of the merged target over ranges of parameters', tag: 'action · after the target',
-    payload: { action: 'sweep' } },
+    about: 'Runs the merged target many times over ranges of parameters.',
+    tag: 'action · after the target', payload: { action: 'sweep' } },
 ]
 const actions = computed(() => ACTIONS.map((a) => {
   const available = props.stepKinds.includes(a.kind)
-  return { ...a, available, ...(available ? {} : { tag: 'needs a newer circulatory_autogen' }) }
+  return { ...a, available, ...(available ? {} : {
+    tag: 'not available here',
+    reason: `This libcuflynx has no '${a.kind}' step; a newer circulatory_autogen has it.`,
+  }) }
 }))
+
+const GROUPS = [
+  { id: 'models', label: 'Analyse a model', empty: 'choose a model',
+    about: 'Calibrate, run sensitivity or UQ, train a surrogate, or check identifiability '
+      + "on one of the workflow's models." },
+  { id: 'actions', label: 'Act on results', empty: 'choose an action',
+    about: 'Fix values, combine results, simulate, sweep or draw figures from steps that '
+      + 'have already run.' },
+]
+const groups = computed(() => GROUPS.map((g) => ({
+  ...g, boxes: g.id === 'models' ? models.value : actions.value })))
 
 // which drop-down is open, and the box chosen (from either)
 const open = ref(null)
@@ -119,13 +138,15 @@ onBeforeUnmount(() => {
       <button type="button" class="sp-close pi pi-times" title="Close" @click="emit('close')" />
     </div>
     <div class="sp-pickers">
-      <div
-        v-for="picker in [{ id: 'models', label: 'Models', boxes: models, empty: 'choose a model' },
-                          { id: 'actions', label: 'Actions', boxes: actions, empty: 'choose an action' }]"
+      <section
+        v-for="picker in groups"
         :key="picker.id"
         class="sp-picker"
+        :aria-labelledby="`workflow-prep-group-${picker.id}-head`"
+        :data-testid="`workflow-prep-group-${picker.id}`"
       >
-        <span class="sp-label">{{ picker.label }}</span>
+        <h4 :id="`workflow-prep-group-${picker.id}-head`" class="sp-label">{{ picker.label }}</h4>
+        <p class="sp-group-about">{{ picker.about }}</p>
         <!-- the drop-down: the box it gives, dragged from here once chosen -->
         <div
           class="sp-box sp-trigger"
@@ -142,7 +163,7 @@ onBeforeUnmount(() => {
         >
           <template v-if="chosenIn === picker.id">
             <strong class="sp-title">{{ chosen.title }}</strong>
-            <span class="sp-line">{{ chosen.line }}</span>
+            <span class="sp-line">{{ chosen.line ?? chosen.about }}</span>
             <span class="sp-tag">{{ chosen.tag }}</span>
           </template>
           <template v-else>
@@ -160,17 +181,23 @@ onBeforeUnmount(() => {
             role="option"
             :aria-disabled="box.available === false"
             :draggable="box.available !== false"
-            :title="box.available === false ? '' : 'Click to choose it, or drag it straight onto the chart'"
+            :title="box.available === false ? box.reason : 'Click to choose it, or drag it straight onto the chart'"
             :data-testid="`workflow-prep-option-${box.key}`"
             @click="pick(box)"
             @dragstart="onDragStart($event, box)"
           >
             <strong class="sp-title">{{ box.title }}</strong>
-            <span class="sp-line">{{ box.line }}</span>
+            <span v-if="box.line" class="sp-line">{{ box.line }}</span>
+            <span class="sp-about">{{ box.about }}</span>
+            <span
+              v-if="box.reason"
+              class="sp-reason"
+              :data-testid="`workflow-prep-reason-${box.key}`"
+            >{{ box.reason }}</span>
             <span class="sp-tag">{{ box.tag }}</span>
           </div>
         </div>
-      </div>
+      </section>
     </div>
     <button
       v-if="chosen"
@@ -185,7 +212,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .sp {
-  --box-w: 250px;
+  --box-w: 280px;
   border: 1px solid var(--p-content-border-color, #555);
   border-radius: 8px;
   padding: 0.5rem 0.75rem 0.7rem;
@@ -222,11 +249,20 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 0.25rem;
 }
+.sp-picker {
+  width: var(--box-w);
+}
 .sp-label {
-  font-size: 0.75rem;
-  opacity: 0.75;
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+.sp-group-about {
+  margin: 0 0 0.2rem;
+  font-size: 0.75rem;
+  opacity: 0.75;
 }
 /* a box as the chart draws one */
 .sp-box {
@@ -268,6 +304,13 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.sp-about,
+.sp-reason {
+  white-space: normal;
+}
+.sp-reason {
+  font-style: italic;
 }
 .sp-tag {
   font-size: 0.68rem;

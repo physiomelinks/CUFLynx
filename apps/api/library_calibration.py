@@ -1,6 +1,6 @@
 """Apply a module library's calibration result to an imported study.
 
-The circulatory-autogen-modules library ships each calibrated instance's result
+The physiome-modules library ships each calibrated instance's result
 in its COMBINE archive, beside the model it was calibrated on:
 
 * ``<instance>_calibration.json`` -- an object with ``calibrated_parameters``
