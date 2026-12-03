@@ -210,7 +210,12 @@ those, and Analysis shows them (`lib/workflowFigures.js`). A **Draw figures** ac
 target model and the workflow as CA's `pack_workflow` packs it under `workflow/` in an
 archive (no results), and a study sent from a workflow tab carries the pack too; an
 imported archive's `workflow/` is unpacked whole into the uploads dir and offered, so
-its relative paths resolve and it reruns from the archive alone. Two traps found
+its relative paths resolve and it reruns from the archive alone. A calibration step's dialog
+(`WorkflowStepDetail`) shows the Calibration panel's form (`CalibrationSettingsForm`, which the
+panel uses too) and saves it with `POST /api/workflow/step/settings {step_id, settings}`: the
+panel's settings made into the step's as a panel run makes them (`_calibration_step_extra`),
+set over the step's own (`study_workflow.set_step_settings`, CA-checked), nothing run; 404 for
+an unknown step, 422 with CA's reason. Two traps found
 building it:
 
 - **No app module may share a flat name with a CA module.** `ca_from` resolves

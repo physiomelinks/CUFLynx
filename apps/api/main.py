@@ -4619,10 +4619,21 @@ def _study_ga_options(settings: dict, defaults: dict) -> dict:
     return opts
 
 
+def _calibration_step_extra(settings: dict, model_type: str) -> dict:
+    """A calibration step's own settings from the Calibration panel's (or a step dialog's):
+    the method, its optimiser options and whether it takes an analytic gradient."""
+    from calibration_runner import _optimiser_options  # noqa: PLC0415
+    from local_sensitivity import resolve_gradient_method  # noqa: PLC0415
+
+    return {"param_id_method": settings.get("param_id_method") or default_param_id_method(),
+            "optimiser_options": _optimiser_options(study_workflow.options(settings),
+                                                    _analysis_seed),
+            "do_ad": resolve_gradient_method(settings, model_type) in ("AD", "FSA")}
+
+
 def _study_calibration(record, req, config: dict, configured: str) -> list:
     """Make this calibration a step of the study workflow; the run-log notes."""
-    from calibration_runner import DONE_MARKER, FAIL_MARKER, _optimiser_options  # noqa: PLC0415
-    from local_sensitivity import resolve_gradient_method  # noqa: PLC0415
+    from calibration_runner import DONE_MARKER, FAIL_MARKER  # noqa: PLC0415
     from obs_data import has_held_out_data  # noqa: PLC0415
 
     settings = config["settings"]
@@ -4645,11 +4656,8 @@ def _study_calibration(record, req, config: dict, configured: str) -> list:
                 req.current_params, qnames, study_workflow.SLIDER_REASON))
         elif start_from == "best_fit":
             start = _study_point(plan, record.model_id, qnames)
-        method = settings.get("param_id_method") or default_param_id_method()
-        extra = {"param_id_method": method,
-                 "optimiser_options": _optimiser_options(study_workflow.options(settings),
-                                                         _analysis_seed),
-                 "do_ad": resolve_gradient_method(settings, config["model_type"]) in ("AD", "FSA")}
+        extra = _calibration_step_extra(settings, config["model_type"])
+        method = extra["param_id_method"]
         if start and method == "genetic_algorithm":
             notes.append(_study_note(f"the genetic algorithm draws its first population at "
                                      f"random, so it does not start at step {start}'s values "
@@ -5098,6 +5106,12 @@ class WorkflowStepRenameRequest(BaseModel):
     to: str
 
 
+class WorkflowStepSettingsRequest(BaseModel):
+    step_id: str
+    #: The step's settings as the Calibration panel has them (CalibrationSettingsForm).
+    settings: dict
+
+
 class WorkflowStepMoveRequest(BaseModel):
     step: str
     #: Its new position in the workflow's steps, from 0.
@@ -5469,6 +5483,44 @@ def workflow_step_rename(req: WorkflowStepRenameRequest) -> dict:
             import workflow_layout  # noqa: PLC0415
 
             workflow_layout.rename(path, req.step, req.to.strip())
+        except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _reopen_edited(path)
+
+
+@app.post("/api/workflow/step/settings")
+def workflow_step_settings(req: WorkflowStepSettingsRequest) -> dict:
+    """Change a calibration step's settings (its method, optimiser options, DEBUG) without
+    running it: the panel's settings as a run from the Calibration panel writes them
+    (``_calibration_step_extra``), set over the step's own, so its solve, funcs and the
+    optimiser options the panel does not show (a prior's objective) stay. CA checks the
+    workflow before it is written; the step is then stale."""
+    path = _editable_workflow()
+    with study_workflow.lock():
+        try:
+            raw = study_workflow.read_raw(path)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"cannot read {path}: {exc}") from exc
+        step = next((s for s in raw.get("steps") or [] if s.get("id") == req.step_id), None)
+        if step is None:
+            raise HTTPException(status_code=404,
+                                detail=f"the workflow has no step {req.step_id!r}")
+        kind = step.get("kind") or "calibration"
+        if kind != "calibration":
+            raise HTTPException(status_code=422, detail=(
+                f"step {req.step_id} is a {kind} step: only a calibration step's settings "
+                f"are set here so far"))
+        old = step.get("settings") or {}
+        extra = _calibration_step_extra(req.settings, old.get("model_type") or "cellml")
+        options = {**(old.get("optimiser_options") or {}), **extra["optimiser_options"]}
+        debug = bool(req.settings.get("DEBUG"))
+        # as _study_settings writes them: CA reads the debug_ options under DEBUG
+        changes = {**extra, "optimiser_options": options, "DEBUG": True if debug else None,
+                   "debug_optimiser_options": dict(options) if debug else None}
+        try:
+            study_workflow.set_step_settings(path, req.step_id, changes)
+        except study_workflow.UnknownStepError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _reopen_edited(path)

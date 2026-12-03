@@ -165,6 +165,25 @@ describe('WorkflowView: the boxes of values by origin', () => {
   })
 })
 
+describe("WorkflowView: a step's dialog configures it", () => {
+  it('hands the dialog what the Calibration panel has, and passes on what it asks for', async () => {
+    const saveStepSettings = vi.fn()
+    const calibrationDefaults = { methods: [{ value: 'CMA-ES' }] }
+    const v = view({ steps: [{ id: 'calibration-1', settings: {} }], saveStepSettings,
+      calibrationDefaults, adAvailable: true })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('inspect', 'calibration-1')
+    await flushPromises()
+    const dialog = v.findComponent({ name: 'WorkflowStepDetail' })
+    expect(dialog.props('step').id).toBe('calibration-1')
+    expect(dialog.props('saveSettings')).toBe(saveStepSettings)
+    expect(dialog.props('calibrationDefaults')).toEqual(calibrationDefaults)
+    expect(dialog.props('adAvailable')).toBe(true)
+    dialog.vm.$emit('edit-input', { stepId: 'calibration-1', role: 'obs_data', preselect: [] })
+    await flushPromises()
+    expect(v.emitted('edit-input')).toEqual([[{ stepId: 'calibration-1', role: 'obs_data', preselect: [] }]])
+  })
+})
+
 describe("WorkflowView: the chart's right-click menu", () => {
   it("runs a step alone or from it through the panel's own run, and renames in the inspect dialog", async () => {
     const run = vi.fn()

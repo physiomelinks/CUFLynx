@@ -31,6 +31,7 @@ import {
   openWorkflowView,
   runWorkflow,
   saveWorkflowStepInput,
+  saveWorkflowStepSettings,
   unsetParameters,
   uploadWorkflow,
   workflowProvenanceUrl,
@@ -654,6 +655,16 @@ export function useWorkflow(options = {}) {
     return ''
   }
 
+  /** Save a step's settings without running it; '' when done, else the server's reason. */
+  async function saveStepSettings(stepId, settings) {
+    try {
+      described.value = await saveWorkflowStepSettings(stepId, settings)
+    } catch (e) {
+      return errorMessage(e)
+    }
+    return ''
+  }
+
   // -- editing the chart: new steps, arrows, where the boxes sit (workflow_layout) ------
   /** Run an edit; '' when done (the new description shown), else the server's reason. */
   async function layoutEdit(call) {
@@ -722,6 +733,7 @@ export function useWorkflow(options = {}) {
     cancelDelete,
     moveStep,
     renameStep,
+    saveStepSettings,
     copyStep,
     addDraft,
     chooseDraft,

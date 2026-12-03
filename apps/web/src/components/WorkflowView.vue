@@ -94,6 +94,12 @@ const props = defineProps({
   pendingDelete: { type: Object, default: null },
   busy: { type: Boolean, default: false },
   running: { type: Boolean, default: false },
+  // Saves a calibration step's settings from its dialog: async (step, settings) => '' when
+  // done, else why not; and what the Calibration panel is given, for that dialog's form.
+  saveStepSettings: { type: Function, default: null },
+  calibrationDefaults: { type: Object, default: () => ({}) },
+  gradientSources: { type: Array, default: () => [] },
+  adAvailable: { type: Boolean, default: false },
   // A step whose details (WorkflowStepDetail) to show: a step's Details in the Workflow bar.
   inspect: { type: String, default: null },
 })
@@ -120,6 +126,10 @@ const emit = defineEmits([
   'simulation-made',
   // the waiting Choose parameters box was made (or put off: true)
   'reduction-made',
+  // a step's input, from its list entry or its dialog: {stepId, role: 'obs_data',
+  // preselect} to edit, {stepId, role, file} to give it a file
+  'edit-input',
+  'pick-input',
 ])
 const attrs = useAttrs()
 
@@ -301,7 +311,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <template>
   <div class="workflow-view" data-testid="workflow-view-pane">
-    <WorkflowPanel v-bind="$attrs" :busy="busy">
+    <WorkflowPanel
+      v-bind="$attrs"
+      :busy="busy"
+      @edit-input="(p) => emit('edit-input', p)"
+      @pick-input="(p) => emit('pick-input', p)"
+    >
       <template #header>
         <div class="wv-pick">
           <Select
@@ -586,6 +601,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :state="inspectedStep ? (states[inspectedStep.id] ?? 'not_run') : 'not_run'"
           :busy="busy || running"
           :rename="renameStep ? onRename : null"
+          :save-settings="saveStepSettings"
+          :described="$attrs.described ?? null"
+          :calibration-defaults="calibrationDefaults"
+          :gradient-sources="gradientSources"
+          :ad-available="adAvailable"
+          @edit-input="(p) => fromDetail('edit-input', p)"
+          @pick-input="(p) => emit('pick-input', p)"
           :can-run="run.canRun"
           :running="run.running"
           @close="inspected = null"
