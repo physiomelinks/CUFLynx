@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 vi.mock('../lib/api', () => ({
   uploadOmex: vi.fn(),
@@ -109,6 +109,29 @@ beforeEach(() => {
   openStudyManifest.mockReset()
   inspectWorkingDirZip.mockReset()
   extractWorkingDirZip.mockReset()
+})
+
+// Every mount starts the inbox poll, which FileImport clears on unmount. A
+// wrapper left mounted keeps polling after the file's jsdom is torn down, and
+// its next tick throws "document is not defined" outside any test.
+enableAutoUnmount(afterEach)
+
+const liveIntervals = new Set()
+const realSetInterval = globalThis.setInterval
+const realClearInterval = globalThis.clearInterval
+globalThis.setInterval = (...args) => {
+  const id = realSetInterval(...args)
+  liveIntervals.add(id)
+  return id
+}
+globalThis.clearInterval = (id) => {
+  liveIntervals.delete(id)
+  return realClearInterval(id)
+}
+afterAll(() => {
+  globalThis.setInterval = realSetInterval
+  globalThis.clearInterval = realClearInterval
+  expect(liveIntervals.size, 'intervals still running after the last test').toBe(0)
 })
 
 describe('FileImport', () => {
