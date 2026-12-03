@@ -66,7 +66,9 @@ class Ucum:
             for u in root.iter(kind):
                 value = u.find("value")
                 self.atoms[u.get("Code")] = {
-                    "name": u.findtext("name"), "symbol": _symbol(u.find("printSymbol")) or u.get("Code"),
+                    # with no printSymbol, the code without brackets or qualifier: [gal_us] -> gal
+                    "name": u.findtext("name"),
+                    "symbol": _symbol(u.find("printSymbol")) or re.sub(r"_.*", "", u.get("Code").strip("[]")),
                     "metric": kind == "base-unit" or u.get("isMetric") == "yes",
                     "linear": u.get("isSpecial") != "yes" and u.get("isArbitrary") != "yes",
                     "unit": None if value is None else value.get("Unit"),

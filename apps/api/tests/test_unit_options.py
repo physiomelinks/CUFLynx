@@ -54,6 +54,9 @@ def test_the_table_is_read_and_only_units_of_a_quantity_are_offered():
     assert offered["mL/min"]["symbol"] == "mL/min"
     assert offered["cm[H2O]"]["symbol"] == "cmH₂O"
     assert offered["/min"]["symbol"] == "1/min"
+    # a unit UCUM gives no print symbol reads without its brackets and qualifier
+    assert (offered["[gal_us]"]["symbol"], offered["[gal_us]"]["name"]) == ("gal", "gallon (US)")
+    assert not [u["symbol"] for u in offered.values() if "[" in u["symbol"]]
 
 
 def test_the_extra_units_are_only_what_the_table_lacks_and_get_ucum_names():
