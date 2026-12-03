@@ -17,6 +17,7 @@ vi.mock('../lib/api', () => ({
   renameWorkflowStep: vi.fn(),
   addWorkflowDraft: vi.fn(),
   drawWorkflowLink: vi.fn(),
+  deleteWorkflowDraft: vi.fn(),
   getWorkflowWarmUp: vi.fn(),
   buildWorkflowTabs: vi.fn(),
   workflowProvenanceUrl: (name, v) => `/api/workflow/provenance/${name}?v=${v}`,
@@ -32,6 +33,7 @@ import {
   renameWorkflowStep,
   addWorkflowDraft,
   drawWorkflowLink,
+  deleteWorkflowDraft,
   buildWorkflowTabs,
   getWorkflowWarmUp,
   followWorkingDir,
@@ -590,5 +592,50 @@ describe('useWorkflow: the Workflow view', () => {
     wf.described.value = { loaded: false }
     await wf.listIn('/w')
     expect(loadWorkflow).not.toHaveBeenCalled()
+  })
+})
+
+describe('re-reading the open workflow', () => {
+  const withDraft = { loaded: true, layout: { drafts: [{ id: 'new-1' }] } }
+  const without = { loaded: true, layout: { drafts: [] } }
+
+  it('drops an answer described before an edit, so a deleted box stays deleted', async () => {
+    const wf = useWorkflow()
+    wf.described.value = withDraft
+    let answer
+    getWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const reading = wf.refresh()
+    deleteWorkflowDraft.mockResolvedValueOnce(without)
+    expect(await wf.deleteDraft('new-1')).toBe('')
+    answer(withDraft) // the slow re-read lands after the delete
+    await reading
+    expect(wf.described.value).toEqual(without)
+  })
+
+  it('still shows the answer when nothing was edited meanwhile', async () => {
+    const wf = useWorkflow()
+    wf.described.value = withDraft
+    getWorkflow.mockResolvedValueOnce(without)
+    expect(await wf.refresh()).toEqual(without)
+    expect(wf.described.value).toEqual(without)
+  })
+
+  it('leaves busy alone, so a slow re-read does not grey out the boxes', async () => {
+    const wf = useWorkflow()
+    let answer
+    getWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const reading = wf.refresh()
+    expect(wf.busy.value).toBe(false)
+    answer(without)
+    await reading
+  })
+
+  it('reports a failed re-read and keeps the chart', async () => {
+    const wf = useWorkflow()
+    wf.described.value = withDraft
+    getWorkflow.mockRejectedValueOnce(new Error('server gone'))
+    expect(await wf.refresh()).toBeNull()
+    expect(wf.error.value).toBe('server gone')
+    expect(wf.described.value).toEqual(withDraft)
   })
 })
