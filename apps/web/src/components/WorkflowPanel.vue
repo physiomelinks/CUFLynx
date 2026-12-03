@@ -375,6 +375,7 @@ const progressText = computed(() => {
         />
       </Message>
 
+      <!-- run, canRun, running, cancel: the panel's own Run, for the chart's right-click menu and a step's window -->
       <slot
         name="steps"
         :run="run"

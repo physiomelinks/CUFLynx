@@ -874,3 +874,105 @@ describe('two independent calibration pipelines (#405)', () => {
     expect(placed['calibration-1'].row).not.toBe(placed['calibration-3'].row)
   })
 })
+
+describe('WorkflowDiagram: the right-click menu', () => {
+  function chart(props = {}) {
+    return mount(WorkflowDiagram, {
+      props: {
+        steps,
+        target: { cellml_model_path: '../inputs/LV.cellml' },
+        layout: { drafts: [{ id: 'new-1' }] },
+        canRun: true,
+        canRename: true,
+        ...props,
+      },
+      attachTo: document.body,
+    })
+  }
+  const labels = (c) => c.findAll('[data-testid="workflow-context-menu"] button').map((b) => b.text())
+
+  it('on a step: its settings, a run of it alone or from it, inspect, rename, delete', async () => {
+    const c = chart()
+    const node = c.find('[data-testid="workflow-node-calibration-1"]')
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })
+    node.element.dispatchEvent(event)
+    await c.vm.$nextTick()
+    // the browser's own menu is not shown over the chart
+    expect(event.defaultPrevented).toBe(true)
+    expect(labels(c)).toEqual(['Edit settings', 'Run only this step', 'Run from here', 'Inspect',
+      'Rename', 'Delete'])
+    const expected = { edit: 'select', 'run-only': 'run-only', 'run-from': 'run-from',
+      inspect: 'inspect', rename: 'rename', delete: 'delete' }
+    for (const [item, name] of Object.entries(expected)) {
+      await node.trigger('contextmenu')
+      await c.find(`[data-testid="workflow-menu-${item}"]`).trigger('click')
+      expect(c.emitted(name)).toEqual([['calibration-1']])
+      // a choice closes the menu
+      expect(c.find('[data-testid="workflow-context-menu"]').exists()).toBe(false)
+    }
+    c.unmount()
+  })
+
+  it('cannot run a step while busy or while a run cannot start', async () => {
+    for (const props of [{ busy: true }, { canRun: false }]) {
+      const c = chart(props)
+      await c.find('[data-testid="workflow-node-sobol-1"]').trigger('contextmenu')
+      expect(c.find('[data-testid="workflow-menu-run-only"]').attributes('disabled')).toBeDefined()
+      expect(c.find('[data-testid="workflow-menu-run-from"]').attributes('disabled')).toBeDefined()
+      await c.find('[data-testid="workflow-menu-run-only"]').trigger('click')
+      expect(c.emitted('run-only')).toBeUndefined()
+      c.unmount()
+    }
+  })
+
+  it('offers no Rename where steps cannot be renamed', async () => {
+    const c = chart({ canRename: false })
+    await c.find('[data-testid="workflow-node-sobol-1"]').trigger('contextmenu')
+    expect(labels(c)).not.toContain('Rename')
+    c.unmount()
+  })
+
+  it('on a new step: configure it (as a click does) or delete it', async () => {
+    const c = chart()
+    const node = c.find('[data-testid="workflow-node-new-1"]')
+    await node.trigger('contextmenu')
+    expect(labels(c)).toEqual(['Configure', 'Delete'])
+    await c.find('[data-testid="workflow-menu-configure"]').trigger('click')
+    expect(c.emitted('select-draft')).toEqual([['new-1']])
+    await node.trigger('contextmenu')
+    await c.find('[data-testid="workflow-menu-delete"]').trigger('click')
+    expect(c.emitted('delete-draft')).toEqual([['new-1']])
+    c.unmount()
+  })
+
+  it('on empty space in a column: a new step there, as dropping one there makes', async () => {
+    const c = chart()
+    const pan = c.find('[data-testid="workflow-pan"]')
+    // jsdom has no layout: the chart is at (0, 0); inside step column 1 (calibration-1's)
+    const colX = 8 + 2 * (250 + 96) + 100
+    await pan.trigger('contextmenu', { clientX: colX, clientY: 5 })
+    expect(labels(c)).toEqual(['Add a step to this column'])
+    await c.find('[data-testid="workflow-menu-add"]').trigger('click')
+    await pan.trigger('drop', { clientX: colX, clientY: 5,
+      dataTransfer: { types: ['application/x-cuflynx-new-step'], getData: () => '' } })
+    const [[menu], [drop]] = c.emitted('add-draft')
+    expect(menu).toMatchObject({ col: 1 })
+    expect(menu).toEqual(drop)
+    c.unmount()
+  })
+
+  it('closes on Escape and on a press elsewhere', async () => {
+    const c = chart()
+    const node = c.find('[data-testid="workflow-node-sobol-1"]')
+    await node.trigger('contextmenu')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await c.vm.$nextTick()
+    expect(c.find('[data-testid="workflow-context-menu"]').exists()).toBe(false)
+    await node.trigger('contextmenu')
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await c.vm.$nextTick()
+    expect(c.find('[data-testid="workflow-context-menu"]').exists()).toBe(false)
+    expect(c.emitted('select')).toBeUndefined()
+    c.unmount()
+  })
+})
