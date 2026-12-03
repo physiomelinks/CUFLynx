@@ -17,7 +17,7 @@
  * settings, a run of it alone or from it (`run-only`, `run-from`), inspect, rename, delete;
  * on a new step, configure or delete; on empty space, a new step there, as a drop makes.
  */
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { figureFunction } from '../lib/workflowFigures'
 
@@ -535,9 +535,10 @@ const chart = ref(null)
 const moving = ref(null) // {id, x, y, dx, dy, moved, pointer} while a box is held
 let justMoved = false
 
+/** A pointer's place on the chart, in chart units whatever the zoom. */
 function chartPoint(event) {
   const r = chart.value.getBoundingClientRect()
-  return { x: event.clientX - r.left, y: event.clientY - r.top }
+  return { x: (event.clientX - r.left) / scale.value, y: (event.clientY - r.top) / scale.value }
 }
 
 function onBoxDown(event, id) {
@@ -835,6 +836,59 @@ function onPanMove(event) {
   pan.value.scrollLeft = p.left - (event.clientX - p.x)
   pan.value.scrollTop = p.top - (event.clientY - p.y)
 }
+// -- zoom: the chart is drawn at `scale`; Fit shows all of it, and it fits itself on opening
+// and whenever a step comes or goes (#458) ------------------------------------------------
+const MIN_SCALE = 0.3
+const MAX_SCALE = 2
+const scale = ref(1)
+const zoomPercent = computed(() => `${Math.round(scale.value * 100)}%`)
+/** Below this, text at its own size is unreadable: each box shows its name only, drawn
+    larger by 1 / scale (`--wf-scale`) so it stays legible on screen. */
+const FAR_SCALE = 0.6
+const far = computed(() => scale.value < FAR_SCALE)
+function clampScale(s) {
+  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s))
+}
+/** Zoom to `next`, keeping the chart point under (cx, cy) -- pan-relative pixels -- in place. */
+function zoomTo(next, cx, cy) {
+  const el = pan.value
+  const s = clampScale(next)
+  if (!el) {
+    scale.value = s
+    return
+  }
+  const x = cx ?? el.clientWidth / 2
+  const y = cy ?? el.clientHeight / 2
+  const px = (el.scrollLeft + x) / scale.value
+  const py = (el.scrollTop + y) / scale.value
+  scale.value = s
+  el.scrollLeft = px * s - x
+  el.scrollTop = py * s - y
+}
+/** Fit: the whole chart in view, never drawn larger than life. */
+function fit() {
+  const el = pan.value
+  if (!el?.clientWidth || !el?.clientHeight) return // not laid out (hidden, or jsdom)
+  scale.value = clampScale(Math.min(1, el.clientWidth / width.value, el.clientHeight / height.value))
+  el.scrollLeft = 0
+  el.scrollTop = 0
+}
+function zoomBy(factor) {
+  zoomTo(scale.value * factor)
+}
+/** Ctrl/⌘ + wheel (and a trackpad pinch, which arrives as one) zooms about the pointer. */
+function onWheel(event) {
+  if (!event.ctrlKey && !event.metaKey) return
+  event.preventDefault()
+  const r = pan.value.getBoundingClientRect()
+  zoomTo(scale.value * Math.exp(-event.deltaY * 0.002), event.clientX - r.left, event.clientY - r.top)
+}
+onMounted(() => nextTick(fit))
+watch(
+  () => boxes.value.map((b) => b.step.id).sort().join('\n'),
+  () => nextTick(fit),
+)
+
 function onPanEnd(event) {
   if (moving.value || drawing.value || panning.value) {
     try {
@@ -929,6 +983,18 @@ onBeforeUnmount(closeMenu)
 
 <template>
   <div ref="wrap" class="wf-chart-wrap" data-testid="workflow-diagram">
+    <div class="wf-zoom" role="toolbar" aria-label="Zoom">
+      <button type="button" title="Zoom out" aria-label="Zoom out"
+        data-testid="workflow-zoom-out" @click="zoomBy(1 / 1.2)"><i class="pi pi-minus" /></button>
+      <button type="button" class="wf-zoom-pct" title="Actual size" data-testid="workflow-zoom-reset"
+        @click="zoomTo(1)">{{ zoomPercent }}</button>
+      <button type="button" title="Zoom in" aria-label="Zoom in"
+        data-testid="workflow-zoom-in" @click="zoomBy(1.2)"><i class="pi pi-plus" /></button>
+      <button type="button" class="wf-zoom-fit" title="Show the whole workflow" data-testid="workflow-zoom-fit"
+        @click="fit"><svg class="wf-fit-icon" width="14" height="14" viewBox="0 0 14 14" fill="none"
+          stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M1 5V1h4M9 1h4v4M13 9v4H9M5 13H1V9" /></svg> Fit</button>
+    </div>
     <div
       ref="pan"
       class="wf-pan"
@@ -942,10 +1008,19 @@ onBeforeUnmount(closeMenu)
       @dragover="onDragOverNew"
       @dragleave="onDragLeaveNew"
       @drop="onDropNew"
+      @wheel="onWheel"
       @contextmenu.prevent="onContextMenu"
       @scroll="closeMenu"
     >
-    <div ref="chart" class="wf-chart" :style="{ width: `${width}px`, height: `${height}px` }">
+    <!-- the scaled chart's size, so the pane scrolls over exactly what is drawn -->
+    <div class="wf-sizer" :style="{ width: `${width * scale}px`, height: `${height * scale}px` }">
+    <div
+      ref="chart"
+      class="wf-chart"
+      :class="{ 'wf-far': far }"
+      :style="{ width: `${width}px`, height: `${height}px`, transform: `scale(${scale})`, '--wf-scale': scale }"
+      data-testid="workflow-chart"
+    >
       <!-- what each column is: in the flow, so it sticks while the chart scrolls down, but
            taking no room from the boxes, which are placed below it -->
       <div
@@ -1004,7 +1079,7 @@ onBeforeUnmount(closeMenu)
         :style="{ left: `${modelBox.x}px`, top: `${modelBox.y}px`, width: `${W}px`, height: `${H}px` }"
         data-testid="workflow-node-model"
       >
-        <div class="wf-row1"><strong>Model</strong></div>
+        <div class="wf-row1"><strong class="wf-id">Model</strong></div>
         <div class="wf-row2" :title="modelName">{{ modelName }}</div>
         <div class="wf-tag" title="every value no step sets comes from the model; what set each, as CA's provenance counts them">
           inherited<template v-if="modelCounts"> · {{ modelCounts }}</template></div>
@@ -1181,10 +1256,11 @@ onBeforeUnmount(closeMenu)
         :style="{ left: `${targetBox.x}px`, top: `${targetBox.y}px`, width: `${W}px`, height: `${H}px` }"
         data-testid="workflow-node-target"
       >
-        <div class="wf-row1"><strong>Target</strong></div>
+        <div class="wf-row1"><strong class="wf-id">Target</strong></div>
         <div class="wf-row2">{{ modelName }} with the merged values</div>
         <div class="wf-tag">{{ merged.length ? `from ${merged.map((s) => s.id).join(', ')}` : 'the model as merged' }}</div>
       </div>
+    </div>
     </div>
     </div>
     <ul
@@ -1223,7 +1299,7 @@ onBeforeUnmount(closeMenu)
       <span class="k unrecorded">origin not recorded</span>
     </div>
     <p class="wf-help">
-      Drag the chart to move along it · click a step to change its settings · double-click to
+      Drag the chart to move along it · Ctrl/⌘ + scroll or the buttons to zoom · click a step to change its settings · double-click to
       inspect it · drag a step to move it · drag from a step's right-hand handle onto another
       to draw an arrow · double-click an arrow to change what it passes · the bin deletes it ·
       right-click a step to run, rename or delete it, or empty space in a column to add a step
@@ -1282,17 +1358,73 @@ onBeforeUnmount(closeMenu)
 .wf-menu button.danger {
   color: var(--p-red-600, #c8372d);
 }
-/* the chart moves by dragging it (and by a trackpad or wheel); no scroll bar, and the key
-   and help below stay where they are */
+/* the chart moves by dragging it (and by a trackpad or wheel), with thin scroll bars to say
+   there is more; its height is capped so the key, help and run controls stay in view */
 .wf-pan {
   overflow: auto;
-  scrollbar-width: none;
+  max-height: 65vh;
+  scrollbar-width: thin;
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
-.wf-pan::-webkit-scrollbar {
+.wf-sizer {
+  position: relative;
+}
+.wf-chart {
+  transform-origin: 0 0;
+}
+/* a row of its own above the chart, so it covers nothing */
+.wf-zoom {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 4px;
+  font-size: 0.75rem;
+}
+.wf-zoom button {
+  min-width: 1.8rem;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.wf-zoom button:hover {
+  background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 15%, transparent);
+}
+.wf-zoom button i {
+  font-size: 0.75rem;
+}
+.wf-zoom-fit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.wf-zoom-pct {
+  font-family: ui-monospace, monospace;
+}
+/* zoomed far out: names only, counter-scaled to stay legible (capped so a box still holds
+   a long id, ellipsised); details, tags, numbers and arrow labels are hidden */
+.wf-far .wf-row2,
+.wf-far .wf-tag,
+.wf-far .wf-num,
+.wf-far .wf-delete,
+.wf-far .wf-edge-label {
   display: none;
+}
+.wf-far .wf-row1 {
+  align-items: center;
+}
+.wf-far .wf-id {
+  font-size: min(calc(13px / var(--wf-scale)), 34px);
+}
+.wf-far .wf-dot {
+  width: min(calc(9px / var(--wf-scale)), 22px);
+  height: min(calc(9px / var(--wf-scale)), 22px);
 }
 .wf-pan.panning {
   cursor: grabbing;

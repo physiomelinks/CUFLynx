@@ -213,6 +213,113 @@ describe('WorkflowDiagram', () => {
     expect(c.find('[data-testid="workflow-port-mcmc-1"]').attributes('data-node')).toBe('mcmc-1')
   })
 
+  describe('zoom (#458)', () => {
+    const px = (style, key) => parseFloat(style.match(new RegExp(`${key}: (-?[\\d.]+)px`))[1])
+    const scaleOf = (c) => parseFloat(c.find('[data-testid="workflow-chart"]').attributes('style').match(/scale\(([\d.]+)\)/)[1])
+    /** jsdom lays nothing out: give the pane the size a browser would. */
+    function sized(c, w, h) {
+      const el = c.find('[data-testid="workflow-pan"]').element
+      Object.defineProperty(el, 'clientWidth', { configurable: true, value: w })
+      Object.defineProperty(el, 'clientHeight', { configurable: true, value: h })
+      return el
+    }
+
+    it('Fit shows the whole chart in the pane, and never enlarges a small one', async () => {
+      const c = chart()
+      const style = c.find('[data-testid="workflow-chart"]').attributes('style')
+      const [w, h] = [px(style, 'width'), px(style, 'height')]
+      sized(c, w / 2, h * 4)
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      expect(scaleOf(c)).toBeCloseTo(0.5)
+      expect(c.find('[data-testid="workflow-zoom-reset"]').text()).toBe('50%')
+      // the scrolled area is the drawn size, so the scroll bars cover exactly the chart
+      const sizer = c.find('.wf-sizer').attributes('style')
+      expect(px(sizer, 'width')).toBeCloseTo(w / 2)
+      sized(c, w * 3, h * 3)
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      expect(scaleOf(c)).toBe(1)
+    })
+
+    it('the buttons zoom in, out and back to actual size, within limits', async () => {
+      const c = chart()
+      await c.find('[data-testid="workflow-zoom-in"]').trigger('click')
+      expect(scaleOf(c)).toBeCloseTo(1.2)
+      await c.find('[data-testid="workflow-zoom-reset"]').trigger('click')
+      expect(scaleOf(c)).toBe(1)
+      for (let i = 0; i < 20; i++) await c.find('[data-testid="workflow-zoom-out"]').trigger('click')
+      expect(scaleOf(c)).toBe(0.3)
+    })
+
+    it('Ctrl/⌘ + wheel zooms; a plain wheel scrolls as before', async () => {
+      const c = chart()
+      const el = c.find('[data-testid="workflow-pan"]').element
+      const wheel = async (init) => {
+        const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init })
+        el.dispatchEvent(e)
+        await c.vm.$nextTick()
+        return e
+      }
+      expect((await wheel({ deltaY: -100 })).defaultPrevented).toBe(false)
+      expect(scaleOf(c)).toBe(1)
+      expect((await wheel({ deltaY: -100, ctrlKey: true })).defaultPrevented).toBe(true)
+      expect(scaleOf(c)).toBeGreaterThan(1)
+      await wheel({ deltaY: 400, metaKey: true })
+      expect(scaleOf(c)).toBeLessThan(1)
+    })
+
+    it('the toolbar sits in its own row above the chart, with real icons (user testing)', () => {
+      const c = chart()
+      const pan = c.find('[data-testid="workflow-pan"]')
+      const bar = c.find('[role="toolbar"]')
+      expect(pan.find('[role="toolbar"]').exists()).toBe(false)
+      expect(bar.element.compareDocumentPosition(pan.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // an icon class on the button itself is broken by the button's `font: inherit`
+      for (const [id, icon] of [['out', 'pi-minus'], ['in', 'pi-plus']]) {
+        const b = c.find(`[data-testid="workflow-zoom-${id}"]`)
+        expect(b.classes()).not.toContain('pi')
+        expect(b.find(`i.pi.${icon}`).exists()).toBe(true)
+      }
+      const fitBtn = c.find('[data-testid="workflow-zoom-fit"]')
+      expect(fitBtn.find('svg path').exists()).toBe(true)
+      expect(fitBtn.find('svg').attributes('stroke')).toBe('currentColor')
+      expect(fitBtn.text()).toBe('Fit')
+    })
+
+    it('zoomed far out, boxes show their names only, and --wf-scale is set for counter-scaling', async () => {
+      const c = chart()
+      const el = () => c.find('[data-testid="workflow-chart"]')
+      expect(el().classes()).not.toContain('wf-far')
+      expect(el().attributes('style')).toMatch(/--wf-scale: 1/)
+      for (let i = 0; i < 3; i++) await c.find('[data-testid="workflow-zoom-out"]').trigger('click')
+      expect(scaleOf(c)).toBeLessThan(0.6)
+      expect(el().classes()).toContain('wf-far')
+      expect(parseFloat(el().attributes('style').match(/--wf-scale: ([\d.]+)/)[1])).toBeCloseTo(scaleOf(c))
+      // the far-mode CSS hides these under the class (jsdom applies no CSS)
+      const node = el().find('[data-testid="workflow-node-sobol-1"]')
+      expect(node.find('.wf-row2').exists()).toBe(true)
+      expect(node.find('.wf-tag').exists()).toBe(true)
+      expect(node.find('.wf-id').text()).toBe('sobol-1')
+      await c.find('[data-testid="workflow-zoom-reset"]').trigger('click')
+      expect(el().classes()).not.toContain('wf-far')
+    })
+
+    it('a box dragged while zoomed out lands in the column under the pointer', async () => {
+      const c = chart()
+      const style = c.find('[data-testid="workflow-chart"]').attributes('style')
+      sized(c, px(style, 'width') / 2, px(style, 'height') * 4)
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      const s = scaleOf(c)
+      const pan = pointers(c)
+      const node = c.find('[data-testid="workflow-node-sobol-1"]')
+      // two columns right, in screen pixels at this zoom
+      const dx = 2 * (250 + 96) * s
+      await node.trigger('pointerdown', { button: 0, clientX: 10, clientY: 10, pointerId: 7 })
+      await pan.trigger('pointermove', { clientX: 10 + dx, clientY: 10, pointerId: 7 })
+      await pan.trigger('pointerup', { clientX: 10 + dx, clientY: 10, pointerId: 7 })
+      expect(c.emitted('place')[0][0]).toMatchObject({ node: 'sobol-1', col: 2 })
+    })
+  })
+
   it('shows new steps and the arrows waiting for them dashed; double-click edits an arrow', async () => {
     const c = chart({ layout: { positions: {}, drafts: [{ id: 'new-1' }],
       links: [{ source: 'calibration-1', target: 'new-1', key: 'fixed_from' }] }, editing: 'new-1' })
@@ -958,6 +1065,17 @@ describe('WorkflowDiagram: the right-click menu', () => {
     const [[menu], [drop]] = c.emitted('add-draft')
     expect(menu).toMatchObject({ col: 1 })
     expect(menu).toEqual(drop)
+    c.unmount()
+  })
+
+  it('zoomed out, empty space adds the step to the column under the pointer', async () => {
+    const c = chart()
+    await c.find('[data-testid="workflow-zoom-out"]').trigger('click')
+    // step column 1 (calibration-1's), in screen pixels at this zoom
+    const colX = (8 + 2 * (250 + 96) + 100) / 1.2
+    await c.find('[data-testid="workflow-pan"]').trigger('contextmenu', { clientX: colX, clientY: 5 })
+    await c.find('[data-testid="workflow-menu-add"]').trigger('click')
+    expect(c.emitted('add-draft')[0][0]).toMatchObject({ col: 1 })
     c.unmount()
   })
 
