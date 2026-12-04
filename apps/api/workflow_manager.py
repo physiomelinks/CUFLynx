@@ -324,6 +324,16 @@ class WorkflowJob:
         self.lock = threading.Lock()
 
 
+def _provenance_file(output_dir: str | None, key: str) -> str | None:
+    """The provenance diagram (``svg``) or graph (``graph``) in the run directory
+    ``output_dir``, or None when CA has not written it."""
+    name = PROVENANCE_FILES.get(key)
+    if not name or not output_dir:
+        return None
+    path = os.path.join(output_dir, name)
+    return path if os.path.isfile(path) else None
+
+
 class WorkflowManager:
     """The workflow the session has open, and its one run at a time."""
 
@@ -418,29 +428,32 @@ class WorkflowManager:
 
     def describe(self) -> dict:
         """Everything the workflow bar shows: the file, its plan, each step's state."""
-        if not self.loaded:
+        # read once: Close workflow (reset) may clear them while this runs
+        with self._lock:
+            path, output_dir, libs = self.path, self.output_dir, self.module_library_dirs
+        if path is None:
             return {"loaded": False}
         out: dict = {
             "loaded": True,
-            "path": self.path,
-            "output_dir": self.output_dir,
-            "module_library_dirs": self.module_library_dirs,
+            "path": path,
+            "output_dir": output_dir,
+            "module_library_dirs": libs,
         }
         # an edit of a step's file writes it into the workflow's folder: rechecked each time
-        folder = os.path.dirname(self.path)
+        folder = os.path.dirname(path)
         missing = [f for f in self.upload_missing if not os.path.exists(os.path.join(folder, f))]
         if missing:
             out["upload_hint"] = UPLOAD_HINT.format(files=", ".join(missing))
         try:
-            with open(self.path) as fh:
+            with open(path) as fh:
                 out["workflow"] = json.load(fh)
         except (OSError, ValueError) as exc:
-            out["error"] = f"cannot read {self.path}: {exc}"
+            out["error"] = f"cannot read {path}: {exc}"
             return out
         # the chart as the user arranged it, and what an arrow can be (CA's rules), whether or not CA can plan it
         import workflow_layout  # noqa: PLC0415
 
-        out["layout"] = workflow_layout.read(self.path)
+        out["layout"] = workflow_layout.read(path)
         try:
             out["link_kinds"] = workflow_layout.link_kinds()
         except (ImportError, AttributeError):
@@ -453,7 +466,7 @@ class WorkflowManager:
             # the target, the later replacing the earlier) are shown as problems in the view
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always", UserWarning)
-                out["plan"] = _ca_call("plan_workflow", self.path, self.module_library_dirs)
+                out["plan"] = _ca_call("plan_workflow", path, libs)
             problems = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
             # two steps giving one parameter to the target, neither taking from the other: CA
             # runs one step of it (with a warning) and refuses a run that merges the target
@@ -467,16 +480,15 @@ class WorkflowManager:
             # says; it just cannot be resolved or run until the library is set.
             out["plan_error"] = str(exc)
             return out
-        if self.output_dir and os.path.isdir(self.output_dir):
+        if output_dir and os.path.isdir(output_dir):
             try:
-                out["status"] = _ca_call("workflow_status", self.path, self.output_dir,
-                                         self.module_library_dirs)
+                out["status"] = _ca_call("workflow_status", path, output_dir, libs)
                 # how long each done step took, and which input a combine step chose, for
                 # the Workflow view's boxes (CA's status has the cost and when it finished;
                 # its step_result has the rest)
                 for step_id, row in (out["status"].get("steps") or {}).items():
                     if isinstance(row, dict) and row.get("status") == "done":
-                        step_dir = os.path.join(self.output_dir, step_id)
+                        step_dir = os.path.join(output_dir, step_id)
                         result = ca_run_history.step_result(step_dir) or {}
                         row.setdefault("duration_s", result.get("duration_s"))
                         if result.get("chosen_from"):
@@ -484,19 +496,19 @@ class WorkflowManager:
                         # a figure step's files, relative to its step dir (figure_path)
                         if result.get("kind") == "figure":
                             row["figures"] = ca_run_history.step_figures(step_dir)
-                self._merge_step_status(out["status"])
+                self._merge_step_status(out["status"], output_dir)
             except WorkflowError as exc:
                 out["status_error"] = str(exc)
             # what of the run's provenance CA has written: {svg, graph} -> its mtime (ns)
-            out["provenance"] = {key: os.stat(path).st_mtime_ns for key in PROVENANCE_FILES
-                                 if (path := self.provenance_path(key))}
+            out["provenance"] = {key: os.stat(file).st_mtime_ns for key in PROVENANCE_FILES
+                                 if (file := _provenance_file(output_dir, key))}
         # where the model's values come from, for the Workflow view's chart: every value of the
         # target by its origin, from CA's plan, before any run; else (a libcuflynx whose plan
         # has no target_values) as CA's provenance graph of the run boxes them
         import workflow_edges  # noqa: PLC0415
 
         out["value_origins"] = (workflow_edges.parameter_origins(out["plan"])
-                                or workflow_edges.value_origins(self.provenance_path("graph")))
+                                or workflow_edges.value_origins(_provenance_file(output_dir, "graph")))
         if (out["value_origins"] or {}).get("editable"):
             # what an origin can be, for the box's form (libcuflynx's parameters_file.ORIGINS)
             out["value_origins"]["origins"] = list(ca_import("utilities.parameters_file").ORIGINS)
@@ -511,11 +523,11 @@ class WorkflowManager:
                               "unset_parameters": job.unset_parameters}
         return out
 
-    def _merge_step_status(self, status: dict) -> None:
+    def _merge_step_status(self, status: dict, output_dir: str | None) -> None:
         """The last run's failures (:data:`STEP_STATUS_FILE`) on CA's status rows, so they
         outlive the job: a step CA has no result for shows ``failed`` (or ``cancelled``),
         and each carries its ``error`` and solver ``warning``."""
-        saved = self._read_step_status(self.output_dir)
+        saved = self._read_step_status(output_dir)
         rows = status.get("steps")
         if not saved or not isinstance(rows, dict):
             return
@@ -548,11 +560,7 @@ class WorkflowManager:
     def provenance_path(self, key: str) -> str | None:
         """The run directory's provenance diagram (``svg``) or graph (``graph``), or None
         when CA has not written it (no run yet, or no workflow open)."""
-        name = PROVENANCE_FILES.get(key)
-        if not name or not self.output_dir:
-            return None
-        path = os.path.join(self.output_dir, name)
-        return path if os.path.isfile(path) else None
+        return _provenance_file(self.output_dir, key)
 
     def figure_path(self, step_id: str, name: str) -> str | None:
         """A file the figure step ``step_id`` of the open run drew, by the name describe lists
