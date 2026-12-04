@@ -3897,6 +3897,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :provenance="wf.provenance.value"
           @open-workflow="(path) => onOpenWorkflow({ path })"
           @new-workflow="wf.newWorkflow()"
+          @cancel-new-workflow="wf.useDefault()"
           @new-step="onNewWorkflowStep"
           @draft-action="onWorkflowDraftAction"
           @simulation-made="onSimulationMade"

@@ -569,6 +569,8 @@ def test_with_no_interpreter_configured_the_reason_points_at_settings(monkeypatc
     fix is to choose an interpreter rather than to install into one."""
     solver_options = _probe_env(monkeypatch, tmp_path)
     monkeypatch.setattr(solver_options, "default_python", lambda: None)
+    # The ordinary bundle, which has no autoemulate, whatever this test's venv holds.
+    monkeypatch.setattr(solver_options, "_autoemulate_importable", lambda: False)
 
     got = solver_options.emulator_availability(None)
     reason = got["unavailable_reason"]

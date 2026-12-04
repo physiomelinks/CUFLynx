@@ -31,6 +31,8 @@ const props = defineProps({
   lines: { type: Array, default: () => [] },
   error: { type: String, default: '' },
   busy: { type: Boolean, default: false },
+  // No run of the open workflow now (the Workflow view shows a new, blank one).
+  runBlocked: { type: Boolean, default: false },
   offered: { type: Object, default: null },
   // A step's parameters nothing gives a value ({step_id, names}), for its protocol to set.
   unset: { type: Object, default: null },
@@ -101,7 +103,8 @@ const selectedStep = computed(() =>
   steps.value.find((t) => t.id === props.selected) ?? null,
 )
 const canRun = computed(
-  () => loaded.value && !props.described?.plan_error && !running.value && !props.busy,
+  () => loaded.value && !props.described?.plan_error && !running.value && !props.busy
+    && !props.runBlocked,
 )
 // What CA warns about the workflow itself (steps that give one parameter the same box): CA's
 // own message, shown as a warning. What CA refuses is plan_error, which stops the run.
