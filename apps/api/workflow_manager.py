@@ -32,7 +32,9 @@ A CA without them (older than the workflow feature) raises
 **The run is stored by CA.** ``run_calibration_workflow`` writes the workflow it
 ran (``calibration_workflow.json``), each step's results and the merged set into
 the run directory, so reopening that directory reopens the workflow -- nothing
-CUFLynx-authored is written there (#210).
+CUFLynx-authored is written there (#210), with one exception until CA's ``workflow_status``
+knows a failed step: :data:`STEP_STATUS_FILE`, the last run's failed and cancelled steps,
+their errors and solver warnings (#465), only while there is any.
 """
 
 from __future__ import annotations
@@ -74,6 +76,12 @@ FUNC_KINDS = ("operation", "cost", "modifier")
 #: The columns of the parameters CSV PhLynx reads, in the order PhLynx writes them; any other
 #: key of a parameter (a library's ``sourced``) follows.
 PHLYNX_PARAMETER_COLUMNS = ("variable_name", "units", "value", "data_reference")
+#: The last run's failed and cancelled steps, their errors and solver warnings, kept in the
+#: run directory: CA's ``workflow_status`` knows only done and not_run (#465). A later run
+#: that finishes the step clears its entry; with nothing left, there is no file.
+STEP_STATUS_FILE = "cuflynx_step_status.json"
+#: What CA's calibration prints when a simulation fails (it scores that evaluation inf).
+SIMULATION_FAILED = "simulation failed"
 
 NEEDS_CA = (
     "Calibration workflows need a circulatory_autogen (libcuflynx) with "
@@ -302,6 +310,12 @@ class WorkflowJob:
         # {"step_id", "names"}: the step that stopped on parameters nothing gives a value
         self.unset_parameters: dict | None = None
         self.step_states: dict[str, str] = {}
+        # {step: message} of every step that failed, and {step: count} of the
+        # "simulation failed" lines each step printed while it ran
+        self.step_errors: dict[str, str] = {}
+        self.sim_failures: dict[str, int] = {}
+        # the step a failure before any step started is put on (only / from_step)
+        self.first_step: str | None = None
         # {step id: {kind, started_at, best_cost, duration_s}}, from CA's step events
         self.step_info: dict[str, dict] = {}
         self.proc: subprocess.Popen | None = None
@@ -470,6 +484,7 @@ class WorkflowManager:
                         # a figure step's files, relative to its step dir (figure_path)
                         if result.get("kind") == "figure":
                             row["figures"] = ca_run_history.step_figures(step_dir)
+                self._merge_step_status(out["status"])
             except WorkflowError as exc:
                 out["status_error"] = str(exc)
             # what of the run's provenance CA has written: {svg, graph} -> its mtime (ns)
@@ -491,8 +506,31 @@ class WorkflowManager:
                 out["job"] = {"job_id": job.id, "state": job.state,
                               "current_step": job.current_step,
                               "step_states": dict(job.step_states), "error": job.error,
+                              "step_errors": dict(job.step_errors),
+                              "step_warnings": self.step_warnings(job),
                               "unset_parameters": job.unset_parameters}
         return out
+
+    def _merge_step_status(self, status: dict) -> None:
+        """The last run's failures (:data:`STEP_STATUS_FILE`) on CA's status rows, so they
+        outlive the job: a step CA has no result for shows ``failed`` (or ``cancelled``),
+        and each carries its ``error`` and solver ``warning``."""
+        saved = self._read_step_status(self.output_dir)
+        rows = status.get("steps")
+        if not saved or not isinstance(rows, dict):
+            return
+        states = saved.get("step_states") or {}
+        errors = saved.get("step_errors") or {}
+        warns = saved.get("step_warnings") or {}
+        for step, row in rows.items():
+            if not isinstance(row, dict):
+                continue
+            if step in states and row.get("status") != "done":
+                row["status"] = states[step]
+            if step in errors:
+                row["error"] = errors[step]
+            if step in warns:
+                row["warning"] = warns[step]
 
     def view(self, view: str, work_dir: str) -> dict:
         """The model, obs_data and params_for_id one tab shows (CA's workflow_model)."""
@@ -889,6 +927,7 @@ class WorkflowManager:
             config_path = write_run_config(config, "workflow_config.json")
             job = WorkflowJob(uuid.uuid4().hex, self.output_dir)
             job.config_path = config_path
+            job.first_step = only or from_step or None
             # queued from the start: each of run_steps is a run of its own, naming only itself
             job.step_states.update({s: "queued" for s in run_steps or []})
             env = runner_launch_env(python or calibration.python)
@@ -925,6 +964,9 @@ class WorkflowManager:
                 line = raw.rstrip("\n")
                 with job.lock:
                     job.lines.append(line)
+                    if job.current_step and SIMULATION_FAILED in line:
+                        job.sim_failures[job.current_step] = (
+                            job.sim_failures.get(job.current_step, 0) + 1)
                     if line.startswith(EVENT_MARKER):
                         try:
                             self._apply_event(job, json.loads(line[len(EVENT_MARKER):]))
@@ -953,6 +995,7 @@ class WorkflowManager:
                 best_cost=event.get("best_cost"), duration_s=event.get("duration_s"))
         elif kind == "step_failed":
             job.step_states[step] = "failed"
+            job.step_errors[step] = str(event.get("error") or "failed")
             job.error = f"step {step}: {event.get('error', 'failed')}"
         elif kind == "step_skipped":
             job.step_states[step] = "reused"
@@ -964,18 +1007,97 @@ class WorkflowManager:
 
         with job.lock:
             if job.state == "cancelled":
-                if job.current_step:
+                # the step that was running and every step still waiting its turn
+                if job.current_step and job.current_step not in job.step_states:
                     job.step_states[job.current_step] = "cancelled"
-                return
-            finished = code == 0 or finished_before_exiting(job.lines, DONE_MARKER, FAIL_MARKER)
-            if finished and any(e.get("event") == "workflow_finished" for e in job.events):
-                job.state = "done"
+                for step, state in job.step_states.items():
+                    if state in ("running", "queued"):
+                        job.step_states[step] = "cancelled"
             else:
-                job.state = "error"
-                if job.error is None:
-                    failure = next((ln[len(FAIL_MARKER):].strip() for ln in reversed(job.lines)
-                                    if ln.startswith(FAIL_MARKER)), "")
-                    job.error = failure or f"workflow runner exited with code {code}"
+                finished = code == 0 or finished_before_exiting(job.lines, DONE_MARKER, FAIL_MARKER)
+                if finished and any(e.get("event") == "workflow_finished" for e in job.events):
+                    job.state = "done"
+                else:
+                    job.state = "error"
+                    if job.error is None:
+                        failure = next((ln[len(FAIL_MARKER):].strip() for ln in reversed(job.lines)
+                                        if ln.startswith(FAIL_MARKER)), "")
+                        job.error = failure or f"workflow runner exited with code {code}"
+                    self._attribute_failure(job)
+            self._save_step_status(job)
+
+    @staticmethod
+    def _attribute_failure(job: WorkflowJob) -> None:
+        """Put a failure no ``step_failed`` named on a step: the step still running, else
+        (a load, resolve or MPI failure before any step started) the one about to run --
+        ``only``, ``from_step``, or the first queued."""
+        running = [s for s, state in job.step_states.items() if state == "running"]
+        if running:
+            step = running[0]
+        elif job.step_errors or any(e.get("event") == "step_started" for e in job.events):
+            return
+        else:
+            step = job.first_step or next(
+                (s for s, state in job.step_states.items() if state == "queued"), None)
+        if not step:
+            return
+        job.step_states[step] = "failed"
+        job.step_errors.setdefault(step, job.error or "failed")
+
+    @staticmethod
+    def step_warnings(job: WorkflowJob) -> dict[str, str]:
+        """``{step: "N simulations failed"}``: CA's calibration scores a failed simulation
+        inf and carries on, so a step can finish done having had them."""
+        return {step: f"{n} simulation{'s' if n != 1 else ''} failed"
+                for step, n in job.sim_failures.items() if n}
+
+    @staticmethod
+    def _read_step_status(output_dir: str | None) -> dict:
+        if not output_dir:
+            return {}
+        try:
+            with open(os.path.join(output_dir, STEP_STATUS_FILE)) as fh:
+                saved = json.load(fh)
+        except (OSError, ValueError):
+            return {}
+        return saved if isinstance(saved, dict) else {}
+
+    def _save_step_status(self, job: WorkflowJob) -> None:
+        """Merge this run into the run directory's :data:`STEP_STATUS_FILE`: a step that
+        failed or was cancelled is kept with its error, a step that finished drops its
+        entry; a step's solver warning is its latest run's."""
+        saved = self._read_step_status(job.output_dir)
+        states = dict(saved.get("step_states") or {})
+        errors = dict(saved.get("step_errors") or {})
+        warns = dict(saved.get("step_warnings") or {})
+        new_warnings = self.step_warnings(job)
+        for step, state in job.step_states.items():
+            if state in ("failed", "cancelled"):
+                states[step] = state
+                if step in job.step_errors:
+                    errors[step] = job.step_errors[step]
+                else:
+                    errors.pop(step, None)
+            elif state == "done":
+                states.pop(step, None)
+                errors.pop(step, None)
+            else:
+                continue    # queued, reused: this run did not change it
+            if step in new_warnings:
+                warns[step] = new_warnings[step]
+            else:
+                warns.pop(step, None)
+        path = os.path.join(job.output_dir, STEP_STATUS_FILE)
+        try:
+            if states or errors or warns:
+                with open(path, "w") as fh:
+                    json.dump({"step_states": states, "step_errors": errors,
+                               "step_warnings": warns,
+                               "finished": time.strftime("%Y-%m-%dT%H:%M:%S")}, fh, indent=2)
+            elif os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
 
     def status(self, job_id: str, offset: int = 0) -> dict | None:
         job = self._job
@@ -987,6 +1109,7 @@ class WorkflowManager:
                 "job_id": job.id, "state": job.state, "lines": lines,
                 "next_offset": offset + len(lines), "current_step": job.current_step,
                 "step_states": dict(job.step_states), "events": list(job.events),
+                "step_errors": dict(job.step_errors), "step_warnings": self.step_warnings(job),
                 "error": job.error, "warning": job.warning,
                 "unset_parameters": job.unset_parameters,
                 "step_info": {k: dict(v) for k, v in job.step_info.items()},
@@ -1017,6 +1140,9 @@ class WorkflowManager:
         with job.lock:
             if job.state == "running":
                 job.state = "cancelled"
+                for step, state in job.step_states.items():
+                    if state in ("running", "queued"):
+                        job.step_states[step] = "cancelled"
                 if job.proc and job.proc.poll() is None:
                     job.proc.terminate()
         return True

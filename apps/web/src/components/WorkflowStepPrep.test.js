@@ -149,6 +149,8 @@ describe('WorkflowStepPrep', () => {
     const drag = { setData: vi.fn(), effectAllowed: '' }
     await sweep.trigger('dragstart', { dataTransfer: drag })
     expect(drag.setData).toHaveBeenCalledWith('application/x-cuflynx-new-step', JSON.stringify({ action: 'sweep' }))
+    // its kind as a type of its own, readable while it is dragged (#482)
+    expect(drag.setData).toHaveBeenCalledWith('application/x-cuflynx-new-step-kind-sweep', '')
     prep.unmount()
   })
 })

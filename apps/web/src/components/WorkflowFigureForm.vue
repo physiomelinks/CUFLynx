@@ -4,7 +4,8 @@
  * or a script beside the workflow) and, per parameter of it, the step it reads and what it
  * reads from that step (CA's input kinds, offered only where the step's kind gives them).
  * Saving makes the box CA's figure step (POST /api/workflow/figure_step), checked by CA; the
- * workflow's Run draws it.
+ * workflow's Run draws it. Given an existing figure `step` instead of a `draft`, the form opens
+ * on its settings and Save rewrites that step in place (`stepId`).
  *
  * "Create your own": the user names the inputs (step and kind each) and a script beside the
  * workflow (figures/<name>.py), opens it (a template taking those inputs, or the file when it
@@ -24,13 +25,15 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
 const props = defineProps({
   // The action box being set up, or null.
   draft: { type: String, default: null },
+  // Or the figure step being edited (the workflow file's step object), or null.
+  step: { type: Object, default: null },
   // The workflow file's steps ({id, kind}).
   steps: { type: Array, default: () => [] },
   // async () => {functions: [{function, standard, name, parameters, doc}], kinds: {name:
   // {step_kinds, description}}}
   load: { type: Function, required: true },
-  // async ({draft, function, inputs: {param: {kind, step}}, description}) => '' when done,
-  // else why not.
+  // async ({draft | stepId, function, inputs: {param: {kind, step}}, description}) => '' when
+  // done, else why not.
   save: { type: Function, required: true },
   // Create your own, each async and throwing on failure:
   // ({name, inputs, description}) => {script, path, text, exists}
@@ -54,6 +57,10 @@ const why = ref('')
 const saving = ref(false)
 
 const kindOf = (step) => step?.kind ?? 'calibration'
+// the box the form is open on: the new one, or the step edited
+const boxId = computed(() => props.draft || props.step?.id || null)
+// who the save is for: {draft} or {stepId}
+const target = () => (props.step && !props.draft ? { stepId: props.step.id } : { draft: props.draft })
 const figure = computed(() => functions.value.find((f) => f.function === chosen.value) ?? null)
 const groups = computed(() => [
   { label: 'Standard figures (libcuflynx)', items: functions.value.filter((f) => f.standard) },
@@ -104,7 +111,7 @@ function newRow() {
 }
 
 function startOwn() {
-  const name = String(props.draft || 'my_figure').replace(/\W+/g, '_').replace(/^(\d)/, '_$1')
+  const name = String(boxId.value || 'my_figure').replace(/\W+/g, '_').replace(/^(\d)/, '_$1')
   own.value = { name, rows: [newRow()], text: '', path: '', exists: false }
   plotted.value = []
 }
@@ -168,7 +175,7 @@ async function saveOwn() {
   if (!fn) {
     return `${written.script} defines no function "${DRAW}" taking out_dir, or has no main`
   }
-  return props.save({ draft: props.draft, function: fn.function, inputs: ownInputs.value,
+  return props.save({ ...target(), function: fn.function, inputs: ownInputs.value,
     description: description.value })
 }
 
@@ -198,7 +205,28 @@ function pickStep(param, step) {
 const complete = computed(() => creating.value ? ownComplete.value : !!figure.value
   && figure.value.parameters.every((p) => inputs.value[p]?.step && inputs.value[p]?.kind))
 
-watch(() => props.draft, async (draft) => {
+/** An edited step's settings in the form: its function, each parameter's step and kind (CA
+ * writes `{param: {<kind>: <step>}}`) and its description. */
+function seed(step) {
+  chosen.value = step.function ?? ''
+  if (chosen.value && !figure.value) {
+    // a script no longer listed (moved, or its function renamed): still the step's, so it is
+    // shown with the parameters the step gives it, and CA says what is wrong on Save
+    const [, name = chosen.value] = chosen.value.split(/:(?=[^:]*$)/)
+    functions.value = [...functions.value, { function: chosen.value, standard: false, name,
+      parameters: Object.keys(step.inputs ?? {}), doc: '' }]
+  }
+  const given = {}
+  for (const [param, source] of Object.entries(step.inputs ?? {})) {
+    const [kind, from] = Object.entries(source ?? {})[0] ?? ['', '']
+    given[param] = { step: from, kind }
+  }
+  for (const param of figure.value?.parameters ?? []) given[param] ??= { step: '', kind: '' }
+  inputs.value = given
+  description.value = step.description ?? ''
+}
+
+watch(boxId, async (box) => {
   chosen.value = ''
   inputs.value = {}
   own.value = { name: '', rows: [], text: '', path: '', exists: false }
@@ -206,7 +234,8 @@ watch(() => props.draft, async (draft) => {
   description.value = ''
   why.value = ''
   loadError.value = ''
-  if (!draft) return
+  if (!box) return
+  const editing = props.draft ? null : props.step
   try {
     const data = await props.load()
     functions.value = data?.functions ?? []
@@ -214,6 +243,7 @@ watch(() => props.draft, async (draft) => {
   } catch (e) {
     loadError.value = e?.response?.data?.detail ?? e?.message ?? String(e)
   }
+  if (editing && boxId.value === box) seed(editing)
 }, { immediate: true })
 
 async function onSave() {
@@ -223,7 +253,7 @@ async function onSave() {
   } else {
     const given = {}
     for (const p of figure.value.parameters) given[p] = { ...inputs.value[p] }
-    why.value = await props.save({ draft: props.draft, function: chosen.value, inputs: given,
+    why.value = await props.save({ ...target(), function: chosen.value, inputs: given,
       description: description.value })
   }
   saving.value = false
@@ -233,14 +263,14 @@ async function onSave() {
 
 <template>
   <Dialog
-    :visible="!!draft"
+    :visible="!!boxId"
     modal
-    :header="draft ? `Draw figures: ${draft}` : ''"
+    :header="!boxId ? '' : draft ? `Draw figures: ${draft}` : `Edit ${boxId}`"
     :style="{ width: creating ? 'min(960px, 95vw)' : 'min(680px, 95vw)' }"
     data-testid="workflow-figure-form"
     @update:visible="(v) => !v && emit('close')"
   >
-    <template v-if="draft">
+    <template v-if="boxId">
       <p v-if="loadError" class="ff-why" data-testid="workflow-figure-load-error">{{ loadError }}</p>
       <label class="ff-row">
         <span>Figure</span>
@@ -361,7 +391,7 @@ async function onSave() {
     </template>
     <template #footer>
       <Button label="Cancel" text @click="emit('close')" />
-      <Button label="Make the step" icon="pi pi-check" data-testid="workflow-figure-save"
+      <Button :label="draft ? 'Make the step' : 'Save'" icon="pi pi-check" data-testid="workflow-figure-save"
               :disabled="!complete || saving || busy" :loading="saving" @click="onSave" />
     </template>
   </Dialog>

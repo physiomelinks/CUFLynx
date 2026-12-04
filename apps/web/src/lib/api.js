@@ -977,7 +977,16 @@ export async function renameWorkflowStep(step, to) {
 }
 
 /**
- * Draw or change an arrow of the open workflow: `target` takes `source` by `key` (CA's key),
+ * Change a calibration step's settings (the Calibration panel's, CalibrationSettingsForm)
+ * without running it; the step is then stale. Returns the workflow's description.
+ */
+export async function saveWorkflowStepSettings(stepId, settings) {
+  const { data } = await axios.post(url('/api/workflow/step/settings'), { step_id: stepId, settings })
+  return data
+}
+
+/**
+ * Draw or change an arrow of the open workflow:`target` takes `source` by `key` (CA's key),
  * with a list key's `options` ({kind, inflate, parameters, objective}); `old_key` when
  * changing what an existing arrow passes. Returns the workflow's description.
  */
@@ -1065,10 +1074,12 @@ export async function plotWorkflowFigure({ name, text, function: fn, inputs }) {
 }
 
 /** Make a figure action box CA's figure step: `function` (`<script>:<name>`) and per
- * parameter the step it reads and the input kind ({param: {kind, step}}). */
-export async function makeWorkflowFigure({ draft, function: fn, inputs, description = '' }) {
+ * parameter the step it reads and the input kind ({param: {kind, step}}). With `stepId`
+ * instead of `draft`, that figure step is edited in place. */
+export async function makeWorkflowFigure({ draft = null, stepId = null, function: fn, inputs,
+  description = '' }) {
   const { data } = await axios.post(url('/api/workflow/figure_step'),
-    { draft, function: fn, inputs, description })
+    { draft, step_id: stepId, function: fn, inputs, description })
   return data
 }
 
@@ -1094,12 +1105,13 @@ export async function placeWorkflowNodes(positions) {
 /**
  * Make an after-target new step a simulation of the merged target: its protocol (`obsData`,
  * else the study `modelId`'s obs_data), `outputs` recorded, swept `parameters`
- * ({name: CA's sweep_range}), `design` and `dt`.
+ * ({name: CA's sweep_range}), `design` and `dt`. With `stepId` instead of `draft`, that
+ * simulate or sweep step is edited in place (its own obs_data kept unless `obsData` is given).
  */
-export async function makeWorkflowSweep({ draft, obsData = null, modelId = null, outputs = [],
-  parameters = {}, design = null, dt = null }) {
+export async function makeWorkflowSweep({ draft = null, stepId = null, obsData = null,
+  modelId = null, outputs = [], parameters = {}, design = null, dt = null }) {
   const { data } = await axios.post(url('/api/workflow/sweep'), {
-    draft, obs_data: obsData, model_id: modelId, outputs, parameters, design, dt })
+    draft, step_id: stepId, obs_data: obsData, model_id: modelId, outputs, parameters, design, dt })
   return data
 }
 

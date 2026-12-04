@@ -375,7 +375,16 @@ const progressText = computed(() => {
         />
       </Message>
 
-      <!-- run, canRun, running, cancel: the panel's own Run, for the chart's right-click menu and a step's window -->
+      <!-- above the chart, where it is seen; each failed step also says its own on its box -->
+      <Message
+        v-if="jobError"
+        severity="error"
+        :closable="false"
+        data-testid="workflow-job-error"
+      >
+        {{ jobError }}
+      </Message>
+
       <slot
         name="steps"
         :run="run"
@@ -514,14 +523,6 @@ const progressText = computed(() => {
           Download {{ exported.filename }}</a>
         <template v-if="!exported.error"> ({{ exported.member_count }} files)</template>
       </p>
-      <Message
-        v-if="jobError"
-        severity="error"
-        :closable="false"
-        data-testid="workflow-job-error"
-      >
-        {{ jobError }}
-      </Message>
       <a v-if="lines.length" href="#" class="wf-hint" @click.prevent="showLog = !showLog">
         {{ showLog ? 'Hide' : 'Show' }} the run's output ({{ lines.length }} lines)
       </a>

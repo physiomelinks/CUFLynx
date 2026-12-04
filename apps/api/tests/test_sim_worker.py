@@ -16,6 +16,7 @@ import json
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import engine as engine_mod
@@ -167,6 +168,40 @@ def test_a_worker_that_dies_mid_request_is_reported_not_hung(tmp_path, monkeypat
     worker = SimWorker(sys.executable, SETTINGS)
     worker.start()
     with pytest.raises(WorkerError, match="fell over"):
+        worker.call("simulate", model_id="m")
+
+
+def test_a_dead_workers_message_waits_for_its_last_stderr_lines(tmp_path, monkeypatch):
+    """stdout's EOF can arrive before the stderr reader has the worker's last
+    words (a slow macOS runner did); the message must still carry them."""
+    script = tmp_path / "sim_worker_runner.py"
+    script.write_text(
+        textwrap.dedent(
+            '''
+            import json, os, sys
+            wire = os.fdopen(os.dup(sys.stdout.fileno()), "w")
+            sys.stdout = sys.stderr
+            msg = json.loads(sys.stdin.readline())
+            wire.write(json.dumps({"id": msg.get("id"), "ok": True, "result": {}}) + "\\n")
+            wire.flush()
+            sys.stdin.readline()
+            sys.stderr.write("worker fell over late\\n")
+            raise SystemExit(3)
+            '''
+        )
+    )
+    monkeypatch.setattr(sim_worker, "runner_path", lambda name: script)
+    drain = SimWorker._drain_stderr
+
+    def slow_drain(self):
+        time.sleep(0.5)  # the stderr reader falls behind the stdout reader
+        drain(self)
+
+    monkeypatch.setattr(SimWorker, "_drain_stderr", slow_drain)
+
+    worker = SimWorker(sys.executable, SETTINGS)
+    worker.start()
+    with pytest.raises(WorkerError, match="fell over late"):
         worker.call("simulate", model_id="m")
 
 
