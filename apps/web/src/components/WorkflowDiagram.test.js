@@ -148,6 +148,24 @@ describe('WorkflowDiagram', () => {
     expect(c.find('[data-testid="workflow-step-error-mcmc-1"]').exists()).toBe(false)
   })
 
+  it('marks a failed step with a red ! on its corner, not a red border (set by hand is red)', () => {
+    const c = chart({
+      states: { 'calibration-1': 'failed' },
+      results: { 'calibration-1': { error: 'the solver refused' }, 'mcmc-1': { status: 'done' } },
+    })
+    const badge = c.find('[data-testid="workflow-failed-calibration-1"]')
+    expect(badge.text()).toBe('!')
+    expect(badge.attributes('title')).toBe('the solver refused')
+    expect(c.find('[data-testid="workflow-failed-mcmc-1"]').exists()).toBe(false)
+    // an error kept from an earlier run marks a step too, whatever its state now
+    const kept = chart({ states: {}, results: { 'mcmc-1': { status: 'done', error: 'old' } } })
+    expect(kept.find('[data-testid="workflow-failed-mcmc-1"]').exists()).toBe(true)
+    // no rule paints a failure's border: a red border means set by hand
+    const src = fs.readFileSync('src/components/WorkflowDiagram.vue', 'utf8')
+    expect(src).not.toMatch(/\.failed\s*\{[^}]*border-color/)
+    expect(src).not.toMatch(/worst-failed\s*\{[^}]*border-color/)
+  })
+
   it('click only picks (outlined, `pick`), double-click opens once', async () => {
     const c = chart()
     const node = c.find('[data-testid="workflow-node-calibration-1"]')
@@ -1055,6 +1073,7 @@ describe('WorkflowDiagram', () => {
       expect(box.text()).toContain('Stage 2 · 3 steps')
       expect(box.text()).toContain('1 done · 1 failed · 1 stale')
       expect(box.classes()).toContain('worst-failed')
+      expect(at(c, 'workflow-col-failed-2').text()).toBe('!')
       expect(box.attributes('title')).toContain('b: failed')
       expect(box.attributes('title')).toContain('a: done')
       for (const id of ['a', 'b', 'c']) expect(at(c, `workflow-node-${id}`).exists()).toBe(false)
