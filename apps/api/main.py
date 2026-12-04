@@ -2221,6 +2221,10 @@ def phlynx_send(req: PhlynxSendRequest):
         returned, workflow_values = _calibrated_target(values)
         if returned:
             study["system"] = _sent_system(returned, workflow_files)
+            # CA's generator reads <file_prefix>_module_array.*, so the study that
+            # regenerates from ``system`` takes its module array's prefix
+            study["file_prefix"] = Path(study["system"]["module_array"]).name.rsplit(
+                "_module_array", 1)[0]
     try:
         blob, report = omex_export.build_archive(
             # decoded, not read_text: universal newlines would rewrite \r\n line endings
