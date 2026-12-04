@@ -27,6 +27,9 @@ RUNNER_NAME = "sim_worker_runner.py"
 # Kept from the worker's stderr so a crash can be explained. Bounded because CA
 # is chatty and this is a diagnostic, not a log.
 STDERR_LINES = 60
+# How long a dead worker's message waits for it to be reaped and for the last of
+# its stderr to be read.
+STDERR_GRACE = 2.0
 
 # A model can legitimately take a long time to compile on first use -- Myokit
 # builds a C extension, AADC records a tape -- so this is a "something is wrong"
@@ -278,7 +281,14 @@ class SimWorker:
 
     def _died_message(self) -> str:
         proc = self._proc
-        code = proc.poll() if proc is not None else None
+        code = None
+        if proc is not None:
+            # stdout's EOF can arrive before the process is reaped and before the
+            # stderr reader has its last lines, which are the reason it died.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                code = proc.wait(timeout=STDERR_GRACE)
+            if self._stderr_thread is not None:
+                self._stderr_thread.join(timeout=STDERR_GRACE)
         tail = "\n".join(self._stderr)
         head = (
             f"the simulation worker exited (code {code})"
