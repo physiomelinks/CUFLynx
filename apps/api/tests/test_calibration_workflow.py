@@ -696,7 +696,8 @@ def test_a_completed_workflow_sends_its_target_back_with_the_merged_values(
     (step_workflow.parent / "whole_module_array.json").write_text('[{"name": "C"}]')
     body = _send_from_a_step_tab(client, step_workflow)
     assert body["workflow_values"] == {"sent": ["whole_module_array.json",
-                                                "whole_parameters.csv"]}
+                                                "whole_parameters.csv",
+                                                "whole_parameters.json"]}
     members = _members(body)
     assert members["whole_module_array.json"] == b'[{"name": "C"}]'
     # CA's nested JSON as the CSV PhLynx reads: <instance>/<variable>, a global by its name
@@ -705,7 +706,33 @@ def test_a_completed_workflow_sends_its_target_back_with_the_merged_values(
         "R,J_per_mol_K,8.314,given\n"
         "C/x,m,2.5,calibrated\n"
         "heart/lv/E,Pa,3e8,d\n")
-    assert "whole_parameters.json" not in members
+    # the study manifest names them as the files the flat model was generated from, which
+    # PhLynx opens the study at, with the packed workflow's module libraries (Q-0263)
+    manifest = json.loads(next(v for k, v in members.items() if k.endswith("_cuflynx_study.json")))
+    packed = json.loads(members["workflow/calibration_workflow.json"])
+    assert manifest["system"] == {
+        "module_array": "whole_module_array.json", "parameters": "whole_parameters.json",
+        **({"module_library_dirs": [f"workflow/{d}" for d in packed["module_library_dirs"]]}
+           if packed.get("module_library_dirs") else {})}
+    # CA generates the system under its array's prefix (it reads <file_prefix>_module_array.*)
+    assert manifest["file_prefix"] == "whole"
+    assert json.loads(members["whole_parameters.json"])["C"]["x"]["value"] == 2.5
+
+
+def test_the_chosen_values_are_set_over_the_merged_ones(client, step_workflow):
+    (step_workflow.parent / "whole_module_array.json").write_text('[{"name": "C"}]')
+    view = client.post("/api/workflow/view", json={"view": "left"})
+    assert view.status_code == 200, view.text
+    r = client.post("/api/phlynx/send", json={
+        "model_id": view.json()["model_id"], "source": "current",
+        "values": {"parameters/x_C": 4.0, "parameters_global/R": 8.314, "main/k": 1.0}})
+    assert r.status_code == 200, r.text
+    assert r.json()["workflow_values"]["unmatched"] == ["main/k"]
+    doc = json.loads(_members(r.json())["whole_parameters.json"])
+    assert doc["C"]["x"] == {"value": 4.0, "units": "m", "data_reference": "calibrated",
+                             "origin": "set_by_hand", "reason": "chosen in CUFLynx when sent"}
+    # unchanged, so not marked
+    assert doc["global"]["R"] == {"value": 8.314, "units": "J_per_mol_K", "data_reference": "given"}
 
 
 def test_an_incomplete_workflow_says_why_it_sent_no_values(client, monkeypatch, step_workflow):
@@ -713,7 +740,10 @@ def test_an_incomplete_workflow_says_why_it_sent_no_values(client, monkeypatch, 
     body = _send_from_a_step_tab(client, step_workflow)
     assert body["workflow_values"] == {"sent": [],
                                        "reason": "steps ['right'] have no current result"}
-    assert "whole_parameters.csv" not in _members(body)
+    members = _members(body)
+    assert "whole_parameters.csv" not in members
+    manifest = json.loads(next(v for k, v in members.items() if k.endswith("_cuflynx_study.json")))
+    assert "system" not in manifest
 
 
 def _members(send_body):
@@ -1280,16 +1310,78 @@ def _calibrate(client):
     assert status["state"] == "done", "\n".join(status["lines"][-40:])
 
 
-def _send_back(client):
-    """What a send of the target tab to PhLynx carries back: ``(file names, {name: bytes})``."""
+def _send_back(client, tmp_path):
+    """What a send of the target tab to PhLynx carries back: ``(file names, {name: bytes})``.
+
+    Checks the archive as CA reads it: the study manifest's ``system`` regenerates, through
+    CA's ``generation_inputs``, a model with the values of the archive's own flat CellML, and
+    the parameters JSON it names holds the rows of the CSV PhLynx reads."""
     target = client.post("/api/workflow/view", json={"view": "target"})
     assert target.status_code == 200, target.text
     sent = client.post("/api/phlynx/send", json={"model_id": target.json()["model_id"],
                                                  "source": "as_imported"})
     assert sent.status_code == 200, sent.text
     names = sent.json()["workflow_values"]["sent"]
+    unpacked = tmp_path / "sent"
     with zipfile.ZipFile(io.BytesIO(base64.b64decode(sent.json()["base64"]))) as zf:
-        return names, {name: zf.read(name) for name in names}
+        zf.extractall(unpacked)
+        files = {name: zf.read(name) for name in names}
+    _regenerates_the_sent_model(unpacked, tmp_path / "regenerated")
+    csv_name = next(name for name in names if name.endswith("_parameters.csv"))
+    json_name = csv_name[:-len(".csv")] + ".json"
+    assert json_name in names
+    def filled(rows):   # a CSV row has every column, empty where the JSON has no key
+        return {name: {k: v for k, v in row.items() if v not in ("", None)}
+                for name, row in rows.items()}
+
+    assert filled(_rows(unpacked / json_name)) == filled(
+        _parameter_rows(files[csv_name].decode()))
+    return names, files
+
+
+def _cellml_values(path):
+    """``{component/variable: initial value}`` of a flat CellML's numeric initial values."""
+    import xml.etree.ElementTree as ET
+
+    values = {}
+    for component in ET.parse(path).getroot().iter():
+        if not component.tag.endswith("}component"):
+            continue
+        for variable in component:
+            value = variable.get("initial_value") if variable.tag.endswith("}variable") else None
+            try:
+                values[f"{component.get('name')}/{variable.get('name')}"] = float(value)
+            except (TypeError, ValueError):
+                pass
+    return values
+
+
+def _regenerates_the_sent_model(unpacked, out_dir):
+    from ca_imports import ca_from
+
+    read_study, generation_inputs = ca_from(
+        "utilities.cuflynx_study", "read_study", "generation_inputs")
+    generate = ca_from("scripts.script_generate_with_new_architecture",
+                       "generate_with_new_architecture")
+    study = read_study(str(unpacked))
+    config = generation_inputs(study)
+    assert config, f"the sent manifest names no system: {study.get('system')}"
+    config.update({"model_type": "cellml", "generated_models_dir": str(out_dir),
+                   "DEBUG": False, "write_cuflynx_study": False})
+    assert generate(False, config), "CA could not generate the sent study's system"
+    prefix = study["file_prefix"]
+    regenerated = _cellml_values(out_dir / prefix / f"{prefix}_flat.cellml")
+    sent = _cellml_values(unpacked / study["model"])
+    assert regenerated.keys() == sent.keys()
+    for name, value in sent.items():
+        assert regenerated[name] == pytest.approx(value, rel=1e-12), name
+
+
+def _rows(path):
+    from ca_imports import ca_from
+
+    read, rows = ca_from("utilities.parameters_file", "read_parameters_file", "parameter_rows")
+    return {r["variable_name"]: r for r in rows(read(str(path)))}
 
 
 def _parameter_rows(text):
@@ -1301,10 +1393,7 @@ def _parameter_rows(text):
 def _target_rows(arrays, prefix):
     """The target's own ``<prefix>_parameters.json`` as rows named as the send-back's CSV
     names them (CA's ``parameter_rows``)."""
-    from ca_imports import ca_from
-
-    read, rows = ca_from("utilities.parameters_file", "read_parameters_file", "parameter_rows")
-    return {r["variable_name"]: r for r in rows(read(str(arrays / f"{prefix}_parameters.json")))}
+    return _rows(arrays / f"{prefix}_parameters.json")
 
 
 def _start(arrays, prefix):
@@ -1324,6 +1413,8 @@ def _changed_values(arrays, files):
     marked calibrated. A changed parameter changes only its value and data_reference."""
     changed = {}
     for name, blob in files.items():
+        if name.endswith("_parameters.json"):
+            continue   # the CSV's rows (_send_back)
         if not name.endswith("_parameters.csv"):
             assert blob == (arrays / name).read_bytes(), f"{name} is sent back changed"
             continue
@@ -1407,8 +1498,9 @@ def test_a_phlynx_selection_asks_for_its_boundary_runs_and_goes_back_calibrated(
     assert client.post("/api/workflow/view", json={"view": "c-alone"}).status_code == 200
 
     _calibrate(client)
-    names, files = _send_back(client)
-    assert names == ["chain_module_array.json", "chain_parameters.csv"]
+    names, files = _send_back(client, tmp_path)
+    assert names == ["chain_module_array.json", "chain_parameters.csv",
+                     "chain_parameters.json"]
     changed = _changed_values(arrays, files)
     assert list(changed) == ["C/q"]
     assert changed["C/q"] == (start["C/q"], pytest.approx(3.0, rel=1e-4))
@@ -1458,8 +1550,9 @@ def test_several_selected_instances_go_back_calibrated_and_nothing_else(
     start = _start(arrays, "abc")
 
     _calibrate(client)
-    names, files = _send_back(client)
-    assert names == ["abc_module_array.json", "abc_parameters.csv"]
+    names, files = _send_back(client, tmp_path)
+    assert names == ["abc_module_array.json", "abc_parameters.csv",
+                     "abc_parameters.json"]
     changed = _changed_values(arrays, files)     # the module array is byte-identical
     assert sorted(changed) == ["A/p", "B/p"]     # C/q keeps the target's value
     expected = {"A/p": (constants["Y_A"] / 2) ** 0.5, "B/p": (constants["Y_B"] / 3) ** 0.5}
@@ -1492,8 +1585,9 @@ def test_a_selected_nested_instance_goes_back_into_its_super_instance(
     start = _start(arrays, "sys")
 
     _calibrate(client)
-    names, files = _send_back(client)
-    assert names == ["sys_module_array.json", "sys_parameters.csv"]
+    names, files = _send_back(client, tmp_path)
+    assert names == ["sys_module_array.json", "sys_parameters.csv",
+                     "sys_parameters.json"]
     changed = _changed_values(arrays, files)
     assert list(changed) == ["sys/C/q"]
     expected = (constants["Z_C"] - constants["Y_A"]) ** 0.5

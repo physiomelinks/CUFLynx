@@ -797,6 +797,20 @@ describe('FileImport', () => {
     openSpy.mockRestore()
   })
 
+  it.each([
+    [{ sent: ['t_module_array.json'], unmatched: ['main/k'] }, "target's values: main/k."],
+    [{ sent: [], reason: "steps ['right'] have no current result" },
+      "values were not sent: steps ['right'] have no current result."],
+  ])('a workflow send says what of its values PhLynx will not open at', async (wf, said) => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    sendToPhlynx.mockResolvedValue({ ...SEND_OK, workflow_values: wf })
+    const wrapper = await openSend()
+    await wrapper.find('[data-testid="phlynx-send-confirm"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="import-notice"]').text()).toContain(said)
+    openSpy.mockRestore()
+  })
+
   it('an archive too big for a URL is offered as a download link only', async () => {
     sendToPhlynx.mockResolvedValue({ ...SEND_OK, too_large: true, bytes: 3_000_000 })
     const wrapper = await openSend()

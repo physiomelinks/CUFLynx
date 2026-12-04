@@ -137,6 +137,70 @@ def external_parameter_values(path: str) -> dict[str, float]:
         raise WorkflowError(f"cannot read the step's values {path}: {exc}") from exc
 
 
+def set_parameter_values(path: str, values: dict[str, float]) -> list[str]:
+    """Write ``values`` (``{qname: value}``, as the target's generated model names them:
+    ``parameters/C_aortic_root``, ``parameters_global/R``) into the parameters file ``path``
+    (nested, CA's ``utilities.parameters_file``), and return the qnames it has no parameter
+    for, sorted. A parameter is found by the name the model gives it (CA's
+    ``parameter_names.model_name`` of its row) in a component holding parameters; a value
+    that changes becomes ``set_by_hand``, since nothing fitted it."""
+    if not values:
+        return []
+    read, rows_of, name_path, get_leaf, write, by_hand = _ca_from_parameters_file(
+        "read_parameters_file", "parameter_rows", "name_path", "get_leaf",
+        "write_parameters_file", "SET_BY_HAND")
+    try:
+        model_name, components = ca_from("utilities.parameter_names", "model_name",
+                                         "PARAMETER_COMPONENTS")
+    except (CaImportError, ImportError) as exc:
+        raise WorkflowUnavailable(f"{NEEDS_CA} ({exc})") from exc
+    doc = read(path)
+    places = {model_name(row["variable_name"]): name_path(row["variable_name"])
+              for row in rows_of(doc)}
+    unmatched = []
+    for qname, value in values.items():
+        component, _, variable = qname.rpartition("/")
+        leaf = get_leaf(doc, places[variable]) if (
+            component in components and variable in places) else None
+        if leaf is None:
+            unmatched.append(qname)
+        elif _number(leaf.get("value")) != float(value):
+            leaf.update(value=value, origin=by_hand, reason="chosen in CUFLynx when sent")
+    write(path, doc)
+    return sorted(unmatched)
+
+
+def _number(text) -> float | None:
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+#: The workflow keys a study manifest's ``system`` copies, so CA can generate the target again
+#: from the archive alone (``cuflynx_study.generation_inputs``).
+SYSTEM_MODULE_KEYS = ("module_library_dirs", "external_modules_dir", "use_builtin_modules")
+
+
+def sent_system(packed_workflow: bytes, module_array: str, parameters: str,
+                pack_dir: str) -> dict:
+    """The study manifest's ``system`` for a sent target: its ``module_array`` and
+    ``parameters`` (archive members beside the manifest) and the packed workflow's module
+    sources, each path made relative to the manifest by putting ``pack_dir`` in front."""
+    raw = json.loads(packed_workflow)
+    system = {"module_array": module_array, "parameters": parameters}
+    dirs = raw.get("module_library_dirs")
+    if isinstance(dirs, str):
+        dirs = [dirs]
+    if dirs:
+        system["module_library_dirs"] = [f"{pack_dir}{d}" for d in dirs]
+    if isinstance(raw.get("external_modules_dir"), str):
+        system["external_modules_dir"] = f"{pack_dir}{raw['external_modules_dir']}"
+    if "use_builtin_modules" in raw:
+        system["use_builtin_modules"] = raw["use_builtin_modules"]
+    return system
+
+
 def _ca_from_parameters_file(*names):
     try:
         ensure_ca_path()
@@ -866,10 +930,13 @@ class WorkflowManager:
                 fh.write("\n")
         return path
 
-    def calibrated_target(self, dest_dir: str) -> dict[str, bytes]:
-        """The target's module array and its parameters file with the run's merged values
-        (CA's ``write_calibrated_parameters_to``), by their file names: what a completed
-        workflow sends back to PhLynx. WorkflowError when the target is not a module array,
+    def calibrated_target(self, dest_dir: str, values: dict[str, float] | None = None,
+                          ) -> tuple[dict[str, bytes], list[str]]:
+        """What a completed workflow sends back to PhLynx: the target's module array, its
+        parameters file (nested JSON) and that file as PhLynx's parameters CSV, by their file
+        names, in that order. The values are the run's merged ones (CA's ``write_calibrated_parameters_to``)
+        with ``values`` (the tab's qnames) set over them (:func:`set_parameter_values`, whose
+        unmatched qnames come second). WorkflowError when the target is not a module array,
         or a step has no current result."""
         # CA's reading of the target: a bare module-array path names its parameters file too
         target = _ca_call("plan_workflow", self.path, self.module_library_dirs).get("target") or {}
@@ -887,11 +954,14 @@ class WorkflowManager:
         params = os.path.join(dest_dir, os.path.basename(target["parameters"]))
         _ca_call("write_calibrated_parameters_to", self.path, self.output_dir, params,
                  module_library_dirs=self.module_library_dirs)
-        with open(array, "rb") as fh:
-            files = {os.path.basename(array): fh.read()}
+        unmatched = set_parameter_values(params, values or {})
+        files = {}
+        for path in (array, params):
+            with open(path, "rb") as fh:
+                files[os.path.basename(path)] = fh.read()
         name, csv_text = phlynx_parameters_csv(params)
         files[name] = csv_text.encode("utf-8")
-        return files
+        return files, unmatched
 
     # -- running -------------------------------------------------------------
 
