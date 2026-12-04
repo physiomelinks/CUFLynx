@@ -240,7 +240,7 @@ function sendNotice(res) {
   }
   // A workflow tab's send: PhLynx opens the target at the parameters file sent with it
   const wf = res.workflow_values
-  if (wf?.reason) parts.push(`The workflow's values were not sent: ${wf.reason}.`)
+  if (wf?.reason) parts.push(`The workflow's values were not sent: ${wf.reason.replace(/\.$/, '')}.`)
   if (wf?.unmatched?.length) {
     parts.push(
       `Not in the workflow target's parameters, so PhLynx opens them at the ` +
