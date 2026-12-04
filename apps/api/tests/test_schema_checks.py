@@ -11,16 +11,30 @@ import schema_checks
 _SPEC = pathlib.Path(__file__).resolve().parents[3] / "packaging" / "cuflynx.spec"
 
 
-def _fake_libcuflynx(monkeypatch, problems):
+_PIN = {"tag": "v0.1.0", "commit": "f71da7f95c7c0cf78210af2c1917b55a2ab9b2f0"}
+
+
+def _fake_libcuflynx(monkeypatch, problems, **pinned):
     validation = types.SimpleNamespace(problems=problems)
-    schemas = types.SimpleNamespace(OBS_DATA_SCHEMA="obs_data.schema.json")
+    schemas = types.SimpleNamespace(OBS_DATA_SCHEMA="obs_data.schema.json", **pinned)
     monkeypatch.setitem(sys.modules, "libcuflynx.schemas.validation", validation)
     monkeypatch.setitem(sys.modules, "libcuflynx.schemas", schemas)
 
 
 def test_available_when_the_obs_data_schema_refuses_an_empty_file(monkeypatch):
     _fake_libcuflynx(monkeypatch, lambda name, doc: [("protocol_info", "required", "")])
-    assert schema_checks.status() == {"available": True, "reason": None}
+    assert schema_checks.status() == {"available": True, "reason": None, "physiome_schemas": None}
+
+
+def test_the_physiome_schemas_pin_is_libcuflynxs(monkeypatch):
+    _fake_libcuflynx(monkeypatch, lambda name, doc: [("x", "y", "")], PHYSIOME_SCHEMAS=dict(_PIN))
+    assert schema_checks.status()["physiome_schemas"] == _PIN
+
+
+@pytest.mark.parametrize("pinned", [{}, {"PHYSIOME_SCHEMAS": None}, {"PHYSIOME_SCHEMAS": {"commit": "f71da7f"}}])
+def test_a_libcuflynx_without_a_pin_reports_none(monkeypatch, pinned):
+    _fake_libcuflynx(monkeypatch, lambda name, doc: [("x", "y", "")], **pinned)
+    assert schema_checks.pin() is None
 
 
 def test_the_bundle_missing_a_data_file_of_jsonschema_is_reported(monkeypatch):
@@ -47,19 +61,25 @@ def test_a_check_that_finds_nothing_is_not_taken_for_working(monkeypatch):
 
 def test_a_libcuflynx_without_schema_checks_says_so(monkeypatch):
     monkeypatch.setitem(sys.modules, "libcuflynx.schemas.validation", None)
+    monkeypatch.setitem(sys.modules, "libcuflynx.schemas", None)
     status = schema_checks.status()
     assert status["available"] is False
     assert "no schema checks" in status["reason"]
+    assert status["physiome_schemas"] is None
 
 
 def test_the_installed_libcuflynx_checks_schemas():
     pytest.importorskip("libcuflynx.schemas.validation")
     pytest.importorskip("jsonschema")
-    assert schema_checks.status() == {"available": True, "reason": None}
+    status = schema_checks.status()
+    assert (status["available"], status["reason"]) == (True, None)
+    # a libcuflynx that pins physiome_schemas names a tag and commit
+    assert status["physiome_schemas"] is None or (
+        status["physiome_schemas"]["tag"] and status["physiome_schemas"]["commit"])
 
 
 def test_config_reports_it(client):
-    assert set(client.get("/api/config").json()["schema_checks"]) == {"available", "reason"}
+    assert set(client.get("/api/config").json()["schema_checks"]) == {"available", "reason", "physiome_schemas"}
 
 
 def test_the_spec_collects_the_data_jsonschema_reads_at_import():
