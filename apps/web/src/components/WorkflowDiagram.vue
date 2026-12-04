@@ -16,7 +16,8 @@
  * and arrows to or from them dashed until a run makes them steps. The step the next run
  * changes or makes is outlined, and the steps a delete would take with it (`doomed`) are
  * marked until it is confirmed or cancelled. A right-click opens a menu: on a step, its
- * settings, a run of it alone or from it (`run-only`, `run-from`), inspect, rename, delete;
+ * settings, a run of it alone or from it (`run-only`, `run-from`), inspect, copy, rename,
+ * delete;
  * on a new step, configure or delete; on empty space, a new step there, as a drop makes.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -1077,6 +1078,9 @@ function menuItems(event) {
       { id: 'run-from', label: 'Run from here', icon: 'pi pi-forward', disabled: noRun,
         title: 'Rerun it and every step after it', act: () => emit('run-from', step.id) },
       { id: 'inspect', label: 'Inspect', icon: 'pi pi-search', act: () => emit('inspect', step.id) },
+      { id: 'copy', label: 'Copy', icon: 'pi pi-copy', disabled: props.busy,
+        title: 'The copy goes right below it, with its own obs_data and params_for_id (also Ctrl+C, Ctrl+V)',
+        act: () => emit('copy', step.id) },
       ...(props.canRename ? [{ id: 'rename', label: 'Rename', icon: 'pi pi-tag',
         disabled: props.busy, act: () => emit('rename', step.id) }] : []),
       { id: 'delete', label: 'Delete', icon: 'pi pi-trash', danger: true, disabled: props.busy,
@@ -1345,27 +1349,6 @@ onBeforeUnmount(closeMenu)
           <span v-else class="wf-dot" :data-state="states[b.step.id] ?? 'not_run'" />
           <strong class="wf-id">{{ b.step.id }}</strong>
           <span class="wf-num">{{ cost(b.step) }}</span>
-          <!-- over the box's corner, so the step's name keeps its room when they are hidden -->
-          <span class="wf-actions">
-          <button
-            class="wf-delete pi pi-copy"
-            type="button"
-            title="Copy this step: the copy goes right below it, with its own obs_data and params_for_id (also Ctrl+C, Ctrl+V)"
-            :disabled="busy"
-            :data-testid="`workflow-copy-${b.step.id}`"
-            @click.stop="emit('copy', b.step.id)"
-            @dblclick.stop
-          />
-          <button
-            class="wf-delete pi pi-trash"
-            type="button"
-            title="Delete this step (its results stay in the run directory)"
-            :disabled="busy"
-            :data-testid="`workflow-delete-${b.step.id}`"
-            @click.stop="emit('delete', b.step.id)"
-            @dblclick.stop
-          />
-          </span>
         </div>
         <div class="wf-row2">
           <span class="wf-detail">{{ line2(b.step) }}</span>
@@ -1524,7 +1507,7 @@ onBeforeUnmount(closeMenu)
       Drag the chart to move along it · Ctrl/⌘ + scroll or the buttons to zoom · click a step to select it ·
       double-click to open it and see its results (Details there changes its settings) · drag a step to move it ·
       drag from a step's right-hand handle onto another to draw an arrow · double-click an arrow to change what
-      it passes · the bin deletes it · right-click a step to run, rename or delete it, or empty space in a
+      it passes · the bin deletes it · right-click a step to run, copy, rename or delete it, or empty space in a
       column to add a step
     </p>
   </div>
@@ -2033,24 +2016,6 @@ onBeforeUnmount(closeMenu)
 }
 .wf-badge.danger {
   background: color-mix(in srgb, var(--hand) 35%, transparent);
-}
-.wf-actions {
-  position: absolute;
-  top: 4px;
-  right: 6px;
-  display: flex;
-  background: var(--p-content-background, #1e1e1e);
-  border-radius: 4px;
-  opacity: 0;
-}
-.wf-node:hover .wf-actions,
-.wf-actions:focus-within {
-  opacity: 1;
-}
-/* the cost they cover */
-.wf-node:hover .wf-row1 > .wf-num,
-.wf-row1:has(.wf-actions:focus-within) > .wf-num {
-  visibility: hidden;
 }
 .wf-delete {
   border: none;
