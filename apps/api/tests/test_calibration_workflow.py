@@ -696,7 +696,8 @@ def test_a_completed_workflow_sends_its_target_back_with_the_merged_values(
     (step_workflow.parent / "whole_module_array.json").write_text('[{"name": "C"}]')
     body = _send_from_a_step_tab(client, step_workflow)
     assert body["workflow_values"] == {"sent": ["whole_module_array.json",
-                                                "whole_parameters.csv"]}
+                                                "whole_parameters.csv",
+                                                "whole_parameters.json"]}
     members = _members(body)
     assert members["whole_module_array.json"] == b'[{"name": "C"}]'
     # CA's nested JSON as the CSV PhLynx reads: <instance>/<variable>, a global by its name
@@ -705,7 +706,31 @@ def test_a_completed_workflow_sends_its_target_back_with_the_merged_values(
         "R,J_per_mol_K,8.314,given\n"
         "C/x,m,2.5,calibrated\n"
         "heart/lv/E,Pa,3e8,d\n")
-    assert "whole_parameters.json" not in members
+    # the study manifest names them as the files the flat model was generated from, which
+    # PhLynx opens the study at, with the packed workflow's module libraries (Q-0263)
+    manifest = json.loads(next(v for k, v in members.items() if k.endswith("_cuflynx_study.json")))
+    packed = json.loads(members["workflow/calibration_workflow.json"])
+    assert manifest["system"] == {
+        "module_array": "whole_module_array.json", "parameters": "whole_parameters.json",
+        **({"module_library_dirs": [f"workflow/{d}" for d in packed["module_library_dirs"]]}
+           if packed.get("module_library_dirs") else {})}
+    assert json.loads(members["whole_parameters.json"])["C"]["x"]["value"] == 2.5
+
+
+def test_the_chosen_values_are_set_over_the_merged_ones(client, step_workflow):
+    (step_workflow.parent / "whole_module_array.json").write_text('[{"name": "C"}]')
+    view = client.post("/api/workflow/view", json={"view": "left"})
+    assert view.status_code == 200, view.text
+    r = client.post("/api/phlynx/send", json={
+        "model_id": view.json()["model_id"], "source": "current",
+        "values": {"parameters/x_C": 4.0, "parameters_global/R": 8.314, "main/k": 1.0}})
+    assert r.status_code == 200, r.text
+    assert r.json()["workflow_values"]["unmatched"] == ["main/k"]
+    doc = json.loads(_members(r.json())["whole_parameters.json"])
+    assert doc["C"]["x"] == {"value": 4.0, "units": "m", "data_reference": "calibrated",
+                             "origin": "set_by_hand", "reason": "chosen in CUFLynx when sent"}
+    # unchanged, so not marked
+    assert doc["global"]["R"] == {"value": 8.314, "units": "J_per_mol_K", "data_reference": "given"}
 
 
 def test_an_incomplete_workflow_says_why_it_sent_no_values(client, monkeypatch, step_workflow):
@@ -713,7 +738,10 @@ def test_an_incomplete_workflow_says_why_it_sent_no_values(client, monkeypatch, 
     body = _send_from_a_step_tab(client, step_workflow)
     assert body["workflow_values"] == {"sent": [],
                                        "reason": "steps ['right'] have no current result"}
-    assert "whole_parameters.csv" not in _members(body)
+    members = _members(body)
+    assert "whole_parameters.csv" not in members
+    manifest = json.loads(next(v for k, v in members.items() if k.endswith("_cuflynx_study.json")))
+    assert "system" not in manifest
 
 
 def _members(send_body):

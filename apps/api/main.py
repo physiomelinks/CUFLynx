@@ -2216,9 +2216,11 @@ def phlynx_send(req: PhlynxSendRequest):
     workflow_values = None
     if workflow.loaded and _workflow_view_models.get(req.model_id) == workflow.path:
         workflow_files = _packed_workflow()
-        # A completed workflow also sends back its target with the merged values, for
-        # PhLynx to re-import; otherwise the response says why not.
-        returned, workflow_values = _calibrated_target()
+        # A completed workflow also sends back its target with the merged values and the
+        # chosen ones over them, for PhLynx to open (Q-0263); otherwise the response says why not.
+        returned, workflow_values = _calibrated_target(values)
+        if returned:
+            study["system"] = _sent_system(returned, workflow_files)
     try:
         blob, report = omex_export.build_archive(
             # decoded, not read_text: universal newlines would rewrite \r\n line endings
@@ -2270,19 +2272,32 @@ def phlynx_send(req: PhlynxSendRequest):
     }
 
 
-def _calibrated_target() -> tuple[dict[str, bytes] | None, dict]:
-    """The open workflow's target with its run's merged values (``{name: bytes}``), or None,
-    and what the send says of it."""
+def _calibrated_target(values: dict[str, float] | None = None,
+                       ) -> tuple[dict[str, bytes] | None, dict]:
+    """The open workflow's target with its run's merged values and ``values`` over them
+    (``{name: bytes}``), or None, and what the send says of it: the files sent, and the
+    chosen values its parameters file has no place for (``unmatched``)."""
     dest = UPLOAD_DIR / "workflow_values" / uuid.uuid4().hex
     try:
-        files = workflow.calibrated_target(str(dest))
-    except workflow_manager.WorkflowError as exc:
-        return None, {"sent": [], "reason": str(exc)}
-    except workflow_manager.WorkflowUnavailable as exc:
+        files, unmatched = workflow.calibrated_target(str(dest), values)
+    except (workflow_manager.WorkflowError, workflow_manager.WorkflowUnavailable) as exc:
         return None, {"sent": [], "reason": str(exc)}
     finally:
         shutil.rmtree(dest, ignore_errors=True)
-    return files, {"sent": sorted(files)}
+    said = {"sent": sorted(files)}
+    if unmatched:
+        said["unmatched"] = unmatched
+    return files, said
+
+
+def _sent_system(returned: dict[str, bytes], workflow_files: dict[str, bytes]) -> dict:
+    """The study manifest's ``system`` naming the sent target's module array and parameters
+    file, the files its flat CellML was generated from. PhLynx opens the study at these
+    values rather than the packed workflow's own (Q-0263)."""
+    array, parameters = list(returned)[:2]   # calibrated_target's order
+    return workflow_manager.sent_system(
+        workflow_files[omex_import.PACKED_WORKFLOW_NAME], array, parameters,
+        omex_import.WORKFLOW_DIR)
 
 
 def _study_for_archive(stem: str, output_dir: str) -> tuple[dict, dict]:
