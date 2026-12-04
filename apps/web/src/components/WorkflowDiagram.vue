@@ -890,6 +890,16 @@ function boxStyle(b) {
   return { left: `${b.x + dx}px`, top: `${b.y + dy}px`, width: `${W}px`, height: `${H}px` }
 }
 
+/** Whether a step failed: its state, or an error kept from its last run. */
+function isFailed(step) {
+  return !step.draft && (props.states[step.id] === 'failed' || !!props.results[step.id]?.error)
+}
+
+/** A failed step's badge: centred on its box's top-right corner (outside the box, which clips). */
+function failedBadgeStyle(left, top) {
+  return { left: `${parseFloat(left) + W}px`, top: `${parseFloat(top)}px` }
+}
+
 /** A box's handle: centred on its outer right edge, half way down -- where an arrow starts. */
 const PORT = 14
 function portStyle(b) {
@@ -1277,9 +1287,8 @@ onBeforeUnmount(closeMenu)
         <div class="wf-tag">{{ originTag(ob.origin) }}</div>
       </div>
 
+      <template v-for="sb in summaries" :key="sb.id">
       <div
-        v-for="sb in summaries"
-        :key="sb.id"
         class="wf-box wf-summary"
         :class="`worst-${sb.worst}`"
         :style="{ left: `${sb.x}px`, top: `${sb.y}px`, width: `${W}px`, height: `${H}px` }"
@@ -1294,6 +1303,14 @@ onBeforeUnmount(closeMenu)
         <div class="wf-row2"><span class="wf-detail">{{ sb.counts }}</span></div>
         <div class="wf-tag">folded · click to show them</div>
       </div>
+      <span
+        v-if="sb.worst === 'failed'"
+        class="wf-failed-badge"
+        :style="failedBadgeStyle(sb.x, sb.y)"
+        title="a step in this column failed"
+        :data-testid="`workflow-col-failed-${sb.col}`"
+      >!</span>
+      </template>
 
       <template v-for="b in shownBoxes" :key="b.step.id">
       <div
@@ -1307,7 +1324,7 @@ onBeforeUnmount(closeMenu)
           over: drawing && drawing.over === b.step.id && drawing.source !== b.step.id && !drawing.blocked,
           blocked: drawing && drawing.over === b.step.id && drawing.blocked,
           'set-action': b.step.action === 'set',
-          failed: !b.step.draft && (states[b.step.id] === 'failed' || !!results[b.step.id]?.error),
+          failed: isFailed(b.step),
         }]"
         :style="boxStyle(b)"
         :title="b.step.draft ? draftHelp : data(b.step)"
@@ -1384,6 +1401,13 @@ onBeforeUnmount(closeMenu)
         :data-testid="`workflow-port-${b.step.id}`"
         @pointerdown.stop="onPortDown($event, b.step.id)"
       />
+      <span
+        v-if="isFailed(b.step)"
+        class="wf-failed-badge"
+        :style="failedBadgeStyle(boxStyle(b).left, boxStyle(b).top)"
+        :title="results[b.step.id]?.error ?? 'this step failed'"
+        :data-testid="`workflow-failed-${b.step.id}`"
+      >!</span>
       </template>
 
       <div
@@ -1502,6 +1526,7 @@ onBeforeUnmount(closeMenu)
       <span class="k tocal">to be calibrated</span>
       <span class="k inherited">inherited: from the model</span>
       <span class="k unrecorded">origin not recorded</span>
+      <span class="k failed">failed: its last run did not finish</span>
     </div>
     <p class="wf-help">
       Drag the chart to move along it · Ctrl/⌘ + scroll or the buttons to zoom · click a step to select it ·
@@ -1795,6 +1820,28 @@ onBeforeUnmount(closeMenu)
 }
 /* the handle an arrow is drawn from: a dot centred on a box's right edge, shown on hover.
    It is the box's next sibling (portStyle places it), since the box clips what crosses it. */
+.wf-failed-badge {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #e84a5f;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--p-content-background, #1e1e1e);
+  pointer-events: none;
+  z-index: 3;
+}
+.wf-far .wf-failed-badge {
+  width: min(calc(18px / var(--wf-scale)), 44px);
+  height: min(calc(18px / var(--wf-scale)), 44px);
+  line-height: min(calc(18px / var(--wf-scale)), 44px);
+  font-size: min(calc(12px / var(--wf-scale)), 29px);
+}
 .wf-port {
   position: absolute;
   box-sizing: border-box;
@@ -2005,7 +2052,6 @@ onBeforeUnmount(closeMenu)
 .wf-badge.warn {
   background: color-mix(in srgb, #d29922 40%, transparent);
 }
-.wf-box.wf-node.failed { border-color: #e84a5f; }
 .wf-error {
   font-size: 0.64rem;
   line-height: 1.1;
@@ -2051,7 +2097,6 @@ onBeforeUnmount(closeMenu)
 .wf-summary.worst-done { border-color: #3fb950; }
 .wf-summary.worst-stale { border-color: #d29922; }
 .wf-summary.worst-running { border-color: #ffc000; }
-.wf-summary.worst-failed { border-color: #e84a5f; }
 .wf-summary.worst-not_run { border-color: #888; }
 .wf-fold {
   border: 0;
@@ -2100,6 +2145,7 @@ onBeforeUnmount(closeMenu)
 .wf-key .derived::before { border-color: var(--derived); }
 .wf-key .unrecorded::before { border: 2px dotted var(--hand); }
 .wf-key .tocal::before { border-color: var(--inherited); }
+.wf-key .failed::before { border: none; border-radius: 50%; background: #e84a5f; }
 .wf-help {
   margin: 0.3rem 0 0;
   font-size: 0.75rem;
