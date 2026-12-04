@@ -278,6 +278,27 @@ def test_a_set_step_has_no_tab(client, opened):
     assert r.status_code == 422 and "set step" in r.json()["detail"]
 
 
+def test_closing_the_workflow_while_it_is_described_does_not_fail(client, opened, monkeypatch):
+    """Close workflow landing while ``GET /api/workflow`` reads the run (T-0548): the answer
+    is the workflow as it was when the read began, not a 500 from a run dir gone to None."""
+    run_dir = main.workflow.output_dir
+    os.makedirs(run_dir, exist_ok=True)
+    fake = sys.modules["libcuflynx.calibration_workflow"]
+    status = fake.workflow_status
+
+    def closed_while_read(path, output_dir, module_library_dirs=None):
+        assert client.post("/api/workflow/close").status_code == 200
+        return status(path, output_dir, module_library_dirs)
+
+    monkeypatch.setattr(fake, "workflow_status", closed_while_read)
+    r = client.get("/api/workflow")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["output_dir"] == run_dir
+    assert body["status"]["steps"]["fit-k"]["status"] == "done"
+    assert not main.workflow.loaded
+
+
 # ---------------------------------------------------------------------------
 # results of steps that are not calibrations
 # ---------------------------------------------------------------------------
