@@ -364,7 +364,8 @@ jobs:
           checks = d.get("schema_checks") or {}
           if not checks.get("available"):
               sys.exit(f"input files are not checked against their schemas: {checks.get('reason')}")
-          print("schema checks OK")
+          pin = checks.get("physiome_schemas") or {}
+          print(f"schema checks OK, physiome_schemas {pin.get('tag', 'not pinned')}")
           PY
 
           # Point it at circulatory_autogen, exactly as a user does in Settings.
