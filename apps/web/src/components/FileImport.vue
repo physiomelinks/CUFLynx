@@ -238,6 +238,15 @@ function sendNotice(res) {
         `pick them up: ${res.outside_parameters.join(', ')}.`,
     )
   }
+  // A workflow tab's send: PhLynx opens the target at the parameters file sent with it
+  const wf = res.workflow_values
+  if (wf?.reason) parts.push(`The workflow's values were not sent: ${wf.reason.replace(/\.$/, '')}.`)
+  if (wf?.unmatched?.length) {
+    parts.push(
+      `Not in the workflow target's parameters, so PhLynx opens them at the ` +
+        `target's values: ${wf.unmatched.join(', ')}.`,
+    )
+  }
   return parts.join(' ')
 }
 
