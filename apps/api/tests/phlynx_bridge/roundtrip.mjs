@@ -51,8 +51,8 @@ globalThis.Node = dom.window.Node
 // PhLynx is a Vite app: extensionless imports, `.json` imports without an import
 // attribute, `import.meta.glob`, its aliases and `define`s. So its modules are
 // loaded through its own Vite with its own config, as `yarn dev` would load them,
-// rather than by plain Node, which handles none of those. Its packages (pinia,
-// jszip) come through a module of PhLynx's root importing them, so they are the
+// rather than by plain Node, which handles none of those. Its packages (pinia)
+// come through a module of PhLynx's root importing them, so they are the
 // instances PhLynx's code gets: a second pinia would leave PhLynx's store with
 // "no active Pinia".
 const PACKAGES = 'virtual:cuflynx-bridge-packages'
@@ -60,7 +60,7 @@ const packagesModule = {
   name: 'cuflynx-bridge-packages',
   resolveId: (id) => (id === PACKAGES ? `\0${PACKAGES}` : undefined),
   load: (id) => (id === `\0${PACKAGES}`
-    ? "export { setActivePinia, createPinia } from 'pinia'\nexport { default as JSZip } from 'jszip'\n"
+    ? "export { setActivePinia, createPinia } from 'pinia'\n"
     : undefined),
 }
 const { createServer } = await load(fromPhlynx, 'vite')
@@ -76,11 +76,11 @@ const vite = await createServer({
 })
 const phlynx = (path) => vite.ssrLoadModule(path)
 
-const { extractOmexArchive, importOmexFile } = await phlynx('/src/services/import/omex.js')
-const { parseCellMLConnections } = await phlynx('/src/services/import/parseCellmlConnections.js')
-const { generateOmexArchive } = await phlynx('/src/services/compress.js')
-const { useOmexStore } = await phlynx('/src/stores/omexStore.js')
-const { setActivePinia, createPinia, JSZip } = await phlynx(PACKAGES)
+// PhLynx's exchange entry point (src/services/exchange/cuflynx.js) opens the archive as PhLynx's import does and exports
+// it straight back. PhLynx keeps its path and signature stable and tests it against a CUFLynx send in its own CI, so
+// nothing here copies PhLynx's import paths or its rule for which files an export keeps.
+const { roundTripOmex } = await phlynx('/src/services/exchange/cuflynx.js')
+const { setActivePinia, createPinia } = await phlynx(PACKAGES)
 
 setActivePinia(createPinia())
 
@@ -90,49 +90,8 @@ const buf = await readFile(inPath)
 const ab = new ArrayBuffer(buf.length)
 new Uint8Array(ab).set(buf)
 
-// --- PhLynx receives it ---
-const payload = await extractOmexArchive(new Map([['omex', new Map([['study.omex', { isValid: true, payload: ab }]])]]))
-const result = await importOmexFile(payload.omex, () => {})
+const { blob, report } = await roundTripOmex(ab)
+await writeFile(outPath, new Uint8Array(await blob.arrayBuffer()))
 
-// --- PhLynx puts it on the canvas ---
-const zip = await JSZip.loadAsync(ab)
-const cellmlText = await zip.file(result.files.cellml).async('string')
-const parsed = parseCellMLConnections(cellmlText, result.files.cellml)
-
-// --- PhLynx sends it back ---
-// `preservedExtras` is what WorkspaceArea.vue keeps: every member that is not
-// one of the four PhLynx owns.
-const critical = [result.files.cellml, result.files.simulationJson, result.files.sedml, result.files.flowSnapshot].filter(Boolean)
-const extras = []
-for (const e of result.extras) {
-  if (critical.includes(e.location)) continue
-  const f = zip.file(e.location)
-  if (f) extras.push({ location: e.location, format: e.format, payload: await f.async('arraybuffer') })
-}
-useOmexStore().preservedExtras = extras
-
-const returned = await generateOmexArchive(
-  { blob: cellmlText },
-  // compress.js writes this straight into the zip, so it must already be text.
-  JSON.stringify({ nodeData: parsed.nodes, edgeData: parsed.edges, mathLibrary: {} }),
-  { simulationSettings: { initialPoint: 0, startingPoint: 0, endingPoint: 1, pointInterval: 0.01 } },
-  {
-    cellmlFileName: result.files.cellml,
-    // buildSimulationJson reads `voi` before its own empty-selection guard.
-    extractedData: { voi: { componentName: 'environment', name: 'time', units: 'second' }, mappedParameters: {} },
-  },
-)
-const blob = returned?.blob ?? returned
-const bytes = blob instanceof Uint8Array ? blob : new Uint8Array(await blob.arrayBuffer())
-await writeFile(outPath, bytes)
-
-console.log(JSON.stringify({
-  opened: Boolean(result.files.cellml),
-  cellml: result.files.cellml,
-  flow_snapshot: result.files.flowSnapshot,
-  extras_in: result.extras.map((e) => e.location),
-  canvas_nodes: parsed.nodes.map((n) => n?.data?.name ?? n?.name ?? n?.id),
-  canvas_edges: parsed.edges.length,
-  returned_members: Object.keys((await JSZip.loadAsync(bytes)).files),
-}))
+console.log(JSON.stringify(report))
 await vite.close()
