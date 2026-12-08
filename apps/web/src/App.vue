@@ -869,6 +869,8 @@ const workflowEditor = {
   unlink: (arrow) => wf.unlink(arrow),
   place: (node, col, row) => wf.place(node, col, row),
   placeMany: (positions) => wf.placeMany(positions),
+  nameColumn: (col, name) => wf.nameColumn(col, name),
+  shiftColumnNames: (fromCol) => wf.shiftColumnNames(fromCol),
   addDraft: async (col, row, onTarget, boxModel, action) => {
     if (wf.target.value.mode === 'new_workflow') {
       if (!(await startEmptyWorkflow())) return null

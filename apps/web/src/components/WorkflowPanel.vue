@@ -305,6 +305,9 @@ const progressText = computed(() => {
         <template v-if="workingDir">Runs go to <code>{{ `${workingDir}/workflow/<name>/output` }}</code>, beside the workflow.</template>
         <template v-else>Runs go to the working dir, once one is set.</template>
       </p>
+      <div v-if="blank" class="wf-toolbar">
+        <slot name="toolbar" />
+      </div>
       <slot
         v-if="blank"
         name="steps"
@@ -427,6 +430,76 @@ const progressText = computed(() => {
         {{ jobError }}
       </Message>
 
+      <!-- one row: the host's tools (the Workflow view's New step), then the run's -->
+      <div class="wf-toolbar" data-testid="workflow-toolbar">
+        <slot name="toolbar" />
+        <div class="wf-run">
+          <label class="wf-label" for="wf-cores">Cores</label>
+          <InputNumber
+            v-model="numCores"
+            input-id="wf-cores"
+            :min="1"
+            :max="256"
+            size="small"
+            :invalid="coresInvalid"
+            :title="coresInvalid ? 'No mpiexec for the selected interpreter: run on one core' : ''"
+          />
+        </div>
+        <label class="wf-check" :title="calibratedTitle">
+          <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
+          Write calibrated values
+        </label>
+        <div class="wf-row wf-buttons">
+          <Button
+            label="Run workflow"
+            icon="pi pi-play"
+            size="small"
+            :disabled="!canRun || coresInvalid"
+            data-testid="workflow-run"
+            @click="run()"
+          />
+          <Button
+            v-if="selectedStep"
+            :label="`Run from ${selectedStep.id}`"
+            size="small"
+            outlined
+            :disabled="!canRun || coresInvalid"
+            data-testid="workflow-run-from"
+            @click="run({ fromStep: selectedStep.id })"
+          />
+          <Button
+            v-if="selectedStep"
+            :label="`Run up to ${selectedStep.id}`"
+            size="small"
+            outlined
+            :disabled="!canRun || coresInvalid"
+            title="Every step it takes from, then it"
+            data-testid="workflow-run-to"
+            @click="run({ toStep: selectedStep.id })"
+          />
+          <Button
+            v-if="selectedStep"
+            :label="`Run only ${selectedStep.id}`"
+            size="small"
+            outlined
+            :disabled="!canRun || coresInvalid"
+            data-testid="workflow-run-only"
+            @click="run({ only: selectedStep.id })"
+          />
+          <Button
+            label="Export .omex"
+            icon="pi pi-download"
+            size="small"
+            text
+            :loading="exporting"
+            :disabled="running || !!described?.plan_error"
+            title="The workflow and every file it needs to run again (no results), as one archive"
+            data-testid="workflow-export"
+            @click="exportArchive()"
+          />
+        </div>
+      </div>
+
       <slot
         name="steps"
         :run="run"
@@ -494,71 +567,6 @@ const progressText = computed(() => {
       </ol>
       </slot>
 
-      <div class="wf-run">
-        <label class="wf-label" for="wf-cores">Cores</label>
-        <InputNumber
-          v-model="numCores"
-          input-id="wf-cores"
-          :min="1"
-          :max="256"
-          size="small"
-          :invalid="coresInvalid"
-          :title="coresInvalid ? 'No mpiexec for the selected interpreter: run on one core' : ''"
-        />
-      </div>
-      <label class="wf-check" :title="calibratedTitle">
-        <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
-        Write the calibrated values beside the target
-      </label>
-      <div class="wf-row wf-buttons">
-        <Button
-          label="Run workflow"
-          icon="pi pi-play"
-          size="small"
-          :disabled="!canRun || coresInvalid"
-          data-testid="workflow-run"
-          @click="run()"
-        />
-        <Button
-          v-if="selectedStep"
-          :label="`Run from ${selectedStep.id}`"
-          size="small"
-          outlined
-          :disabled="!canRun || coresInvalid"
-          data-testid="workflow-run-from"
-          @click="run({ fromStep: selectedStep.id })"
-        />
-        <Button
-          v-if="selectedStep"
-          :label="`Run up to ${selectedStep.id}`"
-          size="small"
-          outlined
-          :disabled="!canRun || coresInvalid"
-          title="Every step it takes from, then it"
-          data-testid="workflow-run-to"
-          @click="run({ toStep: selectedStep.id })"
-        />
-        <Button
-          v-if="selectedStep"
-          :label="`Run only ${selectedStep.id}`"
-          size="small"
-          outlined
-          :disabled="!canRun || coresInvalid"
-          data-testid="workflow-run-only"
-          @click="run({ only: selectedStep.id })"
-        />
-        <Button
-          label="Export .omex"
-          icon="pi pi-download"
-          size="small"
-          text
-          :loading="exporting"
-          :disabled="running || !!described?.plan_error"
-          title="The workflow and every file it needs to run again (no results), as one archive"
-          data-testid="workflow-export"
-          @click="exportArchive()"
-        />
-      </div>
       <p v-if="exported" class="wf-hint" data-testid="workflow-exported">
         <template v-if="exported.error">{{ exported.error }}</template>
         <a v-else :href="exported.download_url" :download="exported.filename">
@@ -792,6 +800,23 @@ const progressText = computed(() => {
   display: flex;
   align-items: center;
   gap: 0.4rem;
+}
+.wf-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1rem;
+  margin: 0.3rem 0 0.4rem;
+}
+.wf-toolbar .wf-check {
+  margin: 0;
+}
+/* the run buttons wrap one by one with the rest of the row, not as one block */
+.wf-toolbar .wf-buttons {
+  display: contents;
+}
+.wf-toolbar :deep(.p-inputnumber-input) {
+  width: 4rem;
 }
 .wf-running {
   position: sticky;

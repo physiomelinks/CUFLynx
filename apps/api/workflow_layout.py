@@ -3,6 +3,8 @@
 Two kinds of thing live here, in ``<workflow stem>.layout.json`` beside the workflow file
 (CUFLynx's own file: CA never reads it, and the workflow means the same without it):
 
+* **columns** -- ``{col: name}``: a stage column's own name, by the column in the layout's
+  numbering (what a box's ``col`` pushes it to), given on the chart in place of "Stage n".
 * **positions** -- ``{id: {col, row}}``: the column a box is pushed to (never left of what it
   takes from: the chart keeps every arrow pointing right) and its order within the column.
 * **drafts** and **pending links** -- a step the user has put on the chart with **New step**
@@ -50,15 +52,17 @@ def layout_path(workflow_path: str) -> str:
 
 
 def read(workflow_path: str) -> dict:
-    """The layout of a workflow: ``{positions, drafts, links}`` (empty when there is none)."""
-    out = {"positions": {}, "drafts": [], "links": []}
+    """The layout of a workflow: ``{positions, drafts, links, columns}`` (empty when there is
+    none)."""
+    out = {"positions": {}, "drafts": [], "links": [], "columns": {}}
     try:
         with open(layout_path(workflow_path), encoding="utf-8") as handle:
             raw = json.load(handle)
     except (OSError, ValueError):
         return out
     if isinstance(raw, dict):
-        for key, kind in (("positions", dict), ("drafts", list), ("links", list)):
+        for key, kind in (("positions", dict), ("drafts", list), ("links", list),
+                          ("columns", dict)):
             if isinstance(raw.get(key), kind):
                 out[key] = raw[key]
     return out
@@ -104,6 +108,47 @@ def set_positions(workflow_path: str, positions: dict) -> dict:
         if not _known(workflow_path, layout, node):
             raise StudyWorkflowError(f"the workflow has no step {node!r}")
         layout["positions"][node] = {"col": max(0, int(at["col"])), "row": float(at["row"])}
+    write(workflow_path, layout)
+    return layout
+
+
+# -- column names --------------------------------------------------------------------------
+
+#: The longest name a column takes.
+COLUMN_NAME_MAX = 60
+
+
+def set_column_name(workflow_path: str, col: int, name: str) -> dict:
+    """Name the stage column ``col`` (the layout's numbering); an empty name gives it back its
+    own ("Stage n")."""
+    layout = read(workflow_path)
+    col = int(col)
+    if col < 0:
+        raise StudyWorkflowError("a column is numbered from 0")
+    name = " ".join(str(name or "").split())
+    if len(name) > COLUMN_NAME_MAX:
+        raise StudyWorkflowError(f"a column's name is at most {COLUMN_NAME_MAX} characters")
+    if name:
+        layout["columns"][str(col)] = name
+    else:
+        layout["columns"].pop(str(col), None)
+    write(workflow_path, layout)
+    return layout
+
+
+def shift_column_names(workflow_path: str, from_col: int) -> dict:
+    """A new column at ``from_col``: every name from there on moves one column on, with the
+    boxes it names."""
+    layout = read(workflow_path)
+    from_col = int(from_col)
+    names = {}
+    for key, name in layout["columns"].items():
+        try:
+            col = int(key)
+        except ValueError:
+            continue
+        names[str(col + 1 if col >= from_col else col)] = name
+    layout["columns"] = names
     write(workflow_path, layout)
     return layout
 

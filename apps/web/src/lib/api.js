@@ -1102,6 +1102,18 @@ export async function placeWorkflowNodes(positions) {
   return data
 }
 
+/** Name a stage column of the chart (`col` in the layout's numbering); '' gives its own back. */
+export async function nameWorkflowColumn(col, name) {
+  const { data } = await axios.post(url('/api/workflow/column'), { col, name })
+  return data
+}
+
+/** A new stage at `fromCol`: the column names from there on move one column on. */
+export async function shiftWorkflowColumnNames(fromCol) {
+  const { data } = await axios.post(url('/api/workflow/column/shift'), { from_col: fromCol })
+  return data
+}
+
 /**
  * Make an after-target new step a simulation of the merged target: its protocol (`obsData`,
  * else the study `modelId`'s obs_data), `outputs` recorded, swept `parameters`

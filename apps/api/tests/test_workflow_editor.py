@@ -1096,3 +1096,25 @@ def test_a_new_workflow_needs_a_working_dir(client, fake_runs):
     r = client.post("/api/workflow/new", json={"model_id": model_id})
     assert r.status_code == 422
     assert "working dir" in r.json()["detail"]
+
+
+def test_a_stage_column_takes_a_name_that_moves_with_a_new_stage_before_it(
+        client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+
+    r = client.post("/api/workflow/column", json={"col": 0, "name": "  first   fits "})
+    assert r.status_code == 200, r.text
+    assert r.json()["layout"]["columns"] == {"0": "first fits"}
+    assert client.post("/api/workflow/column", json={"col": 2, "name": "later"}).status_code == 200
+
+    # a new stage at column 1: the name of column 2 moves on, column 0's stays
+    r = client.post("/api/workflow/column/shift", json={"from_col": 1})
+    assert r.json()["layout"]["columns"] == {"0": "first fits", "3": "later"}
+
+    # an empty name gives the column its own back
+    r = client.post("/api/workflow/column", json={"col": 0, "name": ""})
+    assert r.json()["layout"]["columns"] == {"3": "later"}
+    r = client.post("/api/workflow/column", json={"col": 0, "name": "x" * 61})
+    assert r.status_code == 422
