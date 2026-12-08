@@ -8,7 +8,7 @@
  * values are named in the target, the run itself and the run directory. This
  * panel only shows what the server reports from CA.
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { KIND_WORDS, SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { errorMessage, exportWorkflow } from '../lib/api'
 import Button from 'primevue/button'
@@ -112,6 +112,25 @@ const canRun = computed(
 // What CA warns about the workflow itself (steps that give one parameter the same box): CA's
 // own message, shown as a warning. What CA refuses is plan_error, which stops the run.
 const problems = computed(() => props.described?.problems ?? [])
+
+// The explanatory text at the top (what a workflow is, where runs go, the file's path): hidden
+// unless asked for, and remembered in this browser. Warnings and errors are always shown.
+const DETAILS_KEY = 'cuflynx-workflow-details'
+function storedDetails() {
+  try {
+    return localStorage.getItem(DETAILS_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const showDetails = ref(storedDetails())
+watch(showDetails, (on) => {
+  try {
+    localStorage.setItem(DETAILS_KEY, on ? '1' : '0')
+  } catch {
+    // no storage (a private window): the choice lasts this page only
+  }
+})
 const coresInvalid = computed(() => numCores.value > 1 && !props.mpiexecAvailable)
 
 // The target as CA reads it, and whether it is an external Python model.
@@ -241,17 +260,26 @@ const progressText = computed(() => {
           data-testid="workflow-reopen-run"
           @click="browseRun = true"
         />
+        <Button
+          :icon="showDetails ? 'pi pi-eye-slash' : 'pi pi-info-circle'"
+          size="small"
+          text
+          :title="showDetails ? 'Hide the explanatory text and paths' : 'Show what a workflow is, where its runs go and its file'"
+          :aria-pressed="showDetails"
+          data-testid="workflow-details-toggle"
+          @click="showDetails = !showDetails"
+        />
       </div>
     </div>
     <template v-if="!loaded">
-      <p class="wf-intro">
+      <p v-if="showDetails" class="wf-intro" data-testid="workflow-intro">
         A <strong>calibration workflow</strong> runs calibrations in order -- each a model,
         an obs_data and a params_for_id, later ones taking earlier ones' values -- and
         merges the results into one target model, repeating all of it with one click. A
         model is a module array, a module of a module library or an external Python model
         (a <code>.py</code>).
       </p>
-      <Message v-if="!moduleLibraryDirs.length" severity="info" :closable="false">
+      <Message v-if="showDetails && !moduleLibraryDirs.length" severity="info" :closable="false">
         No module library is set.
         <a href="#" data-testid="workflow-open-settings" @click.prevent="emit('open-settings')">
           Add one in Settings
@@ -273,7 +301,7 @@ const progressText = computed(() => {
           @click="openPath(offered.path)"
         />
       </Message>
-      <p class="wf-hint">
+      <p v-if="showDetails" class="wf-hint">
         <template v-if="workingDir">Runs go to <code>{{ `${workingDir}/workflow/<name>/output` }}</code>, beside the workflow.</template>
         <template v-else>Runs go to the working dir, once one is set.</template>
       </p>
@@ -332,7 +360,7 @@ const progressText = computed(() => {
         <div class="wf-plan-error">{{ described.plan_error }}</div>
       </Message>
       <p v-if="workflow.description" class="wf-hint">{{ workflow.description }}</p>
-      <p class="wf-hint" :title="described.path">
+      <p v-if="showDetails" class="wf-hint" :title="described.path" data-testid="workflow-paths">
         <code>{{ described.path }}</code><br />
         Run directory: <code>{{ described.output_dir }}</code>
       </p>
