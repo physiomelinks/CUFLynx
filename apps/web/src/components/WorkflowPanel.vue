@@ -33,6 +33,9 @@ const props = defineProps({
   busy: { type: Boolean, default: false },
   // No run of the open workflow now (the Workflow view shows a new, blank one).
   runBlocked: { type: Boolean, default: false },
+  // The blank chart of New workflow (#512): its steps area (New step, the chart) is shown
+  // even with no workflow open, so the first box can be put on it before any run.
+  blank: { type: Boolean, default: false },
   offered: { type: Object, default: null },
   // A step's parameters nothing gives a value ({step_id, names}), for its protocol to set.
   unset: { type: Object, default: null },
@@ -274,6 +277,14 @@ const progressText = computed(() => {
         <template v-if="workingDir">Runs go to <code>{{ `${workingDir}/workflow/<name>/output` }}</code>, beside the workflow.</template>
         <template v-else>Runs go to the working dir, once one is set.</template>
       </p>
+      <slot
+        v-if="blank"
+        name="steps"
+        :run="run"
+        :can-run="false"
+        :running="running"
+        :cancel="() => emit('cancel')"
+      />
     </template>
 
     <template v-else>

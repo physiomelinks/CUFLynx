@@ -4371,7 +4371,8 @@ def _external_draft_plan(configured: str, config: dict):
     # against the workflow's folder, and none at all when it is the target (a step with no
     # model runs on the target)
     model = study_workflow.resolved_model(draft["model"], os.path.dirname(path))
-    target = study_workflow.resolved_model(builder.to_dict().get("target"), os.path.dirname(path))
+    # builder.target, not to_dict(): a workflow with no steps yet (#512) has no to_dict
+    target = study_workflow.resolved_model(builder.target, os.path.dirname(path))
     config["study_model"] = None if model == target else model
     return plan, [_study_note(
         f"this run makes {draft['id']} a step of {builder.name} on "
@@ -5292,6 +5293,47 @@ def workflow_load(req: WorkflowLoadRequest) -> dict:
     else:
         described = _open_workflow_file(req.path.strip(), outputs_dir)
         study_workflow.remember_workflow(outputs_dir, req.path.strip())
+    return _with_warm_up(described)
+
+
+class WorkflowNewRequest(BaseModel):
+    #: The study whose model is the new workflow's target.
+    model_id: str
+    #: The user's working dir, where the workflow is written.
+    config_outputs_dir: str = ""
+
+
+@app.post("/api/workflow/new")
+def workflow_new(req: WorkflowNewRequest) -> dict:
+    """Start a new workflow of the study's model with no steps yet, and open it, so New step
+    can put boxes on its chart before any run (#512). The first run or form that makes a
+    step makes it a workflow CA accepts (``study_workflow.create_empty``)."""
+    working = _working_dir_arg(req.config_outputs_dir)
+    if not working:
+        raise HTTPException(status_code=422, detail=(
+            "choose a working dir first: a workflow is written into it"))
+    record = _get_model(req.model_id)
+    running = _study_running_step()
+    if workflow.busy or running:
+        raise HTTPException(status_code=409, detail=(
+            f"step {running or 'a step'} of a workflow is running; start a new one when it "
+            f"has finished"))
+    _bind_working_dir(record, working)
+    model_type = engine.model_type
+    model_path = getattr(record, "study_target", None) or (
+        str(record.path) if model_type == "external_python" else _model_file(record))
+    try:
+        target = study_workflow.target_model(model_path, model_type)
+        if target is None:
+            raise HTTPException(status_code=422, detail=(
+                f"a {model_type} model has no workflow form, so it cannot be a workflow's "
+                f"target"))
+        with study_workflow.lock():
+            path = study_workflow.create_empty(working, target)
+    except (study_workflow.StudyWorkflowError, ValueError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=f"the new workflow: {exc}") from exc
+    described = _open_workflow_file(path, working)
+    study_workflow.remember_workflow(working, path)
     return _with_warm_up(described)
 
 

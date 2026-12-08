@@ -1136,6 +1136,18 @@ export async function loadWorkflow({ path = '', runDir = '', workingDir = '' } =
   return data
 }
 
+/**
+ * Start a new workflow of the study's model in the working dir, with no steps yet, and open
+ * it: New step puts boxes on it before any run (#512).
+ */
+export async function newWorkflowFile(modelId, workingDir) {
+  const { data } = await axios.post(url('/api/workflow/new'), {
+    model_id: modelId,
+    config_outputs_dir: workingDir,
+  })
+  return data
+}
+
 /** Open an uploaded calibration_workflow.json (a browser cannot name its path). */
 export async function uploadWorkflow(file, workingDir = '') {
   const form = new FormData()

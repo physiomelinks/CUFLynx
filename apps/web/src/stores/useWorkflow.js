@@ -28,6 +28,7 @@ import {
   getWorkflowStatus,
   getWorkflowWarmUp,
   loadWorkflow,
+  newWorkflowFile,
   openWorkflowView,
   runWorkflow,
   saveWorkflowStepInput,
@@ -403,6 +404,23 @@ export function useWorkflow(options = {}) {
     return d
   }
 
+  /**
+   * Make the blank chart of New workflow a workflow, written with no steps yet, so New step
+   * can put boxes on it before any run (#512). Its description, or null (`error` says why).
+   */
+  async function startEmpty(modelId, workingDir) {
+    const d = await guarded(() => newWorkflowFile(modelId, workingDir))
+    if (!d) return null
+    described.value = d
+    selected.value = null
+    view.value = null
+    offered.value = null
+    unset.value = null
+    resetJob()
+    target.value = { mode: 'default' }
+    return d
+  }
+
   /** The working dir changed: show its study workflow, not another folder's. */
   async function followWorkingDir(dir) {
     const before = described.value?.path ?? null
@@ -727,6 +745,7 @@ export function useWorkflow(options = {}) {
     workflows,
     pendingDelete,
     newWorkflow,
+    startEmpty,
     newStep,
     editStep,
     useDefault,

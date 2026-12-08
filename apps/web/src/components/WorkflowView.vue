@@ -103,6 +103,9 @@ const props = defineProps({
   adAvailable: { type: Boolean, default: false },
   // A step whose details (WorkflowStepDetail) to show: a step's Details in the Workflow bar.
   inspect: { type: String, default: null },
+  // The study's model, by name: on the blank chart of New workflow, the target the box menu
+  // offers, before the workflow is written with its real path (#512).
+  studyModel: { type: String, default: null },
 })
 const emit = defineEmits([
   // a step double-clicked: go into it
@@ -136,9 +139,15 @@ const emit = defineEmits([
 ])
 const attrs = useAttrs()
 
-// New workflow chosen: the chart is blank until the next panel run makes the workflow, so
-// nothing on it, and no run or New step, acts on the open workflow, which is not shown.
+// New workflow chosen: the chart is blank until the next panel run, or the first box New step
+// puts on it (#512), makes the workflow, so nothing on it acts on the open workflow, which is
+// not shown.
 const blank = computed(() => props.target?.mode === 'new_workflow')
+// What the box menu offers on the blank chart: the study's model as the target, not the
+// models of the open workflow, which is not the one the boxes go on.
+const blankWorkflow = computed(() => (props.studyModel ? { target: props.studyModel, steps: [] } : null))
+// A new workflow with boxes on its chart but no step yet: nothing to run until one is made.
+const empty = computed(() => !!attrs.described?.empty)
 
 // The step being inspected (a step's Details in the Workflow bar), or null.
 const inspected = ref(null)
@@ -348,7 +357,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <WorkflowPanel
       v-bind="$attrs"
       :busy="busy"
-      :run-blocked="blank"
+      :run-blocked="blank || empty"
+      :blank="blank"
       @edit-input="(p) => emit('edit-input', p)"
       @pick-input="(p) => emit('pick-input', p)"
     >
@@ -385,7 +395,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             icon="pi pi-plus"
             size="small"
             :outlined="target.mode !== 'new_step'"
-            :disabled="running || blank"
+            :disabled="running"
             title="Click: choose a model box or an action box to drag onto the chart. Drag this button: a plain new step (after the target: a simulation)."
             draggable="true"
             class="wv-new-step"
@@ -413,8 +423,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :closable="false"
           data-testid="workflow-new-blank"
         >
-          New workflow: run a panel (Calibration, Sensitivity, Uncertainty, …) to make its
-          first step. The open workflow is kept.
+          New workflow: put boxes on it with New step, or run a panel (Calibration,
+          Sensitivity, Uncertainty, …) to make its first step. The open workflow is kept.
           <div class="wv-confirm">
             <Button
               label="Cancel"
@@ -426,8 +436,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           </div>
         </Message>
         <WorkflowStepPrep
-          v-if="prepOpen && !blank"
-          :workflow="$attrs.described?.workflow ?? null"
+          v-if="prepOpen"
+          :workflow="blank ? blankWorkflow : ($attrs.described?.workflow ?? null)"
           :step-kinds="stepKinds"
           @place="(box) => onAddDraft(box)"
           @close="prepOpen = false"
@@ -546,10 +556,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :editing="blank ? null : editing"
           :doomed="blank ? [] : doomed"
           :layout="blank ? null : layout"
-          :busy="busy || running || blank"
+          :busy="busy || running"
           @open="(id) => emit('open-step', id)"
           @pick="(id) => (picked = id)"
-          :can-run="!!run.canRun && !blank"
+          :can-run="!!run.canRun && !blank && !empty"
           :can-rename="!!renameStep"
           @select="editStep"
           @edit-step="editStep"
