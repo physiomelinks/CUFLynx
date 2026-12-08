@@ -603,6 +603,27 @@ _HINTS = (
         + compiler_hint(),
     ),
     (
+        # A model with no variable of integration (#511). Myokit binds `time` only to
+        # the CellML variable of integration, so a libcuflynx without CA #765 builds a
+        # simulation with no time and Myokit refuses it. libcuflynx 0.8.1 adds one to
+        # the solver's copy; nothing in Settings can stand in for it.
+        ("no variable bound to time",),
+        "The model has no variable of integration (it is algebraic), and this "
+        "libcuflynx cannot run one: Myokit needs a variable bound to time. "
+        "libcuflynx 0.8.1 or later gives the solver's copy of the model a time, so "
+        "its outputs are constants over the protocol and calibrate like any other. "
+        "Update libcuflynx, or point CA dir in Settings at a checkout that has it.",
+    ),
+    (
+        # The same model on a solver that only integrates ODEs: CA's generators say
+        # "no variable of integration" (#765); before that, kernel_ir said "the
+        # analysed model is algebraic, not an ODE model".
+        ("no variable of integration", "is algebraic, not an ode model"),
+        "The model has no variable of integration (it is algebraic), and this "
+        "solver only integrates ODEs. Switch the solver to CVODE_myokit, which "
+        "evaluates the model's outputs at every output time.",
+    ),
+    (
         # A missing backend library is not a solver-settings problem, and the
         # generic "try a smaller MaximumStep" advice sent users to fiddle with
         # numbers that could never have helped. It matters *which* interpreter is
