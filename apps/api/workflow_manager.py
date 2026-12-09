@@ -577,7 +577,8 @@ class WorkflowManager:
         # has no target_values) as CA's provenance graph of the run boxes them
         import workflow_edges  # noqa: PLC0415
 
-        out["value_origins"] = (workflow_edges.parameter_origins(out["plan"])
+        out["value_origins"] = (workflow_edges.parameter_origins(out["plan"],
+                                                                 out["workflow"].get("steps"))
                                 or workflow_edges.value_origins(_provenance_file(output_dir, "graph")))
         if (out["value_origins"] or {}).get("editable"):
             # what an origin can be, for the box's form (libcuflynx's parameters_file.ORIGINS)
@@ -837,20 +838,62 @@ class WorkflowManager:
         return str(new_folder / os.path.relpath(written, scratch))
 
     def set_value_origin(self, name: str, origin: str | None, data_reference: str = "",
-                         reason: str = "") -> str:
+                         reason: str = "", value: float | None = None) -> str:
         """Record where the target's value ``name`` comes from in the target's parameters file
         (the one CA's ``plan_workflow`` names): its ``origin`` (one of libcuflynx's
         ``parameters_file.ORIGINS``; empty removes it: "origin not recorded"), its
         ``data_reference`` and its ``reason``. A value the file does not set yet (a CellML
         model's constant) is added with the value and units the model gives it. A value given
         an origin other than ``derived`` loses its ``derivation`` (libcuflynx's schema). The next
-        ``describe`` puts the value in its origin's box. Returns the file's path."""
+        ``describe`` puts the value in its origin's box. ``value``: the value itself, set by
+        hand or measured (else the one the file or model has). A CellML target with no
+        parameters file is given one first (:meth:`_give_target_parameters`). Returns the
+        file's path."""
         if self.busy:
             raise RuntimeError("a workflow is running; its inputs change after it")
         return self._edit(lambda: self._write_value_origin(name, origin or None,
-                                                           data_reference, reason))
+                                                           data_reference, reason, value))
 
-    def _write_value_origin(self, name, origin, data_reference, reason) -> str:
+    #: Where a CellML target's own parameters file goes, relative to the workflow file.
+    TARGET_PARAMETERS = "data/target_parameters.json"
+
+    def _give_target_parameters(self) -> str:
+        """Give a CellML target with no parameters file one (:data:`TARGET_PARAMETERS`, empty:
+        the model's own values until one is recorded), so its values' origins, and values set
+        by hand, have somewhere to go (#517). CA needs every step on that CellML to name the
+        same file, so each one does too. Returns the file's path."""
+        import workflow_layout  # noqa: PLC0415
+
+        pf = ca_import("utilities.parameters_file")
+        folder = os.path.dirname(os.path.abspath(self.path))
+        path = os.path.join(folder, *self.TARGET_PARAMETERS.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if not os.path.isfile(path):
+            pf.write_parameters_file(path, pf.new_document())
+        with open(self.path, encoding="utf-8-sig") as fh:
+            raw = json.load(fh)
+        target = raw.get("target") or {}
+        cellml = target.get("cellml_model_path")
+
+        def same_file(model):
+            return (isinstance(model, dict) and isinstance(model.get("cellml_model_path"), str)
+                    and not model.get("parameters")
+                    and os.path.normpath(os.path.join(folder, model["cellml_model_path"]))
+                    == os.path.normpath(os.path.join(folder, cellml)))
+
+        raw["target"] = {**target, "parameters": self.TARGET_PARAMETERS}
+        for step in raw.get("steps") or []:
+            if same_file(step.get("model")):
+                step["model"] = {**step["model"], "parameters": self.TARGET_PARAMETERS}
+        if raw.get("steps"):
+            workflow_layout._write_checked(self.path, raw)
+        else:
+            # a new workflow with no step yet (#512): nothing for CA to check until it has one
+            with open(self.path, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(raw, indent=2) + "\n")
+        return path
+
+    def _write_value_origin(self, name, origin, data_reference, reason, value=None) -> str:
         ensure_ca_path()
         try:
             pf = ca_import("utilities.parameters_file")
@@ -864,6 +907,8 @@ class WorkflowManager:
             raise WorkflowError(f'the target has no parameter "{name}"')
         path = plan.get("target_parameters")
         target = plan.get("target") or {}
+        if not path and target.get("cellml_model_path"):
+            path = self._give_target_parameters()
         if not path:
             raise WorkflowError(
                 "the target is an external Python model: its values are its class defaults, "
@@ -881,6 +926,11 @@ class WorkflowManager:
         leaf = dict(pf.get_leaf(doc, where) or {
             "value": row.get("value"), "units": row.get("units") or "", "data_reference": ""})
         leaf["data_reference"] = str(data_reference or "").strip()
+        if value is not None:
+            try:
+                leaf["value"] = str(float(value))
+            except (TypeError, ValueError) as exc:
+                raise WorkflowError(f"{name}: {value!r} is not a number") from exc
         for key, text in (("origin", origin), ("reason", str(reason or "").strip())):
             if text:
                 leaf[key] = text

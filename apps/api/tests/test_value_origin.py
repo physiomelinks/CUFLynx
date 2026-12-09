@@ -95,15 +95,28 @@ def test_a_library_targets_names_are_its_parameterisations(monkeypatch, tmp_path
     assert json.loads(params.read_text())["k"]["origin"] == "derived"
 
 
-@pytest.mark.parametrize("target, why", [
-    ({"external_model_path": "m.py"}, "external Python model"),
-    ({"cellml_model_path": "lv.cellml"}, '"parameters" beside "cellml_model_path"'),
-])
-def test_a_target_without_a_parameters_file_says_so(monkeypatch, tmp_path, target, why):
+def test_an_external_target_has_no_parameters_file_to_record_in(monkeypatch, tmp_path):
     _pf()
-    m = _manager(monkeypatch, tmp_path, _plan(None, target=target))
-    with pytest.raises(wm.WorkflowError, match=why):
+    m = _manager(monkeypatch, tmp_path, _plan(None, target={"external_model_path": "m.py"}))
+    with pytest.raises(wm.WorkflowError, match="external Python model"):
         m.set_value_origin("lv/alpha", "measured")
+
+
+def test_a_cellml_target_is_given_a_parameters_file_and_a_value_set_by_hand(
+        monkeypatch, tmp_path):
+    """#517: a CellML target with no parameters file gets data/target_parameters.json at its
+    first edit, and a value set by hand is written with its reason."""
+    _pf()
+    m = _manager(monkeypatch, tmp_path, _plan(None, target={"cellml_model_path": "lv.cellml"}))
+    written = m.set_value_origin("lv/delta", "set_by_hand", "", "a round number", value=0.25)
+    assert written == str(tmp_path / "data" / "target_parameters.json")
+    assert json.loads((tmp_path / "calibration_workflow.json").read_text())["target"] == {
+        "cellml_model_path": "lv.cellml", "parameters": "data/target_parameters.json"}
+    leaf = _pf().read_parameters_file(written)["lv"]["delta"]
+    assert leaf["value"] == "0.25" and leaf["origin"] == "set_by_hand"
+    assert leaf["reason"] == "a round number" and leaf["units"] == "per_s"
+    with pytest.raises(wm.WorkflowError, match="not a number"):
+        m.set_value_origin("lv/delta", "measured", "x", "", value="lots")
 
 
 def test_an_unknown_origin_or_parameter_is_refused(monkeypatch, tmp_path):

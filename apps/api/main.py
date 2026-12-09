@@ -4373,7 +4373,12 @@ def _external_draft_plan(configured: str, config: dict):
     model = study_workflow.resolved_model(draft["model"], os.path.dirname(path))
     # builder.target, not to_dict(): a workflow with no steps yet (#512) has no to_dict
     target = study_workflow.resolved_model(builder.target, os.path.dirname(path))
-    config["study_model"] = None if model == target else model
+    # the target's own CellML, with or without the parameters file it has since been given
+    # (#517), is the target: a step with no model runs on it
+    config["study_model"] = None if model == target or (
+        isinstance(model, dict) and model.get("cellml_model_path")
+        and study_workflow._model_file(model, "") == study_workflow._model_file(target, "")
+    ) else model
     return plan, [_study_note(
         f"this run makes {draft['id']} a step of {builder.name} on "
         f"{study_workflow.model_words(draft['model'])}; its results go to "
@@ -4430,6 +4435,12 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
             workflow.path if study_workflow.working_dir_of(workflow.path) else None)
         builder, note = study_workflow.open_workflow(
             configured, target, path=open_path, new=wanted.get("mode") == "new_workflow")
+        # a CellML target given its own parameters file (#517): CA needs every step on that
+        # model to name the same file, so this run's step takes the target's model
+        own = builder.target
+        if ("study_model" not in config and isinstance(own, dict) and own.get("parameters")
+                and study_workflow._model_file(own, "") == study_workflow._model_file(target, "")):
+            config["study_model"] = own
         edit = study_workflow.edited_step(builder, wanted, flavour)
     except (study_workflow.StudyWorkflowError, ValueError, OSError) as exc:
         raise HTTPException(status_code=422, detail=f"the study workflow: {exc}") from exc
@@ -5611,8 +5622,10 @@ class WorkflowPositionsRequest(BaseModel):
 
 
 class WorkflowChooseParametersRequest(BaseModel):
-    #: The model box this makes a reduction chosen by hand.
-    draft: str
+    #: The model box this makes a reduction chosen by hand, or (``step_id``) the reduction
+    #: it changes, choosing from that step's own params_for_id.
+    draft: str | None = None
+    step_id: str | None = None
     #: The study whose params_for_id holds the candidates.
     model_id: str
     #: Labels of the entries kept (``reduction_candidates``' names).
@@ -5652,7 +5665,9 @@ class WorkflowDraftRequest(BaseModel):
 
 
 class WorkflowSetValuesRequest(BaseModel):
-    draft: str
+    #: The action box this makes a set step, or (``step_id``) the set step it rewrites.
+    draft: str | None = None
+    step_id: str | None = None
     #: [{parameter, value, reason}]
     entries: list[dict]
     point: bool = False
@@ -5799,21 +5814,28 @@ def workflow_sweep(req: WorkflowSweepRequest) -> dict:
 def workflow_set_values(req: WorkflowSetValuesRequest) -> dict:
     """Make a Set values by hand action box a set step: each value with its reason, checked
     by CA (a red set-by-hand box)."""
-    return _layout_edit("make_set", req.draft, req.entries, point=req.point)
+    return _layout_edit("make_set", req.draft, req.entries, point=req.point,
+                        step_id=req.step_id)
 
 
 @app.get("/api/workflow/reduction_candidates")
-def workflow_reduction_candidates(model_id: str) -> dict:
+def workflow_reduction_candidates(model_id: str = "", step_id: str = "") -> dict:
     """The study's params_for_id entries a reduction chosen by hand can keep, named as CA
-    names them, with their bounds."""
+    names them, with their bounds; with ``step_id``, those of that reduction step's own
+    params_for_id (its Edit settings, #517)."""
     import workflow_layout  # noqa: PLC0415
 
-    record = _get_model(model_id)
-    if record.params_path is None:
-        raise HTTPException(status_code=422, detail="load the params_for_id to choose from")
     try:
-        return {"params_for_id": Path(record.params_path).name,
-                "candidates": workflow_layout.reduction_candidates(str(record.params_path))}
+        if step_id:
+            path = workflow_layout.step_params_for_id(_editable_workflow(), step_id)
+        else:
+            record = _get_model(model_id)
+            if record.params_path is None:
+                raise HTTPException(status_code=422,
+                                    detail="load the params_for_id to choose from")
+            path = str(record.params_path)
+        return {"params_for_id": Path(path).name,
+                "candidates": workflow_layout.reduction_candidates(path)}
     except study_workflow.StudyWorkflowError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -5825,7 +5847,7 @@ def workflow_choose_parameters(req: WorkflowChooseParametersRequest) -> dict:
     record = _get_model(req.model_id)
     return _layout_edit("make_manual_reduction", req.draft,
                         str(record.params_path) if record.params_path else "",
-                        req.parameters, req.reason)
+                        req.parameters, req.reason, step_id=req.step_id)
 
 
 @app.post("/api/workflow/combine")
@@ -6367,6 +6389,8 @@ class WorkflowValueOriginRequest(BaseModel):
     origin: str | None = None  # libcuflynx's parameters_file.ORIGINS; none: not recorded
     data_reference: str = ""
     reason: str = ""
+    #: The value itself (set by hand, measured); none keeps the one the target has.
+    value: float | None = None
 
 
 @app.post("/api/workflow/value_origin")
@@ -6374,8 +6398,32 @@ def workflow_value_origin(req: WorkflowValueOriginRequest) -> dict:
     """Record where a value of the target comes from in the target's parameters file, then
     describe the workflow again, the value in its origin's box."""
     _workflow_http(workflow.set_value_origin, req.name, req.origin, req.data_reference,
-                   req.reason)
+                   req.reason, req.value)
     return _workflow_http(workflow.describe)
+
+
+class WorkflowCalibrateValueRequest(BaseModel):
+    #: The target's value, as its origin box names it (``component/variable``).
+    name: str
+    min: float
+    max: float
+    #: The calibration step to add it to; none: a new calibration step on the target.
+    step: str | None = None
+    #: The study whose obs_data a new calibration step fits.
+    model_id: str | None = None
+
+
+@app.post("/api/workflow/calibrate_value")
+def workflow_calibrate_value(req: WorkflowCalibrateValueRequest) -> dict:
+    """Calibrate a value of the target, from its origin box (#517): added with its bounds to
+    a calibration step's params_for_id, or as a new calibration step on the study's obs_data
+    (``workflow_layout.calibrate_value``). The value then shows as "to be calibrated"."""
+    obs = None
+    if not req.step and req.model_id:
+        record = _get_model(req.model_id)
+        obs = str(record.obs_path) if record.obs_path else None
+    return _layout_edit("calibrate_value", req.name, req.min, req.max, step_id=req.step,
+                        obs_data=obs)
 
 
 @app.post("/api/workflow/run")

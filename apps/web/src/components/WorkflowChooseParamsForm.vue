@@ -12,9 +12,12 @@ import { computed, ref, watch } from 'vue'
 const props = defineProps({
   // The model box being set up, or null.
   draft: { type: String, default: null },
-  // async () => {params_for_id, candidates: [{name, min, max}]}, or throws why not.
+  // The reduction its Edit settings opened this on ({id, settings}), or null (#517): the form
+  // starts from what it keeps and why, from its own params_for_id, and saving rewrites it.
+  step: { type: Object, default: null },
+  // async (stepId) => {params_for_id, candidates: [{name, min, max}]}, or throws why not.
   load: { type: Function, required: true },
-  // async ({draft, parameters, reason}) => '' when done, else why not.
+  // async ({draft, stepId, parameters, reason}) => '' when done, else why not.
   save: { type: Function, required: true },
   busy: { type: Boolean, default: false },
 })
@@ -27,14 +30,18 @@ const reason = ref('')
 const why = ref('')
 const saving = ref(false)
 
-watch(() => props.draft, async (draft) => {
+// the box or step the form is on
+const on = computed(() => props.draft ?? props.step?.id ?? null)
+
+watch(on, async (id) => {
+  const options = props.step?.settings?.param_reduction_options ?? {}
   candidates.value = []
-  kept.value = []
-  reason.value = ''
+  kept.value = props.draft ? [] : [...(options.parameters ?? [])]
+  reason.value = props.draft ? '' : (options.reason ?? '')
   why.value = ''
-  if (!draft) return
+  if (!id) return
   try {
-    const got = await props.load()
+    const got = await props.load(props.draft ? null : props.step?.id)
     candidates.value = got?.candidates ?? []
     file.value = got?.params_for_id ?? ''
   } catch (err) {
@@ -50,7 +57,8 @@ function fmt(v) {
 
 async function onSave() {
   saving.value = true
-  why.value = await props.save({ draft: props.draft, parameters: [...kept.value], reason: reason.value.trim() })
+  why.value = await props.save({ draft: props.draft, stepId: props.draft ? null : props.step?.id,
+    parameters: [...kept.value], reason: reason.value.trim() })
   saving.value = false
   if (!why.value) emit('close')
 }
@@ -58,17 +66,20 @@ async function onSave() {
 
 <template>
   <Dialog
-    :visible="!!draft"
+    :visible="!!on"
     modal
-    :header="draft ? `Choose parameters by hand: ${draft}` : ''"
+    :header="on ? `Parameters to calibrate: ${on}` : ''"
     :style="{ width: 'min(640px, 95vw)' }"
     data-testid="workflow-choose-params-form"
     @update:visible="(v) => !v && emit('close')"
   >
-    <template v-if="draft">
+    <template v-if="on">
       <p class="cp-hint">
-        Tick the parameters to keep<template v-if="file"> from <code>{{ file }}</code></template>.
-        A calibration that takes this box (params_for_id) fits only these, in their bounds.
+        Tick the parameters a calibration should fit<template v-if="file">, from
+        <code>{{ file }}</code></template>. A calibration that takes this box (params_for_id)
+        fits only these, in their bounds. This chooses <em>which</em> parameters are
+        calibrated; to fix a value instead, use New step → Set values by hand, or the value's
+        origin box.
       </p>
       <div class="cp-list" data-testid="workflow-choose-params-list">
         <label v-for="c in candidates" :key="c.name" class="cp-row">
