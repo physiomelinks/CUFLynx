@@ -7,8 +7,10 @@
  * figure reads and writes.
  */
 import { computed, ref, watch } from 'vue'
+import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { errorMessage, getWorkflowEdge } from '../lib/api'
+import { fmtSci } from '../lib/format'
 import WorkflowEdgeBody from './WorkflowEdgeBody.vue'
 import { CONSTANTS, recognise, reference, unrecordedConstants } from '../lib/physicalConstants'
 
@@ -228,8 +230,10 @@ watch(
   { immediate: true },
 )
 
-function num(v) {
-  return typeof v === 'number' ? v.toPrecision(5) : (v ?? '')
+/** A parameter's component (with its slash) and its own name, so the name can lead and wrap. */
+function splitName(qname) {
+  const at = String(qname).lastIndexOf('/')
+  return at < 0 ? ['', String(qname)] : [qname.slice(0, at + 1), qname.slice(at + 1)]
 }
 </script>
 
@@ -238,7 +242,7 @@ function num(v) {
     :visible="!!(edge || figure || origin)"
     modal
     :header="origin ? origin.title : figure ? `Figures: ${figure.id}` : edge ? `${name(edge.source)} → ${name(edge.target)}` : ''"
-    :style="{ width: 'min(720px, 95vw)' }"
+    :style="{ width: 'min(1000px, 95vw)' }"
     data-testid="workflow-edge-detail"
     @update:visible="(v) => { if (!v) emit('close') }"
   >
@@ -260,12 +264,15 @@ function num(v) {
         {{ constantsHere.length }} of these look{{ constantsHere.length === 1 ? 's' : '' }} like
         physical constants:
         {{ constantsHere.map((m) => `${m.row.name.split('/').pop()} (${m.constant.label})`).join(', ') }}.
-        <button
+        <Button
           type="button"
+          size="small"
+          outlined
           :disabled="recording"
+          :label="`Record ${constantsHere.length === 1 ? 'it' : 'them'} as measured (CODATA 2018)`"
           data-testid="workflow-origin-record-constants"
           @click="recordConstants"
-        >Record {{ constantsHere.length === 1 ? 'it' : 'them' }} as measured ({{ 'CODATA 2018' }})</button>
+        />
       </p>
       <form
         v-if="ticked.length"
@@ -273,8 +280,8 @@ function num(v) {
         data-testid="workflow-origin-bulk"
         @submit.prevent="applyBulk"
       >
-        <strong>{{ ticked.length }} ticked:</strong>
-        <label class="ed-how">set
+        <strong class="ed-wide">{{ ticked.length }} ticked: set them all the same way</strong>
+        <label class="ed-how">How
           <select v-model="bulk.how" data-testid="workflow-origin-bulk-kind">
             <option v-for="h in bulkHows" :key="h.id" :value="h.id">{{ h.label }}</option>
           </select>
@@ -296,13 +303,14 @@ function num(v) {
           between a tenth and ten times it (edit one to change its bounds)</template>.
         </p>
         <span class="ed-form-buttons">
-          <button type="submit" :disabled="applying" data-testid="workflow-origin-bulk-apply">Apply</button>
-          <button type="button" @click="ticked = []">Untick</button>
+          <Button type="submit" size="small" label="Apply" :disabled="applying" data-testid="workflow-origin-bulk-apply" />
+          <Button type="button" size="small" text severity="secondary" label="Untick" @click="ticked = []" />
         </span>
       </form>
       <p v-if="saveError && !editing" class="ed-error" data-testid="workflow-origin-error">{{ saveError }}</p>
       <p v-if="!origin.values.length" class="ed-hint">No values are left in this box.</p>
-      <table v-else class="ed-table" data-testid="workflow-origin-values">
+      <div v-else class="ed-scroll">
+      <table class="ed-table" data-testid="workflow-origin-values">
         <tr>
           <th v-if="originKinds.length" class="ed-tick">
             <input
@@ -314,7 +322,7 @@ function num(v) {
               @change="tickAll($event.target.checked)"
             />
           </th>
-          <th>parameter</th><th>value</th><th>units</th><th>why</th><th>calibrated or set in</th>
+          <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>calibrated or set in</th>
           <th v-if="originKinds.length" />
         </tr>
         <template v-for="r in origin.values" :key="r.name">
@@ -328,9 +336,12 @@ function num(v) {
                 :data-testid="`workflow-origin-tick-${r.name}`"
               />
             </td>
-            <td><code>{{ r.name }}</code></td><td>{{ num(r.value) }}</td><td>{{ r.units }}</td>
-            <td class="ed-hint">{{ r.note }}</td>
-            <td>
+            <td class="ed-name" :title="r.name">
+              <code><span class="ed-comp">{{ splitName(r.name)[0] }}</span><wbr />{{ splitName(r.name)[1] }}</code>
+            </td>
+            <td class="ed-num-cell">{{ fmtSci(r.value) }}</td><td class="ed-units">{{ r.units }}</td>
+            <td class="ed-hint ed-why">{{ r.note }}</td>
+            <td class="ed-steps">
               <a
                 v-for="s in r.calibrated_by ?? []"
                 :key="s"
@@ -349,13 +360,17 @@ function num(v) {
                 @click.prevent="emit('edit-step', s)"
               >{{ s }}</a>
             </td>
-            <td v-if="originKinds.length">
-              <a
+            <td v-if="originKinds.length" class="ed-action">
+              <Button
                 v-if="editing !== r.name && editable(r)"
-                href="#"
+                type="button"
+                size="small"
+                text
+                icon="pi pi-pencil"
+                label="Edit"
                 :data-testid="`workflow-origin-edit-${r.name}`"
-                @click.prevent="startEdit(r)"
-              >Edit</a>
+                @click="startEdit(r)"
+              />
             </td>
           </tr>
           <tr v-if="editing === r.name" class="ed-form-row">
@@ -415,8 +430,8 @@ function num(v) {
                   </p>
                 </template>
                 <span class="ed-form-buttons">
-                  <button type="submit" :disabled="saving" data-testid="workflow-origin-save">Save</button>
-                  <button type="button" @click="editing = null">Cancel</button>
+                  <Button type="submit" size="small" label="Save" :disabled="saving" data-testid="workflow-origin-save" />
+                  <Button type="button" size="small" text severity="secondary" label="Cancel" @click="editing = null" />
                 </span>
               </form>
               <p v-if="saveError" class="ed-error" data-testid="workflow-origin-error">{{ saveError }}</p>
@@ -424,6 +439,7 @@ function num(v) {
           </tr>
         </template>
       </table>
+      </div>
     </template>
 
     <template v-else-if="figure">
@@ -474,23 +490,46 @@ function num(v) {
   max-height: 220px;
   overflow: auto;
 }
+.ed-scroll {
+  overflow-x: auto;
+  margin: 0.6rem 0 0;
+}
 .ed-table {
   border-collapse: collapse;
   font-size: 0.84rem;
-  margin: 0.4rem 0;
   width: 100%;
 }
 .ed-table th,
 .ed-table td {
   text-align: left;
-  padding: 2px 10px 2px 0;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--p-content-border-color, #444);
   font-variant-numeric: tabular-nums;
+  vertical-align: middle;
 }
 .ed-table th {
   opacity: 0.7;
   font-weight: 600;
+  font-size: 0.78rem;
+  white-space: nowrap;
 }
+.ed-table tr:not(.ed-form-row):hover td {
+  background: color-mix(in srgb, var(--p-primary-color, #10b981) 5%, transparent);
+}
+/* A parameter's own name leads; its component is muted, and the name breaks after the slash. */
+.ed-name { min-width: 12rem; }
+.ed-name code { overflow-wrap: anywhere; }
+.ed-comp { opacity: 0.6; }
+.ed-table th.ed-num-cell,
+.ed-table td.ed-num-cell { text-align: right; white-space: nowrap; }
+.ed-units { white-space: nowrap; }
+.ed-table td.ed-why {
+  min-width: 10rem;
+  opacity: 1;
+  color: var(--p-text-muted-color, #888);
+}
+.ed-steps .ed-step { white-space: nowrap; color: var(--p-primary-color, #10b981); }
+.ed-action { text-align: right; white-space: nowrap; }
 .ed-step + .ed-step { margin-left: 0.5em; }
 .ed-moved {
   margin: 0.3rem 0;
@@ -499,34 +538,60 @@ function num(v) {
 .ed-grow { flex: 1 1 14rem; }
 .ed-tick { width: 1.4rem; }
 .ed-bulk {
-  margin: 0.3rem 0;
-  padding: 0.4rem 0.6rem;
+  margin: 0.6rem 0;
+  padding: 0.6rem 0.8rem;
   border: 1px solid var(--p-content-border-color, #444);
-  border-radius: 6px;
+  border-radius: 8px;
 }
 .ed-grow input { width: 100%; }
 .ed-wide { flex-basis: 100%; margin: 0; }
 .ed-num { width: 7rem; }
 .ed-constants {
-  margin: 0.3rem 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.8rem;
+  margin: 0.6rem 0;
   font-size: 0.88em;
 }
-.ed-constants button { margin-left: 0.4rem; }
 .ed-form {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem 0.8rem;
+  gap: 0.6rem 1rem;
   align-items: flex-end;
-  padding: 0.3rem 0;
+}
+/* The open edit sits apart from the rows around it. */
+.ed-form-row > td {
+  padding: 0.7rem 0.9rem;
+  background: color-mix(in srgb, var(--p-primary-color, #10b981) 7%, transparent);
 }
 .ed-form label {
   display: flex;
   flex-direction: column;
-  font-size: 0.78rem;
-  gap: 2px;
+  font-size: 0.75rem;
+  gap: 4px;
+  opacity: 0.9;
 }
-.ed-form input {
-  min-width: 14rem;
+.ed-how { flex: 1 1 18rem; }
+.ed-form input,
+.ed-form select {
+  min-width: 10rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--p-content-border-color, #555);
+  border-radius: 6px;
+  background: var(--p-content-background, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 0.85rem;
 }
-.ed-form-buttons button + button { margin-left: 0.4rem; }
+.ed-form input:focus,
+.ed-form select:focus {
+  outline: none;
+  border-color: var(--p-primary-color, #10b981);
+}
+.ed-form-buttons {
+  display: flex;
+  gap: 0.4rem;
+  margin-left: auto;
+}
 </style>
