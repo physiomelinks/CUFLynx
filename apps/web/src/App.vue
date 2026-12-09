@@ -1320,7 +1320,7 @@ for (const [job, kind] of [[calib, 'calibration'], [sa, 'sensitivity'], [uq, 'uq
 // loaded), 'chart' (the whole chart and its run controls, no plots tabs) or 'step' (inside
 // one step, `workflowStep`: the bar's breadcrumb, the mini map, and its Output plots,
 // Progress and Analysis tabs, which then stay inside the step). While a workflow is loaded
-// the column is always in it: only the bar's Close workflow, which closes it, gets out.
+// the column is always in it: only the bar's Exit workflows, which closes it, gets out.
 const workflowLevel = ref(null)
 const workflowStep = ref(null)
 // The step whose details the chart shows (the bar's Details, inside a step), or null.
@@ -1340,7 +1340,7 @@ watch(() => wf.loaded.value, (loaded, before) => {
   if (loaded && workflowLevel.value === null) workflowLevel.value = 'chart'
   else if (!loaded && before) workflowLevel.value = null
 }, { immediate: true })
-/** The bar's Close workflow: close it, back to the plain study. */
+/** The bar's Exit workflows with one loaded: close it, back to the plain study. */
 async function onCloseWorkflow() {
   await wf.close()
   if (!wf.loaded.value) workflowLevel.value = null

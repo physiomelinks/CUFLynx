@@ -190,9 +190,12 @@ step); `null` is the plain study. A click on a box only selects it; opening a st
 details' "Change its settings", `onSelectWorkflowStep`, does), and a step that has run is
 held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output
 plots' Simulate is pressed, which shows its saved results meanwhile. While a workflow is loaded the column is always in it (no
-toggle): loading one goes to `'chart'`, and only the bar's Close workflow (`wf.close()`) leaves.
-With none loaded the bar is one entry, "Workflows: open or start one", to the chart's open/new
-controls, with "Back to the study". **A step's failure is kept on the step** (#465): the job keeps every
+toggle): loading one goes to `'chart'`, and only the bar's Exit workflows (`wf.close()`) leaves.
+The way in and out is one button at the bar's right end, one fixed width, two labels:
+"Workflows" on the plain study (to the chart's open/new controls) and "Exit workflows" in the
+workflows (leaves, closing a loaded workflow). That is on purpose: kept apart from the
+breadcrumb, steady from state to state, and quiet for users not using workflows; the next-run
+chip and the breadcrumb show only in the workflows. **A step's failure is kept on the step** (#465): the job keeps every
 `step_failed` as `step_errors`, puts a failure before any step started on the step about to
 run (`only` / `from_step` / first queued), cancels queued steps on cancel, and counts CA's
 `simulation failed` lines per step as `step_warnings`. CA's `workflow_status` knows only done
