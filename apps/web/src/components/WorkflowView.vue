@@ -271,6 +271,8 @@ async function onAddDraft({ col = null, row = null, shift = null, onTarget = fal
   if (shift && Object.keys(shift).length) editError.value = await props.editor.placeMany(shift)
   if (onTarget && (!action || action === 'simulate')) simulate({ id: draft })
   else if (action === 'sweep') openSweep(draft)
+  // a model box asks straight away what it does, as a click on it would
+  else if (model && !action) choosing.value = { id: draft, model }
   prepOpen.value = false
 }
 
@@ -290,6 +292,14 @@ function onSelectDraft(id) {
 
 // the Choose parameters form, open on the waiting box
 const choosingParams = ref(null)
+// The form opens by itself once on a box waiting for it, as soon as the study has the
+// params_for_id it chooses from; closed, the waiting message's button opens it again.
+let paramsOpenedFor = null
+watch(() => [props.reductionDraft, props.studyHasParams], ([draft, hasParams]) => {
+  if (!draft || !hasParams || draft === paramsOpenedFor) return
+  paramsOpenedFor = draft
+  choosingParams.value = draft
+}, { immediate: true })
 function onParamsChosen() {
   choosingParams.value = null
   emit('reduction-made')

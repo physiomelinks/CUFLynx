@@ -502,3 +502,37 @@ describe('WorkflowView: New workflow blanks the menu run and paste too', () => {
     v.unmount()
   })
 })
+
+describe('WorkflowView: forms that open by themselves', () => {
+  it('a model box placed on the chart asks straight away what it does', async () => {
+    const model = { cellml_model_path: 'm.cellml' }
+    const addDraft = vi.fn().mockResolvedValue('new-3')
+    const v = view({ editor: { addDraft } })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('add-draft', { col: 0, row: 0, model })
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowDraftChoice' }).props('draft')).toEqual({ id: 'new-3', model })
+  })
+
+  it('an action box placed on the chart does not ask', async () => {
+    const addDraft = vi.fn().mockResolvedValue('new-3')
+    const v = view({ editor: { addDraft } })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('add-draft', { col: 0, row: 0, action: 'combine' })
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowDraftChoice' }).props('draft')).toBe(null)
+  })
+
+  it('Choose parameters opens its form once the study has a params_for_id, and only once', async () => {
+    const form = (v) => v.findComponent({ name: 'WorkflowChooseParamsForm' })
+    const v = view({ reductionDraft: 'new-2', studyHasParams: false })
+    expect(form(v).props('draft')).toBe(null)
+    await v.setProps({ studyHasParams: true })
+    expect(form(v).props('draft')).toBe('new-2')
+    form(v).vm.$emit('close')
+    await v.setProps({ studyHasParams: false })
+    await v.setProps({ studyHasParams: true })
+    // closed, it stays closed: the waiting message's button opens it again
+    expect(form(v).props('draft')).toBe(null)
+    await v.find('[data-testid="workflow-reduction-choose"]').trigger('click')
+    expect(form(v).props('draft')).toBe('new-2')
+  })
+})
