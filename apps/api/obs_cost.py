@@ -35,6 +35,7 @@ import math
 import os
 import sys
 import tempfile
+import threading
 
 import ca_obs
 from obs_options import get_cost_funcs, get_operation_funcs
@@ -146,6 +147,8 @@ def _model_value(item: dict, outputs: dict, op_funcs) -> float | None:
 # move, and parsing the obs_data and loading the func registries is most of its time (#335).
 _ENGINES: dict = {}
 _ENGINES_LIMIT = 4
+# Cost requests run in FastAPI's thread pool: every lookup, add and eviction holds this.
+_ENGINES_LOCK = threading.Lock()
 
 
 def _func_files(output_dir: str | None) -> tuple:
@@ -176,13 +179,17 @@ def _ca_engine(obs_data: dict, output_dir: str | None, dt: float):
         return None
     key = (param_id_class, float(dt), _func_files(output_dir),
            hashlib.sha1(json.dumps(obs_data, sort_keys=True, default=str).encode()).hexdigest())
-    if key in _ENGINES:
-        return _ENGINES[key]
+    with _ENGINES_LOCK:
+        if key in _ENGINES:
+            return _ENGINES[key]
+    # Built outside the lock so one slow parse holds up no other request; two threads may
+    # both build an engine for a new key, and the last one stored is kept.
     pid = _build_engine(obs_data, output_dir, dt)
     if pid is not None:
-        _ENGINES[key] = pid
-        while len(_ENGINES) > _ENGINES_LIMIT:
-            _ENGINES.pop(next(iter(_ENGINES)))
+        with _ENGINES_LOCK:
+            _ENGINES[key] = pid
+            while len(_ENGINES) > _ENGINES_LIMIT:
+                _ENGINES.pop(next(iter(_ENGINES)))
     return pid
 
 
