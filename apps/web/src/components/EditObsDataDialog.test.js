@@ -106,6 +106,24 @@ describe('EditObsDataDialog', () => {
     expect(editor(wrapper).props('vocabulary').operations.map((o) => o.name)).toEqual(['max', 'min'])
   })
 
+  it('fills plot_type separate_vs_subexp for a constant in units other than its operand', async () => {
+    getObsDataOptions.mockResolvedValue({
+      operations: ['max', 'min'],
+      cost_types: ['gaussian_MLE'],
+      plot_types: ['', 'horizontal', 'separate_vs_subexp'],
+    })
+    const peak = STUDY_OBS.data_items[0]
+    getObsDataDocument.mockResolvedValue({
+      ...structuredClone(STUDY_OBS),
+      data_items: [peak, { ...peak, data_item_name: 'x_ratio', unit: 'per_second' }],
+    })
+    const wrapper = mountDialog()
+    await flushPromises()
+    const items = editor(wrapper).props('document').data_items
+    // m/x is dimensionless: the first stays as it was, the second is in other units.
+    expect(items.map((d) => d.plot_type)).toEqual([undefined, 'separate_vs_subexp'])
+  })
+
   it("gives the editor the model's variables by kind, unit and value", async () => {
     const wrapper = mountDialog()
     await flushPromises()

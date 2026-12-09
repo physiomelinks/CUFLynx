@@ -240,17 +240,22 @@ onBeforeUnmount(() => {
   cursor: pointer;
   opacity: 0.7;
 }
+/* the two pickers side by side, their heading, description and box each on one row across
+   both, so the boxes line up however long either description runs */
 .sp-pickers {
-  display: flex;
-  gap: 1.25rem;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, var(--box-w));
+  column-gap: 1.25rem;
+  row-gap: 0.25rem;
   margin: 0.5rem 0 0.3rem;
 }
 .sp-picker {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  row-gap: 0.25rem;
+  align-content: start;
 }
 .sp-picker {
   width: var(--box-w);

@@ -782,3 +782,46 @@ describe('PlotPanel add-variable affordance', () => {
     })
   })
 })
+
+describe('PlotPanel feature cells', () => {
+  const featureItems = [
+    {
+      data_item_name: 'ratio_0',
+      data_type: 'constant',
+      operation: 'calculate_two_observable_division_series',
+      value: 0.9,
+      std: 0.1,
+      model_value: 2,
+    },
+  ]
+
+  it('plots feature items as points against the sub-experiment index', () => {
+    const vm = mount(PlotPanel, {
+      props: { simResult: { time: [0, 10], outputs: {} }, featureItems, xLabel: 'sub-experiment' },
+      global: { stubs },
+    }).vm
+    expect(vm.chartData.datasets.map((d) => d.kind)).toEqual(['obs-points', 'obs-error-bars', 'calc-points'])
+    expect(vm.chartOptions.scales.x).toMatchObject({ min: -0.5, max: 0.5 })
+    expect(vm.chartOptions.scales.x.ticks.stepSize).toBe(1)
+    expect(vm.chartOptions.scales.y.suggestedMin).toBeLessThan(0.8)
+    expect(vm.chartOptions.scales.y.suggestedMax).toBeGreaterThan(2)
+  })
+
+  it('gives the error bars no legend row and no tooltip', () => {
+    const wrapper = mount(PlotPanel, {
+      props: { simResult: { time: [0, 10], outputs: {} }, featureItems },
+      global: { stubs },
+    })
+    expect(wrapper.findAll('.legend-item')).toHaveLength(2)
+    const { filter } = wrapper.vm.chartOptions.plugins.tooltip
+    const bars = wrapper.vm.chartData.datasets.find((d) => d.kind === 'obs-error-bars')
+    expect(filter({ dataset: bars })).toBe(false)
+    expect(filter({ dataset: wrapper.vm.chartData.datasets[0] })).toBe(true)
+  })
+
+  it('leaves an ordinary cell to scale itself', () => {
+    const { x, y } = mount(PlotPanel, { props: { simResult }, global: { stubs } }).vm.chartOptions.scales
+    expect(x.min).toBeUndefined()
+    expect(y.suggestedMin).toBeUndefined()
+  })
+})
