@@ -86,6 +86,9 @@ import {
 import {
   overlayItemsFor,
   attachOutputSeries,
+  attachModelValues,
+  isSameScaleItem,
+  offScaleGroups,
   controlledSeries,
   buildExtraPlotCells,
   unitForVars,
@@ -2144,7 +2147,8 @@ function extraCellsFor(groupKey, time, outputs, expIdx = null) {
  * ticking a saved run would redraw only half of a two-variable comparison.
  */
 function withUserVars(cell, outputs, expIdx = null) {
-  if (cell.controlled) return cell
+  // A feature cell plots values, not a model variable over time: nothing to add.
+  if (cell.controlled || cell.featureItems) return cell
   const added = plotVars.value[cell.key]
   const merged = withOverlayVars(cell, added, outputs, modelUnits.value)
   if (merged === cell) return { ...cell, addable: true }
@@ -3362,6 +3366,31 @@ const solverPlotCells = computed(() =>
   })),
 )
 
+// The data_items as the plots draw them: each carrying the backend's model value
+// of its feature (`model_value`), which is what the displayed cost scores.
+const plotDataItems = computed(() => {
+  const items = obs.obsData.value?.data_items ?? []
+  return attachModelValues(items, currentCost.value, items)
+})
+
+// One cell per group of an experiment's off-scale features (a ratio, a period,
+// a custom operation's result): drawn over their operand's trace they would sit
+// on its zero, so they get their own axis, after the experiment's variables.
+function featureCellsFor(keyPrefix, e, time, subexpTimes) {
+  const items = plotDataItems.value.filter((d) => Number(d.experiment_idx ?? 0) === e)
+  return offScaleGroups(items).map((g) => ({
+    key: `${keyPrefix}feature:${g.key}`,
+    title: g.name,
+    varLabel: g.name,
+    yUnit: g.unit,
+    controlled: false,
+    simResult: { time, outputs: {} },
+    subexpTimes,
+    featureItems: g.items,
+    dataItems: [],
+  }))
+}
+
 // Plots grouped by experiment: each group has a heading and its plot cells.
 // A protocol run shows every experiment, prefixing each with the controlled
 // (params_to_change) inputs, then one plot per (experiment, variable).
@@ -3384,7 +3413,7 @@ const plotGroups = computed(() => {
           dataItems: [],
         })
       }
-      const allItems = obs.obsData.value?.data_items ?? []
+      const allItems = plotDataItems.value
       for (const v of vars) {
         cells.push({
           key: `${e}:${v.qname}`,
@@ -3399,12 +3428,13 @@ const plotGroups = computed(() => {
           subexpTimes: (pi?.sim_times ?? [])[e] ?? [],
           dataItems: attachOutputSeries(
             // The whole group's qnames: one trace can be named by several (#347).
-            overlayItemsFor(obs.obsData.value, e, v.qnames ?? [v.qname]),
+            overlayItemsFor({ data_items: allItems }, e, v.qnames ?? [v.qname]).filter(isSameScaleItem),
             exp.output_series,
             allItems,
           ),
         })
       }
+      cells.push(...featureCellsFor(`${e}:`, e, exp.time, (pi?.sim_times ?? [])[e] ?? []))
       cells.push(...extraCellsFor(`exp${e}`, exp.time, exp.outputs, e))
       const label = labels[e]
         ? `Experiment ${e}: ${labels[e]}`
@@ -3426,7 +3456,7 @@ const plotGroups = computed(() => {
   // Data-only obs_data: one group, no heading, one plot per referenced variable.
   if (obs.hasObsData.value && obs.plotVariables.value.length && sim.result.value) {
     const out = sim.result.value.outputs ?? {}
-    const allItems = obs.obsData.value?.data_items ?? []
+    const allItems = plotDataItems.value
     const cells = obs.plotVariables.value.map((v) => ({
       key: v.qname,
       title: v.label,
@@ -3436,11 +3466,12 @@ const plotGroups = computed(() => {
       simResult: { time: sim.result.value.time, outputs: { [v.qname]: out[v.qname] ?? [] } },
       savedSeries: savedRuns.seriesFor(v.qname),
       dataItems: attachOutputSeries(
-        overlayItemsFor(obs.obsData.value, 0, v.qnames ?? [v.qname]),
+        overlayItemsFor({ data_items: allItems }, 0, v.qnames ?? [v.qname]).filter(isSameScaleItem),
         sim.result.value.output_series,
         allItems,
       ),
     }))
+    cells.push(...featureCellsFor('', 0, sim.result.value.time, []))
     cells.push(...extraCellsFor('data-only', sim.result.value.time, out))
     return [
       {
@@ -4204,6 +4235,7 @@ watch(() => obs.obsData.value, scheduleRun)
                 :stepped="cell.controlled"
                 :sim-result="cell.simResult"
                 :data-items="cell.dataItems"
+                :feature-items="cell.featureItems ?? null"
                 :emulator-features="emulatorFeatureMap"
                 :saved-series="cell.savedSeries ?? []"
                 :subexp-times="cell.subexpTimes ?? []"
