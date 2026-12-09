@@ -801,8 +801,11 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
   const same = (m) => JSON.stringify(m ?? null) === JSON.stringify(boxModel ?? null)
   const step = boxModel ? workflowFileSteps.value.find((s) => s.model && same(s.model)) : null
   const target = wf.described.value?.workflow?.target
-  const view = step && workflowDetails.value[step.id]?.viewable !== false ? step.id
-    : boxModel && !step && same(target) ? 'target' : null
+  // a new workflow with no step yet (#512) is of the study already loaded, and CA builds no
+  // target of it until it has one: the box goes on as the study is
+  const view = wf.described.value?.empty ? null
+    : step && workflowDetails.value[step.id]?.viewable !== false ? step.id
+      : boxModel && !step && same(target) ? 'target' : null
   if (view) await onSelectWorkflowTab(view, { inputs: false })
   if (chooseParams) {
     // no panel makes it: Choose parameters in the Workflow view does, from the study's
@@ -843,13 +846,37 @@ function onSimulationMade() {
   needsObsData.value = false
 }
 
+/**
+ * The first box on the blank chart of New workflow: the workflow is written now, with no
+ * steps, so the box has somewhere to go (#512). False when it could not be (the workflow
+ * store's error says why).
+ */
+async function startEmptyWorkflow() {
+  const refusal = workingDirRefusal(workingDir.value)
+  if (refusal || !model.modelId.value) {
+    wf.error.value = refusal || "load a model first: it is the new workflow's target"
+    return false
+  }
+  const dir = workingDir.value.trim()
+  if (!(await wf.startEmpty(model.modelId.value, dir))) return false
+  await wf.listIn(dir)
+  return true
+}
+
 // The chart's edits, for the Workflow view (each async, '' when done, else why not).
 const workflowEditor = {
   link: (arrow) => wf.link(arrow),
   unlink: (arrow) => wf.unlink(arrow),
   place: (node, col, row) => wf.place(node, col, row),
   placeMany: (positions) => wf.placeMany(positions),
-  addDraft: (col, row, onTarget, boxModel, action) => wf.addDraft(col, row, onTarget, boxModel, action),
+  addDraft: async (col, row, onTarget, boxModel, action) => {
+    if (wf.target.value.mode === 'new_workflow') {
+      if (!(await startEmptyWorkflow())) return null
+      // the blank chart's model box stands for the study's model: the new workflow's target
+      if (boxModel) boxModel = wf.described.value?.workflow?.target ?? null
+    }
+    return wf.addDraft(col, row, onTarget, boxModel, action)
+  },
   setValues: (form) => wf.setValues(form),
   setValueOrigin: (form) => wf.setValueOrigin(form),
   combine: (form) => wf.combine(form),
@@ -3848,6 +3875,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :workflows="wf.workflows.value"
           :open-path="wf.loaded.value ? (wf.described.value?.path ?? null) : null"
           :target="wf.target.value"
+          :study-model="model.filePrefix.value"
           :steps="workflowFileSteps"
           :details="workflowDetails"
           :states="workflowStates"

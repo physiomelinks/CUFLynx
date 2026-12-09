@@ -525,6 +525,12 @@ class WorkflowManager:
         out["fixed_parameters"] = workflow_layout.fixed_parameters_supported()
         out["step_kinds"] = workflow_layout.step_kinds()
         out["manual_reduction"] = workflow_layout.manual_reduction_supported()
+        if out["workflow"].get("steps") == []:
+            # a new workflow with only boxes on its chart (#512): nothing for CA to plan or
+            # run until a run or a form makes its first step
+            out["empty"] = True
+            out["problems"] = []
+            return out
         try:
             # CA's warnings about the workflow itself (two steps calibrating one parameter of
             # the target, the later replacing the earlier) are shown as problems in the view

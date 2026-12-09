@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('../lib/api', () => ({
   getWorkflow: vi.fn(),
   loadWorkflow: vi.fn(),
+  newWorkflowFile: vi.fn(),
   uploadWorkflow: vi.fn(),
   closeWorkflow: vi.fn(),
   followWorkingDir: vi.fn(),
@@ -44,6 +45,7 @@ import {
   getWorkflow,
   getWorkflowStatus,
   loadWorkflow,
+  newWorkflowFile,
   openWorkflowView,
   runWorkflow,
   saveWorkflowStepInput,
@@ -613,6 +615,25 @@ describe('useWorkflow: the Workflow view', () => {
     loadWorkflow.mockResolvedValueOnce(STUDY)
     await wf.open({ path: STUDY.path })
     expect(wf.target.value).toEqual({ mode: 'default' })
+  })
+
+  it('New workflow, then a box: the workflow is written with no steps and shown (#512)', async () => {
+    const wf = useWorkflow()
+    wf.described.value = STUDY
+    wf.newWorkflow()
+    const empty = { loaded: true, empty: true, path: '/w/workflow/study-2/calibration_workflow.json',
+      workflow: { workflow_name: 'study-2', steps: [] } }
+    newWorkflowFile.mockResolvedValueOnce(empty)
+    expect(await wf.startEmpty('m1', '/w')).toEqual(empty)
+    expect(newWorkflowFile).toHaveBeenCalledWith('m1', '/w')
+    expect(wf.described.value).toEqual(empty)
+    expect(wf.target.value).toEqual({ mode: 'default' })
+
+    wf.newWorkflow()
+    newWorkflowFile.mockRejectedValueOnce({ response: { data: { detail: 'choose a working dir first' } } })
+    expect(await wf.startEmpty('m1', '')).toBeNull()
+    expect(wf.error.value).toContain('choose a working dir first')
+    expect(wf.target.value).toEqual({ mode: 'new_workflow' })
   })
 
   it('a rename shows the new workflow, and the step being edited follows it', async () => {
