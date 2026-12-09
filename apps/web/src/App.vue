@@ -833,13 +833,8 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
 async function onCalibrateReduction(stepId) {
   const made = await wf.calibrateReduction(stepId)
   if (made.why) return made.why
+  // the box takes the reduction, so opening it loads the kept parameters (below)
   await onWorkflowDraftAction({ draft: made.draft, model: made.model, panel: 'calibration' })
-  try {
-    onParamsLoaded(await adoptWorkflowReduction(model.modelId.value, stepId))
-    needsParams.value = false
-  } catch (e) {
-    return errorMessage(e)
-  }
   return ''
 }
 
@@ -859,6 +854,31 @@ const calibrationFits = computed(() => {
   const options = steps.find((s) => s.id === from)?.settings?.param_reduction_options ?? {}
   return { from, parameters: options.method === 'manual' ? (options.parameters ?? null) : null }
 })
+
+// Whenever the calibration the next run makes or changes takes an orange box's parameters --
+// by Calibrate these, or an arrow drawn by hand, before or after Calibrate was chosen -- those
+// parameters become the study's params_for_id: what the tab shows and the run sends. Once per
+// pairing, so a params_for_id loaded by hand afterwards stays.
+let adoptedFits = ''
+watch(
+  () => {
+    const t = wf.target.value
+    const at = t?.mode === 'new_step' ? t.draft : t?.mode === 'edit' ? t.step : null
+    const from = calibrationFits.value?.from
+    return at && from && model.modelId.value ? `${at}<-${from}@${model.modelId.value}` : ''
+  },
+  async (key) => {
+    if (!key || key === adoptedFits) return
+    adoptedFits = key
+    const from = calibrationFits.value.from
+    try {
+      onParamsLoaded(await adoptWorkflowReduction(model.modelId.value, from))
+      needsParams.value = false
+    } catch (e) {
+      sim.setError(`Could not load the parameters ${from} keeps: ${errorMessage(e)}`)
+    }
+  },
+)
 
 // The Choose parameters box waiting for its params_for_id (the Workflow view's form), or null.
 const reductionDraft = ref(null)
