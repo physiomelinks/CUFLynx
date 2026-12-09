@@ -465,6 +465,82 @@ export function attachOutputSeries(items, seriesByIndex, allItems) {
 }
 
 /**
+ * Attach the backend's model value of each data_item -- the number the cost
+ * actually scores -- as `model_value`, so the plot shows it rather than a value
+ * recomputed here. The browser only knows a handful of CA's operations; a custom
+ * one (a ratio of two observables, say) has no model value at all without this.
+ *
+ * `cost.items` is one row per data_item in `allItems` order, so items are matched
+ * by their position in `allItems`, as in `attachOutputSeries`. A row count that
+ * differs, or a row whose experiment/sub-experiment is not the item's, means the
+ * cost is of some other obs_data: nothing is attached rather than mislabelled.
+ */
+export function attachModelValues(items, cost, allItems) {
+  const rows = cost?.items
+  if (!Array.isArray(rows) || !Array.isArray(allItems) || rows.length !== allItems.length) {
+    return items
+  }
+  return items.map((it) => {
+    const row = rows[allItems.indexOf(it)]
+    if (!row) return it
+    const sameItem =
+      Number(row.experiment_idx ?? 0) === Number(it.experiment_idx ?? 0) &&
+      Number(row.subexperiment_idx ?? 0) === Number(it.subexperiment_idx ?? 0)
+    const v = row.model
+    return sameItem && typeof v === 'number' && Number.isFinite(v) ? { ...it, model_value: v } : it
+  })
+}
+
+/** An item's backend model value (`attachModelValues`), or null. */
+function modelValueOf(item) {
+  const v = item?.model_value
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
+}
+
+/**
+ * CA's built-in operations whose result is in the operand's own units, so it can
+ * be read against the operand's trace. Anything else -- a custom operation, a
+ * ratio, a period, a count, a frequency, a time -- lands nowhere sensible on that
+ * axis (a dimensionless ~0.9 beside a current of ~1e7 fA sits on zero).
+ */
+const SAME_SCALE_OPERATIONS = new Set([
+  'max', 'min', 'mean', 'max_in_range', 'min_in_range', 'mean_in_range',
+  'max_first_half', 'steady_state_avg', 'steady_state_min', 'max_minus_min',
+  'max_minus_min_in_range', 'max_minus_mean_in_range', 'mean_in_range_minus_initial',
+  'abs_diff_start_to_last_quarter', 'addition', 'subtraction', 'V_plateau',
+  'mean_AP_threshold', 'calc_min_peak', 'min_between_first_two_spikes',
+  'AHP_minus_steady_state_min',
+])
+
+/**
+ * Whether a data_item can be drawn over its operand's trace. Only a constant
+ * whose operation is outside `SAME_SCALE_OPERATIONS` cannot; those get a chart
+ * of their own (`buildFeatureChartData`). Series items are drawn as before.
+ */
+export function isSameScaleItem(item) {
+  if (item?.data_type !== 'constant') return true
+  return !item.operation || SAME_SCALE_OPERATIONS.has(item.operation)
+}
+
+/**
+ * The off-scale constants of `items`, grouped one chart each:
+ * `[{ key, name, unit, items }]` in first-appearance order. A group is named by
+ * `item_name_for_plotting`, else by its trace (or first operand) and operation,
+ * so the same feature measured on several sub-experiments shares one chart.
+ */
+export function offScaleGroups(items) {
+  const groups = new Map()
+  for (const item of items ?? []) {
+    if (isSameScaleItem(item) || !isPlottableOverlay(item)) continue
+    const subject = item.trace_name_for_plotting ?? (item.operands ?? [])[0] ?? item.data_item_name ?? 'obs'
+    const name = item.item_name_for_plotting || `${subject} (${item.operation})`
+    if (!groups.has(name)) groups.set(name, { key: name, name, unit: item.unit ?? '', items: [] })
+    groups.get(name).items.push(item)
+  }
+  return [...groups.values()]
+}
+
+/**
  * The x-range a constant data_item's reference line describes (#347).
  *
  * Two narrowings, in this order:
@@ -780,6 +856,10 @@ export function buildChartData(simResult, options = {}) {
   const windowOf = (item) => constantLineRange(item, { xMin, xMax, subexpTimes })
   const featureOf = (item, lo, hi) => {
     const fullSeries = outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? []
+    // The backend's value is the one the cost scores, and covers operations this
+    // file cannot compute; the local one is the fallback.
+    const model = modelValueOf(item)
+    if (model != null) return { value: model, at: null }
     const windowed = sliceByTime(time, fullSeries, lo, hi)
     return computeFeature(item.operation, windowed.time, windowed.values)
   }
@@ -822,7 +902,8 @@ export function buildChartData(simResult, options = {}) {
     const { lo: lineLo, hi: lineHi } = windowOf(item)
     const windowed = sliceByTime(time, fullSeries, lineLo, lineHi)
     const series = windowed.values
-    const feature = computeFeature(op, windowed.time, series)
+    const model = modelValueOf(item)
+    const feature = model != null ? { value: model, at: null } : computeFeature(op, windowed.time, series)
 
     if (overlayPlotType(item) === 'vertical') {
       const vline = (x) => [
@@ -907,6 +988,65 @@ export function buildChartData(simResult, options = {}) {
   }
 
   return { datasets }
+}
+
+/**
+ * Chart.js datasets for off-scale features (`offScaleGroups`): one point per item
+ * at the middle of its window, the measurement filled (with its std) and the
+ * model's value (`model_value`) as a ring. Same shape as `buildChartData`, plus
+ * `xRange` (the experiment's time, so points sit where they were measured) and
+ * `yRange` (obs +- std and the model, which Chart.js would not cover on its own:
+ * it scales to the points, not to their std).
+ */
+export function buildFeatureChartData(items, { subexpTimes = [], time = [] } = {}) {
+  const xMin = time?.length ? time[0] : 0
+  const xMax = time?.length ? time[time.length - 1] : 1
+  const obs = []
+  const calc = []
+  let yMin = Infinity
+  let yMax = -Infinity
+  const cover = (...ys) => {
+    for (const y of ys) {
+      if (y < yMin) yMin = y
+      if (y > yMax) yMax = y
+    }
+  }
+  for (const item of items ?? []) {
+    const { lo, hi } = constantLineRange(item, { xMin, xMax, subexpTimes })
+    const x = (lo + hi) / 2
+    const name = item.data_item_name ?? item.item_name_for_plotting ?? 'obs'
+    const value = Number(item.value)
+    if (Number.isFinite(value)) {
+      const std = Number(item.std)
+      if (Number.isFinite(std)) {
+        obs.push({ x, y: value, name, std })
+        cover(value - Math.abs(std), value + Math.abs(std))
+      } else {
+        obs.push({ x, y: value, name })
+        cover(value)
+      }
+    }
+    const model = modelValueOf(item)
+    if (model != null) {
+      calc.push({ x, y: model, name })
+      cover(model)
+    }
+  }
+  const first = items?.[0] ?? {}
+  const label = first.item_name_for_plotting ?? first.trace_name_for_plotting ?? first.data_item_name ?? 'obs'
+  const op = first.item_name_for_plotting ? '' : first.operation
+  const c = color(0)
+  const datasets = [points({ label, op, role: 'obs', kind: 'obs-points', color: c, data: obs, style: 'point' })]
+  if (calc.length) {
+    datasets.push(points({ label, op, role: 'calc', kind: 'calc-points', color: c, data: calc, style: 'ring' }))
+  }
+  let yRange = null
+  if (Number.isFinite(yMin)) {
+    // A little headroom, so a point on the bound is not drawn on the frame.
+    const pad = (yMax - yMin) * 0.05 || Math.abs(yMax) * 0.05 || 1
+    yRange = { min: yMin - pad, max: yMax + pad }
+  }
+  return { datasets, xRange: { min: xMin, max: xMax }, yRange }
 }
 
 /**

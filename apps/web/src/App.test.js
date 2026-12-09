@@ -1717,6 +1717,51 @@ describe('App.vue best-fit overlay (#126)', () => {
   })
 })
 
+// A feature scored in other units than its operand's trace (a ratio of a current)
+// gets its own chart, carrying the model value the backend scored.
+describe('App.vue off-scale feature cells', () => {
+  const PEAK = { data_item_name: 'I_max', data_type: 'constant', operands: ['m/I'], operation: 'max', value: 1e7 }
+  const RATIO = {
+    data_item_name: 'I_ratio',
+    data_type: 'constant',
+    operands: ['m/I'],
+    operation: 'calculate_two_observable_division_series',
+    trace_name_for_plotting: 'I',
+    unit: 'dimensionless',
+    value: 0.9,
+    std: 0.05,
+  }
+
+  const mountWith = async (cost) => {
+    listSavedRuns.mockResolvedValue({ runs: [] })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.obs.setObsData({ protocol_info: { pre_times: [0], sim_times: [[1]] }, data_items: [PEAK, RATIO] })
+    await drainAutoRun()
+    wrapper.vm.sim.setExperiments([{ time: [0, 1], outputs: { 'm/I': [1, 2] } }], [], 1, cost)
+    await nextTick()
+    return wrapper
+  }
+
+  it('moves the ratio off the trace onto a cell of its own, after the variables', async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }, { model: 0.85 }] })
+    const cells = wrapper.vm.plotGroups[0].cells
+    const trace = cells.find((c) => c.key === '0:m/I')
+    expect(trace.dataItems.map((d) => d.data_item_name)).toEqual(['I_max'])
+    expect(trace.dataItems[0].model_value).toBe(2)
+    const feature = cells[cells.indexOf(trace) + 1]
+    expect(feature).toMatchObject({ title: 'I (calculate_two_observable_division_series)', yUnit: 'dimensionless' })
+    expect(feature.featureItems).toEqual([{ ...RATIO, model_value: 0.85 }])
+    expect(feature.simResult.time).toEqual([0, 1])
+  })
+
+  it('still draws the feature, without a model value, when the cost is of other items', async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }] })
+    const feature = wrapper.vm.plotGroups[0].cells.find((c) => c.featureItems)
+    expect(feature.featureItems[0].model_value).toBeUndefined()
+  })
+})
+
 // Issue #145: plots in a window should share a y-axis width so they line up.
 describe('App.vue shared plot alignment (#145)', () => {
   const VARS = { params: [], odes: ['m/x', 'm/y'], algebraic: [], all_names: [] }

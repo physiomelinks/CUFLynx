@@ -23,6 +23,10 @@ import {
   sliceByTime,
   overlayPlotType,
   POINTS_FROM,
+  attachModelValues,
+  isSameScaleItem,
+  offScaleGroups,
+  buildFeatureChartData,
 } from './plot'
 
 // Mirrors the SN_simple obs_data shape (3 experiments, predictions + overlays).
@@ -1299,5 +1303,118 @@ describe('constants with no plot_type, one per sub-experiment (T-0312)', () => {
     const guard = { ...item(0), data_item_name: 'bohr_guard', operation: 'bohr_guard', data_reference: '' }
     const { datasets } = buildChartData(SIM, { dataItems: [guard], subexpTimes: SUBEXP })
     expect(datasets.find((d) => d.kind === 'obs-constant').mathLabel).toBe('bohr_guard')
+  })
+})
+
+describe('features scored off the operand scale', () => {
+  // A dimensionless ratio of a current measured in fA: ~0.9 against a trace of ~1e7.
+  const ratio = (sub, value, extra = {}) => ({
+    data_item_name: `ratio_${sub}`,
+    data_type: 'constant',
+    operands: ['cell/I', 'cell/I'],
+    operation: 'calculate_two_observable_division_series',
+    trace_name_for_plotting: 'I',
+    unit: 'dimensionless',
+    value,
+    std: 0.05,
+    experiment_idx: 0,
+    subexperiment_idx: sub,
+    ...extra,
+  })
+  const peak = { data_item_name: 'I_max', data_type: 'constant', operands: ['cell/I'], operation: 'max', value: 1e7 }
+  const all = [peak, ratio(0, 0.9), ratio(1, 0.8)]
+  const row = (model, exp = 0, sub = 0) => ({ model, experiment_idx: exp, subexperiment_idx: sub })
+
+  it('attaches the backend model value of each item by its position', () => {
+    const cost = { items: [row(1.1e7), row(0.85, 0, 0), row(0.7, 0, 1)] }
+    const out = attachModelValues(all, cost, all)
+    expect(out.map((it) => it.model_value)).toEqual([1.1e7, 0.85, 0.7])
+    // A subset is matched by where each item sits in the whole list.
+    expect(attachModelValues([all[2]], cost, all)[0].model_value).toBe(0.7)
+  })
+
+  it('attaches nothing when the cost rows are not of these items', () => {
+    expect(attachModelValues(all, { items: [row(1), row(2)] }, all)).toBe(all)
+    const shifted = attachModelValues(all, { items: [row(1), row(2, 0, 1), row(3, 1, 1)] }, all)
+    expect(shifted.map((it) => it.model_value)).toEqual([1, undefined, undefined])
+    expect(attachModelValues(all, null, all)).toBe(all)
+  })
+
+  it('leaves an item without a number unvalued', () => {
+    const out = attachModelValues(all, { items: [row(null), row(NaN), row(0.7, 0, 1)] }, all)
+    expect(out.map((it) => 'model_value' in it)).toEqual([false, false, true])
+  })
+
+  it('plots the backend model value in place of one computed here', () => {
+    const sim = { time: [0, 1, 2], outputs: { 'cell/I': [1, 5, 3] } }
+    const { datasets } = buildChartData(sim, { dataItems: [{ ...peak, model_value: 42 }] })
+    expect(datasets.find((d) => d.kind === 'calc-constant').data[0].y).toBe(42)
+    // Without one, the local feature still stands.
+    const local = buildChartData(sim, { dataItems: [peak] }).datasets
+    expect(local.find((d) => d.kind === 'calc-constant').data[0].y).toBe(5)
+  })
+
+  it('keeps max_minus_min shifted onto the trace when the value comes from the backend', () => {
+    const sim = { time: [0, 1, 2], outputs: { 'cell/I': [1, 5, 3] } }
+    const item = { ...peak, operation: 'max_minus_min', value: 4, model_value: 3 }
+    const { datasets } = buildChartData(sim, { dataItems: [item] })
+    expect(datasets.find((d) => d.kind === 'calc-constant').data[0].y).toBe(4)
+  })
+
+  it('uses the backend model value for a point too', () => {
+    const items = Array.from({ length: POINTS_FROM }, (_, s) => ({
+      ...ratio(s, 0.9), operation: 'mean', model_value: s,
+    }))
+    const sim = { time: [0, POINTS_FROM], outputs: { 'cell/I': [0, 0] } }
+    const { datasets } = buildChartData(sim, { dataItems: items, subexpTimes: Array(POINTS_FROM).fill(1) })
+    expect(datasets.find((d) => d.kind === 'calc-points').data.map((p) => p.y)).toEqual(items.map((_, s) => s))
+  })
+
+  it('reads only whitelisted constants against the operand trace', () => {
+    expect(isSameScaleItem(peak)).toBe(true)
+    expect(isSameScaleItem({ data_type: 'constant' })).toBe(true)
+    expect(isSameScaleItem({ data_type: 'constant', operation: 'max_minus_min_in_range' })).toBe(true)
+    expect(isSameScaleItem(ratio(0, 0.9))).toBe(false)
+    expect(isSameScaleItem({ data_type: 'constant', operation: 'first_peak_time' })).toBe(false)
+    expect(isSameScaleItem({ data_type: 'series', operation: 'calculate_period' })).toBe(true)
+  })
+
+  it('groups off-scale items by plotting name, else trace and operation', () => {
+    const named = ratio(2, 0.7, { item_name_for_plotting: 'I ratio' })
+    const groups = offScaleGroups([peak, ...all.slice(1), named, { ...ratio(0, 1), plot_type: 'none' }])
+    expect(groups.map((g) => [g.name, g.items.length, g.unit])).toEqual([
+      ['I (calculate_two_observable_division_series)', 2, 'dimensionless'],
+      ['I ratio', 1, 'dimensionless'],
+    ])
+    const bare = offScaleGroups([{ ...ratio(0, 1), trace_name_for_plotting: undefined }])
+    expect(bare[0].name).toBe('cell/I (calculate_two_observable_division_series)')
+  })
+
+  it('draws the measurement and the model as points at each window middle', () => {
+    const items = [ratio(0, 0.9, { model_value: 0.85 }), ratio(1, 0.8)]
+    const { datasets, xRange, yRange } = buildFeatureChartData(items, {
+      subexpTimes: [2, 3],
+      time: [0, 1, 2, 3, 4, 5],
+    })
+    const obs = datasets.find((d) => d.kind === 'obs-points')
+    const calc = datasets.find((d) => d.kind === 'calc-points')
+    expect(obs.data).toEqual([
+      { x: 1, y: 0.9, name: 'ratio_0', std: 0.05 },
+      { x: 3.5, y: 0.8, name: 'ratio_1', std: 0.05 },
+    ])
+    expect(calc.data).toEqual([{ x: 1, y: 0.85, name: 'ratio_0' }])
+    expect([obs.legendStyle, calc.legendStyle]).toEqual(['point', 'ring'])
+    expect(xRange).toEqual({ min: 0, max: 5 })
+    // obs +- std is covered, not just the points.
+    expect(yRange.min).toBeLessThan(0.75)
+    expect(yRange.max).toBeGreaterThan(0.95)
+  })
+
+  it('covers a model value outside the measurements and draws no model without one', () => {
+    const { datasets, yRange } = buildFeatureChartData([ratio(0, 0.9, { model_value: 3 })], { time: [0, 10] })
+    expect(datasets.find((d) => d.kind === 'obs-points').data[0].x).toBe(5)
+    expect(yRange.max).toBeGreaterThan(3)
+    const none = buildFeatureChartData([ratio(0, 0.9)], { time: [0, 10] }).datasets
+    expect(none.map((d) => d.kind)).toEqual(['obs-points'])
   })
 })

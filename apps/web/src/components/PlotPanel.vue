@@ -14,7 +14,7 @@ import {
   LineController,
   Tooltip,
 } from 'chart.js'
-import { buildChartData } from '../lib/plot'
+import { buildChartData, buildFeatureChartData } from '../lib/plot'
 import { renderMath } from '../lib/math'
 import { fmtSci, fmtAxisTick, fmtSigFigs } from '../lib/format'
 
@@ -32,6 +32,10 @@ const props = defineProps({
   unitOptions: { type: Object, default: () => ({}) },
   simResult: { type: Object, default: null },
   dataItems: { type: Array, default: () => [] },
+  // Off-scale features (a ratio, a period, a custom operation's result) whose
+  // values mean nothing on their operand's axis. When given, the cell plots these
+  // as points over the experiment's time instead of `simResult`'s traces.
+  featureItems: { type: Array, default: null },
   // { [emulator feature label]: value } when an emulator is in use, so each
   // data_item can draw the surrogate's prediction beside the model's own
   // feature and the measurement (CA #333). Null when none is in use.
@@ -85,14 +89,19 @@ const emit = defineEmits([
 ])
 
 const chartData = computed(() =>
-  buildChartData(props.simResult, {
-    dataItems: props.dataItems,
-    emulatorFeatures: props.emulatorFeatures,
-    varLabel: props.varLabel,
-    stepped: props.stepped,
-    savedSeries: props.savedSeries,
-    subexpTimes: props.subexpTimes,
-  }),
+  props.featureItems
+    ? buildFeatureChartData(props.featureItems, {
+        subexpTimes: props.subexpTimes,
+        time: props.simResult?.time ?? [],
+      })
+    : buildChartData(props.simResult, {
+        dataItems: props.dataItems,
+        emulatorFeatures: props.emulatorFeatures,
+        varLabel: props.varLabel,
+        stepped: props.stepped,
+        savedSeries: props.savedSeries,
+        subexpTimes: props.subexpTimes,
+      }),
 )
 
 // Model values span a huge range (compliances ~1e-9, large resistances), so raw
@@ -286,6 +295,17 @@ function fitYAxis(scale) {
   }
 }
 
+// An axis range from the chart data (a feature cell's), in displayed units: the
+// conversion factor scales it like the points it bounds. `suggested` lets
+// Chart.js still round out to tidy ticks; otherwise the range is the axis.
+function scaledRange(range, factor, suggested = false) {
+  if (!range) return {}
+  const a = range.min * factor
+  const b = range.max * factor
+  const [min, max] = [Math.min(a, b), Math.max(a, b)]
+  return suggested ? { suggestedMin: min, suggestedMax: max } : { min, max }
+}
+
 // Custom HTML legend (below) renders LaTeX labels, so disable the canvas one.
 const chartOptions = computed(() => ({
   responsive: true,
@@ -294,8 +314,17 @@ const chartOptions = computed(() => ({
   interaction: { mode: 'nearest', axis: 'xy', intersect: false },
   elements: { point: { hitRadius: HIT_RADIUS } },
   scales: {
-    x: { type: 'linear', ticks: sciTicks },
-    y: { type: 'linear', ticks: sciTicks, afterFit: fitYAxis },
+    x: {
+      type: 'linear',
+      ticks: sciTicks,
+      ...scaledRange(chartData.value.xRange, xAxis.conversion.value?.factor || 1),
+    },
+    y: {
+      type: 'linear',
+      ticks: sciTicks,
+      afterFit: fitYAxis,
+      ...scaledRange(chartData.value.yRange, yAxis.conversion.value?.factor || 1, true),
+    },
   },
   plugins: {
     legend: { display: false },
