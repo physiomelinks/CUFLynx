@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { relativePath } from './droppedFiles.js'
 
 // Default to same-origin: in production the FastAPI server serves this built app
 // and the API under /api; in dev the Vite proxy forwards /api to :8000. Override
@@ -106,7 +107,8 @@ export async function uploadCellML(fileOrFiles, workingDir = '') {
   if (files.length === 1) {
     form.append('file', files[0])
   } else {
-    for (const f of files) form.append('files', f)
+    // Named by its path in a dropped folder, so a module's `units/` href still resolves.
+    for (const f of files) form.append('files', f, relativePath(f))
   }
   // A dropped Myokit model is converted to CellML server-side (#27); the output
   // dir is where the converted file is kept for the user.

@@ -508,7 +508,13 @@ Three traps:
   writes the values into the archive's own `model.cellml` text (PhLynx keeps every
   value in its `instance_parameters`) and returns the module and units files
   verbatim; a value whose constant lives in a module file comes back `unresolved`
-  rather than being written into PhLynx's module.
+  rather than being written into PhLynx's module. **A folder or a plain zip is the
+  same archive** (#524): the CellML box sends a dropped or chosen folder, or several
+  files, each named by its path (`lib/droppedFiles.js`), and `/api/models/upload`
+  zips them (`omex_import.bundle_zip`, no manifest) into `import_omex_bytes`; a zip
+  with no `manifest.xml` and no study manifest but a model file is `omex` to
+  `/api/working-dir/zip`. Sent back, such an archive gets a manifest listing every
+  member with the model as master.
 
 **A module-library archive opens at its calibrated values**
 (`apps/api/library_calibration.py`). physiome-modules ships

@@ -309,6 +309,52 @@ describe('FileImport', () => {
     expect(wrapper.emitted('model-loaded')[0][0].filename).toBe('3compartment.cellml')
   })
 
+  it('sends a dropped folder whole, whatever its files, and loads it as an archive', async () => {
+    uploadCellML.mockResolvedValue({
+      model_id: 'abc',
+      name: 'decay',
+      model_filename: 'model.cellml',
+      obs_data: null,
+      params_for_id: null,
+    })
+    const wrapper = mount(FileImport, { global: { stubs } })
+    const entry = (fullPath) => ({
+      isFile: true,
+      isDirectory: false,
+      fullPath,
+      file: (ok) => ok(new File(['x'], fullPath.split('/').pop())),
+    })
+    const children = [
+      entry('/decay_study/model.cellml'),
+      entry('/decay_study/document.sedml'),
+      entry('/decay_study/units/ticks.cellml'),
+    ]
+    const folder = {
+      isFile: false,
+      isDirectory: true,
+      fullPath: '/decay_study',
+      createReader: () => ({ readEntries: (ok) => ok(children.splice(0)) }),
+    }
+    await wrapper.find('[data-testid="cellml-drop"]').trigger('drop', {
+      dataTransfer: { items: [{ webkitGetAsEntry: () => folder }], files: [] },
+    })
+    await flushPromises()
+    expect(uploadCellML).toHaveBeenCalledOnce()
+    // The .sedml is not refused: a folder is the server's to read.
+    expect(uploadCellML.mock.calls[0][0]).toHaveLength(3)
+    expect(wrapper.find('[data-testid="import-error"]').exists()).toBe(false)
+    expect(wrapper.emitted('model-loaded')[0][0].filename).toBe('model.cellml')
+    expect(wrapper.find('[data-testid="import-notice"]').text()).toContain('Loaded decay_study')
+  })
+
+  it('has a folder picker beside the CellML box', () => {
+    const wrapper = mount(FileImport, { global: { stubs } })
+    expect(wrapper.find('[data-testid="cellml-folder-pick"]').exists()).toBe(true)
+    expect(
+      wrapper.find('[data-testid="cellml-folder-input"]').attributes('webkitdirectory'),
+    ).toBeDefined()
+  })
+
   it('accepts an EasyML .model and shows what the reader had to decide', async () => {
     // An EasyML file leaves the membrane equation out -- openCARP's tissue
     // solver owns V -- so something was invented on the way in. That is not a
