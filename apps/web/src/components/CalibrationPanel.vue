@@ -19,7 +19,11 @@ const props = defineProps({
   // False when no MPI launcher is available: cores>1 would silently run on one
   // core, so mark the Cores field invalid and block the run until it's set to 1.
   mpiexecAvailable: { type: Boolean, default: true },
+  // The workflow step this run makes or changes takes its parameters from a reduction (an
+  // orange box): {from, parameters}, parameters null when its run finds them; else null.
+  fits: { type: Object, default: null },
 })
+const short = (name) => String(name).split('/').pop()
 const emit = defineEmits(['run', 'cancel', 'change'])
 
 // The settings form (CalibrationSettingsForm): the method, CA's options for it, the
@@ -60,6 +64,15 @@ function onRun(coresInvalid, buildSettings) {
       <h2>Calibration</h2>
       <span class="cal-state" :data-state="state">{{ state }}</span>
     </header>
+
+    <p v-if="fits" class="cal-fits" data-testid="cal-fits">
+      <template v-if="fits.parameters?.length">
+        Fits only
+        <code v-for="(p, i) in fits.parameters" :key="p" :title="p">{{ short(p) }}<template v-if="i < fits.parameters.length - 1">, </template></code>,
+        the parameters chosen in <strong>{{ fits.from }}</strong>.
+      </template>
+      <template v-else>Fits the parameters <strong>{{ fits.from }}</strong> keeps.</template>
+    </p>
 
     <!-- Surface live settings upward so other panels (e.g. sensitivity "run calibration
          first") reuse the user's calibration configuration. -->
@@ -115,6 +128,12 @@ function onRun(coresInvalid, buildSettings) {
   flex-direction: column;
   gap: 0.4rem;
   padding: 0.6rem 0.75rem;
+}
+.cal-fits {
+  margin: 0;
+  padding: 0.3rem 0.5rem;
+  border-left: 3px solid #e8912d;
+  font-size: 0.85rem;
 }
 .cal-header {
   display: flex;

@@ -17,7 +17,8 @@ const props = defineProps({
   step: { type: Object, default: null },
   // async (stepId) => {params_for_id, candidates: [{name, min, max}]}, or throws why not.
   load: { type: Function, required: true },
-  // async ({draft, stepId, parameters, reason}) => '' when done, else why not.
+  // async ({draft, stepId, parameters, reason, calibrate}) => '' when done, else why not;
+  // calibrate: a calibration of the step is made next (Save and calibrate).
   save: { type: Function, required: true },
   busy: { type: Boolean, default: false },
 })
@@ -55,10 +56,10 @@ function fmt(v) {
   return typeof v === 'number' ? Number(v.toPrecision(4)).toString() : '—'
 }
 
-async function onSave() {
+async function onSave(calibrate = false) {
   saving.value = true
   why.value = await props.save({ draft: props.draft, stepId: props.draft ? null : props.step?.id,
-    parameters: [...kept.value], reason: reason.value.trim() })
+    parameters: [...kept.value], reason: reason.value.trim(), calibrate })
   saving.value = false
   if (!why.value) emit('close')
 }
@@ -76,8 +77,8 @@ async function onSave() {
     <template v-if="on">
       <p class="cp-hint">
         Tick the parameters a calibration should fit<template v-if="file">, from
-        <code>{{ file }}</code></template>. A calibration that takes this box (params_for_id)
-        fits only these, in their bounds. This chooses <em>which</em> parameters are
+        <code>{{ file }}</code></template>. A calibration that takes this box fits only these, in
+        their bounds: <em>and calibrate</em> places one, ready to run. This chooses <em>which</em> parameters are
         calibrated; to fix a value instead, use New step → Set values by hand, or the value's
         origin box.
       </p>
@@ -97,8 +98,13 @@ async function onSave() {
     </template>
     <template #footer>
       <Button label="Cancel" text @click="emit('close')" />
-      <Button label="Make the step" icon="pi pi-check" data-testid="workflow-choose-params-save"
-              :disabled="!ready || saving || busy" :loading="saving" @click="onSave" />
+      <Button :label="draft ? 'Make the step' : 'Save'" icon="pi pi-check" outlined
+              data-testid="workflow-choose-params-save"
+              :disabled="!ready || saving || busy" :loading="saving" @click="onSave()" />
+      <Button :label="draft ? 'Make the step and calibrate' : 'Save and calibrate'"
+              icon="pi pi-arrow-right" data-testid="workflow-choose-params-calibrate"
+              title="Then a calibration box right of it, fitting only these, opened in the Calibration tab"
+              :disabled="!ready || saving || busy" :loading="saving" @click="onSave(true)" />
     </template>
   </Dialog>
 </template>

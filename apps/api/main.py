@@ -5850,6 +5850,56 @@ def workflow_choose_parameters(req: WorkflowChooseParametersRequest) -> dict:
                         req.parameters, req.reason, step_id=req.step_id)
 
 
+class WorkflowCalibrateReductionRequest(BaseModel):
+    #: The reduction whose kept parameters a new calibration fits.
+    step_id: str
+
+
+@app.post("/api/workflow/calibrate_reduction")
+def workflow_calibrate_reduction(req: WorkflowCalibrateReductionRequest) -> dict:
+    """An orange box's Calibrate these: a model box right of the reduction, taking its kept
+    parameters (``params_for_id_from``), for the Calibration tab's next run to make
+    (``workflow_layout.calibrate_reduction``). ``draft`` in the response is its id."""
+    import workflow_layout  # noqa: PLC0415
+
+    path = _editable_workflow()
+    with study_workflow.lock():
+        try:
+            draft = workflow_layout.calibrate_reduction(path, req.step_id)
+        except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**_reopen_edited(path), "draft": draft}
+
+
+class WorkflowReductionAdoptRequest(BaseModel):
+    model_id: str
+    #: The reduction whose kept parameters become the study's params_for_id.
+    step_id: str
+
+
+@app.post("/api/workflow/reduction/adopt")
+def workflow_reduction_adopt(req: WorkflowReductionAdoptRequest) -> dict:
+    """Make the parameters a reduction of the open workflow keeps the study's params_for_id
+    (``workflow_layout.reduction_kept``), stored as an upload is: what a calibration taking it
+    fits shows in the study and its run needs one. Returns the upload's shape."""
+    import workflow_layout  # noqa: PLC0415
+
+    record = _get_model(req.model_id)
+    path = _editable_workflow()
+    try:
+        doc = workflow_layout.reduction_kept(path, req.step_id)
+    except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    data = (json.dumps(doc, indent=1) + "\n").encode()
+    try:
+        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids)
+    except ParamsForIdError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    record.params_path = _save_params_file(record, data)
+    return {"params": [e.as_dict() for e in entries],
+            "filename": f"{req.step_id}_params_for_id.json"}
+
+
 @app.post("/api/workflow/combine")
 def workflow_combine(req: WorkflowCombineRequest) -> dict:
     """Make a Choose a parameter set by cost action box a combine step of the steps drawn

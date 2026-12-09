@@ -22,6 +22,7 @@ import {
   combineWorkflowSteps,
   makeWorkflowFigure,
   chooseWorkflowParameters,
+  calibrateWorkflowReduction,
   addWorkflowDraft,
   buildWorkflowTabs,
   deleteWorkflowDraft,
@@ -740,6 +741,20 @@ export function useWorkflow(options = {}) {
   const combine = (form) => layoutEdit(() => combineWorkflowSteps(form))
   const makeFigure = (form) => layoutEdit(() => makeWorkflowFigure(form))
   const chooseParameters = (form) => layoutEdit(() => chooseWorkflowParameters(form))
+  /**
+   * An orange box's Calibrate these: a model box right of the reduction `stepId`, taking the
+   * parameters it keeps. Returns {draft, model}, or {why} when refused.
+   */
+  async function calibrateReduction(stepId) {
+    try {
+      const d = await calibrateWorkflowReduction(stepId)
+      described.value = d
+      const box = (d.layout?.drafts ?? []).find((x) => x.id === d.draft)
+      return { draft: d.draft, model: box?.model ?? null }
+    } catch (e) {
+      return { why: errorMessage(e) }
+    }
+  }
 
   async function moveStep(stepId, index) {
     const d = await guarded(() => moveWorkflowStep(stepId, index))
@@ -782,6 +797,7 @@ export function useWorkflow(options = {}) {
     combine,
     makeFigure,
     chooseParameters,
+    calibrateReduction,
     described,
     loaded,
     tabs,

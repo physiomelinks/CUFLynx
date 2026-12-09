@@ -66,7 +66,7 @@ const props = defineProps({
 const emit = defineEmits(['select', 'open', 'pick', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
   'name-column', 'shift-columns',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
-  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename'])
+  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction'])
 
 const W = 250
 const H = 78
@@ -740,7 +740,7 @@ function chartPoint(event) {
 }
 
 function onBoxDown(event, id) {
-  if (event.button !== 0 || props.busy || event.target.closest('.wf-delete, .wf-port')) return
+  if (event.button !== 0 || props.busy || event.target.closest('.wf-delete, .wf-calibrate, .wf-port')) return
   const p = chartPoint(event)
   // the pointer is captured only once the box moves: captured at once, a plain click would
   // go to the chart rather than the box
@@ -1117,6 +1117,10 @@ function menuItems(event) {
     const noRun = props.busy || !props.canRun
     return [
       { id: 'edit', label: 'Edit settings', icon: 'pi pi-pencil', act: () => openBox(step) },
+      ...(kindOf(step) === 'reduction' ? [{ id: 'calibrate', label: 'Calibrate these',
+        icon: 'pi pi-arrow-right', disabled: props.busy,
+        title: 'A calibration box right of it, fitting only the parameters it keeps',
+        act: () => emit('calibrate-reduction', step.id) }] : []),
       { id: 'run-only', label: 'Run only this step', icon: 'pi pi-play', disabled: noRun,
         act: () => emit('run-only', step.id) },
       { id: 'run-from', label: 'Run from here', icon: 'pi pi-forward', disabled: noRun,
@@ -1432,6 +1436,17 @@ onBeforeUnmount(closeMenu)
             :data-testid="`workflow-step-warning-${b.step.id}`"
           >⚠ {{ results[b.step.id].warning.split(' ')[0] }}</span>
           <span v-if="b.step.id === editing" class="wf-badge" title="the next run changes this step">next run</span>
+          <button
+            v-if="kindOf(b.step) === 'reduction'"
+            class="wf-calibrate"
+            type="button"
+            title="A calibration box right of it, fitting only the parameters it keeps"
+            :disabled="busy"
+            :data-testid="`workflow-calibrate-${b.step.id}`"
+            @pointerdown.stop
+            @click.stop="emit('calibrate-reduction', b.step.id)"
+            @dblclick.stop
+          >Calibrate these →</button>
           <span v-if="doomed.includes(b.step.id)" class="wf-badge danger" title="a delete waiting for a confirmation would delete it">deleted?</span>
         </div>
         <div
@@ -1676,6 +1691,7 @@ onBeforeUnmount(closeMenu)
 .wf-far .wf-tag,
 .wf-far .wf-num,
 .wf-far .wf-delete,
+.wf-far .wf-calibrate,
 .wf-far .wf-edge-label {
   display: none;
 }
@@ -2125,6 +2141,21 @@ onBeforeUnmount(closeMenu)
 .wf-delete:hover {
   opacity: 1;
   color: var(--hand);
+}
+.wf-calibrate {
+  border: 1px solid var(--chosen);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9em;
+  padding: 0 0.35rem;
+  margin-left: 0.3rem;
+  cursor: pointer;
+}
+.wf-calibrate:hover:not(:disabled) {
+  background: var(--chosen);
+  color: #fff;
 }
 .wf-dot {
   width: 8px;

@@ -37,7 +37,7 @@ describe('WorkflowChooseParamsForm', () => {
     await button().trigger('click')
     await flushPromises()
     expect(save).toHaveBeenCalledWith({ draft: 'new-1', stepId: null, parameters: ['m/beta'],
-      reason: 'only beta is constrained' })
+      reason: 'only beta is constrained', calibrate: false })
     expect(f.emitted('close')).toHaveLength(1)
   })
 
@@ -55,7 +55,7 @@ describe('WorkflowChooseParamsForm', () => {
     await f.find('[data-testid="workflow-choose-params-save"]').trigger('click')
     await flushPromises()
     expect(save).toHaveBeenCalledWith({ draft: null, stepId: 'keep', parameters: ['m/alpha', 'm/beta'],
-      reason: 'only alpha' })
+      reason: 'only alpha', calibrate: false })
     expect(f.text()).toContain('to fix a value instead')
   })
 
@@ -79,5 +79,19 @@ describe('WorkflowDraftChoice: Choose parameters', () => {
     const c = choice(true)
     await c.find('[data-testid="workflow-draft-choice-params"]').trigger('click')
     expect(c.emitted('choose')[0][0]).toEqual({ chooseParams: true })
+  })
+
+  it('Make the step and calibrate asks for a calibration of it next', async () => {
+    const save = vi.fn(async () => '')
+    const f = form({ save })
+    await flushPromises()
+    await f.find('[data-testid="workflow-choose-param-m/alpha"]').setValue(true)
+    await f.find('[data-testid="workflow-choose-params-reason"]').setValue('alpha only')
+    const button = f.find('[data-testid="workflow-choose-params-calibrate"]')
+    expect(button.text()).toBe('Make the step and calibrate')
+    await button.trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith({ draft: 'new-1', stepId: null, parameters: ['m/alpha'],
+      reason: 'alpha only', calibrate: true })
   })
 })

@@ -328,6 +328,21 @@ watch(() => [props.reductionDraft, props.studyHasParams], ([draft, hasParams]) =
   paramsOpenedFor = draft
   choosingParams.value = draft
 }, { immediate: true })
+/** An orange box's Calibrate these: a calibration box right of it, fitting only what it keeps,
+ * opened in the Calibration tab. */
+async function calibrateReduction(stepId) {
+  editError.value = props.editor?.calibrateReduction
+    ? await props.editor.calibrateReduction(stepId) : 'editing is not available'
+}
+/** The Choose parameters form's save: the reduction made or changed, then (its Save and
+ * calibrate) a calibration of it. */
+async function saveChosenParams(form) {
+  const why = props.editor ? await props.editor.chooseParameters(form) : 'editing is not available'
+  if (why) return why
+  if (form.draft) onParamsChosen()
+  if (form.calibrate) await calibrateReduction(form.draft ?? form.stepId)
+  return ''
+}
 function onParamsChosen() {
   choosingParams.value = null
   emit('reduction-made')
@@ -633,6 +648,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @name-column="({ col, name }) => onEdit('nameColumn', col, name)"
           @shift-columns="(from) => onEdit('shiftColumnNames', from)"
           @add-draft="onAddDraft"
+          @calibrate-reduction="calibrateReduction"
           @setup-sweep="(id) => simulate({ id })"
           @open-target="emit('open-step-view', 'target')"
           @edge="(e) => (clickedEdge = e)"
@@ -673,7 +689,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :draft="choosingParams"
           :step="choosingParams ? null : editedReduction"
           :load="(stepId) => editor ? editor.reductionCandidates(stepId) : Promise.reject(new Error('editing is not available'))"
-          :save="async (form) => { const why = editor ? await editor.chooseParameters(form) : 'editing is not available'; if (!why && form.draft) onParamsChosen(); return why }"
+          :save="saveChosenParams"
           :busy="busy || running"
           @close="choosingParams = null; editedReduction = null"
         />

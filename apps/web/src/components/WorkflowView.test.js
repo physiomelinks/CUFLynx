@@ -567,3 +567,35 @@ describe('WorkflowView: action boxes open their forms', () => {
     expect(form(v).props('inputs')).toEqual(['calibration-1', 'calibration-2'])
   })
 })
+
+describe('WorkflowView: Calibrate these', () => {
+  it("an orange box's Calibrate these goes through the editor, its refusal shown", async () => {
+    const calibrateReduction = vi.fn().mockResolvedValueOnce('').mockResolvedValueOnce('no model')
+    const v = view({ editor: { calibrateReduction } })
+    const chart = v.findComponent({ name: 'WorkflowDiagram' })
+    chart.vm.$emit('calibrate-reduction', 'keep')
+    await flushPromises()
+    expect(calibrateReduction).toHaveBeenCalledWith('keep')
+    expect(v.find('[data-testid="workflow-edit-error"]').exists()).toBe(false)
+    chart.vm.$emit('calibrate-reduction', 'keep')
+    await flushPromises()
+    expect(v.find('[data-testid="workflow-edit-error"]').text()).toContain('no model')
+  })
+
+  it('Make the step and calibrate makes the reduction, then a calibration of it', async () => {
+    const chooseParameters = vi.fn().mockResolvedValue('')
+    const calibrateReduction = vi.fn().mockResolvedValue('')
+    const v = view({ editor: { chooseParameters, calibrateReduction }, reductionDraft: 'new-2',
+      studyHasParams: true })
+    const form = v.findComponent({ name: 'WorkflowChooseParamsForm' })
+    const why = await form.props('save')({ draft: 'new-2', stepId: null, parameters: ['m/a'],
+      reason: 'x', calibrate: true })
+    expect(why).toBe('')
+    expect(chooseParameters).toHaveBeenCalled()
+    expect(calibrateReduction).toHaveBeenCalledWith('new-2')
+    expect(v.emitted('reduction-made')).toEqual([[]])
+    // a plain save makes no calibration
+    await form.props('save')({ draft: null, stepId: 'keep', parameters: ['m/a'], reason: 'x' })
+    expect(calibrateReduction).toHaveBeenCalledTimes(1)
+  })
+})

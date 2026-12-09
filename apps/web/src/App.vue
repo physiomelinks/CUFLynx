@@ -78,6 +78,7 @@ import {
   openStudyFromOutputs,
   getWorkflowStepInput,
   workflowReductionCandidates,
+  adoptWorkflowReduction,
   workflowFigureFunctions,
   openWorkflowFigureScript,
   writeWorkflowFigureScript,
@@ -824,6 +825,41 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
   if (PANEL_REFS[panel]) leftTab.value = panel
 }
 
+/**
+ * An orange box's Calibrate these: a model box right of the reduction, taking the parameters it
+ * keeps, opened in the Calibration tab as a model box's Calibrate is, with those parameters as
+ * the study's params_for_id (what the tab shows and its run needs). '' when done, else why not.
+ */
+async function onCalibrateReduction(stepId) {
+  const made = await wf.calibrateReduction(stepId)
+  if (made.why) return made.why
+  await onWorkflowDraftAction({ draft: made.draft, model: made.model, panel: 'calibration' })
+  try {
+    onParamsLoaded(await adoptWorkflowReduction(model.modelId.value, stepId))
+    needsParams.value = false
+  } catch (e) {
+    return errorMessage(e)
+  }
+  return ''
+}
+
+/** What the calibration the next run makes or changes fits, when it takes its parameters from
+ * a reduction (the Calibration tab's "Fits only ..."): {from, parameters}, else null. */
+const calibrationFits = computed(() => {
+  const t = wf.target.value
+  const steps = workflowFileSteps.value
+  let from = null
+  if (t?.mode === 'new_step' && t.draft) {
+    from = (wf.described.value?.layout?.links ?? [])
+      .find((l) => l.target === t.draft && l.key === 'params_for_id_from')?.source ?? null
+  } else if (t?.mode === 'edit' && t.step) {
+    from = steps.find((s) => s.id === t.step)?.params_for_id_from ?? null
+  }
+  if (!from) return null
+  const options = steps.find((s) => s.id === from)?.settings?.param_reduction_options ?? {}
+  return { from, parameters: options.method === 'manual' ? (options.parameters ?? null) : null }
+})
+
 // The Choose parameters box waiting for its params_for_id (the Workflow view's form), or null.
 const reductionDraft = ref(null)
 // Imports highlight the params_for_id box: a Choose parameters box chooses from its entries.
@@ -893,6 +929,7 @@ const workflowEditor = {
   // a reduction chosen by hand keeps entries of the study's params_for_id
   chooseParameters: (form) => wf.chooseParameters({ ...form, modelId: model.modelId.value }),
   reductionCandidates: (stepId = null) => workflowReductionCandidates(model.modelId.value, stepId),
+  calibrateReduction: (stepId) => onCalibrateReduction(stepId),
   // a simulation's protocol is the study's obs_data unless its form names a file
   makeSweep: (form) => wf.makeSweep({ ...form, modelId: model.modelId.value }),
   chooseDraft: (draft) => wf.chooseDraft(draft),
@@ -3761,6 +3798,7 @@ watch(() => obs.obsData.value, scheduleRun)
             v-model="emu.useEmulator.value"
             :defaults="emuDefaults"
             :can-run="canCalibrate"
+            :fits="calibrationFits"
             :mpiexec-available="mpiexecAvailable"
             :lines="emu.lines.value"
             :state="emu.state.value"
