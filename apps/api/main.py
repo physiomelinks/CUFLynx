@@ -5743,6 +5743,30 @@ def workflow_draft(req: WorkflowDraftRequest) -> dict:
     return {**_reopen_edited(path), "draft": draft}
 
 
+class WorkflowColumnRequest(BaseModel):
+    #: The stage column, in the layout's numbering.
+    col: int
+    #: Its name; empty gives it back its own ("Stage n").
+    name: str = ""
+
+
+@app.post("/api/workflow/column")
+def workflow_column(req: WorkflowColumnRequest) -> dict:
+    """Name a stage column of the chart (the layout only)."""
+    return _layout_edit("set_column_name", req.col, req.name)
+
+
+class WorkflowColumnShiftRequest(BaseModel):
+    #: Where a new column went: every name from this column on moves one on.
+    from_col: int
+
+
+@app.post("/api/workflow/column/shift")
+def workflow_column_shift(req: WorkflowColumnShiftRequest) -> dict:
+    """A new stage dropped in a gap: the column names right of it move with their boxes."""
+    return _layout_edit("shift_column_names", req.from_col)
+
+
 @app.post("/api/workflow/positions")
 def workflow_positions(req: WorkflowPositionsRequest) -> dict:
     """Several boxes placed at once: a box dropped in the gap between two columns makes a

@@ -29,6 +29,7 @@ import WorkflowStepDetail from './WorkflowStepDetail.vue'
 import WorkflowEdgeDetail from './WorkflowEdgeDetail.vue'
 import WorkflowLinkEditor from './WorkflowLinkEditor.vue'
 import WorkflowStepPrep from './WorkflowStepPrep.vue'
+import WorkflowKey from './WorkflowKey.vue'
 import WorkflowSetValuesForm from './WorkflowSetValuesForm.vue'
 import WorkflowCombineForm from './WorkflowCombineForm.vue'
 import WorkflowFigureForm from './WorkflowFigureForm.vue'
@@ -388,7 +389,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           />
         </div>
       </template>
-      <template #steps="run">
+      <template #toolbar>
         <div class="wv-new-steps">
           <Button
             label="New step"
@@ -403,20 +404,25 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             @dragstart="onNewStepDragStart"
             @click="prepOpen = !prepOpen"
           />
-          <span v-if="!blank" class="wv-hint">
-            <template v-if="target.mode === 'new_step' && target.draft">
-              Waiting: whatever you run next (a calibration, an analysis, a surrogate) becomes
-              <strong>{{ target.draft }}</strong>, with the arrows drawn to it.
+          <span
+            v-if="!blank && target.mode === 'new_step'"
+            class="wv-hint"
+            data-testid="workflow-waiting"
+          >
+            <template v-if="target.draft">
+              Waiting: whatever you run next becomes <strong>{{ target.draft }}</strong>.
             </template>
-            <template v-else-if="target.mode === 'new_step'">
-              Waiting: whatever you run next (a calibration, an analysis, a surrogate) is added
-              as a new step.
-            </template>
-            <template v-else>
-              A run changes the step of its kind already here; New step adds one instead.
-            </template>
+            <template v-else>Waiting: whatever you run next is added as a new step.</template>
           </span>
+          <i
+            v-else-if="!blank"
+            class="pi pi-info-circle wv-hint-icon"
+            title="A run from a panel changes the step of its kind already here; New step adds one instead."
+            data-testid="workflow-run-hint"
+          />
         </div>
+      </template>
+      <template #steps="run">
         <Message
           v-if="blank"
           severity="info"
@@ -577,6 +583,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @notice="(what) => (editNotice = what)"
           @delete-draft="(id) => onEdit('deleteDraft', id)"
           @place-many="(positions) => onEdit('placeMany', positions)"
+          @name-column="({ col, name }) => onEdit('nameColumn', col, name)"
+          @shift-columns="(from) => onEdit('shiftColumnNames', from)"
           @add-draft="onAddDraft"
           @setup-sweep="(id) => simulate({ id })"
           @open-target="emit('open-step-view', 'target')"
@@ -686,15 +694,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         />
       </template>
     </WorkflowPanel>
+    <WorkflowKey v-if="$attrs.described?.loaded || blank" />
   </div>
 </template>
 
 <style scoped>
 .workflow-view {
-  padding: 0.5rem 0.75rem;
+  padding: 0.5rem 0.75rem 0;
   overflow: auto;
   flex: 1;
   min-height: 0;
+  /* a column, so the key (WorkflowKey) sits at the bottom of the window */
+  display: flex;
+  flex-direction: column;
+}
+.workflow-view > * {
+  flex-shrink: 0;
 }
 .wv-pick {
   display: flex;
@@ -706,7 +721,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   flex-wrap: wrap;
   gap: 0.3rem;
   align-items: center;
-  margin: 0.4rem 0 0.6rem;
+}
+.wv-hint-icon {
+  font-size: 0.85rem;
+  opacity: 0.6;
+  cursor: help;
 }
 .wv-new-step {
   cursor: grab;

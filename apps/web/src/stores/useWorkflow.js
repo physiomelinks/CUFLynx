@@ -13,6 +13,8 @@ import {
   deleteWorkflowLink,
   placeWorkflowNode,
   placeWorkflowNodes,
+  nameWorkflowColumn,
+  shiftWorkflowColumnNames,
   makeWorkflowSweep,
   setWorkflowValues,
   setWorkflowValueOrigin,
@@ -726,6 +728,8 @@ export function useWorkflow(options = {}) {
   const unlink = (arrow) => layoutEdit(() => deleteWorkflowLink(arrow))
   const place = (node, col, row) => layoutEdit(() => placeWorkflowNode(node, col, row))
   const placeMany = (positions) => layoutEdit(() => placeWorkflowNodes(positions))
+  const nameColumn = (col, name) => layoutEdit(() => nameWorkflowColumn(col, name))
+  const shiftColumnNames = (fromCol) => layoutEdit(() => shiftWorkflowColumnNames(fromCol))
   const makeSweep = (form) => layoutEdit(() => makeWorkflowSweep(form))
   const setValues = (form) => layoutEdit(() => setWorkflowValues(form))
   // where a value of the target comes from (the origin boxes' form)
@@ -766,6 +770,8 @@ export function useWorkflow(options = {}) {
     unlink,
     place,
     placeMany,
+    nameColumn,
+    shiftColumnNames,
     makeSweep,
     setValues,
     setValueOrigin,
