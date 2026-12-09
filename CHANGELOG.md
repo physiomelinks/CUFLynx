@@ -49,6 +49,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A data modifier can read the recording's other channels, and validation recordings become held-out prediction items. (#380)
 - The Analysis tab validates the best fit against held-out data and shows the result. (#365)
 - Prediction items with an operation can be included as features in sensitivity analysis and emulator training. (#366)
+- A data item whose operation's result isn't in its operand's units (a custom ratio, a period, a frequency) is plotted on a chart of its own, observed ± std beside the model value the cost scores, which the backend computes, custom operations included. Plain reductions (max, min, mean) stay over the trace, and take that model value too. (#519)
 
 ### Analyses
 - The Identifiability tab runs parameter reduction and identifiability analysis. (#412)
