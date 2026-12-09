@@ -369,6 +369,13 @@ def build_archive(
                      params_member=_final_member(parts, "params", params_name, params_bytes,
                                                  members))
 
+    if parts and not parts["manifest"]:
+        # A source with no manifest (a folder or plain zip): every member is listed and
+        # the model is master, so the receiver need not guess which file it is.
+        listed = {_relative(e["location"]) for e in entries}
+        entries.extend(_entry_for(name, master=name == model_out)
+                       for name in sorted(members) if name not in listed)
+
     report = {
         "updated": report.get("updated", []),
         "unresolved": report.get("unresolved", []),
