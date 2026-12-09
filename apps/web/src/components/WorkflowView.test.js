@@ -18,6 +18,7 @@ const stubs = {
   WorkflowChooseParamsForm: true,
   WorkflowSweepForm: true,
   WorkflowFigureForm: true,
+  WorkflowCombineForm: true,
   WorkflowStepPrep: true,
   Select: true,
   Message: { template: '<div v-bind="$attrs"><slot /></div>' },
@@ -534,5 +535,35 @@ describe('WorkflowView: forms that open by themselves', () => {
     expect(form(v).props('draft')).toBe(null)
     await v.find('[data-testid="workflow-reduction-choose"]').trigger('click')
     expect(form(v).props('draft')).toBe('new-2')
+  })
+})
+
+describe('WorkflowView: action boxes open their forms', () => {
+  const layout = (links = []) => ({ positions: {}, links,
+    drafts: [{ id: 'new-1', action: 'combine' }, { id: 'new-0', action: 'combine' }] })
+  const arrow = (source, target = 'new-1') => ({ source, target, key: 'combine_from' })
+
+  it('a Set values by hand or Draw figures box placed opens its form', async () => {
+    const addDraft = vi.fn().mockResolvedValueOnce('new-3').mockResolvedValueOnce('new-4')
+    const v = view({ editor: { addDraft } })
+    const chart = v.findComponent({ name: 'WorkflowDiagram' })
+    chart.vm.$emit('add-draft', { col: 1, row: 0, action: 'set' })
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowSetValuesForm' }).props('draft')).toBe('new-3')
+    chart.vm.$emit('add-draft', { col: 2, row: 0, action: 'figure' })
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowFigureForm' }).props('draft')).toBe('new-4')
+  })
+
+  it('a Choose a parameter set by cost box opens its form when its second input is drawn', async () => {
+    const form = (v) => v.findComponent({ name: 'WorkflowCombineForm' })
+    // new-0 had two inputs already when the workflow opened: it stays shut
+    const v = view({ layout: layout([arrow('a', 'new-0'), arrow('b', 'new-0')]) })
+    await v.setProps({ layout: layout([arrow('a', 'new-0'), arrow('b', 'new-0'), arrow('calibration-1')]) })
+    expect(form(v).props('draft')).toBe(null)
+    await v.setProps({ layout: layout([arrow('a', 'new-0'), arrow('b', 'new-0'), arrow('calibration-1'),
+      arrow('calibration-2')]) })
+    expect(form(v).props('draft')).toBe('new-1')
+    expect(form(v).props('inputs')).toEqual(['calibration-1', 'calibration-2'])
   })
 })

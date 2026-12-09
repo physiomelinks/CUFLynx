@@ -216,6 +216,30 @@ const setDraft = ref(null)
 const combineDraft = ref(null)
 const combineInputs = computed(() => (props.layout?.links ?? [])
   .filter((l) => l.target === combineDraft.value && l.key === 'combine_from').map((l) => l.source))
+// the combine box whose form waits for the arrow editor to close
+let pendingCombine = null
+/** How many steps are drawn into each Choose a parameter set by cost box, by id. */
+function combineInputCounts() {
+  const counts = Object.fromEntries((props.layout?.drafts ?? [])
+    .filter((d) => d.action === 'combine').map((d) => [d.id, 0]))
+  for (const l of props.layout?.links ?? []) {
+    if (l.key === 'combine_from' && l.target in counts) counts[l.target] += 1
+  }
+  return counts
+}
+// Its form opens by itself when its second input is drawn: with fewer it has nothing to
+// choose between. A box that arrives with two already (a workflow opened) does not open.
+watch(combineInputCounts, (now, before = {}) => {
+  const fresh = Object.keys(now).find((id) => now[id] >= 2 && id in before && before[id] < 2)
+  if (!fresh) return
+  if (editedArrow.value) pendingCombine = fresh
+  else combineDraft.value = fresh
+}, { immediate: true })
+watch(editedArrow, (now) => {
+  if (now || !pendingCombine) return
+  combineDraft.value = pendingCombine
+  pendingCombine = null
+})
 // the Draw figures box whose form is open
 const figureDraft = ref(null)
 // the Sweep box whose form is open
@@ -271,6 +295,10 @@ async function onAddDraft({ col = null, row = null, shift = null, onTarget = fal
   if (shift && Object.keys(shift).length) editError.value = await props.editor.placeMany(shift)
   if (onTarget && (!action || action === 'simulate')) simulate({ id: draft })
   else if (action === 'sweep') openSweep(draft)
+  // a box with a form of its own opens it, as a click on it would; a Choose a parameter set
+  // by cost box waits for the steps drawn into it (below)
+  else if (action === 'set') setDraft.value = draft
+  else if (action === 'figure') figureDraft.value = draft
   // a model box asks straight away what it does, as a click on it would
   else if (model && !action) choosing.value = { id: draft, model }
   prepOpen.value = false
