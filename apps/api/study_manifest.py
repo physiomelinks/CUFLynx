@@ -501,7 +501,8 @@ def zip_study(zf: zipfile.ZipFile) -> dict | None:
     A working dir is a zip with a study manifest (``*_cuflynx_study.json``) at its root or
     one folder down (a zip of the folder rather than of its contents), or in a study
     workflow's run folder there (see :func:`study_root`), and no OMEX
-    ``manifest.xml`` at its root. Returns ``{"kind": "omex"}`` or ``{"kind": "working_dir",
+    ``manifest.xml`` at its root. A zip that is neither but holds a model file (a
+    zipped folder of a modular model) is read as an OMEX. Returns ``{"kind": "omex"}`` or ``{"kind": "working_dir",
     "root", "manifest", "raw"}``: ``root`` is the folder prefix holding the manifest
     (``""`` or ``"<folder>/"``), ``raw`` the manifest as read. Raises
     :class:`UnsafeZipError` for a working dir with a member that would land outside the
@@ -538,7 +539,11 @@ def zip_study(zf: zipfile.ZipFile) -> dict | None:
             if f"{root}{WORKFLOW_DIR}/{parts[-2]}/{WORKFLOW_FILE_NAME}" in names:
                 found.append((len(parts), info.filename, root))
     if not found:
-        return None
+        # A plain zip of a model's files (a modular model's folder): read as an archive.
+        from omex_import import MODEL_SUFFIXES  # noqa: PLC0415 - it imports this module
+
+        models = [info for info in members if info.filename.lower().endswith(MODEL_SUFFIXES)]
+        return {"kind": "omex"} if models else None
     unsafe = [reason for reason in map(_unsafe_member, members) if reason]
     if unsafe:
         raise UnsafeZipError(
