@@ -4162,7 +4162,6 @@ watch(() => obs.obsData.value, scheduleRun)
           :loaded="wf.loaded.value"
           :level="workflowLevel"
           :step="workflowLevel === 'step' ? workflowStep : null"
-          :summary="workflowSummary"
           @enter="workflowOpen = true"
           @leave="workflowOpen = false"
           @back="workflowLevel = 'chart'"
