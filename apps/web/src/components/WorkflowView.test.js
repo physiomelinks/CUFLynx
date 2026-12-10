@@ -8,7 +8,7 @@ const ButtonStub = {
   template: '<button v-bind="$attrs" :disabled="disabled" @click="$emit(\'click\')">{{ label }}</button>',
 }
 const stubs = {
-  WorkflowPanel: { template: '<div><slot name="header" /><slot name="steps" /></div>' },
+  WorkflowPanel: { template: '<div><slot name="header" /><slot name="toolbar" /><slot name="steps" /></div>' },
   WorkflowDiagram: true,
   WorkflowEdgeDetail: true,
   WorkflowStepDetail: true,
@@ -202,7 +202,7 @@ describe('WorkflowView: New workflow (#479)', () => {
       props: { target: { mode: 'new_workflow' }, steps: STEPS, studyModel: 'lv' },
       global: { stubs: { ...stubs, WorkflowPanel: {
         props: ['runBlocked'],
-        template: '<div :data-run-blocked="String(runBlocked)"><slot name="header" /><slot name="steps" /></div>',
+        template: '<div :data-run-blocked="String(runBlocked)"><slot name="header" /><slot name="toolbar" /><slot name="steps" /></div>',
       } } },
     })
     expect(v.find('[data-testid="workflow-new-step"]').attributes('disabled')).toBeUndefined()
@@ -222,7 +222,7 @@ describe('WorkflowView: New workflow (#479)', () => {
       attrs: { described: { loaded: true, empty: true, workflow: { steps: [] } } },
       global: { stubs: { ...stubs, WorkflowPanel: {
         props: ['runBlocked'],
-        template: '<div :data-run-blocked="String(runBlocked)"><slot name="header" /><slot name="steps" /></div>',
+        template: '<div :data-run-blocked="String(runBlocked)"><slot name="header" /><slot name="toolbar" /><slot name="steps" /></div>',
       } } },
     })
     expect(v.find('[data-run-blocked]').attributes('data-run-blocked')).toBe('true')

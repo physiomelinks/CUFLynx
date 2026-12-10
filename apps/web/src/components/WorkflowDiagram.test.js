@@ -181,9 +181,10 @@ describe('WorkflowDiagram', () => {
     // another box clicked moves the outline
     await c.find('[data-testid="workflow-node-sobol-1"]').trigger('click')
     expect(node.classes()).not.toContain('picked')
-    // the help and the tooltips say so
-    expect(c.find('.wf-help').text()).toContain('click a step to select it')
-    expect(c.find('.wf-help').text()).not.toContain('change its settings ·')
+    // the help (WorkflowKey) and the tooltips say so
+    const help = fs.readFileSync('src/components/WorkflowKey.vue', 'utf8').replace(/\s+/g, ' ')
+    expect(help).toContain('click a step to select it')
+    expect(help).not.toContain('change its settings ·')
     expect(node.attributes('title')).toContain('Click: select it. Double-click: open it')
   })
 
@@ -409,10 +410,9 @@ describe('WorkflowDiagram', () => {
     expect(pan.element.scrollLeft).toBe(0)
   })
 
-  it('keeps the colour key outside the part that moves', () => {
+  it('leaves the colour key to the bottom of the window (WorkflowKey), not the chart', () => {
     const c = chart()
-    expect(c.find('[data-testid="workflow-pan"] .wf-key').exists()).toBe(false)
-    expect(c.find('.wf-key').exists()).toBe(true)
+    expect(c.find('.wf-key').exists()).toBe(false)
   })
 
   it('clicking the target opens it', async () => {
@@ -692,16 +692,15 @@ describe('WorkflowDiagram', () => {
     expect(c.find('[data-testid="workflow-drop-col"]').exists()).toBe(false)
   })
 
-  it('the label at the pointer says what releasing does, and the release does it (#482)', async () => {
+  it('an accepted drop says nothing at the pointer, and the release does it (#482)', async () => {
     const c = chart()
     const pan = pointers(c)
     await c.find('[data-testid="workflow-node-sliders-1"]').trigger('pointerdown',
       { button: 0, clientX: 10, clientY: 10, pointerId: 13 })
     await pan.trigger('pointermove', { clientX: 10 + (250 + 96), clientY: 10, pointerId: 13 })
-    const label = c.find('[data-testid="workflow-drop-label"]')
-    expect(label.text()).toMatch(/^Move sliders-1 to Stage 2, row \d · calibration-1 moves right too \(it takes from sliders-1\)$/)
-    expect(label.classes()).not.toContain('refused')
-    expect(label.attributes('style')).toContain(`left: ${10 + (250 + 96)}px`)
+    // the lit column says where it lands; no second box follows the pointer
+    expect(c.find('[data-testid="workflow-drop-label"]').exists()).toBe(false)
+    expect(c.find('[data-testid="workflow-drop-col"]').exists()).toBe(true)
     await pan.trigger('pointerup', { clientX: 10 + (250 + 96), clientY: 10, pointerId: 13 })
     expect(c.emitted('place')[0][0]).toMatchObject({ node: 'sliders-1', col: 1 })
     expect(c.emitted('notice')[0][0]).toContain('calibration-1 takes from sliders-1')
@@ -732,7 +731,7 @@ describe('WorkflowDiagram', () => {
     await pan.trigger('dragover', { clientX: 5000, clientY: 60,
       dataTransfer: { types: ['application/x-cuflynx-new-step'] } })
     expect(c.find('[data-testid="workflow-drop-after"]').classes()).not.toContain('refused')
-    expect(c.find('[data-testid="workflow-drop-label"]').text()).toBe('Add a simulation of the merged target')
+    expect(c.find('[data-testid="workflow-drop-label"]').exists()).toBe(false)
   })
 
   it('a model box and an action box say what they are', () => {
@@ -978,15 +977,17 @@ describe('WorkflowDiagram', () => {
     const src = fs.readFileSync('src/components/WorkflowDiagram.vue', 'utf8')
     expect(src).toMatch(/\.wf-box\.unrecorded \{ border: 2px dotted var\(--hand\); \}/)
     expect(src).toMatch(/\.wf-box\.unrecorded \.wf-tag \{ color: var\(--hand\); \}/)
-    expect(src).toMatch(/\.wf-key \.unrecorded::before \{ border: 2px dotted var\(--hand\); \}/)
+    const key = fs.readFileSync('src/components/WorkflowKey.vue', 'utf8')
+    expect(key).toMatch(/\.wf-key \.unrecorded::before \{ border: 2px dotted var\(--hand\); \}/)
   })
 
   it('draws "values to be calibrated" in grey, solid, not in the calibrated blue', () => {
     const src = fs.readFileSync('src/components/WorkflowDiagram.vue', 'utf8')
     expect(src).toMatch(/\.wf-box\.tocal \{ border-color: var\(--inherited\); \}/)
     expect(src).toMatch(/\.wf-box\.tocal \.wf-tag \{ color: var\(--inherited\); \}/)
-    expect(src).toMatch(/\.wf-key \.tocal::before \{ border-color: var\(--inherited\); \}/)
-    expect(src).toContain('<span class="k tocal">to be calibrated</span>')
+    const key = fs.readFileSync('src/components/WorkflowKey.vue', 'utf8')
+    expect(key).toMatch(/\.wf-key \.tocal::before \{ border-color: var\(--inherited\); \}/)
+    expect(key).toContain('<span class="k tocal">to be calibrated</span>')
   })
 
   it('labels every column: inputs, model, each stage by its kinds, target, outputs', () => {
@@ -1009,7 +1010,8 @@ describe('WorkflowDiagram', () => {
     expect(head(2).text()).toBe('Stage 1 · calibration')
     expect(head(3).text()).toBe('Stage 2 · sensitivity, calibration, new step')
     expect(head(3).attributes('title')).toBe(
-      "Runs after the stages to its left. Steps in one stage don't depend on each other.")
+      "Runs after the stages to its left. Steps in one stage don't depend on each other. "
+      + 'Double-click to rename it.')
     expect(head(4).text()).toBe('Target')
     expect(head(5).text()).toBe('Outputs')
     expect(c.find('[data-testid="workflow-col-head-6"]').exists()).toBe(false)
@@ -1018,6 +1020,33 @@ describe('WorkflowDiagram', () => {
     const px = (w, k) => parseFloat(w.attributes('style').match(new RegExp(`${k}: ([\\d.-]+)px`))[1])
     expect(px(head(4), 'left')).toBe(px(c.find('[data-testid="workflow-node-target"]'), 'left'))
     for (const w of c.findAll('.wf-box')) expect(px(w, 'top')).toBeGreaterThanOrEqual(24 + 28)
+  })
+
+  it('a stage column is renamed by double-clicking its header; Escape keeps the old name', async () => {
+    const c = chart()
+    const stage = c.findAll('.wf-col-head.nameable')[0]
+    const own = stage.text()
+    expect(own).toMatch(/^Stage 1/)
+    await stage.trigger('dblclick')
+    const input = stage.find('input')
+    await input.setValue('  Fit the rates ')
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(c.emitted('name-column')).toEqual([[{ col: 0, name: 'Fit the rates' }]])
+    expect(stage.find('input').exists()).toBe(false)
+
+    await c.setProps({ layout: { positions: {}, drafts: [], links: [], columns: { 0: 'Fit the rates' } } })
+    const named = c.findAll('.wf-col-head.nameable')[0]
+    expect(named.text()).toBe('Fit the rates')
+    expect(named.attributes('title')).toContain(own)
+    await named.trigger('dblclick')
+    await named.find('input').setValue('nope')
+    await named.find('input').trigger('keydown', { key: 'Escape' })
+    expect(c.emitted('name-column')).toHaveLength(1)
+    // an emptied name gives the column its own back
+    await named.trigger('dblclick')
+    await named.find('input').setValue('')
+    await named.find('input').trigger('keydown', { key: 'Enter' })
+    expect(c.emitted('name-column')[1]).toEqual([{ col: 0, name: '' }])
   })
 
   it('counter-scales the column headers against the zoom, capped at 2.5x, truncating in the column', () => {

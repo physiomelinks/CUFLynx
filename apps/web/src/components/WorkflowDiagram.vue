@@ -64,6 +64,7 @@ const props = defineProps({
   canRename: { type: Boolean, default: false },
 })
 const emit = defineEmits(['select', 'open', 'pick', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
+  'name-column', 'shift-columns',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
   'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename'])
 
@@ -489,9 +490,36 @@ const heads = computed(() => {
       const k = kindOf(stepById[c.id])
       return k === 'draft' ? 'new step' : k
     }))]
-    return { col, text: `Stage ${col - colOffset.value + 1} · ${words.join(', ')}`, tip: HEAD_TIPS.stage }
+    const own = `Stage ${col - colOffset.value + 1} · ${words.join(', ')}`
+    // a stage's name, by its column in the layout's numbering (every box of a drawn column has
+    // the same one); a column of only boxes after the target has none
+    const raw = byCol[col].map((c) => placed.value[c.id]?.raw).find((r) => r != null) ?? null
+    const name = raw != null ? columnNames.value[String(raw)] : null
+    return { col, raw, text: name || own, named: !!name,
+      tip: `${name ? `${own}. ` : ''}${HEAD_TIPS.stage} Double-click to rename it.` }
   })
 })
+
+// -- naming a stage column: double-click its header, Enter keeps it, Escape leaves it ---------
+const columnNames = computed(() => props.layout?.columns ?? {})
+const namingCol = ref(null) // the drawn column whose name is being typed
+const nameDraft = ref('')
+let nameInput = null
+function startNaming(h) {
+  if (h.raw == null || props.busy) return
+  namingCol.value = h.col
+  nameDraft.value = h.named ? h.text : ''
+  nextTick(() => {
+    nameInput?.focus()
+    nameInput?.select()
+  })
+}
+function finishNaming(h, keep = true) {
+  if (namingCol.value !== h.col) return
+  namingCol.value = null
+  const name = nameDraft.value.trim()
+  if (keep && name !== (h.named ? h.text : '')) emit('name-column', { col: h.raw, name })
+}
 
 function at(id) {
   const c = cells.value[id]
@@ -796,6 +824,11 @@ function carryOut(plan) {
     return
   }
   if (plan.notice && plan.event !== 'add-draft') emit('notice', plan.notice)
+  // a new stage: the names of the columns it pushes on go with them
+  if (plan.action === 'new-stage' && plan.fromRaw != null
+    && Object.keys(columnNames.value).some((k) => Number(k) >= plan.fromRaw)) {
+    emit('shift-columns', plan.fromRaw)
+  }
   emit(plan.event, plan.payload)
   if (plan.notice && plan.event === 'add-draft') emit('notice', plan.notice)
 }
@@ -1200,9 +1233,12 @@ onBeforeUnmount(closeMenu)
           v-for="h in heads"
           :key="`head-${h.col}`"
           class="wf-col-head"
+          :class="{ nameable: h.raw != null }"
           :style="{ left: `${colX(h.col)}px`, maxWidth: `${W}px` }"
           :title="h.tip"
           :data-testid="`workflow-col-head-${h.col}`"
+          @pointerdown="h.raw != null && $event.stopPropagation()"
+          @dblclick.stop="startNaming(h)"
         ><button
           v-if="foldKeys[h.col] != null"
           type="button"
@@ -1211,7 +1247,20 @@ onBeforeUnmount(closeMenu)
           :aria-label="foldedCols[h.col] ? 'Expand column' : 'Collapse column'"
           :data-testid="`workflow-col-fold-${h.col}`"
           @click.stop="toggleFold(h.col)"
-        ><i class="pi" :class="foldedCols[h.col] ? 'pi-chevron-right' : 'pi-chevron-down'" /></button>{{ h.text }}</div>
+        ><i class="pi" :class="foldedCols[h.col] ? 'pi-chevron-right' : 'pi-chevron-down'" /></button><input
+          v-if="namingCol === h.col"
+          :ref="(el) => { if (el) nameInput = el }"
+          v-model="nameDraft"
+          class="wf-col-name"
+          maxlength="60"
+          :placeholder="h.named ? '' : h.text"
+          aria-label="Stage name"
+          :data-testid="`workflow-col-name-${h.col}`"
+          @keydown.enter.prevent="finishNaming(h)"
+          @keydown.esc.prevent="finishNaming(h, false)"
+          @blur="finishNaming(h)"
+          @pointerdown.stop
+        ><template v-else>{{ h.text }}</template></div>
       </div>
       <!-- the column under a drag, lit under its boxes, with its stage's name -->
       <div
@@ -1460,8 +1509,10 @@ onBeforeUnmount(closeMenu)
           :style="{ left: `${colX(colOffset + dropping.col)}px`, top: `${dropping.bar - 2}px`, width: `${W}px` }"
           data-testid="workflow-drop-cell"
         />
+        <!-- only a refusal is said at the pointer: the lit column and its stage already show
+             where an accepted drop lands, and a second box following the pointer is noise -->
         <div
-          v-if="dropPlan && dropAt"
+          v-if="dropPlan && !dropPlan.ok && dropAt"
           class="wf-drop-label"
           :class="{ refused: !dropPlan.ok, flip: dropAt.x > width - 340 }"
           :style="{ left: `${dropAt.x}px`, top: `${dropAt.y}px` }"
@@ -1515,26 +1566,6 @@ onBeforeUnmount(closeMenu)
         </button>
       </li>
     </ul>
-    <div class="wf-key" aria-label="Colour key">
-      <span class="k cal">calibrated: an optimiser fitted it</span>
-      <span class="k hand">set by hand</span>
-      <span class="k chosen">parameters chosen by hand</span>
-      <span class="k measured">measured: from a cited source</span>
-      <span class="k derived">derived from data</span>
-      <span class="k analysis">analysis</span>
-      <span class="k surrogate">surrogate</span>
-      <span class="k tocal">to be calibrated</span>
-      <span class="k inherited">inherited: from the model</span>
-      <span class="k unrecorded">origin not recorded</span>
-      <span class="k failed">failed: its last run did not finish</span>
-    </div>
-    <p class="wf-help">
-      Drag the chart to move along it · Ctrl/⌘ + scroll or the buttons to zoom · click a step to select it ·
-      double-click to open it and see its results (Details there changes its settings) · drag a step to move it ·
-      drag from a step's right-hand handle onto another to draw an arrow · double-click an arrow to change what
-      it passes · the bin deletes it · right-click a step to run, copy, rename or delete it, or empty space in a
-      column to add a step
-    </p>
   </div>
 </template>
 
@@ -1668,6 +1699,21 @@ onBeforeUnmount(closeMenu)
   top: 0;
   z-index: 2;
   pointer-events: none;
+}
+/* a stage's header takes a double-click (to name it); the others let the chart have it */
+.wf-col-head.nameable {
+  pointer-events: auto;
+  cursor: text;
+}
+.wf-col-name {
+  width: 100%;
+  font: inherit;
+  color: var(--p-text-color, #ddd);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--p-primary-color, #4f8cff);
+  outline: none;
+  padding: 0;
 }
 /* The zoom draws the chart with transform: scale(--wf-scale); the header text is counter-scaled
    so it stays readable when zoomed out, up to 2.5x (scale 0.4), where it still ends above the
@@ -2116,39 +2162,5 @@ onBeforeUnmount(closeMenu)
   margin-bottom: 0.2rem;
   color: var(--p-text-muted-color, #888);
   font-size: 0.72rem;
-}
-.wf-key {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem 1rem;
-  margin-top: 0.6rem;
-  font-size: 0.68rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-.wf-key .k::before {
-  content: '';
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: 0.35rem;
-  border: 2px solid var(--analysis);
-  border-radius: 2px;
-  vertical-align: -1px;
-}
-.wf-key .cal::before { border-color: var(--cal); }
-.wf-key .hand::before { border-color: var(--hand); }
-.wf-key .chosen::before { border-color: var(--chosen); }
-.wf-key .surrogate::before { border-color: var(--surrogate); }
-.wf-key .measured::before { border-color: var(--measured); }
-.wf-key .inherited::before { border: 2px dashed var(--inherited); }
-.wf-key .derived::before { border-color: var(--derived); }
-.wf-key .unrecorded::before { border: 2px dotted var(--hand); }
-.wf-key .tocal::before { border-color: var(--inherited); }
-.wf-key .failed::before { border: none; border-radius: 50%; background: #e84a5f; }
-.wf-help {
-  margin: 0.3rem 0 0;
-  font-size: 0.75rem;
-  opacity: 0.7;
 }
 </style>

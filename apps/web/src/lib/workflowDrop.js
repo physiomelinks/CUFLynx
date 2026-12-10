@@ -101,7 +101,7 @@ function planMove(zone, id, ctx) {
     also = ` · ${names} ${one ? 'moves' : 'move'} right too (${one ? 'it takes' : 'they take'} from ${id})`
   }
   if (zone.kind === 'gap') {
-    return { ok: true, action: 'new-stage', pushed, notice, event: 'place-many',
+    return { ok: true, action: 'new-stage', pushed, notice, event: 'place-many', fromRaw: rawCol(zone.g, ctx),
              label: `New ${stageName(zone.g)} with ${id}${shifting(zone.g, ctx.stepCols)}${also}`,
              payload: { ...shiftFrom(zone.g, ctx, id), [id]: { col: rawCol(zone.g, ctx), row: 0 } } }
   }
@@ -132,6 +132,7 @@ function planNew(zone, what, ctx) {
   }
   if (zone.kind === 'gap') {
     return { ok: true, action: 'new-stage', pushed: [], notice: null, event: 'add-draft',
+             fromRaw: rawCol(zone.g, ctx),
              label: `New ${stageName(zone.g)} with ${name}${shifting(zone.g, ctx.stepCols)}`,
              payload: { col: rawCol(zone.g, ctx), row: 0, shift: shiftFrom(zone.g, ctx), ...box } }
   }
