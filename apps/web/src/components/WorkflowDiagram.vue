@@ -28,6 +28,7 @@ import { figureInputs, figureReads, layoutSteps, modelShort, referencesOf, steps
 import { routeEdges } from '../lib/workflowRoutes'
 import { STATE_ICONS } from '../lib/workflowRunState'
 import { planDrop, stageName } from '../lib/workflowDrop'
+import { notesTitle } from '../lib/workflowOverwrites'
 
 const props = defineProps({
   // The workflow file's steps ({id, kind, result_from, settings, ...}), in order.
@@ -38,6 +39,9 @@ const props = defineProps({
   states: { type: Object, default: () => ({}) },
   // CA's status of each step ({best_cost, duration_s, ...}), by id.
   results: { type: Object, default: () => ({}) },
+  // What CA's plan says of each step's values (workflowOverwrites.stepValueNotes): id ->
+  // {replaced, differs}, each a list of lines, one per parameter.
+  valueNotes: { type: Object, default: () => ({}) },
   // The workflow's target model (the file's `target`), for the model and target boxes.
   target: { type: Object, default: null },
   // The workflow's external figures (`external_figures`: {id, from, command, reads, writes}).
@@ -229,6 +233,9 @@ function time(step) {
   return s >= 90 ? `${(s / 60).toPrecision(2)} min` : `${s.toPrecision(2)} s`
 }
 
+const REPLACED_HEADING = 'A later step replaces values this step gives:'
+const DIFFERS_HEADING = 'A step this one takes from, or that takes from it, runs with other values:'
+
 function fileName(path) {
   return typeof path === 'string' ? path.split(/[\\/]/).pop() : ''
 }
@@ -241,6 +248,9 @@ function data(step) {
   if (step.description) out.push(step.description)
   if (props.results[step.id]?.error) out.push(`failed: ${props.results[step.id].error}`)
   if (props.results[step.id]?.warning) out.push(props.results[step.id].warning)
+  const notes = props.valueNotes[step.id]
+  if (notes?.replaced.length) out.push(notesTitle(REPLACED_HEADING, notes.replaced))
+  if (notes?.differs.length) out.push(notesTitle(DIFFERS_HEADING, notes.differs))
   out.push('Click: select it. Double-click: open it, with its saved results. Drag onto another step: move it there.')
   return out.join('\n')
 }
@@ -1430,6 +1440,18 @@ onBeforeUnmount(closeMenu)
             :title="results[b.step.id].warning"
             :data-testid="`workflow-step-warning-${b.step.id}`"
           >⚠ {{ results[b.step.id].warning.split(' ')[0] }}</span>
+          <span
+            v-if="valueNotes[b.step.id]?.replaced.length"
+            class="wf-badge replaced"
+            :title="notesTitle(REPLACED_HEADING, valueNotes[b.step.id].replaced)"
+            :data-testid="`workflow-step-replaced-${b.step.id}`"
+          >↻ {{ valueNotes[b.step.id].replaced.length }} replaced later</span>
+          <span
+            v-if="valueNotes[b.step.id]?.differs.length"
+            class="wf-badge warn"
+            :title="notesTitle(DIFFERS_HEADING, valueNotes[b.step.id].differs)"
+            :data-testid="`workflow-step-differs-${b.step.id}`"
+          >≠ {{ valueNotes[b.step.id].differs.length }} values differ</span>
           <span v-if="b.step.id === editing" class="wf-badge" title="the next run changes this step">next run</span>
           <span v-if="doomed.includes(b.step.id)" class="wf-badge danger" title="a delete waiting for a confirmation would delete it">deleted?</span>
         </div>
@@ -2097,6 +2119,9 @@ onBeforeUnmount(closeMenu)
 }
 .wf-badge.warn {
   background: color-mix(in srgb, #d29922 40%, transparent);
+}
+.wf-badge.replaced {
+  background: color-mix(in srgb, var(--p-text-muted-color, #888) 40%, transparent);
 }
 .wf-error {
   font-size: 0.64rem;
