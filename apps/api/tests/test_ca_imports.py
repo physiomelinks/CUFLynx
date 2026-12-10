@@ -403,7 +403,7 @@ def sim_worker(monkeypatch):
 
 def test_the_sim_worker_runners_copy_follows_the_same_rule(layouts, sim_worker):
     """``sim_worker_runner.py`` is executed as a file by an external interpreter
-    and must stay free of app imports (CLAUDE.md), so it carries its own copy of
+    and must stay free of app imports (docs/agents/desktop-packaging.md), so it carries its own copy of
     this rule. The copy is what runs the sliders — pin it too."""
     swr = sim_worker
 

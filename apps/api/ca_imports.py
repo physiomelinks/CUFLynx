@@ -33,7 +33,7 @@ leaf: nothing here imports an app module except lazily, inside a ``try``, so the
 analysis runners can use the one resolver rather than each carrying a copy.
 
 ``sim_worker_runner.py`` cannot import it and carries a **deliberate duplicate**
-of this rule in its ``_ca_import`` / ``_ca_from`` helpers: CLAUDE.md requires it
+of this rule in its ``_ca_import`` / ``_ca_from`` helpers: docs/agents/desktop-packaging.md requires it
 to stay free of *every* app import (it is the live tier's standalone child).
 Change one, change both — ``tests/test_ca_import_parity.py`` pins it to the
 tables here.
