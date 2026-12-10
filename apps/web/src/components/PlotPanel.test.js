@@ -802,7 +802,10 @@ describe('PlotPanel feature cells', () => {
     }).vm
     expect(vm.chartData.datasets.map((d) => d.kind)).toEqual(['obs-points', 'obs-error-bars', 'calc-points'])
     expect(vm.chartOptions.scales.x).toMatchObject({ min: -0.5, max: 0.5 })
-    expect(vm.chartOptions.scales.x.ticks.stepSize).toBe(1)
+    // Ticks on the sub-experiments themselves, not on the half steps the axis ends at.
+    const scale = { min: -0.5, max: 2.5, ticks: [{ value: -0.5 }, { value: 0.5 }, { value: 1.5 }, { value: 2.5 }] }
+    vm.chartOptions.scales.x.afterBuildTicks(scale)
+    expect(scale.ticks.map((t) => t.value)).toEqual([0, 1, 2])
     expect(vm.chartOptions.scales.y.suggestedMin).toBeLessThan(0.8)
     expect(vm.chartOptions.scales.y.suggestedMax).toBeGreaterThan(2)
   })
