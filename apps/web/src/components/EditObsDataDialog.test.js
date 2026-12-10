@@ -135,6 +135,20 @@ describe('EditObsDataDialog', () => {
     expect(editor(wrapper).props('getValue')('m/k')).toBe(2)
   })
 
+  it('keeps an alias the document names as the variable it is connected to (#355)', async () => {
+    const study = structuredClone(STUDY_OBS)
+    study.protocol_info.params_to_change = { 'c/k': [[3]] }
+    getObsDataDocument.mockResolvedValue(study)
+    const wrapper = mountDialog({
+      modelVariables: { ...MODEL_VARIABLES, aliases: { 'c/k': 'm/k', 'unused/x': 'm/x' } },
+    })
+    await flushPromises()
+    const variables = Object.fromEntries(editor(wrapper).props('variables').map((v) => [v.name, v]))
+    expect(variables['c/k']).toEqual({ name: 'c/k', kind: 'constant', unit: 'per_second', value: 2 })
+    expect(variables['unused/x']).toBeUndefined()
+    expect(editor(wrapper).props('getValue')('c/k')).toBe(2)
+  })
+
   it('saves the edited document whole, as a dated copy, and says so', async () => {
     const wrapper = mountDialog()
     await flushPromises()

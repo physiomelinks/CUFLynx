@@ -2535,6 +2535,8 @@ def get_variables(model_id: str) -> dict:
         "odes": m.odes,
         "algebraic": m.algebraic,
         "all_names": m.all_names,
+        # alias -> the connected variable all_names lists it under (#355).
+        "aliases": m.aliases,
         "initial_values": m.initial_values,
         # qname -> CellML units identifier, used to label plot axes (#125).
         "units": m.units,
@@ -3353,7 +3355,7 @@ def obs_extract_scan(req: ObsExtractScanRequest) -> dict:
         meta = record.meta
         found["suggested_binding"] = obs_extract.suggested_binding({
             "params": meta.params, "odes": meta.odes, "algebraic": meta.algebraic,
-            "all_names": meta.all_names, "units": meta.units,
+            "all_names": meta.all_names, "aliases": meta.aliases, "units": meta.units,
         }).to_dict()
     return found
 
@@ -3403,7 +3405,7 @@ def obs_extract_run(req: ObsExtractRunRequest) -> dict:
         meta = _get_model(req.model_id).meta
         variables = {"params": meta.params, "odes": meta.odes,
                      "algebraic": meta.algebraic, "all_names": meta.all_names,
-                     "units": meta.units}
+                     "aliases": meta.aliases, "units": meta.units}
     output_dir = _obs_extract_dir(req.output_dir)
     try:
         job_id = obs_extract_jobs.start(

@@ -193,6 +193,7 @@ def validate(binding: ModelBinding, variables: dict | None, *, stimulus_kinds=()
     """
     variables = variables or {}
     all_names = set(variables.get("all_names") or [])
+    aliases = variables.get("aliases") or {}
     params = set(variables.get("params") or [])
     states = set(variables.get("odes") or []) | set(variables.get("algebraic") or [])
     warnings: list[str] = []
@@ -201,6 +202,8 @@ def validate(binding: ModelBinding, variables: dict | None, *, stimulus_kinds=()
         qname = getattr(binding, role, None)
         if not qname:
             continue
+        # A name connected to another is checked as the one that defines it.
+        qname = aliases.get(qname, qname)
         if all_names and qname not in all_names:
             raise ObsExtractError(
                 f"{role} is bound to {qname!r}, which this model does not have.")
