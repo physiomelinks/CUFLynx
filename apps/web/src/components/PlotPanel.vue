@@ -306,6 +306,16 @@ function scaledRange(range, factor, suggested = false) {
   return suggested ? { suggestedMin: min, suggestedMax: max } : { min, max }
 }
 
+// Ticks at the multiples of `step` inside the axis. Chart.js's own stepSize counts
+// from the axis minimum, which for a sub-experiment axis is half a step out.
+function stepTicks(step) {
+  return (scale) => {
+    const ticks = []
+    for (let v = Math.ceil(scale.min / step) * step + 0; v <= scale.max; v += step) ticks.push({ value: v })
+    scale.ticks = ticks
+  }
+}
+
 // Custom HTML legend (below) renders LaTeX labels, so disable the canvas one.
 const chartOptions = computed(() => ({
   responsive: true,
@@ -316,8 +326,9 @@ const chartOptions = computed(() => ({
   scales: {
     x: {
       type: 'linear',
-      // A feature cell's x is the sub-experiment index: whole steps only.
-      ticks: chartData.value.xStep ? { ...sciTicks, stepSize: chartData.value.xStep } : sciTicks,
+      ticks: sciTicks,
+      // A feature cell's x is the sub-experiment index: a tick on each one.
+      ...(chartData.value.xStep ? { afterBuildTicks: stepTicks(chartData.value.xStep) } : {}),
       ...scaledRange(chartData.value.xRange, xAxis.conversion.value?.factor || 1),
     },
     y: {
