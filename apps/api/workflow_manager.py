@@ -432,8 +432,14 @@ class WorkflowManager:
 
     @property
     def busy(self) -> bool:
+        """A run is going, or a cancelled one has not exited yet. Cancel only asks the runner
+        to stop; a run started before it has gone would run the same steps beside it, and
+        CA clears a step's directory when it starts one, so each pulls the other's files
+        away ("[Errno 2] No such file or directory")."""
         job = self._job
-        return job is not None and job.state == "running"
+        if job is None:
+            return False
+        return job.state == "running" or (job.proc is not None and job.proc.poll() is None)
 
     # -- loading -------------------------------------------------------------
 
@@ -996,9 +1002,15 @@ class WorkflowManager:
             if not self.output_dir:
                 raise WorkflowError("the workflow has no run directory; set a working dir")
             if self.busy:
-                raise RuntimeError("a workflow is already running")
+                raise RuntimeError("a workflow is already running" if self._job.state == "running"
+                                   else "the cancelled run is still stopping; run again in a "
+                                        "moment")
             if calibration.busy:
                 raise RuntimeError("a calibration is running; a workflow runs after it")
+            panel_step = _panel_study_step()
+            if panel_step:
+                raise RuntimeError(f"step {panel_step} of the study workflow is running from its "
+                                   f"tab; a workflow runs after it")
             run_steps = self._steps_up_to(to_step) if to_step else None
             config = {
                 "workflow": self.path, "output_dir": self.output_dir, "run_steps": run_steps,
@@ -1026,6 +1038,9 @@ class WorkflowManager:
                 # a directory that no longer existed, and failed at its first Myokit
                 # compile with "[Errno 2] No such file or directory".
                 cwd=self.output_dir,
+                # its own process group, so Cancel stops the runner and everything it started
+                # (mpiexec's ranks) together
+                **({"start_new_session": True} if os.name == "posix" else {}),
             )
             self._job = job
         threading.Thread(target=self._reader, args=(job,), daemon=True).start()
@@ -1228,8 +1243,37 @@ class WorkflowManager:
                     if state in ("running", "queued"):
                         job.step_states[step] = "cancelled"
                 if job.proc and job.proc.poll() is None:
-                    job.proc.terminate()
+                    _stop(job.proc)
         return True
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """Ask a runner to stop, with everything it started: its process group on POSIX (it is
+    started in a session of its own), so mpiexec's ranks stop with it."""
+    if os.name == "posix":
+        import signal  # noqa: PLC0415
+
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            return
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    proc.terminate()
+
+
+def _panel_study_step() -> str | None:
+    """The study-workflow step a left-hand tab's run (sensitivity, UQ, emulation, a
+    reduction) is running, or None: it runs the workflow's steps too, in a runner of its own."""
+    from emulator import emulator  # noqa: PLC0415
+    from sensitivity import param_reduction, sensitivity  # noqa: PLC0415
+    from uq import uq  # noqa: PLC0415
+
+    for manager in (sensitivity, param_reduction, uq, emulator):
+        job = getattr(manager, "_job", None)
+        if job is not None and getattr(job, "state", None) == "running" \
+                and getattr(job, "study_step", None):
+            return job.study_step.get("step") or "a step"
+    return None
 
 
 workflow = WorkflowManager()
