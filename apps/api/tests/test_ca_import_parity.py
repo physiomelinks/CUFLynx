@@ -1,7 +1,7 @@
 """The copies of the circulatory_autogen import rule must agree.
 
 CUFLynx resolves every CA module through :mod:`ca_imports`. ``sim_worker_runner.py``,
-the live tier's standalone child, carries a deliberate duplicate because CLAUDE.md
+the live tier's standalone child, carries a deliberate duplicate because docs/agents/desktop-packaging.md
 requires it to stay free of *every* app import; this file pins it to the tables in
 :mod:`ca_imports`.
 
