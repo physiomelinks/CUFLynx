@@ -31,7 +31,6 @@ import {
   offScaleGroups,
   buildFeatureChartData,
   modelFeatureFor,
-  fillSeparatePlotTypes,
   unitDiffersFromOperand,
   SEPARATE_VS_SUBEXP,
   SEPARATE_VS_PARAMS_TO_CHANGE,
@@ -1435,22 +1434,24 @@ describe('features scored off the operand scale', () => {
     expect(hasSeparateChart(peak, units)).toBe(false)
   })
 
-  it('fills plot_type for constants in units of their own, when the vocabulary has it', () => {
+  it("gives a constant with no plot_type libcuflynx's default by unit and protocol (Q-0370)", () => {
     const units = { 'cell/I': 'fA' }
-    const doc = {
-      protocol_info: {},
-      data_items: [{ ...peak, unit: 'fA' }, ratio(0, 0.9), ratio(1, 0.8, { plot_type: 'horizontal' }), peak],
-    }
-    const filled = fillSeparatePlotTypes(doc, units, ['', 'horizontal', SEPARATE_VS_SUBEXP])
-    expect(filled.data_items.map((d) => d.plot_type)).toEqual([
-      undefined, SEPARATE_VS_SUBEXP, 'horizontal', undefined,
-    ])
-    expect(filled.protocol_info).toBe(doc.protocol_info)
-    expect(doc.data_items[1].plot_type).toBeUndefined()
-    // An older libcuflynx has no such plot_type: nothing is written that CA would refuse.
-    expect(fillSeparatePlotTypes(doc, units, ['', 'horizontal'])).toBe(doc)
-    expect(fillSeparatePlotTypes({ data_items: [peak] }, units, [SEPARATE_VS_SUBEXP]).data_items[0]).toBe(peak)
-    expect(fillSeparatePlotTypes(null, units, [SEPARATE_VS_SUBEXP])).toBe(null)
+    const sameUnit = { ...peak, unit: 'fA' }
+    const twoSubs = { sim_times: [[1, 2]] }
+    // In its operand's unit and a protocol that varies: on its trace and on a chart of its own.
+    expect([isSameScaleItem(sameUnit, units), hasSeparateChart(sameUnit, units, twoSubs)]).toEqual([true, true])
+    // ... a single sub-experiment: on its trace only.
+    expect(hasSeparateChart(sameUnit, units, { sim_times: [[1]] })).toBe(false)
+    expect(hasSeparateChart(sameUnit, units)).toBe(false)
+    // ... a params_to_change input varies across one sub-experiment list.
+    expect(hasSeparateChart(sameUnit, units, { params_to_change: { 'cell/g': [[1, 2]] } })).toBe(true)
+    // A unit of its own: its own chart only, whatever the protocol.
+    expect([isSameScaleItem(ratio(0, 0.9), units), hasSeparateChart(ratio(0, 0.9), units, { sim_times: [[1]] })]).toEqual([false, true])
+    // An unknown operand unit keeps the operation rule, never two charts.
+    expect(hasSeparateChart(peak, {}, twoSubs)).toBe(false)
+    // An explicit plot_type is followed as written.
+    expect(hasSeparateChart({ ...sameUnit, plot_type: 'horizontal' }, units, twoSubs)).toBe(false)
+    expect(offScaleGroups([sameUnit, peak], units, twoSubs).map((g) => g.items)).toEqual([[sameUnit]])
   })
 
   it('groups off-scale items by plotting name, else trace and operation', () => {
@@ -1548,21 +1549,14 @@ describe('features scored off the operand scale', () => {
     expect(offScaleGroups([ratio(0, 0.9)], units)[0].plotType).toBe(null)
   })
 
-  it('fills separate_vs_params_to_change when the experiment has an input to draw against', () => {
+  it('draws a same-unit default against the input its experiment varies', () => {
     const units = { 'cell/I': 'fA' }
-    const doc = {
-      protocol_info: { params_to_change: { 'cell/I_stim': [[0.5, 1, 2], [1, 1, 1]] } },
-      data_items: [ratio(0, 0.9), ratio(0, 0.7, { experiment_idx: 1 }), { ...peak, unit: 'fA' }],
-    }
-    const both = ['', 'horizontal', SEPARATE_VS_SUBEXP, SEPARATE_VS_PARAMS_TO_CHANGE]
-    expect(fillSeparatePlotTypes(doc, units, both).data_items.map((d) => d.plot_type)).toEqual([
-      SEPARATE_VS_PARAMS_TO_CHANGE, SEPARATE_VS_SUBEXP, undefined,
-    ])
-    // A libcuflynx that has only separate_vs_subexp gets that one.
-    expect(fillSeparatePlotTypes(doc, units, [SEPARATE_VS_SUBEXP]).data_items[0].plot_type).toBe(SEPARATE_VS_SUBEXP)
-    // One that has only the new type fills it where it applies and leaves the rest.
-    const onlyNew = fillSeparatePlotTypes(doc, units, [SEPARATE_VS_PARAMS_TO_CHANGE]).data_items
-    expect(onlyNew.map((d) => d.plot_type)).toEqual([SEPARATE_VS_PARAMS_TO_CHANGE, undefined, undefined])
+    const protocolInfo = { params_to_change: { 'cell/I_stim': [[0.5, 1, 2], [1, 1, 1]] }, sim_times: [[1, 1, 1], [1]] }
+    const [group] = offScaleGroups([{ ...peak, unit: 'fA' }, { ...peak, unit: 'fA', experiment_idx: 1 }], units, protocolInfo)
+    expect(group.items).toHaveLength(1)
+    // No plot_type names the axis, so the input decides it, as libcuflynx's default does.
+    expect(group.plotType).toBe(null)
+    expect(featureInput(group.plotType, protocolInfo.params_to_change, 0)).toEqual({ name: 'cell/I_stim', values: [0.5, 1, 2] })
   })
 
   it("draws against the input's values, a tick on each", () => {

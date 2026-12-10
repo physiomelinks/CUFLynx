@@ -3383,16 +3383,18 @@ const plotDataItems = computed(() => {
 // trace's zero.
 const sameScale = (d) => isSameScaleItem(d, modelUnits.value)
 
-// One cell per group of an experiment's off-scale features: their own axis,
-// after the experiment's variables, against the params_to_change entry that
-// varies over its sub-experiments (`featureInput`), else the sub-experiment index.
+// One cell per group of an experiment's features drawn on a chart of their own
+// (`hasSeparateChart`: off-scale ones, and same-scale ones whose protocol varies):
+// their own axis, after the experiment's variables, against the params_to_change
+// entry that varies over its sub-experiments (`featureInput`), else the sub-experiment index.
 // Items in `skip` (data_items places) are drawn elsewhere (the Data items plots).
 function featureCellsFor(keyPrefix, e, skip = new Set()) {
   const items = plotDataItems.value.filter(
     (d, i) => Number(d.experiment_idx ?? 0) === e && !skip.has(i),
   )
-  const paramsToChange = obs.obsData.value?.protocol_info?.params_to_change
-  return offScaleGroups(items, modelUnits.value).map((g) => {
+  const protocolInfo = obs.obsData.value?.protocol_info
+  const paramsToChange = protocolInfo?.params_to_change
+  return offScaleGroups(items, modelUnits.value, protocolInfo).map((g) => {
     const input = featureInput(g.plotType, paramsToChange, e)
     return {
       key: `${keyPrefix}feature:${g.key}`,

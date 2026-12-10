@@ -590,53 +590,34 @@ export function isSameScaleItem(item, units = null) {
 
 /**
  * Whether a constant data_item gets a chart of its own (`offScaleGroups`,
- * `buildFeatureChartData`): its plot_type names a separate_vs_* type, or, with no
- * plot_type, `isSameScaleItem` keeps it off its trace.
+ * `buildFeatureChartData`): its plot_type names a separate_vs_* type. With no
+ * plot_type, libcuflynx's default (Q-0370): when `isSameScaleItem` keeps it off its
+ * trace, and when it is in its operand's unit and its experiment's protocol varies
+ * (`protocolInfo` has an input for it to be drawn against, or several sub-experiments),
+ * where it is drawn on its trace as well.
  */
-export function hasSeparateChart(item, units = null) {
+export function hasSeparateChart(item, units = null, protocolInfo = null) {
   if (item?.data_type !== 'constant') return false
   if ('plot_type' in item) return overlayPlotTypes(item).some((pt) => SEPARATE_PLOT_TYPES.has(pt))
-  return !isSameScaleItem(item, units)
+  if (!isSameScaleItem(item, units)) return true
+  const e = Number(item.experiment_idx ?? 0)
+  const varies = !!subexpInput(protocolInfo?.params_to_change, e) || (protocolInfo?.sim_times?.[e]?.length ?? 0) > 1
+  return varies && unitDiffersFromOperand(item, units) === false
 }
 
 /**
- * The obs_data document with a separate plot_type written into each constant
- * data_item that has no plot_type and whose unit differs from its operand's:
- * `separate_vs_params_to_change` when its experiment has an input to be drawn
- * against (`subexpInput`), else `separate_vs_subexp`, each only when `plotTypes`
- * (the vocabulary offered) has it. So the editor's plot_type box shows what the
- * plots draw and a saved copy tells CA the same. Unchanged when nothing needs filling.
- */
-export function fillSeparatePlotTypes(doc, units, plotTypes) {
-  const items = doc?.data_items
-  if (!Array.isArray(items)) return doc
-  const offered = plotTypes ?? []
-  const paramsToChange = doc.protocol_info?.params_to_change
-  const typeFor = (d) => {
-    if (d?.data_type !== 'constant' || 'plot_type' in d || unitDiffersFromOperand(d, units) !== true) return null
-    const e = Number(d.experiment_idx ?? 0)
-    if (offered.includes(SEPARATE_VS_PARAMS_TO_CHANGE) && subexpInput(paramsToChange, e)) {
-      return SEPARATE_VS_PARAMS_TO_CHANGE
-    }
-    return offered.includes(SEPARATE_VS_SUBEXP) ? SEPARATE_VS_SUBEXP : null
-  }
-  const types = items.map(typeFor)
-  if (!types.some(Boolean)) return doc
-  return { ...doc, data_items: items.map((d, i) => (types[i] ? { ...d, plot_type: types[i] } : d)) }
-}
-
-/**
- * The constants of `items` that get a chart of their own (`hasSeparateChart`),
+ * The constants of `items` that get a chart of their own (`hasSeparateChart`, with
+ * the experiments' `protocolInfo`),
  * grouped one chart each: `[{ key, name, unit, plotType, items }]` in
  * first-appearance order. A group is named by `item_name_for_plotting`, else by
  * its trace (or first operand) and operation, so the same feature measured on
  * several sub-experiments shares one chart. `plotType` is the first separate_vs_*
  * plot_type its items name, else null (`featureInput` decides the axis).
  */
-export function offScaleGroups(items, units = null) {
+export function offScaleGroups(items, units = null, protocolInfo = null) {
   const groups = new Map()
   for (const item of items ?? []) {
-    if (!hasSeparateChart(item, units) || !isPlottableOverlay(item)) continue
+    if (!hasSeparateChart(item, units, protocolInfo) || !isPlottableOverlay(item)) continue
     const subject = item.trace_name_for_plotting ?? (item.operands ?? [])[0] ?? item.data_item_name ?? 'obs'
     const name = item.item_name_for_plotting || `${subject} (${item.operation})`
     if (!groups.has(name)) groups.set(name, { key: name, name, unit: item.unit ?? '', plotType: null, items: [] })

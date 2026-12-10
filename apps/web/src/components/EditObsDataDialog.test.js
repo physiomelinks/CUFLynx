@@ -106,7 +106,7 @@ describe('EditObsDataDialog', () => {
     expect(editor(wrapper).props('vocabulary').operations.map((o) => o.name)).toEqual(['max', 'min'])
   })
 
-  it('fills plot_type separate_vs_subexp for a constant in units other than its operand', async () => {
+  it('writes no plot_type for a constant in units other than its operand: CA gives the default', async () => {
     getObsDataOptions.mockResolvedValue({
       operations: ['max', 'min'],
       cost_types: ['gaussian_MLE'],
@@ -120,8 +120,8 @@ describe('EditObsDataDialog', () => {
     const wrapper = mountDialog()
     await flushPromises()
     const items = editor(wrapper).props('document').data_items
-    // m/x is dimensionless: the first stays as it was, the second is in other units.
-    expect(items.map((d) => d.plot_type)).toEqual([undefined, 'separate_vs_subexp'])
+    // m/x is dimensionless; the second is in other units, and is still passed on as written.
+    expect(items.map((d) => d.plot_type)).toEqual([undefined, undefined])
   })
 
   it("gives the editor the model's variables by kind, unit and value", async () => {
