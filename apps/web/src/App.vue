@@ -2471,6 +2471,60 @@ function runTimes() {
   return { sim_time: simTime.value, pre_time: preTime.value }
 }
 
+/** The study-workflow step kind a panel's run of `kind` makes (a Laplace identifiability
+ * analysis is a uq step, a profile likelihood an identifiability step). */
+function stepKindOf(kind, settings) {
+  if (kind === 'ia') {
+    return settings.ia_options?.method === 'profile_likelihood' ? 'identifiability' : 'uq'
+  }
+  return kind
+}
+
+/**
+ * What a run of `kind` (calibration, sensitivity, reduction, ia, uq, emulation) sends: the
+ * panel's settings with what every run carries. One assembly for the panels' runs and the
+ * Workflow view's Configure dialog. `target`: the workflow_target, else the panel's
+ * (wf.runTarget). A step only set up (`target.configure_only`) runs on the solver: an
+ * emulator is a drawn emulator_from arrow there.
+ */
+function runPayload(kind, settings, target = null) {
+  const configuring = !!target?.configure_only
+  let extra = {}
+  if (kind === 'sensitivity' && settings.run_calibration_first) {
+    // 'run calibration first' takes the Calibration panel's GA settings rather than
+    // duplicating those controls in the sensitivity panel
+    extra = {
+      param_id_method: calibSettings.value.param_id_method,
+      num_calls_to_function: calibSettings.value.num_calls_to_function,
+      max_patience: calibSettings.value.max_patience,
+      cost_convergence: calibSettings.value.cost_convergence,
+    }
+  }
+  // "Run a Sobol analysis first" takes the Sensitivity tab's Sobol settings (num_samples,
+  // sample_type, cores); the backend sets the method to sobol
+  const body = kind === 'reduction'
+    ? { ...(settings.source === 'sobol_first' ? { ...saSettings.value } : {}), ...settings }
+    : { ...settings, ...extra }
+  let emulator = {}
+  if (kind !== 'emulation') {
+    // Evaluate the trained emulator instead of the solver (Surrogate tab); which bundle,
+    // when the study holds several, sent with the run: a run that silently evaluated a
+    // different one would be reported against the wrong R2
+    emulator = { use_emulator: configuring ? false : emu.useEmulator.value }
+    if (['calibration', 'sensitivity', 'uq'].includes(kind) && !configuring) {
+      emulator.emulator_dir = emu.selectedDir.value || undefined
+    }
+  }
+  return {
+    ...body,
+    ...runTimes(),
+    workflow_target: target ?? wf.runTarget(stepKindOf(kind, settings)),
+    python_path: pythonPath.value,
+    working_dir: workingDir.value.trim() || undefined,
+    ...emulator,
+  }
+}
+
 function onRunCalibration(settings) {
   if (refuseWithoutWorkingDir(calib)) return
   // Remembered because the cost it reports is only interpretable with it: a
@@ -2479,19 +2533,7 @@ function onRunCalibration(settings) {
   lastCalibrationUsedEmulator.value = emu.useEmulator.value
   calib.start(
     model.modelId.value,
-    {
-      ...settings,
-      ...runTimes(),
-      workflow_target: wf.runTarget('calibration'),
-      python_path: pythonPath.value,
-      working_dir: workingDir.value.trim() || undefined,
-      // Evaluate the trained emulator instead of the solver (Surrogate tab).
-      use_emulator: emu.useEmulator.value,
-      // Which bundle, when the study holds several. Sent with the run rather than
-      // derived there: the panel shows one emulator's numbers, and a run that
-      // silently evaluated a different one would be reported against the wrong R2.
-      emulator_dir: emu.selectedDir.value || undefined,
-    },
+    runPayload('calibration', settings),
     // Live slider values, so gradient descent can start from the user's current
     // parameter values when "start from current" is enabled (#65). The θ-aware
     // analysisDict, not paramDict: a modifier's start point is θ at its anchor
@@ -2588,30 +2630,9 @@ async function onExportPlotting() {
 // settings rather than duplicating those controls in the sensitivity panel.
 function onRunSensitivity(settings) {
   if (refuseWithoutWorkingDir(sa)) return
-  const calibFirst = settings.run_calibration_first
-    ? {
-        param_id_method: calibSettings.value.param_id_method,
-        num_calls_to_function: calibSettings.value.num_calls_to_function,
-        max_patience: calibSettings.value.max_patience,
-        cost_convergence: calibSettings.value.cost_convergence,
-      }
-    : {}
   sa.start(
     model.modelId.value,
-    {
-      ...settings,
-      ...calibFirst,
-      ...runTimes(),
-      workflow_target: wf.runTarget('sensitivity'),
-      python_path: pythonPath.value,
-      working_dir: workingDir.value.trim() || undefined,
-      // Evaluate the trained emulator instead of the solver (Surrogate tab).
-      use_emulator: emu.useEmulator.value,
-      // Which bundle, when the study holds several. Sent with the run rather than
-      // derived there: the panel shows one emulator's numbers, and a run that
-      // silently evaluated a different one would be reported against the wrong R2.
-      emulator_dir: emu.selectedDir.value || undefined,
-    },
+    runPayload('sensitivity', settings),
     // Live slider values, so local SA with nominal="current" linearises about the
     // user's current parameter values rather than the model defaults (#65). The
     // θ-aware analysisDict: a modifier's nominal is θ at its anchor (#208).
@@ -2649,19 +2670,10 @@ watch(
 // "Run a Sobol analysis first" takes the Sensitivity tab's Sobol settings
 // (num_samples, sample_type, cores); the backend sets the method to sobol.
 function onRunReduction(settings) {
-  const sobolFirst = settings.source === 'sobol_first' ? { ...saSettings.value } : {}
+  // a reduction step of the Sobol step's workflow (or of a Sobol step made first)
   reduction.start(
     model.modelId.value,
-    {
-      ...sobolFirst,
-      ...settings,
-      ...runTimes(),
-      // a reduction step of the Sobol step's workflow (or of a Sobol step made first)
-      workflow_target: wf.runTarget('reduction'),
-      python_path: pythonPath.value,
-      working_dir: workingDir.value.trim() || undefined,
-      use_emulator: emu.useEmulator.value,
-    },
+    runPayload('reduction', settings),
     { ...sliders.analysisDict.value },
   )
 }
@@ -2680,34 +2692,15 @@ async function onAdoptReduction(reportDir) {
 
 // CA's identifiability analysis runs through the UQ runner's laplace method.
 function onRunIA(settings) {
-  iaJob.start(model.modelId.value, {
-    ...settings,
-    ...runTimes(),
-    // a Laplace analysis is a uq step of the study workflow; a profile likelihood an
-    // identifiability step
-    workflow_target: wf.runTarget(
-      settings.ia_options?.method === 'profile_likelihood' ? 'identifiability' : 'uq'),
-    python_path: pythonPath.value,
-    working_dir: workingDir.value.trim() || undefined,
-    use_emulator: emu.useEmulator.value,
-  })
+  // a Laplace analysis is a uq step of the study workflow; a profile likelihood an
+  // identifiability step
+  iaJob.start(model.modelId.value, runPayload('ia', settings))
 }
 
 // UQ reuses the same prerequisites as calibration (model + obs + params).
 function onRunUQ(settings) {
   if (refuseWithoutWorkingDir(uq)) return
-  uq.start(model.modelId.value, {
-    ...settings,
-    ...runTimes(),
-    workflow_target: wf.runTarget('uq'),
-    python_path: pythonPath.value,
-    working_dir: workingDir.value.trim() || undefined,
-    use_emulator: emu.useEmulator.value,
-    // Which bundle, when the study holds several. Sent with the run rather than
-    // derived there: the panel shows one emulator's numbers, and a run that
-    // silently evaluated a different one would be reported against the wrong R2.
-    emulator_dir: emu.selectedDir.value || undefined,
-  })
+  uq.start(model.modelId.value, runPayload('uq', settings))
 }
 
 /**
@@ -2723,18 +2716,11 @@ function onSelectEmulatorBundle(dir) {
 
 function onTrainEmulator(settings) {
   if (refuseWithoutWorkingDir(emu)) return
-  emu.train(model.modelId.value, {
-    ...settings,
-    // The SAME window every other analysis uses. CA's staleness fingerprint covers
-    // protocol_info's sim_times, so an emulator trained on the runner's fallback and
-    // then used by a calibration running over a different window is rejected as
-    // stale -- "the model, parameter bounds, obs_data operations or protocol
-    // differ". One source for the window is what keeps every side equal.
-    ...runTimes(),
-    workflow_target: wf.runTarget('emulation'),
-    python_path: pythonPath.value,
-    working_dir: workingDir.value.trim() || undefined,
-  })
+  // The SAME window every other analysis uses (runPayload's runTimes). CA's staleness
+  // fingerprint covers protocol_info's sim_times, so an emulator trained on the runner's
+  // fallback and then used by a calibration running over a different window is rejected
+  // as stale. One source for the window is what keeps every side equal.
+  emu.train(model.modelId.value, runPayload('emulation', settings))
 }
 
 /**
