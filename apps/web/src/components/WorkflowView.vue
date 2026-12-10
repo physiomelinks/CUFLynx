@@ -418,8 +418,10 @@ const VIEWS = [
 ]
 const ANALYSIS_KINDS = ['calibration', 'sensitivity', 'uq', 'emulation', 'identifiability']
 const pickedStep = computed(() => stepById(picked.value))
-const pickedViews = computed(() =>
-  (ANALYSIS_KINDS.includes(pickedStep.value?.kind ?? 'calibration') ? VIEWS : []))
+// whether the picked step has plots of its own (an analysis): the bar keeps every button, so
+// it never changes shape, and disables those a step has not
+const pickedHasViews = computed(() =>
+  !!pickedStep.value && ANALYSIS_KINDS.includes(pickedStep.value.kind ?? 'calibration'))
 async function onCopy(id) {
   editError.value = props.copyStep ? await props.copyStep(id) : 'copying is not available'
 }
@@ -511,16 +513,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
       </template>
       <template #steps="run">
-        <div v-if="pickedStep" class="wv-picked" data-testid="workflow-picked-bar">
-          <strong>{{ pickedStep.id }}</strong>
-          <span class="wv-picked-state">{{ states[pickedStep.id] === 'running' ? 'running' : '' }}</span>
+        <!-- always there, one height: picking a step fills it in rather than pushing the
+             chart down -->
+        <div v-if="!blank" class="wv-picked" data-testid="workflow-picked-bar">
+          <strong v-if="pickedStep" class="wv-picked-name">{{ pickedStep.id }}</strong>
+          <span v-else class="wv-picked-hint">Pick a step on the chart to look at it</span>
+          <span class="wv-picked-state">{{ pickedStep && states[pickedStep.id] === 'running' ? 'running' : '' }}</span>
           <Button
-            v-for="v in pickedViews"
+            v-for="v in VIEWS"
             :key="v.tab"
             :label="v.label"
             :icon="v.icon"
             size="small"
             text
+            :disabled="!pickedHasViews"
             :data-testid="`workflow-picked-${v.tab}`"
             @click="emit('open-step', pickedStep.id, v.tab)"
           />
@@ -529,6 +535,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             icon="pi pi-info-circle"
             size="small"
             text
+            :disabled="!pickedStep"
             data-testid="workflow-picked-details"
             @click="inspected = pickedStep.id"
           />
@@ -536,6 +543,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             icon="pi pi-times"
             size="small"
             text
+            :disabled="!pickedStep"
             title="Unpick it"
             aria-label="Unpick it"
             @click="picked = null"
@@ -828,11 +836,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   display: flex;
   align-items: center;
   gap: 0.35rem;
-  flex-wrap: wrap;
+  /* one row, one height, whatever is picked */
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
   padding: 0.15rem 0.5rem;
   margin-bottom: 0.3rem;
   border: 1px solid var(--p-content-border-color, #555);
   border-radius: 6px;
+}
+.wv-picked-hint {
+  opacity: 0.65;
+  font-size: 0.85em;
+}
+.wv-picked-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .wv-picked-state {
   font-size: 0.8em;

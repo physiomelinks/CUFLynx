@@ -608,7 +608,9 @@ describe('WorkflowView: the picked step\'s views', () => {
   it("a box picked on the chart offers its Output plots, Progress, Analysis and details", async () => {
     const steps = [{ id: 'calibration-3' }, { id: 'hand', kind: 'set', set: [] }]
     const v = view({ steps, states: { 'calibration-3': 'running' } })
-    expect(v.find('[data-testid="workflow-picked-bar"]').exists()).toBe(false)
+    // there before anything is picked, its buttons off: picking fills it in
+    expect(v.find('[data-testid="workflow-picked-bar"]').text()).toContain('Pick a step')
+    expect(v.find('[data-testid="workflow-picked-progress"]').attributes('disabled')).toBeDefined()
     v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('pick', 'calibration-3')
     await flushPromises()
     const bar = v.find('[data-testid="workflow-picked-bar"]')
@@ -622,7 +624,7 @@ describe('WorkflowView: the picked step\'s views', () => {
     // a set step has no plots of its own: only its details
     v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('pick', 'hand')
     await flushPromises()
-    expect(v.find('[data-testid="workflow-picked-progress"]').exists()).toBe(false)
-    expect(v.find('[data-testid="workflow-picked-details"]').exists()).toBe(true)
+    expect(v.find('[data-testid="workflow-picked-progress"]').attributes('disabled')).toBeDefined()
+    expect(v.find('[data-testid="workflow-picked-details"]').attributes('disabled')).toBeUndefined()
   })
 })
