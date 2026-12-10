@@ -18,6 +18,7 @@ const stubs = {
   WorkflowChooseParamsForm: true,
   WorkflowSweepForm: true,
   WorkflowFigureForm: true,
+  WorkflowCombineForm: true,
   WorkflowStepPrep: true,
   Select: true,
   Message: { template: '<div v-bind="$attrs"><slot /></div>' },
@@ -245,7 +246,9 @@ describe('WorkflowView: Edit settings on a set step or a reduction chosen by han
     expect(v.findComponent({ name: 'WorkflowChooseParamsForm' }).props('step')).toEqual(keep)
     chart.vm.$emit('edit-step', 'calibration-1')
     await flushPromises()
-    expect(v.emitted('select-step')).toEqual([['calibration-1']])
+    // an analysis step's settings are the Configure dialog's (App)
+    expect(v.emitted('configure-step')).toEqual([['calibration-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
   })
 })
 
@@ -257,7 +260,7 @@ describe('WorkflowView: an output step edited with its own form', () => {
   const sweepForm = (v) => v.findComponent({ name: 'WorkflowSweepForm' })
   const figureForm = (v) => v.findComponent({ name: 'WorkflowFigureForm' })
 
-  it("the step window's Change its settings opens an output step's form, another step's panel", async () => {
+  it("the step window's Change its settings opens an output step's form, an analysis step's dialog", async () => {
     const v = view({ steps: STEPS, editor: { makeSweep: vi.fn(), makeFigure: vi.fn() } })
     v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('inspect', 'run')
     await flushPromises()
@@ -269,10 +272,11 @@ describe('WorkflowView: an output step edited with its own form', () => {
     v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('inspect', 'calibration-1')
     await flushPromises()
     v.findComponent({ name: 'WorkflowStepDetail' }).vm.$emit('select', 'calibration-1')
-    expect(v.emitted('select-step')).toEqual([['calibration-1']])
+    expect(v.emitted('configure-step')).toEqual([['calibration-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
   })
 
-  it("Edit settings (the box's menu) on a figure, simulate or sweep step opens its form; others' panels open", async () => {
+  it("Edit settings (the box's menu) on a figure, simulate or sweep step opens its form; an analysis its dialog", async () => {
     const makeSweep = vi.fn().mockResolvedValue('')
     const makeFigure = vi.fn().mockResolvedValue('')
     const v = view({ steps: STEPS, editor: { makeSweep, makeFigure } })
@@ -299,10 +303,11 @@ describe('WorkflowView: an output step edited with its own form', () => {
     }
     expect(v.emitted('select-step')).toBeUndefined()
 
-    // a calibration has a panel: it is selected, and no form opens
+    // a calibration is set up in the Configure dialog (App), and no form here opens
     chart.vm.$emit('select', 'calibration-1')
     await flushPromises()
-    expect(v.emitted('select-step')).toEqual([['calibration-1']])
+    expect(v.emitted('configure-step')).toEqual([['calibration-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
     expect(sweepForm(v).props('step')).toBe(null)
     expect(figureForm(v).props('step')).toBe(null)
   })
@@ -314,7 +319,7 @@ describe('WorkflowView: an output step edited with its own form', () => {
     expect(sweepForm(v).props('step').id).toBe('scan')
     expect(v.vm.editStep('fig16')).toBe('figure')
     expect(v.vm.editStep('calibration-1')).toBe(null)
-    expect(v.emitted('select-step')).toEqual([['calibration-1']])
+    expect(v.emitted('configure-step')).toEqual([['calibration-1']])
   })
 })
 
@@ -500,5 +505,125 @@ describe('WorkflowView: New workflow blanks the menu run and paste too', () => {
     await flushPromises()
     expect(copyStep).not.toHaveBeenCalled()
     v.unmount()
+  })
+})
+
+describe('WorkflowView: forms that open by themselves', () => {
+  it('a model box placed on the chart asks straight away what it does', async () => {
+    const model = { cellml_model_path: 'm.cellml' }
+    const addDraft = vi.fn().mockResolvedValue('new-3')
+    const v = view({ editor: { addDraft } })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('add-draft', { col: 0, row: 0, model })
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowDraftChoice' }).props('draft')).toEqual({ id: 'new-3', model })
+  })
+
+  it('an action box placed on the chart does not ask', async () => {
+    const addDraft = vi.fn().mockResolvedValue('new-3')
+    const v = view({ editor: { addDraft } })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('add-draft', { col: 0, row: 0, action: 'combine' })
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowDraftChoice' }).props('draft')).toBe(null)
+  })
+
+  it('Choose parameters opens its form once the study has a params_for_id, and only once', async () => {
+    const form = (v) => v.findComponent({ name: 'WorkflowChooseParamsForm' })
+    const v = view({ reductionDraft: 'new-2', studyHasParams: false })
+    expect(form(v).props('draft')).toBe(null)
+    await v.setProps({ studyHasParams: true })
+    expect(form(v).props('draft')).toBe('new-2')
+    form(v).vm.$emit('close')
+    await v.setProps({ studyHasParams: false })
+    await v.setProps({ studyHasParams: true })
+    // closed, it stays closed: the waiting message's button opens it again
+    expect(form(v).props('draft')).toBe(null)
+    await v.find('[data-testid="workflow-reduction-choose"]').trigger('click')
+    expect(form(v).props('draft')).toBe('new-2')
+  })
+})
+
+describe('WorkflowView: action boxes open their forms', () => {
+  const layout = (links = []) => ({ positions: {}, links,
+    drafts: [{ id: 'new-1', action: 'combine' }, { id: 'new-0', action: 'combine' }] })
+  const arrow = (source, target = 'new-1') => ({ source, target, key: 'combine_from' })
+
+  it('a Set values by hand or Draw figures box placed opens its form', async () => {
+    const addDraft = vi.fn().mockResolvedValueOnce('new-3').mockResolvedValueOnce('new-4')
+    const v = view({ editor: { addDraft } })
+    const chart = v.findComponent({ name: 'WorkflowDiagram' })
+    chart.vm.$emit('add-draft', { col: 1, row: 0, action: 'set' })
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowSetValuesForm' }).props('draft')).toBe('new-3')
+    chart.vm.$emit('add-draft', { col: 2, row: 0, action: 'figure' })
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowFigureForm' }).props('draft')).toBe('new-4')
+  })
+
+  it('a Choose a parameter set by cost box opens its form when its second input is drawn', async () => {
+    const form = (v) => v.findComponent({ name: 'WorkflowCombineForm' })
+    // new-0 had two inputs already when the workflow opened: it stays shut
+    const v = view({ layout: layout([arrow('a', 'new-0'), arrow('b', 'new-0')]) })
+    await v.setProps({ layout: layout([arrow('a', 'new-0'), arrow('b', 'new-0'), arrow('calibration-1')]) })
+    expect(form(v).props('draft')).toBe(null)
+    await v.setProps({ layout: layout([arrow('a', 'new-0'), arrow('b', 'new-0'), arrow('calibration-1'),
+      arrow('calibration-2')]) })
+    expect(form(v).props('draft')).toBe('new-1')
+    expect(form(v).props('inputs')).toEqual(['calibration-1', 'calibration-2'])
+  })
+})
+
+describe('WorkflowView: Calibrate these', () => {
+  it("an orange box's Calibrate these goes through the editor, its refusal shown", async () => {
+    const calibrateReduction = vi.fn().mockResolvedValueOnce('').mockResolvedValueOnce('no model')
+    const v = view({ editor: { calibrateReduction } })
+    const chart = v.findComponent({ name: 'WorkflowDiagram' })
+    chart.vm.$emit('calibrate-reduction', 'keep')
+    await flushPromises()
+    expect(calibrateReduction).toHaveBeenCalledWith('keep')
+    expect(v.find('[data-testid="workflow-edit-error"]').exists()).toBe(false)
+    chart.vm.$emit('calibrate-reduction', 'keep')
+    await flushPromises()
+    expect(v.find('[data-testid="workflow-edit-error"]').text()).toContain('no model')
+  })
+
+  it('Make the step and calibrate makes the reduction, then a calibration of it', async () => {
+    const chooseParameters = vi.fn().mockResolvedValue('')
+    const calibrateReduction = vi.fn().mockResolvedValue('')
+    const v = view({ editor: { chooseParameters, calibrateReduction }, reductionDraft: 'new-2',
+      studyHasParams: true })
+    const form = v.findComponent({ name: 'WorkflowChooseParamsForm' })
+    const why = await form.props('save')({ draft: 'new-2', stepId: null, parameters: ['m/a'],
+      reason: 'x', calibrate: true })
+    expect(why).toBe('')
+    expect(chooseParameters).toHaveBeenCalled()
+    expect(calibrateReduction).toHaveBeenCalledWith('new-2')
+    expect(v.emitted('reduction-made')).toEqual([[]])
+    // a plain save makes no calibration
+    await form.props('save')({ draft: null, stepId: 'keep', parameters: ['m/a'], reason: 'x' })
+    expect(calibrateReduction).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('WorkflowView: the picked step\'s views', () => {
+  it("a box picked on the chart offers its Output plots, Progress, Analysis and details", async () => {
+    const steps = [{ id: 'calibration-3' }, { id: 'hand', kind: 'set', set: [] }]
+    const v = view({ steps, states: { 'calibration-3': 'running' } })
+    // there before anything is picked, its buttons off: picking fills it in
+    expect(v.find('[data-testid="workflow-picked-bar"]').text()).toContain('Pick a step')
+    expect(v.find('[data-testid="workflow-picked-progress"]').attributes('disabled')).toBeDefined()
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('pick', 'calibration-3')
+    await flushPromises()
+    // the bar acts on the picked box, which the chart marks: it does not name it again
+    expect(v.find('[data-testid="workflow-picked-bar"]').text()).not.toContain('Pick a step')
+    await v.find('[data-testid="workflow-picked-progress"]').trigger('click')
+    await v.find('[data-testid="workflow-picked-analysis"]').trigger('click')
+    expect(v.emitted('open-step')).toEqual([['calibration-3', 'progress'], ['calibration-3', 'analysis']])
+    await v.find('[data-testid="workflow-picked-details"]').trigger('click')
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toEqual(steps[0])
+    // a set step has no plots of its own: only its details
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('pick', 'hand')
+    await flushPromises()
+    expect(v.find('[data-testid="workflow-picked-progress"]').attributes('disabled')).toBeDefined()
+    expect(v.find('[data-testid="workflow-picked-details"]').attributes('disabled')).toBeUndefined()
   })
 })

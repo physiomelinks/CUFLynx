@@ -1118,6 +1118,21 @@ export async function chooseWorkflowParameters({ draft = null, stepId = null, mo
   return data
 }
 
+/** An orange box's Calibrate these: a model box right of the reduction `stepId`, taking the
+ * parameters it keeps; `draft` in the response is its id. */
+export async function calibrateWorkflowReduction(stepId) {
+  const { data } = await axios.post(url('/api/workflow/calibrate_reduction'), { step_id: stepId })
+  return data
+}
+
+/** Make the parameters the reduction `stepId` keeps the study's params_for_id (an upload's
+ * shape back). */
+export async function adoptWorkflowReduction(modelId, stepId) {
+  const { data } = await axios.post(url('/api/workflow/reduction/adopt'),
+    { model_id: modelId, step_id: stepId })
+  return data
+}
+
 /** Several boxes placed at once ({id: {col, row}}): a new column made in a gap. */
 export async function placeWorkflowNodes(positions) {
   const { data } = await axios.post(url('/api/workflow/positions'), { positions })
@@ -1252,10 +1267,13 @@ export async function runWorkflow({
   fromStep = '',
   only = '',
   toStep = '',
+  // Run what's left: the steps not run, or whose inputs changed since
+  staleOnly = false,
   numCores = 1,
   writeCalibrated = false,
 } = {}) {
   const { data } = await axios.post(url('/api/workflow/run'), {
+    stale_only: staleOnly,
     from_step: fromStep,
     only,
     to_step: toStep,

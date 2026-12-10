@@ -101,6 +101,8 @@ const props = defineProps({
   // done, else why not; and what the Calibration panel is given, for that dialog's form.
   saveStepSettings: { type: Function, default: null },
   calibrationDefaults: { type: Object, default: () => ({}) },
+  // async (stepId, role) => {path, content}: a step's own obs_data or params_for_id
+  readStepInput: { type: Function, default: null },
   gradientSources: { type: Array, default: () => [] },
   adAvailable: { type: Boolean, default: false },
   // A step whose details (WorkflowStepDetail) to show: a step's Details in the Workflow bar.
@@ -118,6 +120,8 @@ const emit = defineEmits([
   'cancel-new-workflow',
   'new-step',
   'select-step',
+  // an analysis step's settings, in the Configure dialog (App)
+  'configure-step',
   'delete-step',
   'confirm-delete',
   'cancel-delete',
@@ -219,6 +223,30 @@ const setDraft = ref(null)
 const combineDraft = ref(null)
 const combineInputs = computed(() => (props.layout?.links ?? [])
   .filter((l) => l.target === combineDraft.value && l.key === 'combine_from').map((l) => l.source))
+// the combine box whose form waits for the arrow editor to close
+let pendingCombine = null
+/** How many steps are drawn into each Choose a parameter set by cost box, by id. */
+function combineInputCounts() {
+  const counts = Object.fromEntries((props.layout?.drafts ?? [])
+    .filter((d) => d.action === 'combine').map((d) => [d.id, 0]))
+  for (const l of props.layout?.links ?? []) {
+    if (l.key === 'combine_from' && l.target in counts) counts[l.target] += 1
+  }
+  return counts
+}
+// Its form opens by itself when its second input is drawn: with fewer it has nothing to
+// choose between. A box that arrives with two already (a workflow opened) does not open.
+watch(combineInputCounts, (now, before = {}) => {
+  const fresh = Object.keys(now).find((id) => now[id] >= 2 && id in before && before[id] < 2)
+  if (!fresh) return
+  if (editedArrow.value) pendingCombine = fresh
+  else combineDraft.value = fresh
+}, { immediate: true })
+watch(editedArrow, (now) => {
+  if (now || !pendingCombine) return
+  combineDraft.value = pendingCombine
+  pendingCombine = null
+})
 // the Draw figures box whose form is open
 const figureDraft = ref(null)
 // the Sweep box whose form is open
@@ -238,11 +266,17 @@ const stepById = (id) => (id ? props.steps.find((s) => s.id === id) ?? null : nu
 const editedFigureStep = computed(() => stepById(editedFigure.value))
 const editedSweepStep = computed(() => stepById(editedSweep.value))
 
+// The step kinds whose settings the Configure dialog (App) changes: the analyses a left-hand
+// tab runs. A manual reduction, set, sweep and figure step have their own forms here.
+const CONFIGURED = ['calibration', 'sensitivity', 'uq', 'emulation', 'identifiability',
+  'reduction']
+
 /**
  * Edit the settings of the step `id`: the one entry for "change this step's settings" (a
  * click on its box, and a chart menu's Edit settings). An output step opens its own form here
- * and the form's Save rewrites it in place; any other step is selected, so its panel on the
- * left opens on it (`select-step`). Returns which form opened ('figure', 'sweep') or null.
+ * and the form's Save rewrites it in place; an analysis step opens the Configure dialog
+ * (`configure-step`, App); any other step is selected, so its panel on the left opens on it
+ * (`select-step`). Returns which form opened ('figure', 'sweep') or null.
  */
 function editStep(id) {
   const step = stepById(id)
@@ -252,6 +286,7 @@ function editStep(id) {
   else if (form === 'sweep') editedSweep.value = id
   else if (form === 'set') editedSet.value = step
   else if (form === 'reduction') editedReduction.value = step
+  else if (CONFIGURED.includes(step?.kind ?? 'calibration')) emit('configure-step', id)
   else emit('select-step', id)
   return form
 }
@@ -274,6 +309,12 @@ async function onAddDraft({ col = null, row = null, shift = null, onTarget = fal
   if (shift && Object.keys(shift).length) editError.value = await props.editor.placeMany(shift)
   if (onTarget && (!action || action === 'simulate')) simulate({ id: draft })
   else if (action === 'sweep') openSweep(draft)
+  // a box with a form of its own opens it, as a click on it would; a Choose a parameter set
+  // by cost box waits for the steps drawn into it (below)
+  else if (action === 'set') setDraft.value = draft
+  else if (action === 'figure') figureDraft.value = draft
+  // a model box asks straight away what it does, as a click on it would
+  else if (model && !action) choosing.value = { id: draft, model }
   prepOpen.value = false
 }
 
@@ -293,6 +334,29 @@ function onSelectDraft(id) {
 
 // the Choose parameters form, open on the waiting box
 const choosingParams = ref(null)
+// The form opens by itself once on a box waiting for it, as soon as the study has the
+// params_for_id it chooses from; closed, the waiting message's button opens it again.
+let paramsOpenedFor = null
+watch(() => [props.reductionDraft, props.studyHasParams], ([draft, hasParams]) => {
+  if (!draft || !hasParams || draft === paramsOpenedFor) return
+  paramsOpenedFor = draft
+  choosingParams.value = draft
+}, { immediate: true })
+/** An orange box's Calibrate these: a calibration box right of it, fitting only what it keeps,
+ * opened in the Calibration tab. */
+async function calibrateReduction(stepId) {
+  editError.value = props.editor?.calibrateReduction
+    ? await props.editor.calibrateReduction(stepId) : 'editing is not available'
+}
+/** The Choose parameters form's save: the reduction made or changed, then (its Save and
+ * calibrate) a calibration of it. */
+async function saveChosenParams(form) {
+  const why = props.editor ? await props.editor.chooseParameters(form) : 'editing is not available'
+  if (why) return why
+  if (form.draft) onParamsChosen()
+  if (form.calibrate) await calibrateReduction(form.draft ?? form.stepId)
+  return ''
+}
 function onParamsChosen() {
   choosingParams.value = null
   emit('reduction-made')
@@ -304,7 +368,8 @@ function onChoose({ panel, simulation, chooseParams }) {
   if (!d) return
   if (chooseParams) emit('draft-action', { draft: d.id, model: d.model ?? null, chooseParams: true })
   else if (simulation) simulate(d)
-  else emit('draft-action', { draft: d.id, model: d.model, panel })
+  // an analysis is set up in the Configure dialog, run with the workflow or at once
+  else emit('draft-action', { draft: d.id, model: d.model, panel, configure: true })
 }
 
 /** "New step" dragged from its button onto the chart. */
@@ -344,6 +409,22 @@ const deleting = computed(() => deleteLines(props.pendingDelete))
 // pastes it (not while typing).
 const clipboard = ref(null)
 const picked = ref(null)
+
+// The step picked on the chart (a click on its box), and where it can be looked at: an
+// analysis a left-hand tab runs has its Output plots, Progress and Analysis (each opening the
+// step on that tab); every step has its details. Shown in a bar above the chart, so the boxes
+// keep their room.
+const VIEWS = [
+  { tab: 'plots', label: 'Output plots', icon: 'pi pi-chart-line' },
+  { tab: 'progress', label: 'Progress', icon: 'pi pi-history' },
+  { tab: 'analysis', label: 'Analysis', icon: 'pi pi-chart-bar' },
+]
+const ANALYSIS_KINDS = ['calibration', 'sensitivity', 'uq', 'emulation', 'identifiability']
+const pickedStep = computed(() => stepById(picked.value))
+// whether the picked step has plots of its own (an analysis): the bar keeps every button, so
+// it never changes shape, and disables those a step has not
+const pickedHasViews = computed(() =>
+  !!pickedStep.value && ANALYSIS_KINDS.includes(pickedStep.value.kind ?? 'calibration'))
 async function onCopy(id) {
   editError.value = props.copyStep ? await props.copyStep(id) : 'copying is not available'
 }
@@ -435,6 +516,32 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
       </template>
       <template #steps="run">
+        <!-- always there, one height: picking a step fills it in rather than pushing the
+             chart down -->
+        <div v-if="!blank" class="wv-picked" data-testid="workflow-picked-bar">
+          <!-- the picked box is marked on the chart, with its state: the bar only acts on it -->
+          <span v-if="!pickedStep" class="wv-picked-hint">Pick a step on the chart to look at it</span>
+          <Button
+            v-for="v in VIEWS"
+            :key="v.tab"
+            :label="v.label"
+            :icon="v.icon"
+            size="small"
+            text
+            :disabled="!pickedHasViews"
+            :data-testid="`workflow-picked-${v.tab}`"
+            @click="emit('open-step', pickedStep.id, v.tab)"
+          />
+          <Button
+            label="Details"
+            icon="pi pi-info-circle"
+            size="small"
+            text
+            :disabled="!pickedStep"
+            data-testid="workflow-picked-details"
+            @click="inspected = pickedStep.id"
+          />
+        </div>
         <Message
           v-if="blank"
           severity="info"
@@ -599,6 +706,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @name-column="({ col, name }) => onEdit('nameColumn', col, name)"
           @shift-columns="(from) => onEdit('shiftColumnNames', from)"
           @add-draft="onAddDraft"
+          @calibrate-reduction="calibrateReduction"
           @setup-sweep="(id) => simulate({ id })"
           @open-target="emit('open-step-view', 'target')"
           @edge="(e) => (clickedEdge = e)"
@@ -639,7 +747,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :draft="choosingParams"
           :step="choosingParams ? null : editedReduction"
           :load="(stepId) => editor ? editor.reductionCandidates(stepId) : Promise.reject(new Error('editing is not available'))"
-          :save="async (form) => { const why = editor ? await editor.chooseParameters(form) : 'editing is not available'; if (!why && form.draft) onParamsChosen(); return why }"
+          :save="saveChosenParams"
           :busy="busy || running"
           @close="choosingParams = null; editedReduction = null"
         />
@@ -698,6 +806,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :calibration-defaults="calibrationDefaults"
           :gradient-sources="gradientSources"
           :ad-available="adAvailable"
+          :read-input="readStepInput"
           @edit-input="(p) => fromDetail('edit-input', p)"
           @pick-input="(p) => emit('pick-input', p)"
           :can-run="run.canRun"
@@ -717,6 +826,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </template>
 
 <style scoped>
+.wv-picked {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  /* one row, one height, whatever is picked */
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
+  padding: 0.15rem 0.5rem;
+  margin-bottom: 0.3rem;
+  border: 1px solid var(--p-content-border-color, #555);
+  border-radius: 6px;
+}
+.wv-picked-hint {
+  opacity: 0.65;
+  font-size: 0.85em;
+  margin-right: auto;
+}
 .workflow-view {
   padding: 0.5rem 0.75rem 0;
   overflow: auto;

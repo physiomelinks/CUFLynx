@@ -822,6 +822,19 @@ describe('WorkflowDiagram', () => {
     expect(box.text()).toContain('alpha, beta')
   })
 
+  it('an orange box offers Calibrate these, on the box and in its right-click menu', async () => {
+    const steps = [{ id: 'keep', kind: 'reduction', params_for_id: 'data/keep_params_for_id.json',
+      settings: { param_reduction_options: { method: 'manual', parameters: ['m/alpha'], reason: 'x' } } },
+    { id: 'calibration-1', model: { cellml_model_path: 'm.cellml' } }]
+    const c = chart({ steps, details: {}, states: {}, results: {} })
+    expect(c.find('[data-testid="workflow-calibrate-calibration-1"]').exists()).toBe(false)
+    await c.find('[data-testid="workflow-calibrate-keep"]').trigger('click')
+    expect(c.emitted('calibrate-reduction')).toEqual([['keep']])
+    await c.find('[data-testid="workflow-node-keep"]').trigger('contextmenu')
+    await c.find('[data-testid="workflow-menu-calibrate"]').trigger('click')
+    expect(c.emitted('calibrate-reduction')).toEqual([['keep'], ['keep']])
+  })
+
   it('a Draw figures box goes after the target; dropped in a column or a gap it is put there, saying so', async () => {
     const c = chart()
     const pan = c.find('[data-testid="workflow-pan"]')

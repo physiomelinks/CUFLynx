@@ -15,6 +15,8 @@ import SensitivityPanel from './components/SensitivityPanel.vue'
 import UQPanel from './components/UQPanel.vue'
 import WorkflowBar from './components/WorkflowBar.vue'
 import WorkflowView from './components/WorkflowView.vue'
+import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
+import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
 import { PANEL_KINDS, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { workflowFigures } from './lib/workflowFigures'
@@ -48,6 +50,14 @@ import { useUQ } from './stores/useUQ'
 import { anyRunEnded, useWorkflow } from './stores/useWorkflow'
 import { useParamReduction, useIdentifiabilityAnalysis } from './stores/useIdentifiability'
 import {
+  startCalibration,
+  uploadParamsForId,
+  startEmulatorTraining,
+  startParamReduction,
+  startSensitivity,
+  startUQ,
+} from './lib/api'
+import {
   getVariables,
   getUnitOptions,
   // No `simulate`: a run is a protocol run now, because the run window is the
@@ -78,6 +88,7 @@ import {
   openStudyFromOutputs,
   getWorkflowStepInput,
   workflowReductionCandidates,
+  adoptWorkflowReduction,
   workflowFigureFunctions,
   openWorkflowFigureScript,
   writeWorkflowFigureScript,
@@ -795,7 +806,7 @@ async function onNewWorkflowStep() {
  * chosen tab opens on the left, and its next run makes the box that step.
  */
 async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation = false,
-  chooseParams = false, sweep = false }) {
+  chooseParams = false, sweep = false, configure = false }) {
   if (sweep) {
     // a Sweep box runs the merged target over the study's obs_data, set up in its own form in
     // the Workflow view: Imports ask for the obs_data when there is none
@@ -810,14 +821,27 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
   const view = wf.described.value?.empty ? null
     : step && workflowDetails.value[step.id]?.viewable !== false ? step.id
       : boxModel && !step && same(target) ? 'target' : null
-  if (view) await onSelectWorkflowTab(view, { inputs: false })
+  if (configure) {
+    // the Configure dialog: on the target's model (every step of a working dir's study
+    // workflow is), the study stays as it is, its obs_data and params_for_id the step's to
+    // take; a box on another model (a library module) loads that model, as the tab would
+    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, { inputs: false })
+    wf.chooseDraft(draft)
+    configureBox.value = { id: draft, form: PANEL_FORMS[panel], mode: 'draft', tab: panel,
+      model: boxModel ?? null }
+    return
+  }
   if (chooseParams) {
     // no panel makes it: Choose parameters in the Workflow view does, from the study's
-    // params_for_id, which Imports ask for
-    needsParams.value = true
+    // params_for_id. On the target's model the study stays as it is, so its params_for_id is
+    // there to choose from and the form opens at once; Imports ask for one only when there is
+    // none (or the box is on another model, which loads with none)
+    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, { inputs: false })
+    needsParams.value = !loadedParamsFilename.value
     reductionDraft.value = draft
     return
   }
+  if (view) await onSelectWorkflowTab(view, { inputs: false })
   needsObsData.value = !simulation || !loadedObsFilename.value || !!view
   if (simulation) {
     // no panel makes it: Add simulation in the Workflow view does, once it has its obs_data
@@ -827,6 +851,239 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
   wf.chooseDraft(draft)
   if (PANEL_REFS[panel]) leftTab.value = panel
 }
+
+// ----- the Workflow view's Configure dialog: a step set up without running it -----------
+// The box whose dialog is open: {id, form, mode: 'draft' | 'step', tab, initial}, or null.
+const configureBox = ref(null)
+// The dialog's form for each left-hand tab, and for each step kind.
+const PANEL_FORMS = { calibration: 'calibration', sensitivity: 'sensitivity', uq: 'uq',
+  emulator: 'emulation', ia: 'ia' }
+const STEP_FORMS = { calibration: 'calibration', sensitivity: 'sensitivity', uq: 'uq',
+  emulation: 'emulation', identifiability: 'identifiability', reduction: 'reduction' }
+// The run that makes a step of each form, and whether it takes the slider values.
+const FORM_RUNS = {
+  calibration: ['calibration', startCalibration, true],
+  sensitivity: ['sensitivity', startSensitivity, true],
+  uq: ['uq', startUQ, false],
+  emulation: ['emulation', startEmulatorTraining, false],
+  identifiability: ['ia', startUQ, false],
+  reduction: ['reduction', startParamReduction, true],
+}
+// Each form's props: what its tab gives it.
+const configureFormProps = computed(() => ({
+  calibration: { defaults: calibDefaults.value, adAvailable: adAvailable.value,
+    gradientSources: gradientSources.value, mpiexecAvailable: mpiexecAvailable.value },
+  sensitivity: { defaults: saDefaults.value, adAvailable: adAvailable.value,
+    gradientSources: localGradientSources.value, mpiexecAvailable: mpiexecAvailable.value,
+    predictionFeatureCount: predictionFeatureCount.value },
+  uq: { defaults: uqDefaults.value, mpiexecAvailable: mpiexecAvailable.value },
+  emulation: { defaults: emuDefaults.value, mpiexecAvailable: mpiexecAvailable.value,
+    predictionFeatureCount: predictionFeatureCount.value },
+  identifiability: { defaults: iaDefaults.value },
+  reduction: { defaults: iaDefaults.value, sobolRuns: sobolRuns.value },
+}))
+// The arrows drawn into the box being set up: pending on a box, written on a step.
+const configureArrows = computed(() => {
+  const box = configureBox.value
+  if (!box) return []
+  if (box.mode === 'draft') {
+    return (wf.described.value?.layout?.links ?? [])
+      .filter((l) => l.target === box.id).map((l) => ({ key: l.key, source: l.source }))
+  }
+  const step = workflowFileSteps.value.find((s) => s.id === box.id) ?? {}
+  const out = []
+  for (const key of ['start_from', 'result_from', 'params_for_id_from', 'emulator_from',
+    'sensitivity_from', 'fixed_from', 'priors_from']) {
+    for (const v of [].concat(step[key] ?? [])) {
+      out.push({ key, source: typeof v === 'string' ? v : (v.step ?? v.from ?? '') })
+    }
+  }
+  return out
+})
+const configureFitChoices = computed(() =>
+  fitChoices(loadedParamsRaw.value, model.variables.value))
+// An existing step's params_for_id as its Configure dialog loaded it: an edit since (its
+// Edit) is the study's until Save gives it to the step, which the dialog says.
+const configureParamsAtOpen = ref(null)
+const configureInputs = computed(() => {
+  const box = configureBox.value
+  const step = box?.mode === 'step' ? workflowFileSteps.value.find((s) => s.id === box.id) : null
+  const file = typeof step?.params_for_id === 'string' ? step.params_for_id : null
+  return {
+    obsData: loadedObsFilename.value, params: loadedParamsFilename.value,
+    fits: calibrationFits.value,
+    paramsEdited: !!step && configureParamsAtOpen.value !== null
+      && JSON.stringify(loadedParamsRaw.value) !== configureParamsAtOpen.value,
+    sharedWith: file ? workflowFileSteps.value
+      .filter((s) => s.id !== step.id && s.params_for_id === file).map((s) => s.id) : [],
+  }
+})
+
+/** A step's "Change its settings" (or its menu's Edit settings) in the Workflow view: the
+ * Configure dialog on it, its own obs_data and params_for_id loaded as the study's. */
+async function onConfigureStep(stepId) {
+  const step = workflowFileSteps.value.find((s) => s.id === stepId)
+  if (!step) return
+  wf.error.value = ''
+  wf.editStep(stepId)
+  configureParamsAtOpen.value = null
+  configureBox.value = { id: stepId, form: STEP_FORMS[step.kind ?? 'calibration'],
+    mode: 'step', tab: stepPanel(step.kind), initial: panelSettings(step, wf.described.value) }
+  await loadWorkflowStep(step)
+  if (configureBox.value?.id === stepId) {
+    configureParamsAtOpen.value = JSON.stringify(loadedParamsRaw.value)
+  }
+}
+
+/**
+ * The dialog's Save: the run its tab would make, with workflow_target.configure_only, so the
+ * step is written and nothing runs; Save and run now then runs it (and a calibration it made
+ * first) in the workflow. '' when done, else why not.
+ */
+async function saveConfigured({ form, settings, run, fit = null }) {
+  const box = configureBox.value
+  if (!box || !FORM_RUNS[form]) return 'nothing to set up'
+  if (!workingDir.value.trim()) return 'choose a working directory first'
+  if (fit) {
+    // only some entries ticked: the step names a params_for_id of those, stored as the
+    // params_for_id editor stores one; the study's own is loaded back after
+    return withFitSubset(fit, () => saveConfigured({ form, settings, run }))
+  }
+  const [kind, start, slidersToo] = FORM_RUNS[form]
+  const where = box.mode === 'draft' ? { mode: 'new_step', draft: box.id }
+    : { mode: 'edit', step: box.id }
+  const target = { ...where, workflow: wf.described.value?.path ?? undefined,
+    configure_only: true }
+  let made
+  try {
+    made = await start(model.modelId.value, runPayload(kind, settings, target),
+      slidersToo ? { ...sliders.analysisDict.value } : null)
+  } catch (e) {
+    return errorMessage(e)
+  }
+  await wf.refresh()
+  wf.useDefault()
+  const steps = made?.configured ?? []
+  if (run && steps.length) {
+    onRunWorkflow(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) })
+  }
+  return ''
+}
+
+/**
+ * Run `save` with the study's params_for_id cut to the entries `keep` names (a new stored
+ * version, as the params_for_id editor saves one), then load the study's full one back, so
+ * the left-hand tabs and the next box see what they did. '' when done, else why not.
+ */
+async function withFitSubset(keep, save) {
+  const { full, subset } = fitDocs(loadedParamsRaw.value, model.variables.value, keep)
+  const original = loadedParamsFilename.value ?? 'params_for_id.json'
+  const stem = original.replace(/\.(csv|json)$/i, '')
+  const upload = async (doc, filename) => {
+    const file = new File([JSON.stringify(doc, null, 1)], filename, { type: 'application/json' })
+    const data = await uploadParamsForId(file, model.modelId.value,
+      { filename, workingDir: workingDir.value.trim() })
+    onParamsLoaded({ ...data, filename })
+  }
+  try {
+    await upload(subset, `${stem}_${configureBox.value?.id ?? 'step'}.json`)
+  } catch (e) {
+    return errorMessage(e)
+  }
+  let why
+  try {
+    why = await save()
+  } finally {
+    try {
+      await upload(full, original.replace(/\.csv$/i, '.json'))
+    } catch (e) {
+      why = why || `set up, but the study's params_for_id was not loaded back: ${errorMessage(e)}`
+    }
+  }
+  return why
+}
+
+/** The dialog's Edit: the study's obs_data or params_for_id in its editor; saved, the new
+ * version is the study's and the dialog shows it. */
+function onConfigureEditInput(role) {
+  if (rhsCollapsed.value) restoreRhs()
+  if (role === 'obs_data') fileImport.value?.openObsEditor()
+  else fileImport.value?.openParamsEditor()
+}
+
+/** The dialog's Open in the tab: the tab's own flow (run as you go) instead. */
+function onConfigureOpenTab() {
+  const box = configureBox.value
+  configureBox.value = null
+  if (!box) return
+  if (box.mode === 'draft') {
+    onWorkflowDraftAction({ draft: box.id, model: box.model, panel: box.tab })
+  } else {
+    onSelectWorkflowStep(box.id)
+  }
+}
+
+/** The dialog's Change…: the file chosen loads as the study's, as a drop on its Imports box
+ * would, and the dialog shows it (Save then gives it to the step). */
+function onConfigureChangeInput({ role, file }) {
+  if (role === 'obs_data') fileImport.value?.loadObsFile(file)
+  else fileImport.value?.loadParamsFile(file)
+}
+
+/**
+ * An orange box's Calibrate these: a model box right of the reduction, taking the parameters it
+ * keeps, opened in the Calibration tab as a model box's Calibrate is, with those parameters as
+ * the study's params_for_id (what the tab shows and its run needs). '' when done, else why not.
+ */
+async function onCalibrateReduction(stepId) {
+  const made = await wf.calibrateReduction(stepId)
+  if (made.why) return made.why
+  // the box takes the reduction, so opening it loads the kept parameters (below)
+  await onWorkflowDraftAction({ draft: made.draft, model: made.model, panel: 'calibration' })
+  return ''
+}
+
+/** What the calibration the next run makes or changes fits, when it takes its parameters from
+ * a reduction (the Calibration tab's "Fits only ..."): {from, parameters}, else null. */
+const calibrationFits = computed(() => {
+  const t = wf.target.value
+  const steps = workflowFileSteps.value
+  let from = null
+  if (t?.mode === 'new_step' && t.draft) {
+    from = (wf.described.value?.layout?.links ?? [])
+      .find((l) => l.target === t.draft && l.key === 'params_for_id_from')?.source ?? null
+  } else if (t?.mode === 'edit' && t.step) {
+    from = steps.find((s) => s.id === t.step)?.params_for_id_from ?? null
+  }
+  if (!from) return null
+  const options = steps.find((s) => s.id === from)?.settings?.param_reduction_options ?? {}
+  return { from, parameters: options.method === 'manual' ? (options.parameters ?? null) : null }
+})
+
+// Whenever the calibration the next run makes or changes takes an orange box's parameters --
+// by Calibrate these, or an arrow drawn by hand, before or after Calibrate was chosen -- those
+// parameters become the study's params_for_id: what the tab shows and the run sends. Once per
+// pairing, so a params_for_id loaded by hand afterwards stays.
+let adoptedFits = ''
+watch(
+  () => {
+    const t = wf.target.value
+    const at = t?.mode === 'new_step' ? t.draft : t?.mode === 'edit' ? t.step : null
+    const from = calibrationFits.value?.from
+    return at && from && model.modelId.value ? `${at}<-${from}@${model.modelId.value}` : ''
+  },
+  async (key) => {
+    if (!key || key === adoptedFits) return
+    adoptedFits = key
+    const from = calibrationFits.value.from
+    try {
+      onParamsLoaded(await adoptWorkflowReduction(model.modelId.value, from))
+      needsParams.value = false
+    } catch (e) {
+      sim.setError(`Could not load the parameters ${from} keeps: ${errorMessage(e)}`)
+    }
+  },
+)
 
 // The Choose parameters box waiting for its params_for_id (the Workflow view's form), or null.
 const reductionDraft = ref(null)
@@ -897,6 +1154,7 @@ const workflowEditor = {
   // a reduction chosen by hand keeps entries of the study's params_for_id
   chooseParameters: (form) => wf.chooseParameters({ ...form, modelId: model.modelId.value }),
   reductionCandidates: (stepId = null) => workflowReductionCandidates(model.modelId.value, stepId),
+  calibrateReduction: (stepId) => onCalibrateReduction(stepId),
   // a simulation's protocol is the study's obs_data unless its form names a file
   makeSweep: (form) => wf.makeSweep({ ...form, modelId: model.modelId.value }),
   chooseDraft: (draft) => wf.chooseDraft(draft),
@@ -1382,11 +1640,14 @@ async function onCloseWorkflow() {
   if (!wf.loaded.value) workflowLevel.value = null
 }
 /**
- * Into a step (a double-click in the chart, a dot of the mini map): it opens as the study,
+ * Into a step (a double-click in the chart, a box's view button with its `tab`, a dot of the
+ * mini map): it opens as the study,
  * once, to look at. It is not marked for editing (wf.target stays as it was) and its panel
  * is left alone; one that has run shows its saved results with no live run (loadWorkflowStep).
  */
-async function onOpenWorkflowStep(stepId) {
+async function onOpenWorkflowStep(stepId, tab = null) {
+  // a box's view button: that tab of the step (its Output plots, Progress or Analysis)
+  if (tab) centerTab.value = tab
   // the step already open: nothing to load again
   if (workflowLevel.value === 'step' && workflowStep.value === stepId) return
   workflowInspect.value = null
@@ -2420,6 +2681,60 @@ function runTimes() {
   return { sim_time: simTime.value, pre_time: preTime.value }
 }
 
+/** The study-workflow step kind a panel's run of `kind` makes (a Laplace identifiability
+ * analysis is a uq step, a profile likelihood an identifiability step). */
+function stepKindOf(kind, settings) {
+  if (kind === 'ia') {
+    return settings.ia_options?.method === 'profile_likelihood' ? 'identifiability' : 'uq'
+  }
+  return kind
+}
+
+/**
+ * What a run of `kind` (calibration, sensitivity, reduction, ia, uq, emulation) sends: the
+ * panel's settings with what every run carries. One assembly for the panels' runs and the
+ * Workflow view's Configure dialog. `target`: the workflow_target, else the panel's
+ * (wf.runTarget). A step only set up (`target.configure_only`) runs on the solver: an
+ * emulator is a drawn emulator_from arrow there.
+ */
+function runPayload(kind, settings, target = null) {
+  const configuring = !!target?.configure_only
+  let extra = {}
+  if (kind === 'sensitivity' && settings.run_calibration_first) {
+    // 'run calibration first' takes the Calibration panel's GA settings rather than
+    // duplicating those controls in the sensitivity panel
+    extra = {
+      param_id_method: calibSettings.value.param_id_method,
+      num_calls_to_function: calibSettings.value.num_calls_to_function,
+      max_patience: calibSettings.value.max_patience,
+      cost_convergence: calibSettings.value.cost_convergence,
+    }
+  }
+  // "Run a Sobol analysis first" takes the Sensitivity tab's Sobol settings (num_samples,
+  // sample_type, cores); the backend sets the method to sobol
+  const body = kind === 'reduction'
+    ? { ...(settings.source === 'sobol_first' ? { ...saSettings.value } : {}), ...settings }
+    : { ...settings, ...extra }
+  let emulator = {}
+  if (kind !== 'emulation') {
+    // Evaluate the trained emulator instead of the solver (Surrogate tab); which bundle,
+    // when the study holds several, sent with the run: a run that silently evaluated a
+    // different one would be reported against the wrong R2
+    emulator = { use_emulator: configuring ? false : emu.useEmulator.value }
+    if (['calibration', 'sensitivity', 'uq'].includes(kind) && !configuring) {
+      emulator.emulator_dir = emu.selectedDir.value || undefined
+    }
+  }
+  return {
+    ...body,
+    ...runTimes(),
+    workflow_target: target ?? wf.runTarget(stepKindOf(kind, settings)),
+    python_path: pythonPath.value,
+    working_dir: workingDir.value.trim() || undefined,
+    ...emulator,
+  }
+}
+
 function onRunCalibration(settings) {
   if (refuseWithoutWorkingDir(calib)) return
   // Remembered because the cost it reports is only interpretable with it: a
@@ -2428,19 +2743,7 @@ function onRunCalibration(settings) {
   lastCalibrationUsedEmulator.value = emu.useEmulator.value
   calib.start(
     model.modelId.value,
-    {
-      ...settings,
-      ...runTimes(),
-      workflow_target: wf.runTarget('calibration'),
-      python_path: pythonPath.value,
-      working_dir: workingDir.value.trim() || undefined,
-      // Evaluate the trained emulator instead of the solver (Surrogate tab).
-      use_emulator: emu.useEmulator.value,
-      // Which bundle, when the study holds several. Sent with the run rather than
-      // derived there: the panel shows one emulator's numbers, and a run that
-      // silently evaluated a different one would be reported against the wrong R2.
-      emulator_dir: emu.selectedDir.value || undefined,
-    },
+    runPayload('calibration', settings),
     // Live slider values, so gradient descent can start from the user's current
     // parameter values when "start from current" is enabled (#65). The θ-aware
     // analysisDict, not paramDict: a modifier's start point is θ at its anchor
@@ -2548,30 +2851,9 @@ async function onExportPlotting() {
 // settings rather than duplicating those controls in the sensitivity panel.
 function onRunSensitivity(settings) {
   if (refuseWithoutWorkingDir(sa)) return
-  const calibFirst = settings.run_calibration_first
-    ? {
-        param_id_method: calibSettings.value.param_id_method,
-        num_calls_to_function: calibSettings.value.num_calls_to_function,
-        max_patience: calibSettings.value.max_patience,
-        cost_convergence: calibSettings.value.cost_convergence,
-      }
-    : {}
   sa.start(
     model.modelId.value,
-    {
-      ...settings,
-      ...calibFirst,
-      ...runTimes(),
-      workflow_target: wf.runTarget('sensitivity'),
-      python_path: pythonPath.value,
-      working_dir: workingDir.value.trim() || undefined,
-      // Evaluate the trained emulator instead of the solver (Surrogate tab).
-      use_emulator: emu.useEmulator.value,
-      // Which bundle, when the study holds several. Sent with the run rather than
-      // derived there: the panel shows one emulator's numbers, and a run that
-      // silently evaluated a different one would be reported against the wrong R2.
-      emulator_dir: emu.selectedDir.value || undefined,
-    },
+    runPayload('sensitivity', settings),
     // Live slider values, so local SA with nominal="current" linearises about the
     // user's current parameter values rather than the model defaults (#65). The
     // θ-aware analysisDict: a modifier's nominal is θ at its anchor (#208).
@@ -2609,19 +2891,10 @@ watch(
 // "Run a Sobol analysis first" takes the Sensitivity tab's Sobol settings
 // (num_samples, sample_type, cores); the backend sets the method to sobol.
 function onRunReduction(settings) {
-  const sobolFirst = settings.source === 'sobol_first' ? { ...saSettings.value } : {}
+  // a reduction step of the Sobol step's workflow (or of a Sobol step made first)
   reduction.start(
     model.modelId.value,
-    {
-      ...sobolFirst,
-      ...settings,
-      ...runTimes(),
-      // a reduction step of the Sobol step's workflow (or of a Sobol step made first)
-      workflow_target: wf.runTarget('reduction'),
-      python_path: pythonPath.value,
-      working_dir: workingDir.value.trim() || undefined,
-      use_emulator: emu.useEmulator.value,
-    },
+    runPayload('reduction', settings),
     { ...sliders.analysisDict.value },
   )
 }
@@ -2640,34 +2913,15 @@ async function onAdoptReduction(reportDir) {
 
 // CA's identifiability analysis runs through the UQ runner's laplace method.
 function onRunIA(settings) {
-  iaJob.start(model.modelId.value, {
-    ...settings,
-    ...runTimes(),
-    // a Laplace analysis is a uq step of the study workflow; a profile likelihood an
-    // identifiability step
-    workflow_target: wf.runTarget(
-      settings.ia_options?.method === 'profile_likelihood' ? 'identifiability' : 'uq'),
-    python_path: pythonPath.value,
-    working_dir: workingDir.value.trim() || undefined,
-    use_emulator: emu.useEmulator.value,
-  })
+  // a Laplace analysis is a uq step of the study workflow; a profile likelihood an
+  // identifiability step
+  iaJob.start(model.modelId.value, runPayload('ia', settings))
 }
 
 // UQ reuses the same prerequisites as calibration (model + obs + params).
 function onRunUQ(settings) {
   if (refuseWithoutWorkingDir(uq)) return
-  uq.start(model.modelId.value, {
-    ...settings,
-    ...runTimes(),
-    workflow_target: wf.runTarget('uq'),
-    python_path: pythonPath.value,
-    working_dir: workingDir.value.trim() || undefined,
-    use_emulator: emu.useEmulator.value,
-    // Which bundle, when the study holds several. Sent with the run rather than
-    // derived there: the panel shows one emulator's numbers, and a run that
-    // silently evaluated a different one would be reported against the wrong R2.
-    emulator_dir: emu.selectedDir.value || undefined,
-  })
+  uq.start(model.modelId.value, runPayload('uq', settings))
 }
 
 /**
@@ -2683,18 +2937,11 @@ function onSelectEmulatorBundle(dir) {
 
 function onTrainEmulator(settings) {
   if (refuseWithoutWorkingDir(emu)) return
-  emu.train(model.modelId.value, {
-    ...settings,
-    // The SAME window every other analysis uses. CA's staleness fingerprint covers
-    // protocol_info's sim_times, so an emulator trained on the runner's fallback and
-    // then used by a calibration running over a different window is rejected as
-    // stale -- "the model, parameter bounds, obs_data operations or protocol
-    // differ". One source for the window is what keeps every side equal.
-    ...runTimes(),
-    workflow_target: wf.runTarget('emulation'),
-    python_path: pythonPath.value,
-    working_dir: workingDir.value.trim() || undefined,
-  })
+  // The SAME window every other analysis uses (runPayload's runTimes). CA's staleness
+  // fingerprint covers protocol_info's sim_times, so an emulator trained on the runner's
+  // fallback and then used by a calibration running over a different window is rejected
+  // as stale. One source for the window is what keeps every side equal.
+  emu.train(model.modelId.value, runPayload('emulation', settings))
 }
 
 /**
@@ -3878,6 +4125,7 @@ watch(() => obs.obsData.value, scheduleRun)
             ref="calibrationPanel"
             :defaults="calibDefaults"
             :can-run="canCalibrate"
+            :fits="calibrationFits"
             :mpiexec-available="mpiexecAvailable"
             :ad-available="adAvailable"
             :gradient-sources="gradientSources"
@@ -3948,6 +4196,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :calibration-defaults="calibDefaults"
           :gradient-sources="gradientSources"
           :ad-available="adAvailable"
+          :read-step-input="getWorkflowStepInput"
           :copy-step="(step) => wf.copyStep(step)"
           :layout="wf.described.value?.layout ?? null"
           :link-kinds="wf.described.value?.link_kinds ?? {}"
@@ -3988,6 +4237,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @cancel-new-workflow="wf.useDefault()"
           @new-step="onNewWorkflowStep"
           @draft-action="onWorkflowDraftAction"
+          @configure-step="onConfigureStep"
           @simulation-made="onSimulationMade"
           @edit-obs-data="openObsDataEditor"
           @reduction-made="onReductionMade"
@@ -4006,6 +4256,19 @@ watch(() => obs.obsData.value, scheduleRun)
           @edit-input="onEditStepInput"
           @pick-input="onPickStepInput"
           @build-tabs="(everything) => wf.buildTabs(everything)"
+        />
+        <WorkflowStepConfigure
+          :box="configureBox"
+          :form-props="configureFormProps"
+          :inputs="configureInputs"
+          :arrows="configureArrows"
+          :save="saveConfigured"
+          :busy="wf.busy.value || wf.running.value"
+          @close="configureBox = null"
+          @open-tab="onConfigureOpenTab"
+          @change-input="onConfigureChangeInput"
+          @edit-input="onConfigureEditInput"
+          :fit-choices="configureFitChoices"
         />
         <EditObsDataDialog
             v-if="stepEditor"
