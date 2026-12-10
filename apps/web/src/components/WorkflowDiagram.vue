@@ -162,7 +162,9 @@ watch(runningStep, async (id) => {
     ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
 })
 
-const STATE_WORDS = { stale: 'stale', not_run: 'not run', queued: 'queued', running: 'running',
+// a step that has not run is set up: the workflow's Run runs it (a box not yet set up is a
+// draft, which has no state)
+const STATE_WORDS = { stale: 'stale', not_run: 'set up · not run', queued: 'queued', running: 'running',
   failed: 'failed', cancelled: 'cancelled' }
 
 function tag(step) {

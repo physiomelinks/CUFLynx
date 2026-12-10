@@ -186,8 +186,21 @@ function onInputFile(event) {
   pickFor.value = null
 }
 
+// The boxes on the chart not yet set up (drafts): a run of the whole workflow skips them, so
+// Run workflow and Run what's left say so first.
+const unsetBoxes = computed(() => (props.described?.layout?.drafts ?? []).map((d) => d.id))
+// the run waiting for "Run anyway", while the boxes not set up are named
+const pendingRun = ref(null)
+
 function run(which = {}) {
-  emit('run', { ...which, numCores: numCores.value || 1, writeCalibrated: writeCalibrated.value })
+  const whole = !which.fromStep && !which.only && !which.toStep
+  if (whole && unsetBoxes.value.length && !which.anyway) {
+    pendingRun.value = which
+    return
+  }
+  pendingRun.value = null
+  const { anyway, ...asked } = which
+  emit('run', { ...asked, numCores: numCores.value || 1, writeCalibrated: writeCalibrated.value })
 }
 
 function fmt(value) {
@@ -430,6 +443,21 @@ const progressText = computed(() => {
         {{ jobError }}
       </Message>
 
+      <Message
+        v-if="pendingRun"
+        severity="warn"
+        :closable="false"
+        data-testid="workflow-unset-boxes"
+      >
+        {{ unsetBoxes.join(', ') }} {{ unsetBoxes.length === 1 ? 'is' : 'are' }} not set up yet,
+        so the run skips {{ unsetBoxes.length === 1 ? 'it' : 'them' }}. Click a box to set it up.
+        <div class="wf-row">
+          <Button label="Run anyway" size="small" data-testid="workflow-run-anyway"
+                  @click="run({ ...pendingRun, anyway: true })" />
+          <Button label="Cancel" size="small" text @click="pendingRun = null" />
+        </div>
+      </Message>
+
       <!-- one row: the host's tools (the Workflow view's New step), then the run's -->
       <div class="wf-toolbar" data-testid="workflow-toolbar">
         <slot name="toolbar" />
@@ -457,6 +485,16 @@ const progressText = computed(() => {
             :disabled="!canRun || coresInvalid"
             data-testid="workflow-run"
             @click="run()"
+          />
+          <Button
+            label="Run what's left"
+            icon="pi pi-forward"
+            size="small"
+            outlined
+            :disabled="!canRun || coresInvalid"
+            title="The steps not run yet, or whose inputs changed since; the rest keep their results"
+            data-testid="workflow-run-left"
+            @click="run({ staleOnly: true })"
           />
           <Button
             v-if="selectedStep"

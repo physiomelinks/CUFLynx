@@ -137,6 +137,27 @@ describe('WorkflowPanel', () => {
     ])
   })
 
+  it("runs what's left: the steps not run, or whose inputs changed", async () => {
+    const panel = mountPanel({ described, tabs })
+    await panel.find('[data-testid="workflow-run-left"]').trigger('click')
+    expect(panel.emitted('run')).toEqual([[{ staleOnly: true, numCores: 1, writeCalibrated: false }]])
+  })
+
+  it('names the boxes not set up before a whole run skips them', async () => {
+    const withBoxes = { ...described, layout: { drafts: [{ id: 'new-3' }, { id: 'new-4' }] } }
+    const panel = mountPanel({ described: withBoxes, tabs, selected: 'rest' })
+    await panel.find('[data-testid="workflow-run"]').trigger('click')
+    expect(panel.emitted('run')).toBeUndefined()
+    expect(panel.find('[data-testid="workflow-unset-boxes"]').text())
+      .toContain('new-3, new-4 are not set up yet')
+    await panel.find('[data-testid="workflow-run-anyway"]').trigger('click')
+    expect(panel.emitted('run')).toEqual([[{ numCores: 1, writeCalibrated: false }]])
+    expect(panel.find('[data-testid="workflow-unset-boxes"]').exists()).toBe(false)
+    // a run of one step and what it takes from says nothing of the other boxes
+    await panel.find('[data-testid="workflow-run-only"]').trigger('click')
+    expect(panel.emitted('run')[1]).toEqual([{ only: 'rest', numCores: 1, writeCalibrated: false }])
+  })
+
   it('runs nothing of the open workflow while a new one is blank (#479)', async () => {
     const panel = mountPanel({ described, tabs, selected: 'rest', runBlocked: true })
     for (const id of ['workflow-run', 'workflow-run-from', 'workflow-run-only']) {
