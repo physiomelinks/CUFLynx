@@ -27,6 +27,9 @@ import {
   isSameScaleItem,
   offScaleGroups,
   buildFeatureChartData,
+  fillSeparatePlotTypes,
+  unitDiffersFromOperand,
+  SEPARATE_VS_SUBEXP,
 } from './plot'
 
 // Mirrors the SN_simple obs_data shape (3 experiments, predictions + overlays).
@@ -1370,13 +1373,51 @@ describe('features scored off the operand scale', () => {
     expect(datasets.find((d) => d.kind === 'calc-points').data.map((p) => p.y)).toEqual(items.map((_, s) => s))
   })
 
-  it('reads only whitelisted constants against the operand trace', () => {
+  it('reads only whitelisted constants against the operand trace when units are unknown', () => {
     expect(isSameScaleItem(peak)).toBe(true)
     expect(isSameScaleItem({ data_type: 'constant' })).toBe(true)
     expect(isSameScaleItem({ data_type: 'constant', operation: 'max_minus_min_in_range' })).toBe(true)
     expect(isSameScaleItem(ratio(0, 0.9))).toBe(false)
     expect(isSameScaleItem({ data_type: 'constant', operation: 'first_peak_time' })).toBe(false)
     expect(isSameScaleItem({ data_type: 'series', operation: 'calculate_period' })).toBe(true)
+  })
+
+  it('decides by unit when the item and its operand both have one', () => {
+    const units = { 'cell/I': 'fA' }
+    expect(unitDiffersFromOperand(ratio(0, 0.9), units)).toBe(true)
+    expect(unitDiffersFromOperand({ ...peak, unit: 'fA' }, units)).toBe(false)
+    expect(unitDiffersFromOperand(peak, units)).toBe(null)
+    expect(unitDiffersFromOperand(ratio(0, 0.9), {})).toBe(null)
+    // A unit of its own moves even a whitelisted operation off the trace ...
+    expect(isSameScaleItem({ ...peak, unit: 'pA' }, units)).toBe(false)
+    // ... and the operand's unit keeps an unlisted one on it.
+    expect(isSameScaleItem(ratio(0, 0.9, { unit: 'fA' }), units)).toBe(true)
+    expect(isSameScaleItem(ratio(0, 0.9), units)).toBe(false)
+  })
+
+  it('follows an explicit plot_type over the units', () => {
+    const units = { 'cell/I': 'fA' }
+    expect(isSameScaleItem({ ...peak, unit: 'fA', plot_type: SEPARATE_VS_SUBEXP }, units)).toBe(false)
+    expect(isSameScaleItem(ratio(0, 0.9, { plot_type: 'horizontal' }), units)).toBe(true)
+    expect(offScaleGroups([{ ...peak, unit: 'fA', plot_type: SEPARATE_VS_SUBEXP }], units)).toHaveLength(1)
+  })
+
+  it('fills plot_type for constants in units of their own, when the vocabulary has it', () => {
+    const units = { 'cell/I': 'fA' }
+    const doc = {
+      protocol_info: {},
+      data_items: [{ ...peak, unit: 'fA' }, ratio(0, 0.9), ratio(1, 0.8, { plot_type: 'horizontal' }), peak],
+    }
+    const filled = fillSeparatePlotTypes(doc, units, ['', 'horizontal', SEPARATE_VS_SUBEXP])
+    expect(filled.data_items.map((d) => d.plot_type)).toEqual([
+      undefined, SEPARATE_VS_SUBEXP, 'horizontal', undefined,
+    ])
+    expect(filled.protocol_info).toBe(doc.protocol_info)
+    expect(doc.data_items[1].plot_type).toBeUndefined()
+    // An older libcuflynx has no such plot_type: nothing is written that CA would refuse.
+    expect(fillSeparatePlotTypes(doc, units, ['', 'horizontal'])).toBe(doc)
+    expect(fillSeparatePlotTypes({ data_items: [peak] }, units, [SEPARATE_VS_SUBEXP]).data_items[0]).toBe(peak)
+    expect(fillSeparatePlotTypes(null, units, [SEPARATE_VS_SUBEXP])).toBe(null)
   })
 
   it('groups off-scale items by plotting name, else trace and operation', () => {
@@ -1390,31 +1431,50 @@ describe('features scored off the operand scale', () => {
     expect(bare[0].name).toBe('cell/I (calculate_two_observable_division_series)')
   })
 
-  it('draws the measurement and the model as points at each window middle', () => {
-    const items = [ratio(0, 0.9, { model_value: 0.85 }), ratio(1, 0.8)]
-    const { datasets, xRange, yRange } = buildFeatureChartData(items, {
-      subexpTimes: [2, 3],
-      time: [0, 1, 2, 3, 4, 5],
-    })
+  it('draws the measurement and the model against the sub-experiment index', () => {
+    const items = [ratio(0, 0.9, { model_value: 0.85 }), ratio(2, 0.8)]
+    const { datasets, xRange, xStep, yRange } = buildFeatureChartData(items)
     const obs = datasets.find((d) => d.kind === 'obs-points')
     const calc = datasets.find((d) => d.kind === 'calc-points')
     expect(obs.data).toEqual([
-      { x: 1, y: 0.9, name: 'ratio_0', std: 0.05 },
-      { x: 3.5, y: 0.8, name: 'ratio_1', std: 0.05 },
+      { x: 0, y: 0.9, name: 'ratio_0', std: 0.05 },
+      { x: 2, y: 0.8, name: 'ratio_2', std: 0.05 },
     ])
-    expect(calc.data).toEqual([{ x: 1, y: 0.85, name: 'ratio_0' }])
+    expect(calc.data).toEqual([{ x: 0, y: 0.85, name: 'ratio_0' }])
     expect([obs.legendStyle, calc.legendStyle]).toEqual(['point', 'ring'])
-    expect(xRange).toEqual({ min: 0, max: 5 })
+    expect(xRange).toEqual({ min: -0.5, max: 2.5 })
+    expect(xStep).toBe(1)
     // obs +- std is covered, not just the points.
     expect(yRange.min).toBeLessThan(0.75)
     expect(yRange.max).toBeGreaterThan(0.95)
   })
 
+  it("draws each measurement's std as an error bar", () => {
+    const { datasets } = buildFeatureChartData([ratio(1, 0.9, { std: -0.1 }), ratio(2, 0.5, { std: undefined })])
+    const bars = datasets.find((d) => d.kind === 'obs-error-bars')
+    expect(bars.decoration).toBe(true)
+    expect(bars.spanGaps).toBe(false)
+    // One item has a std: its bar and two caps, each ended by a gap.
+    const segments = []
+    let run = []
+    for (const p of bars.data) {
+      if (Number.isNaN(p.y)) {
+        segments.push(run)
+        run = []
+      } else run.push([Number(p.x.toFixed(3)), Number(p.y.toFixed(3))])
+    }
+    expect(segments).toEqual([
+      [[1, 0.8], [1, 1]],
+      [[0.92, 0.8], [1.08, 0.8]],
+      [[0.92, 1], [1.08, 1]],
+    ])
+  })
+
   it('covers a model value outside the measurements and draws no model without one', () => {
-    const { datasets, yRange } = buildFeatureChartData([ratio(0, 0.9, { model_value: 3 })], { time: [0, 10] })
-    expect(datasets.find((d) => d.kind === 'obs-points').data[0].x).toBe(5)
+    const { datasets, yRange } = buildFeatureChartData([ratio(0, 0.9, { model_value: 3 })])
+    expect(datasets.find((d) => d.kind === 'obs-points').data[0].x).toBe(0)
     expect(yRange.max).toBeGreaterThan(3)
-    const none = buildFeatureChartData([ratio(0, 0.9)], { time: [0, 10] }).datasets
+    const none = buildFeatureChartData([ratio(0, 0.9, { std: undefined })]).datasets
     expect(none.map((d) => d.kind)).toEqual(['obs-points'])
   })
 })

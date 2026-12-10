@@ -157,8 +157,8 @@ export function isPlottableOverlay(item) {
   // showed nothing at all.
   if (item.data_type === 'series') return true
   const pt = overlayPlotType(item)
-  // 'horizontal', 'horizontal_from_min', ... and 'vertical'.
-  return (typeof pt === 'string' && pt.startsWith('horizontal')) || pt === 'vertical'
+  // 'horizontal', 'horizontal_from_min', ..., 'vertical' and 'separate_vs_subexp'.
+  return (typeof pt === 'string' && pt.startsWith('horizontal')) || pt === 'vertical' || pt === SEPARATE_VS_SUBEXP
 }
 
 /**
@@ -498,10 +498,15 @@ function modelValueOf(item) {
 }
 
 /**
+ * The plot_type that draws a constant on a chart of its own, one point per
+ * sub-experiment against the sub-experiment index (`buildFeatureChartData`).
+ */
+export const SEPARATE_VS_SUBEXP = 'separate_vs_subexp'
+
+/**
  * CA's built-in operations whose result is in the operand's own units, so it can
- * be read against the operand's trace. Anything else -- a custom operation, a
- * ratio, a period, a count, a frequency, a time -- lands nowhere sensible on that
- * axis (a dimensionless ~0.9 beside a current of ~1e7 fA sits on zero).
+ * be read against the operand's trace. Only consulted when the item's or the
+ * operand's unit is unknown: otherwise the units themselves decide.
  */
 const SAME_SCALE_OPERATIONS = new Set([
   'max', 'min', 'mean', 'max_in_range', 'min_in_range', 'mean_in_range',
@@ -513,25 +518,58 @@ const SAME_SCALE_OPERATIONS = new Set([
 ])
 
 /**
- * Whether a data_item can be drawn over its operand's trace. Only a constant
- * whose operation is outside `SAME_SCALE_OPERATIONS` cannot; those get a chart
- * of their own (`buildFeatureChartData`). Series items are drawn as before.
+ * Whether a constant's unit differs from its operand's model unit (`units`,
+ * qname -> unit): true or false, or null when either is unknown.
  */
-export function isSameScaleItem(item) {
+export function unitDiffersFromOperand(item, units) {
+  const own = String(item?.unit ?? '').trim()
+  const operand = String(units?.[obsModelVar(item ?? {})] ?? '').trim()
+  if (!own || !operand) return null
+  return own !== operand
+}
+
+/**
+ * Whether a data_item can be drawn over its operand's trace. A constant cannot
+ * when its plot_type is `separate_vs_subexp`, or, with no plot_type, when its
+ * unit differs from its operand's (`units`, qname -> unit); with either unit
+ * unknown, when its operation is outside `SAME_SCALE_OPERATIONS`. Those get a
+ * chart of their own (`buildFeatureChartData`). Series items are drawn as before.
+ */
+export function isSameScaleItem(item, units = null) {
   if (item?.data_type !== 'constant') return true
+  if ('plot_type' in item) return overlayPlotType(item) !== SEPARATE_VS_SUBEXP
+  const differs = unitDiffersFromOperand(item, units)
+  if (differs != null) return !differs
   return !item.operation || SAME_SCALE_OPERATIONS.has(item.operation)
 }
 
 /**
- * The off-scale constants of `items`, grouped one chart each:
- * `[{ key, name, unit, items }]` in first-appearance order. A group is named by
- * `item_name_for_plotting`, else by its trace (or first operand) and operation,
- * so the same feature measured on several sub-experiments shares one chart.
+ * The obs_data document with `plot_type: separate_vs_subexp` written into each
+ * constant data_item that has no plot_type and whose unit differs from its
+ * operand's, so the editor's plot_type box shows what the plots draw and a saved
+ * copy tells CA the same. Unchanged when `plotTypes` (the vocabulary offered) has
+ * no such value, or when nothing needs filling.
  */
-export function offScaleGroups(items) {
+export function fillSeparatePlotTypes(doc, units, plotTypes) {
+  const items = doc?.data_items
+  if (!Array.isArray(items) || !(plotTypes ?? []).includes(SEPARATE_VS_SUBEXP)) return doc
+  const fill = (d) =>
+    d?.data_type === 'constant' && !('plot_type' in d) && unitDiffersFromOperand(d, units) === true
+  if (!items.some(fill)) return doc
+  return { ...doc, data_items: items.map((d) => (fill(d) ? { ...d, plot_type: SEPARATE_VS_SUBEXP } : d)) }
+}
+
+/**
+ * The constants of `items` that `isSameScaleItem` keeps off their operand's
+ * trace, grouped one chart each: `[{ key, name, unit, items }]` in
+ * first-appearance order. A group is named by `item_name_for_plotting`, else by
+ * its trace (or first operand) and operation, so the same feature measured on
+ * several sub-experiments shares one chart.
+ */
+export function offScaleGroups(items, units = null) {
   const groups = new Map()
   for (const item of items ?? []) {
-    if (isSameScaleItem(item) || !isPlottableOverlay(item)) continue
+    if (isSameScaleItem(item, units) || !isPlottableOverlay(item)) continue
     const subject = item.trace_name_for_plotting ?? (item.operands ?? [])[0] ?? item.data_item_name ?? 'obs'
     const name = item.item_name_for_plotting || `${subject} (${item.operation})`
     if (!groups.has(name)) groups.set(name, { key: name, name, unit: item.unit ?? '', items: [] })
@@ -990,37 +1028,49 @@ export function buildChartData(simResult, options = {}) {
   return { datasets }
 }
 
+// Half the width of an error bar's caps, in sub-experiment steps.
+const ERROR_CAP = 0.08
+
 /**
  * Chart.js datasets for off-scale features (`offScaleGroups`): one point per item
- * at the middle of its window, the measurement filled (with its std) and the
- * model's value (`model_value`) as a ring. Same shape as `buildChartData`, plus
- * `xRange` (the experiment's time, so points sit where they were measured) and
- * `yRange` (obs +- std and the model, which Chart.js would not cover on its own:
- * it scales to the points, not to their std).
+ * against its sub-experiment index, the measurement filled with its std as an
+ * error bar, and the model's value (`model_value`) as a ring on it. Same shape as
+ * `buildChartData`, plus `xRange` (half a step either side of the sub-experiments
+ * drawn), `xStep` (1: an index has no fractions) and `yRange` (obs +- std and the
+ * model, which Chart.js would not cover on its own: it scales to the points, not
+ * to their std).
  */
-export function buildFeatureChartData(items, { subexpTimes = [], time = [] } = {}) {
-  const xMin = time?.length ? time[0] : 0
-  const xMax = time?.length ? time[time.length - 1] : 1
+export function buildFeatureChartData(items) {
   const obs = []
   const calc = []
+  const bars = []
   let yMin = Infinity
   let yMax = -Infinity
+  let xMax = 0
   const cover = (...ys) => {
     for (const y of ys) {
       if (y < yMin) yMin = y
       if (y > yMax) yMax = y
     }
   }
+  const gap = () => ({ x: NaN, y: NaN })
   for (const item of items ?? []) {
-    const { lo, hi } = constantLineRange(item, { xMin, xMax, subexpTimes })
-    const x = (lo + hi) / 2
+    const x = Number(item.subexperiment_idx ?? 0)
+    if (x > xMax) xMax = x
     const name = item.data_item_name ?? item.item_name_for_plotting ?? 'obs'
     const value = Number(item.value)
     if (Number.isFinite(value)) {
-      const std = Number(item.std)
+      const std = Math.abs(Number(item.std))
       if (Number.isFinite(std)) {
         obs.push({ x, y: value, name, std })
-        cover(value - Math.abs(std), value + Math.abs(std))
+        // The bar and its two caps, as segments a NaN apart (Chart.js breaks a line there).
+        const [lo, hi] = [value - std, value + std]
+        bars.push(
+          { x, y: lo }, { x, y: hi }, gap(),
+          { x: x - ERROR_CAP, y: lo }, { x: x + ERROR_CAP, y: lo }, gap(),
+          { x: x - ERROR_CAP, y: hi }, { x: x + ERROR_CAP, y: hi }, gap(),
+        )
+        cover(lo, hi)
       } else {
         obs.push({ x, y: value, name })
         cover(value)
@@ -1037,6 +1087,22 @@ export function buildFeatureChartData(items, { subexpTimes = [], time = [] } = {
   const op = first.item_name_for_plotting ? '' : first.operation
   const c = color(0)
   const datasets = [points({ label, op, role: 'obs', kind: 'obs-points', color: c, data: obs, style: 'point' })]
+  if (bars.length) {
+    datasets.push({
+      label: `${label} (obs std)`,
+      kind: 'obs-error-bars',
+      // Part of the measurement's marker: no legend row and no tooltip of its own.
+      decoration: true,
+      data: bars,
+      type: 'line',
+      showLine: true,
+      spanGaps: false,
+      pointRadius: 0,
+      pointHitRadius: 0,
+      borderColor: c,
+      borderWidth: 1.5,
+    })
+  }
   if (calc.length) {
     datasets.push(points({ label, op, role: 'calc', kind: 'calc-points', color: c, data: calc, style: 'ring' }))
   }
@@ -1046,7 +1112,7 @@ export function buildFeatureChartData(items, { subexpTimes = [], time = [] } = {
     const pad = (yMax - yMin) * 0.05 || Math.abs(yMax) * 0.05 || 1
     yRange = { min: yMin - pad, max: yMax + pad }
   }
-  return { datasets, xRange: { min: xMin, max: xMax }, yRange }
+  return { datasets, xRange: { min: -0.5, max: xMax + 0.5 }, xStep: 1, yRange }
 }
 
 /**

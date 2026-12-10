@@ -90,10 +90,7 @@ const emit = defineEmits([
 
 const chartData = computed(() =>
   props.featureItems
-    ? buildFeatureChartData(props.featureItems, {
-        subexpTimes: props.subexpTimes,
-        time: props.simResult?.time ?? [],
-      })
+    ? buildFeatureChartData(props.featureItems)
     : buildChartData(props.simResult, {
         dataItems: props.dataItems,
         emulatorFeatures: props.emulatorFeatures,
@@ -188,6 +185,9 @@ const displayData = computed(() => {
     })),
   }
 })
+
+// The legend's rows: an error bar is drawn with its point and has none.
+const legendDatasets = computed(() => displayData.value.datasets.filter((d) => !d.decoration))
 
 // Neither axis carries a canvas title. The y variable is named above the plot
 // in LaTeX and the x variable below it, both as HTML — which lets them share
@@ -306,6 +306,16 @@ function scaledRange(range, factor, suggested = false) {
   return suggested ? { suggestedMin: min, suggestedMax: max } : { min, max }
 }
 
+// Ticks at the multiples of `step` inside the axis. Chart.js's own stepSize counts
+// from the axis minimum, which for a sub-experiment axis is half a step out.
+function stepTicks(step) {
+  return (scale) => {
+    const ticks = []
+    for (let v = Math.ceil(scale.min / step) * step + 0; v <= scale.max; v += step) ticks.push({ value: v })
+    scale.ticks = ticks
+  }
+}
+
 // Custom HTML legend (below) renders LaTeX labels, so disable the canvas one.
 const chartOptions = computed(() => ({
   responsive: true,
@@ -317,6 +327,8 @@ const chartOptions = computed(() => ({
     x: {
       type: 'linear',
       ticks: sciTicks,
+      // A feature cell's x is the sub-experiment index: a tick on each one.
+      ...(chartData.value.xStep ? { afterBuildTicks: stepTicks(chartData.value.xStep) } : {}),
       ...scaledRange(chartData.value.xRange, xAxis.conversion.value?.factor || 1),
     },
     y: {
@@ -329,6 +341,8 @@ const chartOptions = computed(() => ({
   plugins: {
     legend: { display: false },
     tooltip: {
+      // An error bar is part of its point, which reports the std.
+      filter: (item) => !item.dataset?.decoration,
       callbacks: {
         // Title is the shared x value of the hovered points. On a phase-plane
         // cell that x is another variable rather than the time, but it wants the
@@ -576,7 +590,7 @@ defineExpose({
       </template>
     </Dialog>
     <ul class="legend" data-testid="legend">
-      <li v-for="(d, i) in displayData.datasets" :key="i" class="legend-item">
+      <li v-for="(d, i) in legendDatasets" :key="i" class="legend-item">
         <svg class="swatch" width="22" height="10" aria-hidden="true">
           <circle
             v-if="d.legendStyle === 'point'"

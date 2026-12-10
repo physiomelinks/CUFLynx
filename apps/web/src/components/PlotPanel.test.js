@@ -795,15 +795,31 @@ describe('PlotPanel feature cells', () => {
     },
   ]
 
-  it('plots feature items as points instead of the traces, over the run time', () => {
+  it('plots feature items as points against the sub-experiment index', () => {
     const vm = mount(PlotPanel, {
-      props: { simResult: { time: [0, 10], outputs: {} }, featureItems },
+      props: { simResult: { time: [0, 10], outputs: {} }, featureItems, xLabel: 'sub-experiment' },
       global: { stubs },
     }).vm
-    expect(vm.chartData.datasets.map((d) => d.kind)).toEqual(['obs-points', 'calc-points'])
-    expect(vm.chartOptions.scales.x).toMatchObject({ min: 0, max: 10 })
+    expect(vm.chartData.datasets.map((d) => d.kind)).toEqual(['obs-points', 'obs-error-bars', 'calc-points'])
+    expect(vm.chartOptions.scales.x).toMatchObject({ min: -0.5, max: 0.5 })
+    // Ticks on the sub-experiments themselves, not on the half steps the axis ends at.
+    const scale = { min: -0.5, max: 2.5, ticks: [{ value: -0.5 }, { value: 0.5 }, { value: 1.5 }, { value: 2.5 }] }
+    vm.chartOptions.scales.x.afterBuildTicks(scale)
+    expect(scale.ticks.map((t) => t.value)).toEqual([0, 1, 2])
     expect(vm.chartOptions.scales.y.suggestedMin).toBeLessThan(0.8)
     expect(vm.chartOptions.scales.y.suggestedMax).toBeGreaterThan(2)
+  })
+
+  it('gives the error bars no legend row and no tooltip', () => {
+    const wrapper = mount(PlotPanel, {
+      props: { simResult: { time: [0, 10], outputs: {} }, featureItems },
+      global: { stubs },
+    })
+    expect(wrapper.findAll('.legend-item')).toHaveLength(2)
+    const { filter } = wrapper.vm.chartOptions.plugins.tooltip
+    const bars = wrapper.vm.chartData.datasets.find((d) => d.kind === 'obs-error-bars')
+    expect(filter({ dataset: bars })).toBe(false)
+    expect(filter({ dataset: wrapper.vm.chartData.datasets[0] })).toBe(true)
   })
 
   it('leaves an ordinary cell to scale itself', () => {

@@ -3375,19 +3375,25 @@ const plotDataItems = computed(() => {
   return attachModelValues(items, currentCost.value, items)
 })
 
-// One cell per group of an experiment's off-scale features (a ratio, a period,
-// a custom operation's result): drawn over their operand's trace they would sit
-// on its zero, so they get their own axis, after the experiment's variables.
-function featureCellsFor(keyPrefix, e, time, subexpTimes) {
+// A constant is drawn over its operand's trace only when it is in that trace's
+// units (`isSameScaleItem`); the rest (`plot_type: separate_vs_subexp`, or a unit
+// of their own: a ratio, a period, a custom operation's result) would sit on the
+// trace's zero.
+const sameScale = (d) => isSameScaleItem(d, modelUnits.value)
+
+// One cell per group of an experiment's off-scale features: their own axis,
+// against the sub-experiment index, after the experiment's variables.
+function featureCellsFor(keyPrefix, e) {
   const items = plotDataItems.value.filter((d) => Number(d.experiment_idx ?? 0) === e)
-  return offScaleGroups(items).map((g) => ({
+  return offScaleGroups(items, modelUnits.value).map((g) => ({
     key: `${keyPrefix}feature:${g.key}`,
     title: g.name,
     varLabel: g.name,
     yUnit: g.unit,
+    xLabel: 'sub-experiment',
+    xUnit: '',
     controlled: false,
-    simResult: { time, outputs: {} },
-    subexpTimes,
+    simResult: { time: [], outputs: {} },
     featureItems: g.items,
     dataItems: [],
   }))
@@ -3430,13 +3436,13 @@ const plotGroups = computed(() => {
           subexpTimes: (pi?.sim_times ?? [])[e] ?? [],
           dataItems: attachOutputSeries(
             // The whole group's qnames: one trace can be named by several (#347).
-            overlayItemsFor({ data_items: allItems }, e, v.qnames ?? [v.qname]).filter(isSameScaleItem),
+            overlayItemsFor({ data_items: allItems }, e, v.qnames ?? [v.qname]).filter(sameScale),
             exp.output_series,
             allItems,
           ),
         })
       }
-      cells.push(...featureCellsFor(`${e}:`, e, exp.time, (pi?.sim_times ?? [])[e] ?? []))
+      cells.push(...featureCellsFor(`${e}:`, e))
       cells.push(...extraCellsFor(`exp${e}`, exp.time, exp.outputs, e))
       const label = labels[e]
         ? `Experiment ${e}: ${labels[e]}`
@@ -3468,12 +3474,12 @@ const plotGroups = computed(() => {
       simResult: { time: sim.result.value.time, outputs: { [v.qname]: out[v.qname] ?? [] } },
       savedSeries: savedRuns.seriesFor(v.qname),
       dataItems: attachOutputSeries(
-        overlayItemsFor({ data_items: allItems }, 0, v.qnames ?? [v.qname]).filter(isSameScaleItem),
+        overlayItemsFor({ data_items: allItems }, 0, v.qnames ?? [v.qname]).filter(sameScale),
         sim.result.value.output_series,
         allItems,
       ),
     }))
-    cells.push(...featureCellsFor('', 0, sim.result.value.time, []))
+    cells.push(...featureCellsFor('', 0))
     cells.push(...extraCellsFor('data-only', sim.result.value.time, out))
     return [
       {
@@ -4242,7 +4248,7 @@ watch(() => obs.obsData.value, scheduleRun)
                 :saved-series="cell.savedSeries ?? []"
                 :subexp-times="cell.subexpTimes ?? []"
                 :removable="!!cell.removeId"
-                :switchable="!!cell.xLabel"
+                :switchable="!!cell.xLabel && !cell.featureItems"
                 :addable="!!cell.addable && plottableVariables.length > 0"
                 :mixed-units="!!cell.mixedUnits"
                 :align-width="alignsWithTime(cell) ? sharedAxisWidth : 0"
