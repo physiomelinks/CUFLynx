@@ -26,29 +26,12 @@ A list of names has no reason to share a ``param_name``, so arbitrary
 parameters can be grouped. One target is the ordinary single-parameter case;
 several mean one value set on all of them.
 
-**The CSV -> JSON conversion is CA's whenever CA is importable**
-(``ObsAndParamDataParser.params_for_id_csv_to_json``, which is what
-``cuflynx-upgrade params-for-id`` writes), so a column CA adds flows
-through without an edit here and the two repositories cannot disagree about the
-mapping.
-
-When CA is *not* importable there is a local fallback,
-``_csv_to_json_without_ca``. #208 removed an earlier one on the grounds that "a
-fallback that only runs where CA is absent is a fallback that drifts
-unobserved", and that objection was correct about *that* fallback: nothing
-compared it with CA. It is reinstated because the state it serves turned out not
-to be a corner -- a freshly downloaded release has no CA directory, so the app
-could not open a params_for_id CSV at all, which is the first thing a study
-needs -- and because the drift is now observed: ``test_params_csv_fallback_
-matches_ca`` asserts the two produce the same document, and runs in CI, where CA
-*is* importable. A change to CA's mapping fails there rather than silently
-giving packaged users a different study.
-
-Reproducing the mapping is also sanctioned by CA, whose converter is documented
-as pure with the mapping written down "because a tool without circulatory_autogen
-on sys.path has to be able to reproduce it".
-
-The real fix is bundling CA (#18); this is what makes the app usable until then.
+**The CSV -> JSON conversion is CA's** (``ObsAndParamDataParser.
+params_for_id_csv_to_json``, which is what ``cuflynx-upgrade params-for-id``
+writes), so a column CA adds flows through without an edit here and the two
+repositories cannot disagree about the mapping. The app bundles libcuflynx, so
+the converter is always there; a circulatory_autogen chosen in Settings that
+lacks it gets a :class:`ParamsJsonError` asking for the JSON form.
 """
 
 from __future__ import annotations
@@ -187,117 +170,17 @@ def _resolved(entry, defaults: dict, idx: int) -> dict:
     return merged
 
 
-#: CSV columns that become ``prior_params`` entries rather than top-level keys.
-#: CA derives this from its prior-type declarations; mirrored here for the
-#: fallback below, and pinned to CA's list by
-#: ``test_params_csv_fallback_matches_ca`` so a hyper-parameter added there
-#: cannot go missing here unnoticed.
-_CSV_PRIOR_COLUMNS = ("prior_lambda", "prior_origin", "prior_scale", "prior_mean", "prior_std")
-
-#: Columns that map straight to a top-level key of the same name.
-_CSV_PASSTHROUGH_COLUMNS = ("param_type", "name_for_plotting", "comment", "prior", "min", "max")
-
-#: The spellings CA accepts for a boolean cell.
-_CSV_TRUE = frozenset({"1", "1.0", "true", "yes", "y"})
-_CSV_FALSE = frozenset({"0", "0.0", "false", "no", "n"})
-
-
-def _truthy_cell(value: str, column: str) -> bool:
-    """A params_for_id boolean cell, CA's spelling rules.
-
-    Anything unrecognised is an error rather than a quiet False: a cell the user
-    filled in must not be ignored.
-    """
-    text = str(value).strip().lower()
-    if text in _CSV_TRUE:
-        return True
-    if text in _CSV_FALSE:
-        return False
-    raise ParamsJsonError(
-        f"'{column}' must be true/false (or 1/0, yes/no), got {value!r}."
-    )
-
-
-def _csv_to_json_without_ca(text: str) -> dict:
-    """The params_for_id CSV mapping, done locally.
-
-    Used only when circulatory_autogen cannot be imported. That is the state a
-    freshly downloaded release starts in -- CA is chosen at runtime and is not
-    bundled -- and refusing there made the packaged app unable to open a
-    params_for_id CSV at all, which is the first thing a study needs.
-
-    Reproducing CA's mapping here is sanctioned by CA itself: its converter is
-    documented as pure, with the mapping written down in the tutorial "because a
-    tool without circulatory_autogen on sys.path has to be able to reproduce
-    it". CA stays the authority whenever it is importable -- this runs only as
-    the fallback -- and ``test_params_csv_fallback_matches_ca`` asserts the two
-    agree, so a change to CA's mapping fails CI here rather than silently
-    producing a different study.
-
-    Deliberately uses ``csv``, not pandas: the fallback exists for an
-    environment that is missing things, so it must not itself depend on one.
-    """
-    import csv as _csv  # noqa: PLC0415
-    import io as _io  # noqa: PLC0415
-
-    reader = _csv.DictReader(_io.StringIO(text))
-    columns = [c.strip() for c in (reader.fieldnames or [])]
-    if "vessel_name" not in columns or "param_name" not in columns:
-        raise ParamsJsonError(
-            "params_for_id CSV needs at least the vessel_name and param_name columns; "
-            f"got {columns or 'no header row'}."
-        )
-
-    def cell(row, key):
-        for raw_key, value in row.items():
-            if raw_key is not None and raw_key.strip() == key:
-                return value.strip() if isinstance(value, str) else value
-        return None
-
-    params = []
-    for idx, row in enumerate(reader):
-        vessels = [v for v in str(cell(row, "vessel_name") or "").split() if v]
-        param_name = str(cell(row, "param_name") or "").strip()
-        if not vessels or not param_name:
-            raise ParamsJsonError(
-                f"params_for_id CSV row {idx}: both vessel_name and param_name are "
-                f"required (got vessel_name={cell(row, 'vessel_name')!r}, "
-                f"param_name={param_name!r})."
-            )
-
-        # A nested vessel's ``__`` levels as its path: ``heart__lv`` -> ``heart/lv/E_A``.
-        entry = {"targets": ["/".join(v.split("__") + [param_name]) for v in vessels]}
-        for key in _CSV_PASSTHROUGH_COLUMNS:
-            value = cell(row, key)
-            if key in columns and value not in (None, ""):
-                entry[key] = str(value).strip()
-        unbounded = cell(row, "unbounded")
-        if "unbounded" in columns and unbounded not in (None, ""):
-            entry["unbounded"] = _truthy_cell(unbounded, "unbounded")
-
-        prior_params = {}
-        for key in _CSV_PRIOR_COLUMNS:
-            value = cell(row, key)
-            if key in columns and value not in (None, ""):
-                prior_params[key] = str(value).strip()
-        if prior_params:
-            entry["prior_params"] = prior_params
-
-        params.append(entry)
-
-    if not params:
-        raise ParamsJsonError("params_for_id CSV has a header but no rows.")
-    return {"version": SCHEMA_VERSION, "params": params}
+#: Why a params_for_id CSV cannot be read: the circulatory_autogen in use has no
+#: CSV converter. Never says to set the CA directory: the app ships libcuflynx.
+CSV_NEEDS_CONVERTER = (
+    "This circulatory_autogen cannot read a params_for_id CSV (it has no "
+    "params_for_id_csv_to_json). Upload the params_for_id as JSON instead: "
+    "`cuflynx-upgrade params-for-id <file.csv>` writes it."
+)
 
 
 def csv_to_json(data: bytes | str) -> dict:
-    """A params_for_id CSV as the canonical JSON structure.
-
-    CA's converter when CA is importable, because the conversion is CA's to
-    define and a column it adds should flow through without an edit here. When
-    it is not -- the state a freshly downloaded release starts in, since CA is
-    chosen at runtime and not bundled -- :func:`_csv_to_json_without_ca` does
-    the same mapping locally rather than the upload being refused.
+    """A params_for_id CSV as the canonical JSON structure, by CA's converter.
 
     CA's parse failures are translated into :class:`ParamsJsonError` -- it
     raises bare ``ValueError``/pandas errors, and anything that is not a
@@ -307,13 +190,13 @@ def csv_to_json(data: bytes | str) -> dict:
     text = data.decode("utf-8-sig", errors="replace") if isinstance(data, bytes) else data
     convert = _ca_csv_converter()
     if convert is None:
-        return load_doc(_csv_to_json_without_ca(text))
+        raise ParamsJsonError(CSV_NEEDS_CONVERTER)
     try:
         doc = convert(text)
     except Exception as exc:  # noqa: BLE001 - CA raises bare ValueError / pandas errors
         raise ParamsJsonError(f"could not read params_for_id CSV: {exc}") from exc
     if not doc.get("params"):
-        # as the fallback says it: CA's schema wants at least one entry
+        # CA's schema wants at least one entry
         raise ParamsJsonError("params_for_id CSV has a header but no rows.")
     return load_doc(doc)
 
@@ -321,12 +204,12 @@ def csv_to_json(data: bytes | str) -> dict:
 def csv_to_file_text(data: bytes | str) -> str:
     """A params_for_id CSV as the JSON text to store: what ``cuflynx-upgrade
     params-for-id`` writes (CA's converter and ``dump_params_for_id``: one line per
-    entry, numbers as numbers). Without CA, the fallback's document as JSON.
-    Checked by :func:`csv_to_json` first, so a CSV it refuses raises
-    :class:`ParamsJsonError` here too."""
+    entry, numbers as numbers), or the document as plain JSON for a CA without
+    ``dump_params_for_id``. Checked by :func:`csv_to_json` first, so a CSV it
+    refuses raises :class:`ParamsJsonError` here too."""
     doc = csv_to_json(data)
     convert, dump = _ca_csv_converter(), _ca_dump()
-    if convert is None or dump is None:
+    if dump is None:
         return json.dumps({k: v for k, v in doc.items() if k != "defaults" or v},
                           indent=2) + "\n"
     text = data.decode("utf-8-sig", errors="replace") if isinstance(data, bytes) else data
