@@ -508,7 +508,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             label="New step"
             icon="pi pi-plus"
             size="small"
-            :outlined="target.mode !== 'new_step'"
+            outlined
             :disabled="running"
             title="Click: choose a model box or an action box to drag onto the chart. Drag this button: a plain new step (after the target: a simulation)."
             draggable="true"
@@ -609,6 +609,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               :label="deleting.also.length ? 'Delete them' : 'Delete'"
               size="small"
               severity="danger"
+              outlined
               data-testid="workflow-confirm-delete-yes"
               @click="emit('confirm-delete')"
             />
@@ -653,6 +654,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               label="Add simulation"
               size="small"
               :disabled="!studyHasObs || busy || running"
+              outlined
               data-testid="workflow-simulation-add"
               @click="addSimulation"
             />
@@ -673,6 +675,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               label="Choose parameters"
               size="small"
               :disabled="!studyHasParams || busy || running"
+              outlined
               data-testid="workflow-reduction-choose"
               @click="choosingParams = reductionDraft"
             />
