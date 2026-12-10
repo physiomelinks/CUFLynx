@@ -1757,6 +1757,26 @@ describe('App.vue off-scale feature cells', () => {
     expect(feature.simResult.time).toEqual([])
   })
 
+  it('draws a feature against the params_to_change entry its sub-experiments vary', async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 0.85 }, { model: 0.7 }, { model: 0.6 }] })
+    wrapper.vm.model.variables.value = {
+      params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA', 'm/I_stim': 'pA' },
+    }
+    const ratios = [0, 1].map((s) => ({ ...RATIO, data_item_name: `r${s}`, experiment_idx: 0, subexperiment_idx: s }))
+    wrapper.vm.obs.setObsData({
+      protocol_info: {
+        pre_times: [0], sim_times: [[1, 1]], params_to_change: { 'm/label': [['a', 'b']], 'm/I_stim': [[5, 10]] },
+      },
+      // The same ratio as separate_vs_subexp stays on the index.
+      data_items: [...ratios, { ...ratios[0], data_item_name: 'r_idx', item_name_for_plotting: 'idx', plot_type: 'separate_vs_subexp' }],
+    })
+    await nextTick()
+    const cells = wrapper.vm.plotGroups[0].cells.filter((c) => c.featureItems)
+    expect(cells.map((c) => [c.xLabel, c.xUnit])).toEqual([['m/I_stim', 'pA'], ['sub-experiment', '']])
+    expect(cells[0].featureInput).toEqual({ name: 'm/I_stim', values: [5, 10] })
+    expect(cells[1].featureInput).toBe(null)
+  })
+
   it("moves a constant off the trace by its unit once the model's units are known", async () => {
     const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }, { model: 0.85 }] })
     wrapper.vm.model.variables.value = { params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA' } }

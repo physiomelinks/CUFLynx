@@ -802,12 +802,35 @@ describe('PlotPanel feature cells', () => {
     }).vm
     expect(vm.chartData.datasets.map((d) => d.kind)).toEqual(['obs-points', 'obs-error-bars', 'calc-points'])
     expect(vm.chartOptions.scales.x).toMatchObject({ min: -0.5, max: 0.5 })
-    // Ticks on the sub-experiments themselves, not on the half steps the axis ends at.
-    const scale = { min: -0.5, max: 2.5, ticks: [{ value: -0.5 }, { value: 0.5 }, { value: 1.5 }, { value: 2.5 }] }
-    vm.chartOptions.scales.x.afterBuildTicks(scale)
-    expect(scale.ticks.map((t) => t.value)).toEqual([0, 1, 2])
     expect(vm.chartOptions.scales.y.suggestedMin).toBeLessThan(0.8)
     expect(vm.chartOptions.scales.y.suggestedMax).toBeGreaterThan(2)
+  })
+
+  // The ticks Chart.js would draw over the axis, as afterBuildTicks leaves them.
+  const ticksOf = (vm) => {
+    const { min, max, afterBuildTicks } = vm.chartOptions.scales.x
+    const scale = { min, max, ticks: [{ value: min }, { value: max }] }
+    afterBuildTicks(scale)
+    return scale.ticks.map((t) => t.value)
+  }
+
+  it('puts a tick on each sub-experiment, not on the half steps the axis ends at', () => {
+    const items = [0, 1, 2].map((s) => ({ ...featureItems[0], subexperiment_idx: s }))
+    const vm = mount(PlotPanel, { props: { simResult: null, featureItems: items }, global: { stubs } }).vm
+    expect(vm.chartOptions.scales.x).toMatchObject({ min: -0.5, max: 2.5 })
+    expect(ticksOf(vm)).toEqual([0, 1, 2])
+  })
+
+  it("plots against the input's values when given one", () => {
+    const items = [0, 1, 2].map((s) => ({ ...featureItems[0], subexperiment_idx: s }))
+    const featureInput = { name: 'cell/I_stim', values: [10, 20, 40] }
+    const vm = mount(PlotPanel, {
+      props: { simResult: null, featureItems: items, featureInput, xLabel: 'cell/I_stim' },
+      global: { stubs },
+    }).vm
+    expect(vm.chartData.datasets[0].data.map((p) => p.x)).toEqual([10, 20, 40])
+    expect(vm.chartOptions.scales.x).toMatchObject({ min: 5, max: 45 })
+    expect(ticksOf(vm)).toEqual([10, 20, 40])
   })
 
   it('gives the error bars no legend row and no tooltip', () => {

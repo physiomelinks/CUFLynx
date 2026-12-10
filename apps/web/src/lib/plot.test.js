@@ -30,6 +30,9 @@ import {
   fillSeparatePlotTypes,
   unitDiffersFromOperand,
   SEPARATE_VS_SUBEXP,
+  SEPARATE_VS_PARAMS_TO_CHANGE,
+  subexpInput,
+  featureInput,
 } from './plot'
 
 // Mirrors the SN_simple obs_data shape (3 experiments, predictions + overlays).
@@ -1433,7 +1436,7 @@ describe('features scored off the operand scale', () => {
 
   it('draws the measurement and the model against the sub-experiment index', () => {
     const items = [ratio(0, 0.9, { model_value: 0.85 }), ratio(2, 0.8)]
-    const { datasets, xRange, xStep, yRange } = buildFeatureChartData(items)
+    const { datasets, xRange, xTicks, yRange } = buildFeatureChartData(items)
     const obs = datasets.find((d) => d.kind === 'obs-points')
     const calc = datasets.find((d) => d.kind === 'calc-points')
     expect(obs.data).toEqual([
@@ -1443,7 +1446,7 @@ describe('features scored off the operand scale', () => {
     expect(calc.data).toEqual([{ x: 0, y: 0.85, name: 'ratio_0' }])
     expect([obs.legendStyle, calc.legendStyle]).toEqual(['point', 'ring'])
     expect(xRange).toEqual({ min: -0.5, max: 2.5 })
-    expect(xStep).toBe(1)
+    expect(xTicks).toEqual([0, 1, 2])
     // obs +- std is covered, not just the points.
     expect(yRange.min).toBeLessThan(0.75)
     expect(yRange.max).toBeGreaterThan(0.95)
@@ -1468,6 +1471,77 @@ describe('features scored off the operand scale', () => {
       [[0.92, 0.8], [1.08, 0.8]],
       [[0.92, 1], [1.08, 1]],
     ])
+  })
+
+  // CA's subexp_input: the first entry that is a number in every sub-experiment and varies.
+  const PARAMS_TO_CHANGE = {
+    'cell/label': [['a', 'b', 'c']],
+    'cell/g_K': [[2, 2, 2], [1, 1, 1]],
+    'cell/I_stim': [[0.5, 1, 2], [1, 2, 3]],
+    'cell/V_hold': [[-80, -60, -40]],
+  }
+
+  it('picks the first params_to_change entry that varies as a number, per experiment', () => {
+    expect(subexpInput(PARAMS_TO_CHANGE, 0)).toEqual({ name: 'cell/I_stim', values: [0.5, 1, 2] })
+    expect(subexpInput(PARAMS_TO_CHANGE, 1)).toEqual({ name: 'cell/I_stim', values: [1, 2, 3] })
+    // Experiment 2 has no row anywhere; constant or non-numeric rows never count.
+    expect(subexpInput(PARAMS_TO_CHANGE, 2)).toBe(null)
+    expect(subexpInput({ 'cell/g_K': [[2, 2]] })).toBe(null)
+    expect(subexpInput({ 'cell/g_K': [[2, 'x']] })).toBe(null)
+    expect(subexpInput(null)).toBe(null)
+    expect(subexpInput([[1, 2]])).toBe(null)
+  })
+
+  it('draws against the input unless the plot_type asks for the index', () => {
+    const input = { name: 'cell/I_stim', values: [0.5, 1, 2] }
+    expect(featureInput(SEPARATE_VS_PARAMS_TO_CHANGE, PARAMS_TO_CHANGE, 0)).toEqual(input)
+    // No plot_type (an off-scale default) takes the input too ...
+    expect(featureInput(null, PARAMS_TO_CHANGE, 0)).toEqual(input)
+    // ... separate_vs_subexp keeps the index, and with no input either falls back to it.
+    expect(featureInput(SEPARATE_VS_SUBEXP, PARAMS_TO_CHANGE, 0)).toBe(null)
+    expect(featureInput(SEPARATE_VS_PARAMS_TO_CHANGE, {}, 0)).toBe(null)
+  })
+
+  it('keeps separate_vs_params_to_change off the trace and records a group plot_type', () => {
+    const units = { 'cell/I': 'fA' }
+    const item = { ...peak, unit: 'fA', plot_type: SEPARATE_VS_PARAMS_TO_CHANGE }
+    expect(isSameScaleItem(item, units)).toBe(false)
+    expect(isPlottableOverlay(item)).toBe(true)
+    const [named] = offScaleGroups([ratio(0, 0.9), ratio(1, 0.8, { plot_type: SEPARATE_VS_SUBEXP })], units)
+    expect(named.plotType).toBe(SEPARATE_VS_SUBEXP)
+    expect(offScaleGroups([ratio(0, 0.9)], units)[0].plotType).toBe(null)
+  })
+
+  it('fills separate_vs_params_to_change when the experiment has an input to draw against', () => {
+    const units = { 'cell/I': 'fA' }
+    const doc = {
+      protocol_info: { params_to_change: { 'cell/I_stim': [[0.5, 1, 2], [1, 1, 1]] } },
+      data_items: [ratio(0, 0.9), ratio(0, 0.7, { experiment_idx: 1 }), { ...peak, unit: 'fA' }],
+    }
+    const both = ['', 'horizontal', SEPARATE_VS_SUBEXP, SEPARATE_VS_PARAMS_TO_CHANGE]
+    expect(fillSeparatePlotTypes(doc, units, both).data_items.map((d) => d.plot_type)).toEqual([
+      SEPARATE_VS_PARAMS_TO_CHANGE, SEPARATE_VS_SUBEXP, undefined,
+    ])
+    // A libcuflynx that has only separate_vs_subexp gets that one.
+    expect(fillSeparatePlotTypes(doc, units, [SEPARATE_VS_SUBEXP]).data_items[0].plot_type).toBe(SEPARATE_VS_SUBEXP)
+    // One that has only the new type fills it where it applies and leaves the rest.
+    const onlyNew = fillSeparatePlotTypes(doc, units, [SEPARATE_VS_PARAMS_TO_CHANGE]).data_items
+    expect(onlyNew.map((d) => d.plot_type)).toEqual([SEPARATE_VS_PARAMS_TO_CHANGE, undefined, undefined])
+  })
+
+  it("draws against the input's values, a tick on each", () => {
+    const input = { name: 'cell/I_stim', values: [0.5, 1, 2] }
+    const items = [ratio(0, 0.9, { model_value: 0.85 }), ratio(2, 0.8), ratio(5, 0.1)]
+    const { datasets, xRange, xTicks } = buildFeatureChartData(items, { input })
+    // Sub-experiment 5 has no input value and is not drawn.
+    expect(datasets.find((d) => d.kind === 'obs-points').data.map((p) => p.x)).toEqual([0.5, 2])
+    expect(datasets.find((d) => d.kind === 'calc-points').data.map((p) => p.x)).toEqual([0.5])
+    expect(xTicks).toEqual([0.5, 1, 2])
+    // Half the closest spacing (0.5) beyond the outer ticks.
+    expect(xRange).toEqual({ min: 0.25, max: 2.25 })
+    // Caps scale with that spacing: 0.08 of 0.5 either side.
+    const bars = datasets.find((d) => d.kind === 'obs-error-bars').data
+    expect(Number((bars[4].x - bars[3].x).toFixed(3))).toBe(0.08)
   })
 
   it('covers a model value outside the measurements and draws no model without one', () => {
