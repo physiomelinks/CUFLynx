@@ -23,6 +23,8 @@ import {
   constantLineRange,
   sliceByTime,
   overlayPlotType,
+  overlayPlotTypes,
+  hasSeparateChart,
   POINTS_FROM,
   attachModelValues,
   isSameScaleItem,
@@ -1405,6 +1407,32 @@ describe('features scored off the operand scale', () => {
     expect(isSameScaleItem({ ...peak, unit: 'fA', plot_type: SEPARATE_VS_SUBEXP }, units)).toBe(false)
     expect(isSameScaleItem(ratio(0, 0.9, { plot_type: 'horizontal' }), units)).toBe(true)
     expect(offScaleGroups([{ ...peak, unit: 'fA', plot_type: SEPARATE_VS_SUBEXP }], units)).toHaveLength(1)
+  })
+
+  it('draws an item whose plot_type is a list on its trace and in a chart of its own', () => {
+    const units = { 'cell/I': 'fA' }
+    const both = { ...peak, unit: 'fA', plot_type: [SEPARATE_VS_PARAMS_TO_CHANGE, 'horizontal'] }
+    expect(overlayPlotTypes(both)).toEqual([SEPARATE_VS_PARAMS_TO_CHANGE, 'horizontal'])
+    // The trace draws it with its on-trace type, whatever the list's order.
+    expect(overlayPlotType(both)).toBe('horizontal')
+    expect(isPlottableOverlay(both)).toBe(true)
+    expect(isSameScaleItem(both, units)).toBe(true)
+    expect(hasSeparateChart(both, units)).toBe(true)
+    const [group] = offScaleGroups([both], units)
+    expect(group.plotType).toBe(SEPARATE_VS_PARAMS_TO_CHANGE)
+    expect(group.items).toEqual([both])
+    // "none" in a list is dropped; a list of only separate types stays off the trace.
+    const separateOnly = { ...peak, plot_type: ['none', SEPARATE_VS_SUBEXP] }
+    expect(overlayPlotTypes(separateOnly)).toEqual([SEPARATE_VS_SUBEXP])
+    expect(isSameScaleItem(separateOnly, units)).toBe(false)
+    expect(hasSeparateChart(separateOnly, units)).toBe(true)
+    // An empty list draws nothing, as plot_type "none" does.
+    const none = { ...peak, plot_type: [] }
+    expect([isPlottableOverlay(none), isSameScaleItem(none), hasSeparateChart(none)]).toEqual([false, false, false])
+    // A string still works, and an item with no plot_type is unchanged.
+    expect(hasSeparateChart({ ...peak, unit: 'fA', plot_type: 'horizontal' }, units)).toBe(false)
+    expect(hasSeparateChart(ratio(0, 0.9), units)).toBe(true)
+    expect(hasSeparateChart(peak, units)).toBe(false)
   })
 
   it('fills plot_type for constants in units of their own, when the vocabulary has it', () => {

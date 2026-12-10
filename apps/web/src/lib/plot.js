@@ -141,20 +141,30 @@ export function emulatorFeatureFor(features, item) {
 }
 
 /**
- * The `plot_type` libcuflynx draws a data_item with (its obs_data parser's rule):
- * a missing key takes the data_type's default -- `horizontal` for a constant --
- * while a key set to `""`, `null` or `"none"` means "draw no marker" (null here).
+ * Every `plot_type` libcuflynx draws a data_item with (its obs_data parser's rule):
+ * `plot_type` is one type or a list of them, so one constant can be drawn on its
+ * trace and in a chart of its own. A missing key takes the data_type's default --
+ * `horizontal` for a constant -- while `""`, `null` or `"none"` (alone or in the
+ * list) means "draw no marker" and is dropped.
  */
-export function overlayPlotType(item) {
+export function overlayPlotTypes(item) {
   if (item && 'plot_type' in item) {
-    const pt = item.plot_type
-    if (pt == null || ['', 'none', 'null'].includes(String(pt).toLowerCase())) return null
-    return String(pt)
+    const raw = Array.isArray(item.plot_type) ? item.plot_type : [item.plot_type]
+    return raw.filter((pt) => !(pt == null || ['', 'none', 'null'].includes(String(pt).toLowerCase()))).map(String)
   }
   const dt = item?.data_type
-  if (dt === 'constant' || dt === 'plot_dist') return 'horizontal'
-  if (dt === 'series' || dt === 'frequency') return dt
-  return null
+  if (dt === 'constant' || dt === 'plot_dist') return ['horizontal']
+  if (dt === 'series' || dt === 'frequency') return [dt]
+  return []
+}
+
+/**
+ * The `plot_type` a data_item is drawn with over its trace: the first of
+ * `overlayPlotTypes` that is not a separate_vs_* one, else the first, else null.
+ */
+export function overlayPlotType(item) {
+  const types = overlayPlotTypes(item)
+  return types.find((pt) => !SEPARATE_PLOT_TYPES.has(pt)) ?? types[0] ?? null
 }
 
 /** A data_item that renders as a reference line (horizontal or vertical). */
@@ -166,9 +176,10 @@ export function isPlottableOverlay(item) {
   // a trace (typically at weight 0, purely so it can be seen behind the simulation)
   // showed nothing at all.
   if (item.data_type === 'series') return true
-  const pt = overlayPlotType(item)
   // 'horizontal', 'horizontal_from_min', ..., 'vertical' and the separate_vs_* types.
-  return (typeof pt === 'string' && pt.startsWith('horizontal')) || pt === 'vertical' || SEPARATE_PLOT_TYPES.has(pt)
+  return overlayPlotTypes(item).some(
+    (pt) => pt.startsWith('horizontal') || pt === 'vertical' || SEPARATE_PLOT_TYPES.has(pt),
+  )
 }
 
 /**
@@ -563,18 +574,29 @@ export function unitDiffersFromOperand(item, units) {
 }
 
 /**
- * Whether a data_item can be drawn over its operand's trace. A constant cannot
- * when its plot_type is a separate_vs_* one, or, with no plot_type, when its
- * unit differs from its operand's (`units`, qname -> unit); with either unit
- * unknown, when its operation is outside `SAME_SCALE_OPERATIONS`. Those get a
- * chart of their own (`buildFeatureChartData`). Series items are drawn as before.
+ * Whether a data_item is drawn over its operand's trace. A constant with a
+ * plot_type is when that names a type other than separate_vs_* (a list can name
+ * both). With no plot_type it is unless its unit differs from its operand's
+ * (`units`, qname -> unit); with either unit unknown, unless its operation is
+ * outside `SAME_SCALE_OPERATIONS`. Series items are drawn as before.
  */
 export function isSameScaleItem(item, units = null) {
   if (item?.data_type !== 'constant') return true
-  if ('plot_type' in item) return !SEPARATE_PLOT_TYPES.has(overlayPlotType(item))
+  if ('plot_type' in item) return overlayPlotTypes(item).some((pt) => !SEPARATE_PLOT_TYPES.has(pt))
   const differs = unitDiffersFromOperand(item, units)
   if (differs != null) return !differs
   return !item.operation || SAME_SCALE_OPERATIONS.has(item.operation)
+}
+
+/**
+ * Whether a constant data_item gets a chart of its own (`offScaleGroups`,
+ * `buildFeatureChartData`): its plot_type names a separate_vs_* type, or, with no
+ * plot_type, `isSameScaleItem` keeps it off its trace.
+ */
+export function hasSeparateChart(item, units = null) {
+  if (item?.data_type !== 'constant') return false
+  if ('plot_type' in item) return overlayPlotTypes(item).some((pt) => SEPARATE_PLOT_TYPES.has(pt))
+  return !isSameScaleItem(item, units)
 }
 
 /**
@@ -604,8 +626,8 @@ export function fillSeparatePlotTypes(doc, units, plotTypes) {
 }
 
 /**
- * The constants of `items` that `isSameScaleItem` keeps off their operand's
- * trace, grouped one chart each: `[{ key, name, unit, plotType, items }]` in
+ * The constants of `items` that get a chart of their own (`hasSeparateChart`),
+ * grouped one chart each: `[{ key, name, unit, plotType, items }]` in
  * first-appearance order. A group is named by `item_name_for_plotting`, else by
  * its trace (or first operand) and operation, so the same feature measured on
  * several sub-experiments shares one chart. `plotType` is the first separate_vs_*
@@ -614,13 +636,12 @@ export function fillSeparatePlotTypes(doc, units, plotTypes) {
 export function offScaleGroups(items, units = null) {
   const groups = new Map()
   for (const item of items ?? []) {
-    if (isSameScaleItem(item, units) || !isPlottableOverlay(item)) continue
+    if (!hasSeparateChart(item, units) || !isPlottableOverlay(item)) continue
     const subject = item.trace_name_for_plotting ?? (item.operands ?? [])[0] ?? item.data_item_name ?? 'obs'
     const name = item.item_name_for_plotting || `${subject} (${item.operation})`
     if (!groups.has(name)) groups.set(name, { key: name, name, unit: item.unit ?? '', plotType: null, items: [] })
     const group = groups.get(name)
-    const pt = 'plot_type' in item ? overlayPlotType(item) : null
-    if (!group.plotType && SEPARATE_PLOT_TYPES.has(pt)) group.plotType = pt
+    group.plotType ??= overlayPlotTypes(item).find((pt) => SEPARATE_PLOT_TYPES.has(pt)) ?? null
     group.items.push(item)
   }
   return [...groups.values()]

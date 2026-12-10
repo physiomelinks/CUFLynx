@@ -1798,6 +1798,24 @@ describe('App.vue off-scale feature cells', () => {
     expect(moved).toEqual([['I_max_pA'], ['I_max_sep']])
   })
 
+  it('draws a constant whose plot_type is a list both on the trace and in its own chart', async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }] })
+    wrapper.vm.model.variables.value = { params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA' } }
+    wrapper.vm.obs.setObsData({
+      protocol_info: { pre_times: [0], sim_times: [[1]] },
+      data_items: [
+        { ...PEAK, unit: 'fA', plot_type: ['separate_vs_subexp', 'horizontal'], item_name_for_plotting: 'both' },
+      ],
+    })
+    await nextTick()
+    const cells = wrapper.vm.plotGroups[0].cells
+    expect(cells.find((c) => c.key === '0:m/I').dataItems.map((d) => d.data_item_name)).toEqual(['I_max'])
+    const moved = cells.filter((c) => c.featureItems)
+    expect(moved.map((c) => [c.title, c.xLabel, c.featureItems.map((d) => d.data_item_name)])).toEqual([
+      ['both', 'sub-experiment', ['I_max']],
+    ])
+  })
+
   it("moves a feature measured across experiments to Data items, out of each experiment's chart", async () => {
     const wrapper = await mountWith({ cost: 1, items: [{ model: 0.85 }, { model: 0.7 }, { model: 0.6 }] })
     const across = [0, 1].map((e) => ({ ...RATIO, data_item_name: `r${e}`, experiment_idx: e, item_name_for_plotting: 'ratio' }))
