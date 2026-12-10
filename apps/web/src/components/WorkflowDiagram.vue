@@ -66,7 +66,17 @@ const props = defineProps({
 const emit = defineEmits(['select', 'open', 'pick', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
   'name-column', 'shift-columns',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
-  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction'])
+  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction',
+  'view-step'])
+
+// A step's views, reached from its box (view-step {id, tab}): the analyses a left-hand tab
+// runs have the step's Output plots, Progress and Analysis; every step has its details.
+const VIEWS = [
+  { tab: 'plots', icon: 'pi-chart-line', title: 'Output plots: the model at its result' },
+  { tab: 'progress', icon: 'pi-history', title: 'Progress: its run as it goes' },
+  { tab: 'analysis', icon: 'pi-chart-bar', title: 'Analysis: its results' },
+]
+const ANALYSIS_KINDS = ['calibration', 'sensitivity', 'uq', 'emulation', 'identifiability']
 
 const W = 250
 const H = 78
@@ -1451,6 +1461,34 @@ onBeforeUnmount(closeMenu)
           >Calibrate these →</button>
           <span v-if="doomed.includes(b.step.id)" class="wf-badge danger" title="a delete waiting for a confirmation would delete it">deleted?</span>
         </div>
+        <!-- the step's views, at the box's corner: on hover or when picked, Progress always
+             while it runs -->
+        <div class="wf-views" :data-testid="`workflow-views-${b.step.id}`">
+          <template v-if="ANALYSIS_KINDS.includes(kindOf(b.step))">
+            <button
+              v-for="v in VIEWS"
+              :key="v.tab"
+              type="button"
+              :class="['wf-view', 'pi', v.icon, { live: v.tab === 'progress' && states[b.step.id] === 'running' }]"
+              :title="v.title"
+              :aria-label="v.title"
+              :data-testid="`workflow-view-${v.tab}-${b.step.id}`"
+              @pointerdown.stop
+              @click.stop="emit('view-step', { id: b.step.id, tab: v.tab })"
+              @dblclick.stop
+            />
+          </template>
+          <button
+            type="button"
+            class="wf-view pi pi-info-circle"
+            title="Details: what it takes, its settings and runs"
+            aria-label="Details"
+            :data-testid="`workflow-view-details-${b.step.id}`"
+            @pointerdown.stop
+            @click.stop="emit('inspect', b.step.id)"
+            @dblclick.stop
+          />
+        </div>
         <div
           v-if="results[b.step.id]?.error"
           class="wf-error"
@@ -2143,6 +2181,53 @@ onBeforeUnmount(closeMenu)
 .wf-delete:hover {
   opacity: 1;
   color: var(--hand);
+}
+.wf-views {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  display: flex;
+  gap: 2px;
+  padding: 1px 2px;
+  border-radius: 4px;
+  background: var(--p-content-background, #1e1e1e);
+  opacity: 0;
+  pointer-events: none;
+}
+.wf-node:hover .wf-views,
+.wf-node.picked .wf-views,
+.wf-views:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+.wf-view {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.8em;
+  padding: 2px 3px;
+  border-radius: 3px;
+  opacity: 0.75;
+}
+.wf-view:hover {
+  opacity: 1;
+  background: var(--p-content-hover-background, rgba(128, 128, 128, 0.2));
+}
+/* a running step's Progress shows without a hover */
+.wf-node.running .wf-views {
+  opacity: 1;
+  pointer-events: auto;
+}
+.wf-node.running .wf-view:not(.live) {
+  display: none;
+}
+.wf-view.live {
+  color: #ffc000;
+  opacity: 1;
+}
+.wf-far .wf-views {
+  display: none;
 }
 .wf-calibrate {
   border: 1px solid var(--chosen);

@@ -638,6 +638,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :layout="blank ? null : layout"
           :busy="busy || running"
           @open="(id) => emit('open-step', id)"
+          @view-step="({ id, tab }) => emit('open-step', id, tab)"
           @pick="(id) => (picked = id)"
           :can-run="!!run.canRun && !blank && !empty"
           :can-rename="!!renameStep"

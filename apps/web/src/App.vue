@@ -1635,11 +1635,14 @@ async function onCloseWorkflow() {
   if (!wf.loaded.value) workflowLevel.value = null
 }
 /**
- * Into a step (a double-click in the chart, a dot of the mini map): it opens as the study,
+ * Into a step (a double-click in the chart, a box's view button with its `tab`, a dot of the
+ * mini map): it opens as the study,
  * once, to look at. It is not marked for editing (wf.target stays as it was) and its panel
  * is left alone; one that has run shows its saved results with no live run (loadWorkflowStep).
  */
-async function onOpenWorkflowStep(stepId) {
+async function onOpenWorkflowStep(stepId, tab = null) {
+  // a box's view button: that tab of the step (its Output plots, Progress or Analysis)
+  if (tab) centerTab.value = tab
   // the step already open: nothing to load again
   if (workflowLevel.value === 'step' && workflowStep.value === stepId) return
   workflowInspect.value = null
