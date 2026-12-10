@@ -21,6 +21,7 @@ the others put the model in a state it never has.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field
 
@@ -377,6 +378,63 @@ def parse_params_for_id(
         raise ParamsForIdError(str(exc)) from exc
 
     return _entries_from_doc(doc, initial_values, component_ids)
+
+
+def drop_missing_targets(
+    data: bytes | str,
+    initial_values: dict[str, float],
+    component_ids: dict[str, str | None] | None = None,
+) -> tuple[bytes | str, list[str]]:
+    """``data`` without the targets the model has no variable for, and those targets.
+
+    An entry's ``targets`` (or a modifier's ``modifies``) lose the names that do not
+    resolve in the model; an entry left with none is removed. CA refuses a
+    params_for_id naming a variable the model lacks, so a study whose model lost one
+    (a re-imported archive, #525) could not be calibrated at all. A CSV comes back
+    as the JSON text it is stored as. ``data`` is returned unchanged when nothing is
+    missing, when there is no model to check against, or when it does not parse
+    (the parse that follows reports that).
+    """
+    if not initial_values:
+        return data, []
+    try:
+        raw = data if isinstance(data, str) else data.decode("utf-8-sig", errors="replace")
+        if not params_json.looks_like_json(raw):
+            raw = params_json.csv_to_file_text(raw)
+        doc = json.loads(raw)
+    except (ValueError, params_json.ParamsJsonError):
+        return data, []
+    if isinstance(doc, list):
+        doc = {"params": doc}
+    params = doc.get("params") if isinstance(doc, dict) else None
+    if not isinstance(params, list):
+        return data, []
+
+    gen_index = _build_gen_index(initial_values, component_ids)
+
+    def in_model(target: str) -> bool:
+        vessel, _, param_name = target.strip().rpartition("/")
+        return resolve_model_qname(vessel, param_name, initial_values, gen_index) is not None
+
+    kept: list = []
+    dropped: list[str] = []
+    for item in params:
+        key = next((k for k in ("targets", "modifies")
+                    if isinstance(item, dict) and isinstance(item.get(k), list)), None)
+        if key is None:
+            kept.append(item)
+            continue
+        present = [t for t in item[key] if in_model(str(t))]
+        dropped.extend(str(t) for t in item[key] if t not in present)
+        if present:
+            kept.append({**item, key: present} if len(present) < len(item[key]) else item)
+    if not dropped:
+        return data, []
+
+    doc = {**doc, "params": kept}
+    dump = params_json._ca_dump()
+    text = dump(doc) if dump is not None else json.dumps(doc, indent=2) + "\n"
+    return (text.encode() if isinstance(data, bytes) else text), dropped
 
 
 def _bounds(item: dict, idx: int, label: str) -> tuple:

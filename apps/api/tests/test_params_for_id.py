@@ -1,7 +1,10 @@
+import json
+
 import numpy as np
 import pytest
 
 import ca_imports
+from params_for_id import drop_missing_targets
 from conftest import BG_MODEL_PATH, LV_MODEL_PATH, LV_PARAMS_CSV_PATH, upload_model
 
 # Every test here feeds a CSV through the parser, and the CSV -> JSON conversion
@@ -566,7 +569,7 @@ def test_a_file_without_the_columns_is_unaffected(client):
     assert r.json()["params"][0]["prior_params"] == {}
 
 
-def test_the_columns_are_read_even_without_ca(monkeypatch):
+def test_the_columns_are_read_even_without_ca(monkeypatch, requires_params_csv):
     """The names decide whether the user's column is read at all. Dropping them
     when CA is unreachable would silently discard the hyper-parameters -- the same
     data loss this support exists to fix. Only validation degrades."""
@@ -582,3 +585,35 @@ def test_the_columns_are_read_even_without_ca(monkeypatch):
         "vessel_name,param_name,min,max,prior,prior_std\na,k,0,10,normal,0.5\n"
     )
     assert entries[0].prior_params == {"prior_std": "0.5"}
+
+
+# drop_missing_targets (#525)
+_IV = {"m/a": 1.0, "m/b": 2.0}
+
+
+def test_drop_missing_targets_trims_a_group_and_drops_an_empty_entry():
+    doc = {"version": 1, "params": [
+        {"targets": ["m/a", "m/gone"], "min": 0, "max": 2},
+        {"targets": ["m/gone_too"], "min": 0, "max": 2},
+        {"name": "theta", "modifies": ["m/b", "m/gone_3"], "min": 0.5, "max": 2},
+    ]}
+    text, dropped = drop_missing_targets(json.dumps(doc), _IV)
+    assert dropped == ["m/gone", "m/gone_too", "m/gone_3"]
+    kept = json.loads(text)["params"]
+    assert [e.get("targets") or e.get("modifies") for e in kept] == [["m/a"], ["m/b"]]
+    assert kept[1]["name"] == "theta"
+
+
+def test_drop_missing_targets_leaves_the_file_alone_when_nothing_is_missing():
+    data = b'{"params": [{"targets": ["m/a"], "min": 0, "max": 2}]}'
+    assert drop_missing_targets(data, _IV) == (data, [])
+    # No model to check against, or a file that does not parse: left for the parse.
+    assert drop_missing_targets(b'{"params": [{"targets": ["m/x"]}]}', {})[1] == []
+    assert drop_missing_targets(b"{not json", _IV) == (b"{not json", [])
+
+
+def test_drop_missing_targets_reads_a_csv():
+    csv = b"vessel_name,param_name,min,max\nm,a,0,2\nm,gone,0,2\n"
+    text, dropped = drop_missing_targets(csv, _IV)
+    assert dropped == ["m/gone"]
+    assert [e["targets"] for e in json.loads(text)["params"]] == [["m/a"]]
