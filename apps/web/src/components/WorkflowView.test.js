@@ -613,9 +613,8 @@ describe('WorkflowView: the picked step\'s views', () => {
     expect(v.find('[data-testid="workflow-picked-progress"]').attributes('disabled')).toBeDefined()
     v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('pick', 'calibration-3')
     await flushPromises()
-    const bar = v.find('[data-testid="workflow-picked-bar"]')
-    expect(bar.text()).toContain('calibration-3')
-    expect(bar.text()).toContain('running')
+    // the bar acts on the picked box, which the chart marks: it does not name it again
+    expect(v.find('[data-testid="workflow-picked-bar"]').text()).not.toContain('Pick a step')
     await v.find('[data-testid="workflow-picked-progress"]').trigger('click')
     await v.find('[data-testid="workflow-picked-analysis"]').trigger('click')
     expect(v.emitted('open-step')).toEqual([['calibration-3', 'progress'], ['calibration-3', 'analysis']])

@@ -516,9 +516,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <!-- always there, one height: picking a step fills it in rather than pushing the
              chart down -->
         <div v-if="!blank" class="wv-picked" data-testid="workflow-picked-bar">
-          <strong v-if="pickedStep" class="wv-picked-name">{{ pickedStep.id }}</strong>
-          <span v-else class="wv-picked-hint">Pick a step on the chart to look at it</span>
-          <span class="wv-picked-state">{{ pickedStep && states[pickedStep.id] === 'running' ? 'running' : '' }}</span>
+          <!-- the picked box is marked on the chart, with its state: the bar only acts on it -->
+          <span v-if="!pickedStep" class="wv-picked-hint">Pick a step on the chart to look at it</span>
           <Button
             v-for="v in VIEWS"
             :key="v.tab"
@@ -538,15 +537,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             :disabled="!pickedStep"
             data-testid="workflow-picked-details"
             @click="inspected = pickedStep.id"
-          />
-          <Button
-            icon="pi pi-times"
-            size="small"
-            text
-            :disabled="!pickedStep"
-            title="Unpick it"
-            aria-label="Unpick it"
-            @click="picked = null"
           />
         </div>
         <Message
@@ -848,14 +838,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .wv-picked-hint {
   opacity: 0.65;
   font-size: 0.85em;
-}
-.wv-picked-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.wv-picked-state {
-  font-size: 0.8em;
-  color: #ffc000;
   margin-right: auto;
 }
 .workflow-view {
