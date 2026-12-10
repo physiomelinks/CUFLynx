@@ -186,6 +186,12 @@ describe('WorkflowPanel', () => {
     panel.unmount()
   })
 
+  it('offers the runs of the step picked on the chart, before the selected one', async () => {
+    const panel = mountPanel({ described, tabs, selected: 'rest', picked: 'fit_a' })
+    await runVia(panel, 'workflow-run-only')
+    expect(panel.emitted('run')).toEqual([[{ only: 'fit_a', numCores: 1, writeCalibrated: false }]])
+  })
+
   it("runs what's left: the steps not run, or whose inputs changed", async () => {
     const panel = mountPanel({ described, tabs })
     await runVia(panel, 'workflow-run-left')

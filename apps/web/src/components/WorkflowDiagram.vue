@@ -1709,8 +1709,9 @@ onBeforeUnmount(closeMenu)
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  min-height: 1.9rem;
-  margin-bottom: 4px;
+  /* the height of the picked step's tools, so picking one does not move the chart */
+  min-height: 2.25rem;
+  margin-bottom: 2px;
 }
 .wf-chart-bar-host {
   flex: 1;

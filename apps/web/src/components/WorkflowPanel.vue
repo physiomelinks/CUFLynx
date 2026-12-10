@@ -21,6 +21,9 @@ const props = defineProps({
   described: { type: Object, default: () => ({ loaded: false }) },
   tabs: { type: Array, default: () => [] },
   selected: { type: String, default: null },
+  // the step picked on the chart (a click on its box): the run menu's step runs are its,
+  // else the selected step's
+  picked: { type: String, default: null },
   view: { type: Object, default: null },
   states: { type: Object, default: () => ({}) },
   jobState: { type: String, default: 'idle' },
@@ -110,7 +113,7 @@ const running = computed(() => props.jobState === 'running')
 const workflow = computed(() => props.described?.workflow ?? {})
 const steps = computed(() => props.tabs.filter((t) => t.kind === 'step'))
 const selectedStep = computed(() =>
-  steps.value.find((t) => t.id === props.selected) ?? null,
+  steps.value.find((t) => t.id === (props.picked ?? props.selected)) ?? null,
 )
 const canRun = computed(
   () => loaded.value && !props.described?.plan_error && !running.value && !props.busy
@@ -262,6 +265,111 @@ const progressText = computed(() => {
         data-testid="workflow-details-toggle"
         @click="showDetails = !showDetails"
       />
+      <!-- in the picker's row: the host's tools (the Workflow view's New step), then the run's -->
+      <div v-if="loaded" class="wf-toolbar" data-testid="workflow-toolbar">
+        <slot name="toolbar" />
+        <div class="wf-run-group">
+          <!-- one split button: Run workflow, and in its menu how it runs (cores, writing the
+               calibrated values) and the partial runs -->
+          <div ref="runSplit" class="wf-split">
+            <Button
+              label="Run workflow"
+              icon="pi pi-play"
+              size="small"
+              class="wf-split-main"
+              :disabled="!canRun || coresInvalid"
+              :title="coresInvalid ? 'No mpiexec for the selected interpreter: set Cores to 1 in the menu beside this' : ''"
+              data-testid="workflow-run"
+              @click="run()"
+            />
+            <Button
+              icon="pi pi-chevron-down"
+              size="small"
+              class="wf-split-more"
+              aria-label="More ways to run"
+              title="Cores, writing the calibrated values, and runs of part of the workflow"
+              aria-haspopup="menu"
+              :aria-expanded="runMenu"
+              data-testid="workflow-run-more"
+              @click="runMenu = !runMenu"
+            />
+            <div v-if="runMenu" class="wf-run-menu" data-testid="workflow-run-menu">
+              <div class="wf-run">
+                <label class="wf-label" for="wf-cores">Cores</label>
+                <InputNumber
+                  v-model="numCores"
+                  input-id="wf-cores"
+                  :min="1"
+                  :max="256"
+                  size="small"
+                  :invalid="coresInvalid"
+                  :title="coresInvalid ? 'No mpiexec for the selected interpreter: run on one core' : ''"
+                />
+              </div>
+              <label class="wf-check" :title="calibratedTitle">
+                <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
+                Write calibrated values
+              </label>
+              <div class="wf-menu-sep" role="separator" />
+              <Button
+                label="Run what's left"
+                icon="pi pi-forward"
+                size="small"
+                text
+                class="wf-menu-item"
+                :disabled="!canRun || coresInvalid"
+                title="The steps not run yet, or whose inputs changed since; the rest keep their results"
+                data-testid="workflow-run-left"
+                @click="runFromMenu({ staleOnly: true })"
+              />
+              <template v-if="selectedStep">
+                <div class="wf-menu-head" data-testid="workflow-run-menu-step">{{ selectedStep.id }}</div>
+                <Button
+                  label="Run from here"
+                  :title="`Run ${selectedStep.id} and every step after it`"
+                  size="small"
+                  text
+                  class="wf-menu-item"
+                  :disabled="!canRun || coresInvalid"
+                  data-testid="workflow-run-from"
+                  @click="runFromMenu({ fromStep: selectedStep.id })"
+                />
+                <Button
+                  label="Run up to here"
+                  :title="`Every step ${selectedStep.id} takes from, then ${selectedStep.id}`"
+                  size="small"
+                  text
+                  class="wf-menu-item"
+                  :disabled="!canRun || coresInvalid"
+                  data-testid="workflow-run-to"
+                  @click="runFromMenu({ toStep: selectedStep.id })"
+                />
+                <Button
+                  label="Run only this"
+                  :title="`Run ${selectedStep.id} alone, from the results it takes`"
+                  size="small"
+                  text
+                  class="wf-menu-item"
+                  :disabled="!canRun || coresInvalid"
+                  data-testid="workflow-run-only"
+                  @click="runFromMenu({ only: selectedStep.id })"
+                />
+              </template>
+            </div>
+          </div>
+          <Button
+            label="Export .omex"
+            icon="pi pi-download"
+            size="small"
+            text
+            :loading="exporting"
+            :disabled="running || !!described?.plan_error"
+            title="The workflow and every file it needs to run again (no results), as one archive"
+            data-testid="workflow-export"
+            @click="exportArchive()"
+          />
+        </div>
+      </div>
       <div v-if="openFileShown" class="wf-row wf-open-controls" data-testid="workflow-open-file">
         <InputText
           id="wf-path"
@@ -472,112 +580,6 @@ const progressText = computed(() => {
           <Button label="Cancel" size="small" text @click="pendingRun = null" />
         </div>
       </Message>
-
-      <!-- one row: the host's tools (the Workflow view's New step), then the run's -->
-      <div class="wf-toolbar" data-testid="workflow-toolbar">
-        <slot name="toolbar" />
-        <div class="wf-run-group">
-          <!-- one split button: Run workflow, and in its menu how it runs (cores, writing the
-               calibrated values) and the partial runs -->
-          <div ref="runSplit" class="wf-split">
-            <Button
-              label="Run workflow"
-              icon="pi pi-play"
-              size="small"
-              class="wf-split-main"
-              :disabled="!canRun || coresInvalid"
-              :title="coresInvalid ? 'No mpiexec for the selected interpreter: set Cores to 1 in the menu beside this' : ''"
-              data-testid="workflow-run"
-              @click="run()"
-            />
-            <Button
-              icon="pi pi-chevron-down"
-              size="small"
-              class="wf-split-more"
-              aria-label="More ways to run"
-              title="Cores, writing the calibrated values, and runs of part of the workflow"
-              aria-haspopup="menu"
-              :aria-expanded="runMenu"
-              data-testid="workflow-run-more"
-              @click="runMenu = !runMenu"
-            />
-            <div v-if="runMenu" class="wf-run-menu" data-testid="workflow-run-menu">
-              <div class="wf-run">
-                <label class="wf-label" for="wf-cores">Cores</label>
-                <InputNumber
-                  v-model="numCores"
-                  input-id="wf-cores"
-                  :min="1"
-                  :max="256"
-                  size="small"
-                  :invalid="coresInvalid"
-                  :title="coresInvalid ? 'No mpiexec for the selected interpreter: run on one core' : ''"
-                />
-              </div>
-              <label class="wf-check" :title="calibratedTitle">
-                <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
-                Write calibrated values
-              </label>
-              <div class="wf-menu-sep" role="separator" />
-              <Button
-                label="Run what's left"
-                icon="pi pi-forward"
-                size="small"
-                text
-                class="wf-menu-item"
-                :disabled="!canRun || coresInvalid"
-                title="The steps not run yet, or whose inputs changed since; the rest keep their results"
-                data-testid="workflow-run-left"
-                @click="runFromMenu({ staleOnly: true })"
-              />
-              <template v-if="selectedStep">
-                <div class="wf-menu-head" data-testid="workflow-run-menu-step">{{ selectedStep.id }}</div>
-                <Button
-                  label="Run from here"
-                  :title="`Run ${selectedStep.id} and every step after it`"
-                  size="small"
-                  text
-                  class="wf-menu-item"
-                  :disabled="!canRun || coresInvalid"
-                  data-testid="workflow-run-from"
-                  @click="runFromMenu({ fromStep: selectedStep.id })"
-                />
-                <Button
-                  label="Run up to here"
-                  :title="`Every step ${selectedStep.id} takes from, then ${selectedStep.id}`"
-                  size="small"
-                  text
-                  class="wf-menu-item"
-                  :disabled="!canRun || coresInvalid"
-                  data-testid="workflow-run-to"
-                  @click="runFromMenu({ toStep: selectedStep.id })"
-                />
-                <Button
-                  label="Run only this"
-                  :title="`Run ${selectedStep.id} alone, from the results it takes`"
-                  size="small"
-                  text
-                  class="wf-menu-item"
-                  :disabled="!canRun || coresInvalid"
-                  data-testid="workflow-run-only"
-                  @click="runFromMenu({ only: selectedStep.id })"
-                />
-              </template>
-            </div>
-          </div>
-          <Button
-            label="Export .omex"
-            icon="pi pi-download"
-            size="small"
-            text
-            :loading="exporting"
-            :disabled="running || !!described?.plan_error"
-            title="The workflow and every file it needs to run again (no results), as one archive"
-            data-testid="workflow-export"
-            @click="exportArchive()"
-          />
-        </div>
-      </div>
 
       <slot
         name="steps"
@@ -812,7 +814,6 @@ const progressText = computed(() => {
   align-items: center;
   gap: 0.5rem;
   padding-bottom: 0.4rem;
-  margin-bottom: 0.4rem;
   border-bottom: 1px solid var(--p-content-border-color, #444);
 }
 .wf-open-controls {
@@ -876,11 +877,12 @@ const progressText = computed(() => {
   gap: 0.4rem;
 }
 .wf-toolbar {
+  flex: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem 1rem;
-  margin: 0.3rem 0 0.4rem;
+  margin: 0;
 }
 .wf-toolbar .wf-check {
   margin: 0;

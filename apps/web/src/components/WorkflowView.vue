@@ -475,6 +475,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       :busy="busy"
       :run-blocked="blank || empty"
       :blank="blank"
+      :picked="pickedStep?.id ?? null"
       @edit-input="(p) => emit('edit-input', p)"
       @pick-input="(p) => emit('pick-input', p)"
     >
@@ -486,6 +487,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           option-label="label"
           option-value="value"
           size="small"
+          scroll-height="24rem"
           class="wv-pick"
           placeholder="Open or start a workflow"
           :disabled="busy || running"
