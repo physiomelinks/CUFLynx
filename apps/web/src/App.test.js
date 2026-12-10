@@ -3969,6 +3969,9 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     await flushPromises()
     wrapper.vm.wf.described.value = DESCRIBED
     await flushPromises()
+    // a workflow loaded opens nothing by itself: the user goes in, as with the bar's entry
+    wrapper.vm.workflowOpen = true
+    await flushPromises()
     return wrapper
   }
 
@@ -4059,12 +4062,16 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     expect(centre(wrapper).classes()).not.toContain('wf-open')
   })
 
-  it('a workflow loaded goes to its chart', async () => {
+  it("a workflow a tab's run loads leaves the study in front; the bar's entry opens it", async () => {
+    // Finbar teaches from the tabs: their runs make and reload the study workflow, and
+    // someone working there need never be taken to it
     const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.wf.described.value = DESCRIBED
     await flushPromises()
     expect(bar(wrapper).props('level')).toBe(null)
     expect(view(wrapper).exists()).toBe(false)
-    wrapper.vm.wf.described.value = DESCRIBED
+    bar(wrapper).vm.$emit('enter')
     await flushPromises()
     expect(bar(wrapper).props('level')).toBe('chart')
     expect(view(wrapper).exists()).toBe(true)
@@ -4141,6 +4148,9 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     const wrapper = shallowMount(App)
     await flushPromises()
     wrapper.vm.wf.described.value = DESCRIBED
+    await flushPromises()
+    // a workflow loaded opens nothing by itself: the user goes in, as with the bar's entry
+    wrapper.vm.workflowOpen = true
     await flushPromises()
     return wrapper
   }

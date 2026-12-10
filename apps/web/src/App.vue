@@ -1334,11 +1334,12 @@ const workflowOpen = computed({
     else if (!wf.loaded.value) workflowLevel.value = null
   },
 })
-// A workflow loaded (opened, made by a run, restored on a reload): to its chart. Closed
-// (or gone): back to the study.
+// A workflow closed (or gone): back to the study. A workflow loaded does not open the view
+// by itself: a tab's run makes and reloads the study workflow, and someone working from
+// the tabs need never see it (Finbar teaches from them). The view opens when asked: the
+// Workflow bar, opening a workflow or its run directory, a study that carries one.
 watch(() => wf.loaded.value, (loaded, before) => {
-  if (loaded && workflowLevel.value === null) workflowLevel.value = 'chart'
-  else if (!loaded && before) workflowLevel.value = null
+  if (!loaded && before) workflowLevel.value = null
 }, { immediate: true })
 /** The bar's Exit workflows with one loaded: close it, back to the plain study. */
 async function onCloseWorkflow() {

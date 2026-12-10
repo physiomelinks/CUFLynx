@@ -189,8 +189,11 @@ step); `null` is the plain study. A click on a box only selects it; opening a st
 (`onOpenWorkflowStep`) loads it once, to look at: it never calls `wf.editStep` (only the
 details' "Change its settings", `onSelectWorkflowStep`, does), and a step that has run is
 held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output
-plots' Simulate is pressed, which shows its saved results meanwhile. While a workflow is loaded the column is always in it (no
-toggle): loading one goes to `'chart'`, and only the bar's Exit workflows (`wf.close()`) leaves.
+plots' Simulate is pressed, which shows its saved results meanwhile. A workflow loaded does
+not open the column by itself: a tab's run makes and reloads the study workflow, and someone
+working from the tabs (how CUFLynx is taught) is never taken to it. The column goes to
+`'chart'` when asked (the bar's entry, opening a workflow or its run directory, a study that
+carries one), and only the bar's Exit workflows (`wf.close()`) leaves.
 The way in and out is one button at the bar's right end, one fixed width, two labels:
 "Workflows" on the plain study (to the chart's open/new controls) and "Exit workflows" in the
 workflows (leaves, closing a loaded workflow). That is on purpose: kept apart from the
