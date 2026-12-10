@@ -926,6 +926,12 @@ function openBox(step) {
   else emit(step.draft ? 'select-draft' : 'select', step.id)
 }
 
+/** The value notes' strip: the box's width, across its top edge, the chips at its right. */
+function notesStyle(b) {
+  const { left, top } = boxStyle(b)
+  return { left, top, width: `${W}px` }
+}
+
 function boxStyle(b) {
   const m = moving.value
   const dx = m?.id === b.step.id ? m.dx : 0
@@ -1440,18 +1446,6 @@ onBeforeUnmount(closeMenu)
             :title="results[b.step.id].warning"
             :data-testid="`workflow-step-warning-${b.step.id}`"
           >⚠ {{ results[b.step.id].warning.split(' ')[0] }}</span>
-          <span
-            v-if="valueNotes[b.step.id]?.replaced.length"
-            class="wf-badge replaced"
-            :title="notesTitle(REPLACED_HEADING, valueNotes[b.step.id].replaced)"
-            :data-testid="`workflow-step-replaced-${b.step.id}`"
-          >↻ {{ valueNotes[b.step.id].replaced.length }} replaced later</span>
-          <span
-            v-if="valueNotes[b.step.id]?.differs.length"
-            class="wf-badge warn"
-            :title="notesTitle(DIFFERS_HEADING, valueNotes[b.step.id].differs)"
-            :data-testid="`workflow-step-differs-${b.step.id}`"
-          >≠ {{ valueNotes[b.step.id].differs.length }} values differ</span>
           <span v-if="b.step.id === editing" class="wf-badge" title="the next run changes this step">next run</span>
           <span v-if="doomed.includes(b.step.id)" class="wf-badge danger" title="a delete waiting for a confirmation would delete it">deleted?</span>
         </div>
@@ -1479,6 +1473,21 @@ onBeforeUnmount(closeMenu)
         :title="results[b.step.id]?.error ?? 'this step failed'"
         :data-testid="`workflow-failed-${b.step.id}`"
       >!</span>
+      <!-- across the box's top edge, beside it like the port: the box clips its text -->
+      <div v-if="valueNotes[b.step.id]" class="wf-notes" :style="notesStyle(b)">
+        <span
+          v-if="valueNotes[b.step.id].replaced.length"
+          class="wf-badge replaced"
+          :title="notesTitle(REPLACED_HEADING, valueNotes[b.step.id].replaced)"
+          :data-testid="`workflow-step-replaced-${b.step.id}`"
+        >↻ {{ valueNotes[b.step.id].replaced.length }} replaced later</span>
+        <span
+          v-if="valueNotes[b.step.id].differs.length"
+          class="wf-badge warn"
+          :title="notesTitle(DIFFERS_HEADING, valueNotes[b.step.id].differs)"
+          :data-testid="`workflow-step-differs-${b.step.id}`"
+        >≠ {{ valueNotes[b.step.id].differs.length }} {{ valueNotes[b.step.id].differs.length === 1 ? 'value differs' : 'values differ' }}</span>
+      </div>
       </template>
 
       <div
@@ -2119,6 +2128,26 @@ onBeforeUnmount(closeMenu)
 }
 .wf-badge.warn {
   background: color-mix(in srgb, #d29922 40%, transparent);
+}
+.wf-notes {
+  position: absolute;
+  display: flex;
+  justify-content: flex-end;
+  padding-right: 0.5rem;
+  box-sizing: border-box;
+  transform: translateY(-55%);
+  font-size: 0.66rem;
+  line-height: 1.1rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.wf-notes .wf-badge { pointer-events: auto; }
+.wf-notes .wf-badge {
+  background: var(--p-content-background, #1e1e1e);
+  box-shadow: inset 0 0 0 1rem color-mix(in srgb, var(--p-text-muted-color, #888) 40%, transparent);
+}
+.wf-notes .wf-badge.warn {
+  box-shadow: inset 0 0 0 1rem color-mix(in srgb, #d29922 40%, transparent);
 }
 .wf-badge.replaced {
   background: color-mix(in srgb, var(--p-text-muted-color, #888) 40%, transparent);
