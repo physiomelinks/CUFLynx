@@ -92,6 +92,10 @@ const props = defineProps({
   draftPanels: { type: Array, default: () => [] },
   // The step the next run of the open panel changes (modeSummary), or null.
   editing: { type: String, default: null },
+  // the open left tab's name ("Calibration"): its chip on the step it changes
+  runTab: { type: String, default: null },
+  // whether that tab's Run makes a new step no box stands for yet (a dashed placeholder)
+  nextRunNew: { type: Boolean, default: false },
   // A delete waiting for a confirmation ({step, deleted, rewired, dropped}), or null.
   pendingDelete: { type: Object, default: null },
   busy: { type: Boolean, default: false },
@@ -118,6 +122,7 @@ const emit = defineEmits([
   // New workflow put off: the open workflow is shown again
   'cancel-new-workflow',
   'new-step',
+  'new-step-instead',
   'select-step',
   // an analysis step's settings, in the Configure dialog (App)
   'configure-step',
@@ -520,16 +525,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             @dragstart="onNewStepDragStart"
             @click="prepOpen = !prepOpen"
           />
-          <span
+          <!-- the chart's dashed box shows where the next run lands; this only says it -->
+          <i
             v-if="!blank && target.mode === 'new_step'"
-            class="wv-hint"
+            class="pi pi-hourglass wv-hint-icon"
+            :title="target.draft ? `Waiting: whatever you run next becomes ${target.draft}.`
+              : 'Waiting: whatever you run next is added as a new step.'"
             data-testid="workflow-waiting"
-          >
-            <template v-if="target.draft">
-              Waiting: whatever you run next becomes <strong>{{ target.draft }}</strong>.
-            </template>
-            <template v-else>Waiting: whatever you run next is added as a new step.</template>
-          </span>
+          />
           <i
             v-else-if="!blank"
             class="pi pi-info-circle wv-hint-icon"
@@ -679,6 +682,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :active="clickedEdge"
           :origins="blank ? null : origins"
           :editing="blank ? null : editing"
+          :run-tab="runTab"
+          :next-run-new="blank || nextRunNew"
           :doomed="blank ? [] : doomed"
           :layout="blank ? null : layout"
           :busy="busy || running"
@@ -711,6 +716,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @edge="(e) => (clickedEdge = e)"
           @figure="(id) => (clickedFigure = figures.find((f) => f.id === id) ?? null)"
           @origin="onOrigin"
+          @new-step-instead="emit('new-step-instead')"
           @key="(ks) => (keyCategories = ks)"
         >
           <!-- only for a picked step, in the row above the chart (it takes no room of its own):

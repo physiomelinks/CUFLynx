@@ -42,8 +42,12 @@ const props = defineProps({
   target: { type: Object, default: null },
   // The workflow's external figures (`external_figures`: {id, from, command, reads, writes}).
   figures: { type: Array, default: () => [] },
-  // The step the next run changes, or null.
+  // The step the open left tab's Run changes (or the new step it makes), or null.
   editing: { type: String, default: null },
+  // The open left tab's name ("Calibration"), for the chip on that step and the placeholder.
+  runTab: { type: String, default: null },
+  // Whether that tab's Run makes a new step no box stands for yet: a dashed placeholder.
+  nextRunNew: { type: Boolean, default: false },
   // The arrow whose detail is open ({source, target, key}), lit until it closes.
   active: { type: Object, default: null },
   // Where the model's values come from, as CA's provenance graph boxes them
@@ -63,7 +67,7 @@ const props = defineProps({
   // Whether a step can be renamed (the right-click menu's Rename).
   canRename: { type: Boolean, default: false },
 })
-const emit = defineEmits(['select', 'open', 'pick', 'key', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
+const emit = defineEmits(['select', 'open', 'pick', 'key', 'new-step-instead', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
   'name-column', 'shift-columns',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
   'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction'])
@@ -255,9 +259,18 @@ function data(step) {
 // after what it reads.
 const positions = computed(() => props.layout?.positions ?? {})
 const pendingLinks = computed(() => props.layout?.links ?? [])
-const drafts = computed(() => (props.layout?.drafts ?? []).map((d) =>
-  ({ id: d.id, draft: true, ...(d.on_target ? { on_target: true } : {}),
-     ...(d.model ? { draftModel: d.model } : {}), ...(d.action ? { action: d.action } : {}) })))
+// the placeholder for the open tab's next run, when it makes a step no box stands for yet
+const NEXT_RUN = '__next_run__'
+const drafts = computed(() => [
+  ...(props.layout?.drafts ?? []).map((d) =>
+    ({ id: d.id, draft: true, ...(d.on_target ? { on_target: true } : {}),
+       ...(d.model ? { draftModel: d.model } : {}), ...(d.action ? { action: d.action } : {}) })),
+  ...(props.nextRunNew && props.runTab ? [{ id: NEXT_RUN, draft: true, placeholder: true }] : []),
+])
+/** "+ Calibration tab's next run": where the open tab's Run puts a new step. */
+const nextRunWords = computed(() => `+ ${props.runTab} tab's next run`)
+const chipTitle = computed(() =>
+  `Running from the ${props.runTab} tab updates this step and reruns what follows it.`)
 
 /** A new step's second line and tag, by what it came from: a model box, an action box,
  * after the target, or a plain new step. */
@@ -742,7 +755,8 @@ function chartPoint(event) {
 }
 
 function onBoxDown(event, id) {
-  if (event.button !== 0 || props.busy || event.target.closest('.wf-delete, .wf-calibrate, .wf-port')) return
+  if (event.button !== 0 || props.busy || id === NEXT_RUN
+      || event.target.closest('.wf-delete, .wf-calibrate, .wf-port, .wf-tab-chip')) return
   const p = chartPoint(event)
   // the pointer is captured only once the box moves: captured at once, a plain click would
   // go to the chart rather than the box
@@ -919,6 +933,7 @@ const keyCategories = computed(() => {
   }
   for (const ob of originBoxes.value) on.add(ORIGIN_CLASS[ob.origin.mark] ?? 'analysis')
   if (modelBox.value) on.add('inherited')
+  if (props.runTab && props.steps.some((st) => st.id === props.editing)) on.add('tab')
   return [...on].sort()
 })
 watch(keyCategories, (ks) => emit('key', ks), { immediate: true })
@@ -929,6 +944,7 @@ function onBoxClick(step) {
     justMoved = false
     return
   }
+  if (step.placeholder) return
   if (step.draft) {
     openBox(step)
   } else {
@@ -954,6 +970,12 @@ function boxStyle(b) {
 /** Whether a step failed: its state, or an error kept from its last run. */
 function isFailed(step) {
   return !step.draft && (props.states[step.id] === 'failed' || !!props.results[step.id]?.error)
+}
+
+/** The open tab's chip: on the box's top edge, near its left, moving with it. */
+function chipStyle(b) {
+  const st = boxStyle(b)
+  return { left: `${parseFloat(st.left) + 10}px`, top: st.top }
 }
 
 /** A failed step's badge: centred on its box's top-right corner (outside the box, which clips). */
@@ -988,7 +1010,8 @@ function onPortDown(event, id) {
 
 function nodeUnder(event) {
   const el = document.elementFromPoint?.(event.clientX, event.clientY)
-  return el?.closest?.('[data-node]')?.getAttribute('data-node') ?? null
+  const id = el?.closest?.('[data-node]')?.getAttribute('data-node') ?? null
+  return id === NEXT_RUN ? null : id
 }
 
 /** An arrow goes left to right only: into a box in a column right of its source's. */
@@ -1133,6 +1156,7 @@ const ADD_WORDS = { cell: 'Add a step to this column', gap: 'Add a step in a new
 function menuItems(event) {
   const id = event.target.closest?.('[data-node]')?.getAttribute('data-node')
   const step = id ? byId.value[id]?.step : null
+  if (step?.placeholder) return []
   if (step?.draft) {
     return [
       { id: 'configure', label: 'Configure', icon: 'pi pi-cog', act: () => openBox(step) },
@@ -1195,6 +1219,20 @@ function onAwayDown(event) {
 
 function onMenuKey(event) {
   if (event.key === 'Escape') closeMenu()
+}
+
+/** The chip's menu, under the chip: a new step instead, or the step's settings. */
+function onChip(event, step) {
+  const r = wrap.value.getBoundingClientRect()
+  const c = event.currentTarget.getBoundingClientRect()
+  menu.value = { x: c.left - r.left, y: c.bottom - r.top + 2, items: [
+    { id: 'new-step-instead', label: 'Make a new step instead', icon: 'pi pi-plus',
+      disabled: props.busy, act: () => emit('new-step-instead') },
+    { id: 'open-settings', label: 'Open its settings', icon: 'pi pi-cog', act: () => openBox(step) },
+  ] }
+  window.addEventListener('pointerdown', onAwayDown, true)
+  window.addEventListener('keydown', onMenuKey, true)
+  nextTick(() => menuEl.value?.querySelector('button:not([disabled])')?.focus())
 }
 
 function choose(item) {
@@ -1439,7 +1477,11 @@ onBeforeUnmount(closeMenu)
         @click="onBoxClick(b.step)"
         @dblclick="b.step.draft ? (b.step.on_target && !b.step.action && emit('setup-sweep', b.step.id)) : emit('open', b.step.id)"
       >
-        <template v-if="b.step.draft">
+        <template v-if="b.step.placeholder">
+          <div class="wf-row1"><strong class="wf-id">New step</strong></div>
+          <div class="wf-row2"><span class="wf-detail">made when you run it from the {{ runTab }} tab</span></div>
+        </template>
+        <template v-else-if="b.step.draft">
           <div class="wf-row1">
             <strong class="wf-id">{{ b.step.id }}</strong>
             <button
@@ -1457,7 +1499,6 @@ onBeforeUnmount(closeMenu)
           </div>
           <div class="wf-tag">
             {{ draftWords(b.step)[1] }}
-            <span v-if="b.step.id === editing" class="wf-badge" title="the next run makes this step">next run</span>
           </div>
         </template>
         <template v-else>
@@ -1486,7 +1527,6 @@ onBeforeUnmount(closeMenu)
             :title="results[b.step.id].warning"
             :data-testid="`workflow-step-warning-${b.step.id}`"
           >⚠ {{ results[b.step.id].warning.split(' ')[0] }}</span>
-          <span v-if="b.step.id === editing" class="wf-badge" title="the next run changes this step">next run</span>
           <button
             v-if="kindOf(b.step) === 'reduction'"
             class="wf-calibrate"
@@ -1509,7 +1549,28 @@ onBeforeUnmount(closeMenu)
         </template>
       </div>
       <!-- beside the box, not in it: the box clips its text, and the handle sits on its edge -->
+      <!-- on the box's top edge, outside it (the box clips, and hides its tag zoomed out): the
+           open tab whose Run changes this step, or the new step that Run makes -->
+      <button
+        v-if="b.step.id === editing && runTab && !b.step.draft"
+        type="button"
+        class="wf-tab-chip"
+        :style="chipStyle(b)"
+        :title="chipTitle"
+        aria-haspopup="menu"
+        :data-testid="`workflow-tab-chip-${b.step.id}`"
+        @pointerdown.stop
+        @click.stop="onChip($event, b.step)"
+        @dblclick.stop
+      >✎ {{ runTab }} tab</button>
       <span
+        v-else-if="runTab && (b.step.placeholder || b.step.id === editing)"
+        class="wf-tab-chip wf-tab-label"
+        :style="chipStyle(b)"
+        data-testid="workflow-next-run-label"
+      >{{ nextRunWords }}</span>
+      <span
+        v-if="!b.step.placeholder"
         class="wf-port"
         title="Drag to another step to pass results"
         :style="portStyle(b)"
@@ -2192,6 +2253,30 @@ onBeforeUnmount(closeMenu)
   letter-spacing: 0;
   color: var(--p-text-color, #ddd);
   background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 30%, transparent);
+}
+.wf-tab-chip {
+  --wf-chip-k: max(var(--wf-scale, 1), 0.5);
+  position: absolute;
+  z-index: 3;
+  transform: translateY(-55%);
+  padding: calc(1px / var(--wf-chip-k)) calc(7px / var(--wf-chip-k));
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 35%, var(--p-content-background, #1e1e1e));
+  color: var(--p-text-color, #ddd);
+  font: inherit;
+  font-size: calc(11px / var(--wf-chip-k));
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wf-tab-label {
+  cursor: default;
+  pointer-events: none;
+}
+.wf-tab-chip:hover {
+  background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 50%, transparent);
 }
 .wf-badge.warn {
   background: color-mix(in srgb, #d29922 40%, transparent);

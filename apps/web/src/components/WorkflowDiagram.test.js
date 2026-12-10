@@ -375,11 +375,14 @@ describe('WorkflowDiagram', () => {
 
   it('shows new steps and the arrows waiting for them dashed; double-click edits an arrow', async () => {
     const c = chart({ layout: { positions: {}, drafts: [{ id: 'new-1' }],
-      links: [{ source: 'calibration-1', target: 'new-1', key: 'fixed_from' }] }, editing: 'new-1' })
+      links: [{ source: 'calibration-1', target: 'new-1', key: 'fixed_from' }] }, editing: 'new-1',
+      runTab: 'Sensitivity' })
     const draft = c.find('[data-testid="workflow-node-new-1"]')
     expect(draft.classes()).toContain('draft')
     expect(draft.text()).toContain('run a panel to make it')
-    expect(draft.text()).toContain('next run')
+    // the new step the open tab's run makes is that box: no second placeholder
+    expect(c.find('[data-testid="workflow-next-run-label"]').text()).toBe("+ Sensitivity tab's next run")
+    expect(c.find('[data-testid="workflow-node-__next_run__"]').exists()).toBe(false)
     expect(c.findAll('.wf-edge.pending')).toHaveLength(1)
     await draft.trigger('click')
     expect(c.emitted('select-draft')).toEqual([['new-1']])
@@ -976,6 +979,38 @@ describe('WorkflowDiagram', () => {
     // the values are in the model; those to be calibrated go to the step that fits them
     expect(c.find('[data-testid="workflow-edge-origin:measured-model"]').exists()).toBe(true)
     expect(c.find('[data-testid="workflow-edge-origin:to_calibrate-calibration-1"]').exists()).toBe(true)
+  })
+
+  it("names the open tab on the step its Run changes; the chip's menu makes a new step or opens settings", async () => {
+    const c = mount(WorkflowDiagram, {
+      props: { steps, editing: 'calibration-1', runTab: 'Calibration' }, attachTo: document.body })
+    const chip = c.find('[data-testid="workflow-tab-chip-calibration-1"]')
+    expect(chip.text()).toBe('✎ Calibration tab')
+    expect(chip.attributes('title'))
+      .toBe('Running from the Calibration tab updates this step and reruns what follows it.')
+    expect(c.text()).not.toContain('next run')
+    expect(c.emitted('key').at(-1)[0]).toContain('tab')
+    await chip.trigger('click')
+    // the click opens the menu; it does not pick the box
+    expect(c.emitted('pick')).toBeUndefined()
+    expect(c.find('[data-testid="workflow-menu-new-step-instead"]').text()).toContain('Make a new step instead')
+    await c.find('[data-testid="workflow-menu-new-step-instead"]').trigger('click')
+    expect(c.emitted('new-step-instead')).toHaveLength(1)
+    await c.find('[data-testid="workflow-tab-chip-calibration-1"]').trigger('click')
+    await c.find('[data-testid="workflow-menu-open-settings"]').trigger('click')
+    expect(c.emitted('select')).toEqual([['calibration-1']])
+    c.unmount()
+  })
+
+  it("draws a dashed placeholder where the open tab's Run puts a new step", async () => {
+    const c = chart({ runTab: 'Sensitivity', nextRunNew: true })
+    const box = c.find('[data-testid="workflow-node-__next_run__"]')
+    expect(box.classes()).toContain('draft')
+    expect(c.find('[data-testid="workflow-next-run-label"]').text()).toBe("+ Sensitivity tab's next run")
+    expect(c.find('[data-testid="workflow-port-__next_run__"]').exists()).toBe(false)
+    await box.trigger('click')
+    expect(c.emitted('select-draft')).toBeUndefined()
+    expect(c.find('[data-testid="workflow-tab-chip-calibration-1"]').exists()).toBe(false)
   })
 
   it('marks the step the next run changes and the steps a delete would take', () => {
