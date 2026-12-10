@@ -433,8 +433,8 @@ const picked = ref(null)
 
 // The step picked on the chart (a click on its box), and where it can be looked at: an
 // analysis a left-hand tab runs has its Output plots, Progress and Analysis (each opening the
-// step on that tab); every step has its details. Shown in a bar above the chart, so the boxes
-// keep their room.
+// step on that tab); every step has its details. Shown only while a step is picked, in the
+// chart's own row above it, so it takes no room.
 const VIEWS = [
   { tab: 'plots', label: 'Output plots', icon: 'pi pi-chart-line' },
   { tab: 'progress', label: 'Progress', icon: 'pi pi-history' },
@@ -442,8 +442,7 @@ const VIEWS = [
 ]
 const ANALYSIS_KINDS = ['calibration', 'sensitivity', 'uq', 'emulation', 'identifiability']
 const pickedStep = computed(() => stepById(picked.value))
-// whether the picked step has plots of its own (an analysis): the bar keeps every button, so
-// it never changes shape, and disables those a step has not
+// whether the picked step has plots of its own (an analysis): a step without shows only Details
 const pickedHasViews = computed(() =>
   !!pickedStep.value && ANALYSIS_KINDS.includes(pickedStep.value.kind ?? 'calibration'))
 async function onCopy(id) {
@@ -536,32 +535,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
       </template>
       <template #steps="run">
-        <!-- always there, one height: picking a step fills it in rather than pushing the
-             chart down -->
-        <div v-if="!blank" class="wv-picked" data-testid="workflow-picked-bar">
-          <!-- the picked box is marked on the chart, with its state: the bar only acts on it -->
-          <span v-if="!pickedStep" class="wv-picked-hint">Pick a step on the chart to look at it</span>
-          <Button
-            v-for="v in VIEWS"
-            :key="v.tab"
-            :label="v.label"
-            :icon="v.icon"
-            size="small"
-            text
-            :disabled="!pickedHasViews"
-            :data-testid="`workflow-picked-${v.tab}`"
-            @click="emit('open-step', pickedStep.id, v.tab)"
-          />
-          <Button
-            label="Details"
-            icon="pi pi-info-circle"
-            size="small"
-            text
-            :disabled="!pickedStep"
-            data-testid="workflow-picked-details"
-            @click="inspected = pickedStep.id"
-          />
-        </div>
         <Message
           v-if="blank"
           severity="info"
@@ -734,7 +707,34 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @edge="(e) => (clickedEdge = e)"
           @figure="(id) => (clickedFigure = figures.find((f) => f.id === id) ?? null)"
           @origin="onOrigin"
-        />
+        >
+          <!-- only for a picked step, in the row above the chart (it takes no room of its own):
+               the picked box is marked on the chart, with its state, so this only acts on it -->
+          <template #bar>
+            <div v-if="pickedStep && !blank" class="wv-picked" data-testid="workflow-picked-bar">
+              <template v-if="pickedHasViews">
+                <Button
+                  v-for="v in VIEWS"
+                  :key="v.tab"
+                  :label="v.label"
+                  :icon="v.icon"
+                  size="small"
+                  text
+                  :data-testid="`workflow-picked-${v.tab}`"
+                  @click="emit('open-step', pickedStep.id, v.tab)"
+                />
+              </template>
+              <Button
+                label="Details"
+                icon="pi pi-info-circle"
+                size="small"
+                text
+                data-testid="workflow-picked-details"
+                @click="inspected = pickedStep.id"
+              />
+            </div>
+          </template>
+        </WorkflowDiagram>
         <WorkflowEdgeDetail
           :edge="clickedEdge"
           :figure="clickedFigure"
@@ -849,22 +849,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <style scoped>
 .wv-picked {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  /* one row, one height, whatever is picked */
+  gap: 0.1rem;
+  max-width: 100%;
   flex-wrap: nowrap;
   overflow: hidden;
   white-space: nowrap;
-  padding: 0.15rem 0.5rem;
-  margin-bottom: 0.3rem;
+  padding: 0 0.2rem;
   border: 1px solid var(--p-content-border-color, #555);
   border-radius: 6px;
-}
-.wv-picked-hint {
-  opacity: 0.65;
-  font-size: 0.85em;
-  margin-right: auto;
 }
 .workflow-view {
   padding: 0.5rem 0.75rem 0;

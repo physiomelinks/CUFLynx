@@ -1183,26 +1183,30 @@ onBeforeUnmount(closeMenu)
 
 <template>
   <div ref="wrap" class="wf-chart-wrap" data-testid="workflow-diagram">
-    <!-- above the chart, not in its header row: there they covered the last column's header,
-         and were scaled with the chart -->
-    <div v-if="Object.keys(foldKeys).length" class="wf-fold-all">
-      <button type="button" class="wf-fold" data-testid="workflow-fold-all"
-              title="Fold every column of two boxes or more into one box" @click.stop="foldAll">Collapse all</button>
-      ·
-      <button type="button" class="wf-fold" data-testid="workflow-unfold-all"
-              title="Show every folded column's boxes" @click.stop="unfoldAll">Expand all</button>
-    </div>
-    <div class="wf-zoom" role="toolbar" aria-label="Zoom">
-      <button type="button" title="Zoom out" aria-label="Zoom out"
-        data-testid="workflow-zoom-out" @click="zoomBy(1 / 1.2)"><i class="pi pi-minus" /></button>
-      <button type="button" class="wf-zoom-pct" title="Actual size" data-testid="workflow-zoom-reset"
-        @click="zoomTo(1)">{{ zoomPercent }}</button>
-      <button type="button" title="Zoom in" aria-label="Zoom in"
-        data-testid="workflow-zoom-in" @click="zoomBy(1.2)"><i class="pi pi-plus" /></button>
-      <button type="button" class="wf-zoom-fit" title="Show the whole workflow" data-testid="workflow-zoom-fit"
-        @click="fit"><svg class="wf-fit-icon" width="14" height="14" viewBox="0 0 14 14" fill="none"
-          stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-          <path d="M1 5V1h4M9 1h4v4M13 9v4H9M5 13H1V9" /></svg> Fit</button>
+    <!-- one row above the chart, not in its header row (there they covered the last column's
+         header, and were scaled with the chart): the host's tools for the picked step on the
+         left; folding, zoom and how to use the chart on the right -->
+    <div class="wf-chart-bar">
+      <div class="wf-chart-bar-host"><slot name="bar" /></div>
+      <div v-if="Object.keys(foldKeys).length" class="wf-fold-all">
+        <button type="button" class="wf-fold" data-testid="workflow-fold-all"
+                title="Fold every column of two boxes or more into one box" @click.stop="foldAll">Collapse all</button>
+        ·
+        <button type="button" class="wf-fold" data-testid="workflow-unfold-all"
+                title="Show every folded column's boxes" @click.stop="unfoldAll">Expand all</button>
+      </div>
+      <div class="wf-zoom" role="toolbar" aria-label="Zoom">
+        <button type="button" title="Zoom out" aria-label="Zoom out"
+          data-testid="workflow-zoom-out" @click="zoomBy(1 / 1.2)"><i class="pi pi-minus" /></button>
+        <button type="button" class="wf-zoom-pct" title="Actual size" data-testid="workflow-zoom-reset"
+          @click="zoomTo(1)">{{ zoomPercent }}</button>
+        <button type="button" title="Zoom in" aria-label="Zoom in"
+          data-testid="workflow-zoom-in" @click="zoomBy(1.2)"><i class="pi pi-plus" /></button>
+        <button type="button" class="wf-zoom-fit" title="Show the whole workflow" data-testid="workflow-zoom-fit"
+          @click="fit"><svg class="wf-fit-icon" width="14" height="14" viewBox="0 0 14 14" fill="none"
+            stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M1 5V1h4M9 1h4v4M13 9v4H9M5 13H1V9" /></svg> Fit</button>
+      </div>
     </div>
     <div
       ref="pan"
@@ -1655,12 +1659,23 @@ onBeforeUnmount(closeMenu)
   transform-origin: 0 0;
 }
 /* a row of its own above the chart, so it covers nothing */
+.wf-chart-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 1.9rem;
+  margin-bottom: 4px;
+}
+.wf-chart-bar-host {
+  flex: 1;
+  min-width: 0;
+}
 .wf-zoom {
   display: flex;
   justify-content: flex-end;
   align-items: center;
   gap: 2px;
-  margin-bottom: 4px;
   font-size: 0.75rem;
 }
 .wf-zoom button {
@@ -2193,7 +2208,6 @@ onBeforeUnmount(closeMenu)
   display: flex;
   justify-content: flex-end;
   gap: 0.3rem;
-  margin-bottom: 0.2rem;
   color: var(--p-text-muted-color, #888);
   font-size: 0.72rem;
 }
