@@ -114,6 +114,20 @@ describe('WorkflowPanel', () => {
     expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
   })
 
+  it('has no header of its own: the Workflow bar names the workflow and is the way out', () => {
+    const panel = mountPanel({ described, tabs })
+    expect(panel.find('[data-testid="workflow-name"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="workflow-close"]').exists()).toBe(false)
+  })
+
+  it("the selected step's runs say what they run without naming it again", () => {
+    const panel = mountPanel({ described, tabs, selected: 'rest' })
+    expect(panel.find('[data-testid="workflow-run-from"]').text()).toBe('Run from here')
+    expect(panel.find('[data-testid="workflow-run-to"]').text()).toBe('Run up to here')
+    expect(panel.find('[data-testid="workflow-run-only"]').text()).toBe('Run only this')
+    expect(panel.find('[data-testid="workflow-run-only"]').attributes('title')).toContain('rest')
+  })
+
   it('lists the steps with what each calibrates and is given', () => {
     const panel = mountPanel({ described, tabs, states: { fit_a: 'done', rest: 'stale' } })
     const rest = panel.find('[data-testid="workflow-step-rest"]')
