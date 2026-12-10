@@ -71,6 +71,18 @@ describe('api client', () => {
     expect(axios.post).toHaveBeenCalledOnce()
   })
 
+  it('names each file of a folder by its path in it', async () => {
+    axios.post.mockResolvedValue({ data: { model_id: 'abc' } })
+    const ticks = new File(['u'], 'ticks.cellml')
+    Object.defineProperty(ticks, 'webkitRelativePath', { value: 'study/units/ticks.cellml' })
+    await uploadCellML([new File(['m'], 'model.cellml'), ticks])
+    const form = axios.post.mock.calls[0][1]
+    expect(form.getAll('files').map((f) => f.name)).toEqual([
+      'model.cellml',
+      'study/units/ticks.cellml',
+    ])
+  })
+
   it("opens a workflow view with another step's inputs only when asked", async () => {
     axios.post.mockResolvedValue({ data: { model_id: 'm' } })
     await openWorkflowView('target', '/w', { inputsFrom: 'fig16_sweep' })

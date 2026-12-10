@@ -5,7 +5,7 @@ uvicorn + ``main:app`` server the browser deployment uses, then points a pywebvi
 window at ``http://127.0.0.1:<port>``. It uses **no** pywebview JS bridge and no
 ``window.pywebview`` APIs, so the frontend stays a plain web app: dropping this
 shell (or running ``--browser``) gives you the ordinary served-web-app experience
-with nothing to unpick. See "Desktop packaging" in CLAUDE.md.
+with nothing to unpick. See docs/agents/desktop-packaging.md.
 
     python apps/desktop/app.py              # native window
     python apps/desktop/app.py --browser    # serve only, open the system browser

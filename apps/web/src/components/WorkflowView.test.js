@@ -8,7 +8,7 @@ const ButtonStub = {
   template: '<button v-bind="$attrs" :disabled="disabled" @click="$emit(\'click\')">{{ label }}</button>',
 }
 const stubs = {
-  WorkflowPanel: { template: '<div><slot name="header" /><slot name="steps" /></div>' },
+  WorkflowPanel: { template: '<div><slot name="header" /><slot name="toolbar" /><slot name="steps" /></div>' },
   WorkflowDiagram: true,
   WorkflowEdgeDetail: true,
   WorkflowStepDetail: true,
@@ -184,9 +184,9 @@ describe('WorkflowView: New workflow (#479)', () => {
     // the store sets the target; the view follows it
     await v.setProps({ target: { mode: 'new_workflow' } })
     expect(chart().props()).toMatchObject({ steps: [], layout: null, figures: [], origins: null,
-      target: null, editing: null, busy: true })
+      target: null, editing: null, busy: false })
     expect(v.find('[data-testid="workflow-new-blank"]').text())
-      .toContain('run a panel (Calibration, Sensitivity, Uncertainty')
+      .toContain('put boxes on it with New step, or run a panel (Calibration, Sensitivity')
 
     await v.find('[data-testid="workflow-new-cancel"]').trigger('click')
     expect(v.emitted('cancel-new-workflow')).toEqual([[]])
@@ -197,19 +197,35 @@ describe('WorkflowView: New workflow (#479)', () => {
     expect(v.find('[data-testid="workflow-new-blank"]').exists()).toBe(false)
   })
 
-  it('nothing acts on the open workflow while the chart is blank: no New step, no run', async () => {
+  it('a blank chart takes boxes from New step (#512) but runs nothing', async () => {
     const v = mount(WorkflowView, {
-      props: { target: { mode: 'new_workflow' }, steps: STEPS },
+      props: { target: { mode: 'new_workflow' }, steps: STEPS, studyModel: 'lv' },
       global: { stubs: { ...stubs, WorkflowPanel: {
         props: ['runBlocked'],
-        template: '<div :data-run-blocked="String(runBlocked)"><slot name="header" /><slot name="steps" /></div>',
+        template: '<div :data-run-blocked="String(runBlocked)"><slot name="header" /><slot name="toolbar" /><slot name="steps" /></div>',
       } } },
     })
-    expect(v.find('[data-testid="workflow-new-step"]').attributes('disabled')).toBeDefined()
-    expect(v.find('[data-run-blocked]').attributes('data-run-blocked')).toBe('true')
-    await v.setProps({ target: { mode: 'default' } })
     expect(v.find('[data-testid="workflow-new-step"]').attributes('disabled')).toBeUndefined()
+    expect(v.find('[data-run-blocked]').attributes('data-run-blocked')).toBe('true')
+    await v.find('[data-testid="workflow-new-step"]').trigger('click')
+    // the box menu offers the study's model, not the models of the workflow that is open
+    const prep = v.findComponent({ name: 'WorkflowStepPrep' })
+    expect(prep.exists()).toBe(true)
+    expect(prep.props('workflow')).toEqual({ target: 'lv', steps: [] })
+    await v.setProps({ target: { mode: 'default' } })
     expect(v.find('[data-run-blocked]').attributes('data-run-blocked')).toBe('false')
+  })
+
+  it('a new workflow with boxes but no step yet runs nothing (#512)', async () => {
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps: [] },
+      attrs: { described: { loaded: true, empty: true, workflow: { steps: [] } } },
+      global: { stubs: { ...stubs, WorkflowPanel: {
+        props: ['runBlocked'],
+        template: '<div :data-run-blocked="String(runBlocked)"><slot name="header" /><slot name="toolbar" /><slot name="steps" /></div>',
+      } } },
+    })
+    expect(v.find('[data-run-blocked]').attributes('data-run-blocked')).toBe('true')
   })
 })
 

@@ -13,6 +13,8 @@ import {
   deleteWorkflowLink,
   placeWorkflowNode,
   placeWorkflowNodes,
+  nameWorkflowColumn,
+  shiftWorkflowColumnNames,
   makeWorkflowSweep,
   setWorkflowValues,
   setWorkflowValueOrigin,
@@ -28,6 +30,7 @@ import {
   getWorkflowStatus,
   getWorkflowWarmUp,
   loadWorkflow,
+  newWorkflowFile,
   openWorkflowView,
   runWorkflow,
   saveWorkflowStepInput,
@@ -403,6 +406,23 @@ export function useWorkflow(options = {}) {
     return d
   }
 
+  /**
+   * Make the blank chart of New workflow a workflow, written with no steps yet, so New step
+   * can put boxes on it before any run (#512). Its description, or null (`error` says why).
+   */
+  async function startEmpty(modelId, workingDir) {
+    const d = await guarded(() => newWorkflowFile(modelId, workingDir))
+    if (!d) return null
+    described.value = d
+    selected.value = null
+    view.value = null
+    offered.value = null
+    unset.value = null
+    resetJob()
+    target.value = { mode: 'default' }
+    return d
+  }
+
   /** The working dir changed: show its study workflow, not another folder's. */
   async function followWorkingDir(dir) {
     const before = described.value?.path ?? null
@@ -708,6 +728,8 @@ export function useWorkflow(options = {}) {
   const unlink = (arrow) => layoutEdit(() => deleteWorkflowLink(arrow))
   const place = (node, col, row) => layoutEdit(() => placeWorkflowNode(node, col, row))
   const placeMany = (positions) => layoutEdit(() => placeWorkflowNodes(positions))
+  const nameColumn = (col, name) => layoutEdit(() => nameWorkflowColumn(col, name))
+  const shiftColumnNames = (fromCol) => layoutEdit(() => shiftWorkflowColumnNames(fromCol))
   const makeSweep = (form) => layoutEdit(() => makeWorkflowSweep(form))
   const setValues = (form) => layoutEdit(() => setWorkflowValues(form))
   // where a value of the target comes from (the origin boxes' form)
@@ -727,6 +749,7 @@ export function useWorkflow(options = {}) {
     workflows,
     pendingDelete,
     newWorkflow,
+    startEmpty,
     newStep,
     editStep,
     useDefault,
@@ -747,6 +770,8 @@ export function useWorkflow(options = {}) {
     unlink,
     place,
     placeMany,
+    nameColumn,
+    shiftColumnNames,
     makeSweep,
     setValues,
     setValueOrigin,

@@ -632,6 +632,59 @@ def test_a_step_without_an_input_is_given_one_beside_the_workflow(client, step_w
 
 
 PARAMS_DOC = json.dumps({"version": 1, "params": [{"targets": ["D/x"], "min": 1, "max": 2}]})
+
+
+def _shared_workflow(client, monkeypatch, tmp_path, left_params, right_params):
+    _fake_ca(monkeypatch)
+    directory = tmp_path / "wf"
+    directory.mkdir(parents=True, exist_ok=True)
+    steps = [{**STEP_WORKFLOW["steps"][0], "params_for_id": left_params},
+             {**STEP_WORKFLOW["steps"][1], "params_for_id": right_params},
+             *STEP_WORKFLOW["steps"][2:]]
+    path = directory / "calibration_workflow.json"
+    path.write_text(json.dumps({**STEP_WORKFLOW, "workflow_name": "demo", "steps": steps}))
+    r = client.post("/api/workflow/load",
+                    json={"path": str(path), "config_outputs_dir": str(tmp_path / "out")})
+    assert r.status_code == 200, r.text
+    return path
+
+
+def test_a_file_two_steps_share_is_not_overwritten_for_one(client, monkeypatch, tmp_path):
+    """Steps set up from the same params_for_id name one file: an edit given to one step is a
+    file of its own, and the other keeps the shared file as it was."""
+    shared = tmp_path / "wf" / "inputs" / "shared_params_for_id.json"
+    shared.parent.mkdir(parents=True)
+    shared.write_text("the shared one\n")
+    path = _shared_workflow(client, monkeypatch, tmp_path, "inputs/shared_params_for_id.json",
+                            "inputs/shared_params_for_id.json")
+    r = client.post("/api/workflow/step_input",
+                    json={"step_id": "left", "role": "params_for_id", "content": PARAMS_DOC})
+    assert r.status_code == 200, r.text
+    assert Path(r.json()["path"]) == path.parent / "left_params_for_id.json"
+    assert Path(r.json()["path"]).read_text() == PARAMS_DOC
+    assert shared.read_text() == "the shared one\n"
+    steps = {s["id"]: s for s in json.loads(path.read_text())["steps"]}
+    assert steps["left"]["params_for_id"] == "left_params_for_id.json"
+    assert steps["right"]["params_for_id"] == "inputs/shared_params_for_id.json"
+    # the step's own file now: edited again, it is overwritten in place
+    r = client.post("/api/workflow/step_input",
+                    json={"step_id": "left", "role": "params_for_id", "content": PARAMS_DOC})
+    assert Path(r.json()["path"]) == path.parent / "left_params_for_id.json"
+
+
+def test_a_stored_input_outside_the_workflow_is_not_overwritten(client, monkeypatch, tmp_path):
+    """A study workflow's steps name the study's stored inputs (../../inputs/<kind>/<stamp>/):
+    a step's edit is a file of its own beside the workflow, the stored version unchanged."""
+    stored = tmp_path / "inputs" / "params_for_id" / "stamp" / "p.json"
+    stored.parent.mkdir(parents=True)
+    stored.write_text("stored\n")
+    path = _shared_workflow(client, monkeypatch, tmp_path,
+                            "../inputs/params_for_id/stamp/p.json", None)
+    r = client.post("/api/workflow/step_input",
+                    json={"step_id": "left", "role": "params_for_id", "content": PARAMS_DOC})
+    assert r.status_code == 200, r.text
+    assert Path(r.json()["path"]) == path.parent / "left_params_for_id.json"
+    assert stored.read_text() == "stored\n"
 PARAMS_CSV = "vessel_name,param_name,min,max\nheart__lv D,x,1,2.5e-3\n"
 
 
@@ -951,6 +1004,74 @@ def test_one_run_at_a_time_and_it_can_be_cancelled(client, opened, tmp_path):
     assert client.post(f"/api/workflow/{job}/cancel").json() == {"cancelled": True}
     assert _wait(client, job)["state"] == "cancelled"
     assert client.post("/api/workflow/run", json={"from_step": "a", "only": "b"}).status_code == 422
+
+
+# A runner slow to stop, with a child of its own (as mpiexec has its ranks): it writes the
+# child's pid, and takes a second to go once asked.
+STUBBORN_RUNNER = r"""
+import json, os, signal, subprocess, sys, time
+cfg = json.load(open(sys.argv[1]))
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+open(os.path.join(cfg["output_dir"], "child.pid"), "w").write(str(child.pid))
+def slow_exit(*_):
+    time.sleep(1.0)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, slow_exit)
+print("__WORKFLOW_EVENT__" + json.dumps({"event": "step_started", "step": "fit_a"}), flush=True)
+time.sleep(60)
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # a zombie (exited, not yet reaped by its stopped parent) is gone for this purpose
+    try:
+        with os.popen(f"ps -o stat= -p {pid}") as ps:
+            return not ps.read().strip().startswith("Z")
+    except OSError:
+        return True
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX")
+def test_a_cancelled_run_holds_the_workflow_until_it_has_stopped(client, opened, tmp_path):
+    """Cancel asks the runner to stop; until it has, another run would run the same steps
+    beside it (CA clears a step's directory as it starts it: "[Errno 2] No such file or
+    directory"). The runner's whole group stops, so mpiexec's ranks go with it."""
+    _install_runner(tmp_path, STUBBORN_RUNNER)
+    job = client.post("/api/workflow/run", json={}).json()["job_id"]
+    pid_file = Path(opened["output_dir"], "child.pid")
+    deadline = time.time() + 10
+    while not pid_file.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    child = int(pid_file.read_text())
+    assert client.post(f"/api/workflow/{job}/cancel").json() == {"cancelled": True}
+    again = client.post("/api/workflow/run", json={})
+    assert again.status_code == 409 and "still stopping" in again.json()["detail"]
+    deadline = time.time() + 15
+    while workflow_mod.workflow.busy and time.time() < deadline:
+        time.sleep(0.1)
+    assert not workflow_mod.workflow.busy
+    deadline = time.time() + 5
+    while _alive(child) and time.time() < deadline:
+        time.sleep(0.1)
+    assert not _alive(child)
+
+
+def test_a_workflow_waits_for_a_step_a_tab_is_running(client, opened, tmp_path, monkeypatch):
+    """A UQ (or sensitivity, emulation, reduction) run from its tab runs the study workflow's
+    steps in a runner of its own: the workflow does not run them beside it."""
+    import uq as uq_mod
+
+    _install_runner(tmp_path, FAKE_RUNNER)
+    running = types.SimpleNamespace(state="running", study_step={"step": "mcmc-1"})
+    monkeypatch.setattr(uq_mod.uq, "_job", running)
+    r = client.post("/api/workflow/run", json={})
+    assert r.status_code == 409 and "mcmc-1" in r.json()["detail"]
+    monkeypatch.setattr(uq_mod.uq, "_job", types.SimpleNamespace(state="done", study_step=None))
+    assert client.post("/api/workflow/run", json={}).status_code == 200
 
 
 TWO_FAILURES_RUNNER = r"""

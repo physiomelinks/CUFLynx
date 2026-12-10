@@ -29,6 +29,7 @@ import WorkflowStepDetail from './WorkflowStepDetail.vue'
 import WorkflowEdgeDetail from './WorkflowEdgeDetail.vue'
 import WorkflowLinkEditor from './WorkflowLinkEditor.vue'
 import WorkflowStepPrep from './WorkflowStepPrep.vue'
+import WorkflowKey from './WorkflowKey.vue'
 import WorkflowSetValuesForm from './WorkflowSetValuesForm.vue'
 import WorkflowCombineForm from './WorkflowCombineForm.vue'
 import WorkflowFigureForm from './WorkflowFigureForm.vue'
@@ -103,6 +104,9 @@ const props = defineProps({
   adAvailable: { type: Boolean, default: false },
   // A step whose details (WorkflowStepDetail) to show: a step's Details in the Workflow bar.
   inspect: { type: String, default: null },
+  // The study's model, by name: on the blank chart of New workflow, the target the box menu
+  // offers, before the workflow is written with its real path (#512).
+  studyModel: { type: String, default: null },
 })
 const emit = defineEmits([
   // a step double-clicked: go into it
@@ -136,9 +140,15 @@ const emit = defineEmits([
 ])
 const attrs = useAttrs()
 
-// New workflow chosen: the chart is blank until the next panel run makes the workflow, so
-// nothing on it, and no run or New step, acts on the open workflow, which is not shown.
+// New workflow chosen: the chart is blank until the next panel run, or the first box New step
+// puts on it (#512), makes the workflow, so nothing on it acts on the open workflow, which is
+// not shown.
 const blank = computed(() => props.target?.mode === 'new_workflow')
+// What the box menu offers on the blank chart: the study's model as the target, not the
+// models of the open workflow, which is not the one the boxes go on.
+const blankWorkflow = computed(() => (props.studyModel ? { target: props.studyModel, steps: [] } : null))
+// A new workflow with boxes on its chart but no step yet: nothing to run until one is made.
+const empty = computed(() => !!attrs.described?.empty)
 
 // The step being inspected (a step's Details in the Workflow bar), or null.
 const inspected = ref(null)
@@ -348,7 +358,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <WorkflowPanel
       v-bind="$attrs"
       :busy="busy"
-      :run-blocked="blank"
+      :run-blocked="blank || empty"
+      :blank="blank"
       @edit-input="(p) => emit('edit-input', p)"
       @pick-input="(p) => emit('pick-input', p)"
     >
@@ -378,14 +389,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           />
         </div>
       </template>
-      <template #steps="run">
+      <template #toolbar>
         <div class="wv-new-steps">
           <Button
             label="New step"
             icon="pi pi-plus"
             size="small"
             :outlined="target.mode !== 'new_step'"
-            :disabled="running || blank"
+            :disabled="running"
             title="Click: choose a model box or an action box to drag onto the chart. Drag this button: a plain new step (after the target: a simulation)."
             draggable="true"
             class="wv-new-step"
@@ -393,28 +404,33 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             @dragstart="onNewStepDragStart"
             @click="prepOpen = !prepOpen"
           />
-          <span v-if="!blank" class="wv-hint">
-            <template v-if="target.mode === 'new_step' && target.draft">
-              Waiting: whatever you run next (a calibration, an analysis, a surrogate) becomes
-              <strong>{{ target.draft }}</strong>, with the arrows drawn to it.
+          <span
+            v-if="!blank && target.mode === 'new_step'"
+            class="wv-hint"
+            data-testid="workflow-waiting"
+          >
+            <template v-if="target.draft">
+              Waiting: whatever you run next becomes <strong>{{ target.draft }}</strong>.
             </template>
-            <template v-else-if="target.mode === 'new_step'">
-              Waiting: whatever you run next (a calibration, an analysis, a surrogate) is added
-              as a new step.
-            </template>
-            <template v-else>
-              A run changes the step of its kind already here; New step adds one instead.
-            </template>
+            <template v-else>Waiting: whatever you run next is added as a new step.</template>
           </span>
+          <i
+            v-else-if="!blank"
+            class="pi pi-info-circle wv-hint-icon"
+            title="A run from a panel changes the step of its kind already here; New step adds one instead."
+            data-testid="workflow-run-hint"
+          />
         </div>
+      </template>
+      <template #steps="run">
         <Message
           v-if="blank"
           severity="info"
           :closable="false"
           data-testid="workflow-new-blank"
         >
-          New workflow: run a panel (Calibration, Sensitivity, Uncertainty, …) to make its
-          first step. The open workflow is kept.
+          New workflow: put boxes on it with New step, or run a panel (Calibration,
+          Sensitivity, Uncertainty, …) to make its first step. The open workflow is kept.
           <div class="wv-confirm">
             <Button
               label="Cancel"
@@ -426,8 +442,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           </div>
         </Message>
         <WorkflowStepPrep
-          v-if="prepOpen && !blank"
-          :workflow="$attrs.described?.workflow ?? null"
+          v-if="prepOpen"
+          :workflow="blank ? blankWorkflow : ($attrs.described?.workflow ?? null)"
           :step-kinds="stepKinds"
           @place="(box) => onAddDraft(box)"
           @close="prepOpen = false"
@@ -546,10 +562,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :editing="blank ? null : editing"
           :doomed="blank ? [] : doomed"
           :layout="blank ? null : layout"
-          :busy="busy || running || blank"
+          :busy="busy || running"
           @open="(id) => emit('open-step', id)"
           @pick="(id) => (picked = id)"
-          :can-run="!!run.canRun && !blank"
+          :can-run="!!run.canRun && !blank && !empty"
           :can-rename="!!renameStep"
           @select="editStep"
           @edit-step="editStep"
@@ -567,6 +583,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @notice="(what) => (editNotice = what)"
           @delete-draft="(id) => onEdit('deleteDraft', id)"
           @place-many="(positions) => onEdit('placeMany', positions)"
+          @name-column="({ col, name }) => onEdit('nameColumn', col, name)"
+          @shift-columns="(from) => onEdit('shiftColumnNames', from)"
           @add-draft="onAddDraft"
           @setup-sweep="(id) => simulate({ id })"
           @open-target="emit('open-step-view', 'target')"
@@ -676,15 +694,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         />
       </template>
     </WorkflowPanel>
+    <WorkflowKey v-if="$attrs.described?.loaded || blank" />
   </div>
 </template>
 
 <style scoped>
 .workflow-view {
-  padding: 0.5rem 0.75rem;
+  padding: 0.5rem 0.75rem 0;
   overflow: auto;
   flex: 1;
   min-height: 0;
+  /* a column, so the key (WorkflowKey) sits at the bottom of the window */
+  display: flex;
+  flex-direction: column;
+}
+.workflow-view > * {
+  flex-shrink: 0;
 }
 .wv-pick {
   display: flex;
@@ -696,7 +721,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   flex-wrap: wrap;
   gap: 0.3rem;
   align-items: center;
-  margin: 0.4rem 0 0.6rem;
+}
+.wv-hint-icon {
+  font-size: 0.85rem;
+  opacity: 0.6;
+  cursor: help;
 }
 .wv-new-step {
   cursor: grab;

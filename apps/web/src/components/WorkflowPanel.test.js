@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import fs from 'node:fs'
 
@@ -11,6 +11,10 @@ vi.mock('../lib/api', () => ({
 }))
 
 import WorkflowPanel from './WorkflowPanel.vue'
+
+// these tests read the explanatory text, which is hidden until Details is on
+beforeEach(() => localStorage.setItem('cuflynx-workflow-details', '1'))
+afterEach(() => localStorage.clear())
 import { exportWorkflow } from '../lib/api'
 
 const stubs = {
@@ -108,6 +112,20 @@ describe('WorkflowPanel', () => {
     })
     await panel.find('[data-testid="workflow-open-offered"]').trigger('click')
     expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
+  })
+
+  it('has no header of its own: the Workflow bar names the workflow and is the way out', () => {
+    const panel = mountPanel({ described, tabs })
+    expect(panel.find('[data-testid="workflow-name"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="workflow-close"]').exists()).toBe(false)
+  })
+
+  it("the selected step's runs say what they run without naming it again", () => {
+    const panel = mountPanel({ described, tabs, selected: 'rest' })
+    expect(panel.find('[data-testid="workflow-run-from"]').text()).toBe('Run from here')
+    expect(panel.find('[data-testid="workflow-run-to"]').text()).toBe('Run up to here')
+    expect(panel.find('[data-testid="workflow-run-only"]').text()).toBe('Run only this')
+    expect(panel.find('[data-testid="workflow-run-only"]').attributes('title')).toContain('rest')
   })
 
   it('lists the steps with what each calibrates and is given', () => {
@@ -327,5 +345,27 @@ describe('WorkflowPanel intro', () => {
     expect(unset.find('code').exists()).toBe(false)
     const set = runHint(mountPanel({ described: { loaded: false }, tabs: [], workingDir: '/w' }))
     expect(set.find('code').text()).toBe('/w/workflow/<name>/output')
+  })
+})
+
+describe('WorkflowPanel details toggle', () => {
+  it('hides the explanatory text and paths until asked, and remembers the choice', async () => {
+    localStorage.clear()
+    const w = mount(WorkflowPanel, { props: { described }, global: { stubs } })
+    expect(w.find('[data-testid="workflow-paths"]').exists()).toBe(false)
+    await w.find('[data-testid="workflow-details-toggle"]').trigger('click')
+    expect(w.find('[data-testid="workflow-paths"]').exists()).toBe(true)
+    expect(localStorage.getItem('cuflynx-workflow-details')).toBe('1')
+    await w.find('[data-testid="workflow-details-toggle"]').trigger('click')
+    expect(w.find('[data-testid="workflow-paths"]').exists()).toBe(false)
+    expect(localStorage.getItem('cuflynx-workflow-details')).toBe('0')
+  })
+
+  it('with nothing open, hides the intro until asked', async () => {
+    localStorage.clear()
+    const w = mount(WorkflowPanel, { props: { described: { loaded: false } }, global: { stubs } })
+    expect(w.find('[data-testid="workflow-intro"]').exists()).toBe(false)
+    await w.find('[data-testid="workflow-details-toggle"]').trigger('click')
+    expect(w.find('[data-testid="workflow-intro"]').exists()).toBe(true)
   })
 })

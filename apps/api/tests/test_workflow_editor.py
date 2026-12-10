@@ -1027,3 +1027,94 @@ def test_a_figure_step_is_edited_in_place_by_its_form(client, fake_runs, tmp_pat
     assert {k: v for k, v in _steps(work).items() if k != fig} == others
     assert r.json()["layout"]["positions"][fig] == {"col": 4, "row": 2.0}
     assert _digest(work, fig) != digest
+
+
+def _new_workflow(client, model_id, work) -> dict:
+    r = client.post("/api/workflow/new", json={"model_id": model_id,
+                                               "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_new_workflow_takes_boxes_before_any_run_and_its_first_run_makes_a_step(
+        client, fake_runs, tmp_path):
+    """#512: New workflow, then New step, with nothing run yet. The workflow file is written
+    with no steps, its chart takes boxes and arrows, and the run that makes the first box a
+    step makes it a workflow CA accepts."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+
+    described = _new_workflow(client, model_id, work)
+    assert described["loaded"] and described["empty"]
+    assert described["workflow"]["steps"] == []
+    assert "plan_error" not in described
+    listed = client.get("/api/workflow/list", params={"config_outputs_dir": str(work)}).json()
+    assert [(w["name"], w["steps"]) for w in listed["workflows"]] == [("study", [])]
+    assert listed["open"] == described["path"]
+    # the target names the study's model, relative to the workflow file
+    target = described["workflow"]["target"]["cellml_model_path"]
+    assert not Path(target).is_absolute()
+    assert (Path(described["path"]).parent / target).is_file()
+
+    first, second = _draft(client), _draft(client)
+    assert client.post("/api/workflow/position",
+                       json={"node": second, "col": 2, "row": 0}).status_code == 200
+    assert _link(client, first, second, "fixed_from").status_code == 200
+
+    status = _calibrate(client, model_id, work,
+                        workflow_target={"mode": "new_step", "draft": first})
+    assert status["state"] == "done", status["lines"]
+    steps = _steps(work)
+    assert list(steps) == ["calibration-1"]
+    assert Path(study_workflow.workflow_path(str(work))) == Path(described["path"])
+    described = client.get("/api/workflow").json()
+    assert "empty" not in described and "plan_error" not in described
+    # the arrow waits on the other box until it is a step too
+    assert described["layout"]["drafts"] == [{"id": second}]
+    assert described["layout"]["links"] == [
+        {"source": "calibration-1", "target": second, "key": "fixed_from"}]
+
+
+def test_a_new_workflows_first_step_can_be_a_sweep_made_from_its_form(
+        client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    _new_workflow(client, model_id, work)
+    r = client.post("/api/workflow/draft", json={"col": 1, "row": 0, "on_target": True})
+    assert r.status_code == 200, r.text
+    draft = r.json()["draft"]
+    r = client.post("/api/workflow/sweep", json={
+        "draft": draft, "model_id": model_id, "outputs": [f"{MODULE}/x"],
+        "parameters": {f"{MODULE}/alpha": {"values": [1.0, 2.0]}}, "design": "one_at_a_time"})
+    assert r.status_code == 200, r.text
+    assert _steps(work)[draft]["kind"] == "sweep"
+    assert "empty" not in r.json()
+
+
+def test_a_new_workflow_needs_a_working_dir(client, fake_runs):
+    model_id = _setup(client)
+    r = client.post("/api/workflow/new", json={"model_id": model_id})
+    assert r.status_code == 422
+    assert "working dir" in r.json()["detail"]
+
+
+def test_a_stage_column_takes_a_name_that_moves_with_a_new_stage_before_it(
+        client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+
+    r = client.post("/api/workflow/column", json={"col": 0, "name": "  first   fits "})
+    assert r.status_code == 200, r.text
+    assert r.json()["layout"]["columns"] == {"0": "first fits"}
+    assert client.post("/api/workflow/column", json={"col": 2, "name": "later"}).status_code == 200
+
+    # a new stage at column 1: the name of column 2 moves on, column 0's stays
+    r = client.post("/api/workflow/column/shift", json={"from_col": 1})
+    assert r.json()["layout"]["columns"] == {"0": "first fits", "3": "later"}
+
+    # an empty name gives the column its own back
+    r = client.post("/api/workflow/column", json={"col": 0, "name": ""})
+    assert r.json()["layout"]["columns"] == {"3": "later"}
+    r = client.post("/api/workflow/column", json={"col": 0, "name": "x" * 61})
+    assert r.status_code == 422
