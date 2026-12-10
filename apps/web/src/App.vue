@@ -1353,7 +1353,7 @@ for (const [job, kind] of [[calib, 'calibration'], [sa, 'sensitivity'], [uq, 'uq
 // loaded), 'chart' (the whole chart and its run controls, no plots tabs) or 'step' (inside
 // one step, `workflowStep`: the bar's breadcrumb, the mini map, and its Output plots,
 // Progress and Analysis tabs, which then stay inside the step). While a workflow is loaded
-// the column is always in it: only the bar's Close workflow, which closes it, gets out.
+// the column is always in it: only the bar's Exit workflows, which closes it, gets out.
 const workflowLevel = ref(null)
 const workflowStep = ref(null)
 // The step whose details the chart shows (the bar's Details, inside a step), or null.
@@ -1367,13 +1367,14 @@ const workflowOpen = computed({
     else if (!wf.loaded.value) workflowLevel.value = null
   },
 })
-// A workflow loaded (opened, made by a run, restored on a reload): to its chart. Closed
-// (or gone): back to the study.
+// A workflow closed (or gone): back to the study. A workflow loaded does not open the view
+// by itself: a tab's run makes and reloads the study workflow, and someone working from
+// the tabs need never see it (Finbar teaches from them). The view opens when asked: the
+// Workflow bar, opening a workflow or its run directory, a study that carries one.
 watch(() => wf.loaded.value, (loaded, before) => {
-  if (loaded && workflowLevel.value === null) workflowLevel.value = 'chart'
-  else if (!loaded && before) workflowLevel.value = null
+  if (!loaded && before) workflowLevel.value = null
 }, { immediate: true })
-/** The bar's Close workflow: close it, back to the plain study. */
+/** The bar's Exit workflows with one loaded: close it, back to the plain study. */
 async function onCloseWorkflow() {
   await wf.close()
   if (!wf.loaded.value) workflowLevel.value = null
@@ -3996,7 +3997,6 @@ watch(() => obs.obsData.value, scheduleRun)
           @move-step="({ step, index }) => wf.moveStep(step, index)"
           @open-step-view="onSelectWorkflowTab"
           @open="onOpenWorkflow"
-          @close="onCloseWorkflow"
           @select="onSelectWorkflowTab"
           @run="onRunWorkflow"
           @cancel="wf.cancel()"
