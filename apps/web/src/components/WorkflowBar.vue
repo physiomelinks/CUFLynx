@@ -2,13 +2,22 @@
 /**
  * The Workflow bar above the centre column, the header of the level the Workflow view is at.
  *
- * With a workflow loaded the column is always in it, so the bar is a breadcrumb, not a
- * toggle: "Workflow: name" (plain at the chart, a link back to it inside a step), then
- * "› calib-1" and its Details inside a step, and Close workflow at the right end, which
- * closes the workflow and returns to the plain study. With none loaded it is one entry,
- * "Workflows: open or start one", to the chart where one is opened or started, and from
- * there "Back to the study". Then what the next run does -- "[Editing] sglt1", or that it
- * adds a step, or starts a workflow.
+ * On the plain study it is one quiet button at the right end, "Workflows", to the chart where
+ * one is opened or started: someone not using workflows need not think about them. In the
+ * workflows the left is a breadcrumb -- "Workflows", or "Workflow: name" (plain at the chart,
+ * a link back to it inside a step), then "› calib-1" and its Details inside a step -- and what
+ * the next run does, "[Editing] sglt1", or that it adds a step or starts a workflow. The way
+ * out is the same button as the way in, at the right end and the same size: "Exit workflows",
+ * which also closes a loaded workflow (the column is always in a loaded workflow, so only
+ * this leaves it).
+ *
+ * Why the right end (intentional, user testing 2026-12): the way in and the way out belong in
+ * one place, and at the left they mixed into the breadcrumb ("Workflow: name › calib-1
+ * Details Close"). At the right they stay apart from it, and on the plain study the bar is a
+ * single quiet button, so workflow mode does not ask for a new user's attention. It is one
+ * button with two labels, "Workflows" and "Exit workflows", of one fixed width, so it does
+ * not change shape from state to state. Keep the
+ * chip and the breadcrumb out of the plain study for the same reason.
  */
 const props = defineProps({
   name: { type: String, default: '' },
@@ -37,78 +46,66 @@ function chip(summary) {
 
 <template>
   <div class="workflow-bar" data-testid="workflow-bar">
+    <div v-if="level" class="wf-nav">
+      <button
+        v-if="step"
+        class="wf-toggle wf-root-link"
+        type="button"
+        title="Back to the workflow's chart"
+        data-testid="workflow-toggle"
+        @click="emit('back')"
+      >
+        <i class="pi pi-sitemap" /> Workflow<template v-if="name">: {{ name }}</template>
+      </button>
+      <span v-else class="wf-root" aria-current="page" data-testid="workflow-toggle">
+        <i class="pi pi-sitemap" /> {{ loaded ? 'Workflow' : 'Workflows' }}<template v-if="loaded && name">: {{ name }}</template>
+      </span>
+      <template v-if="step">
+        <span class="wf-crumb-sep" aria-hidden="true">›</span>
+        <strong class="wf-crumb" data-testid="workflow-crumb-step">{{ step }}</strong>
+        <button
+          class="wf-details"
+          type="button"
+          title="This step's details: its settings, inputs and result"
+          data-testid="workflow-step-details"
+          @click="emit('details')"
+        >
+          <i class="pi pi-info-circle" /> Details
+        </button>
+      </template>
+      <template v-if="props.summary">
+        <span
+          class="wf-mode"
+          :title="props.summary.text"
+          data-testid="workflow-mode"
+          :data-mode="props.summary.mode"
+        >{{ chip(props.summary) }}</span>
+        <strong
+          v-if="props.summary.step && props.summary.mode !== 'new_workflow'"
+          class="wf-step"
+          data-testid="workflow-mode-step"
+        >{{ props.summary.step }}</strong>
+      </template>
+    </div>
     <button
-      v-if="step"
-      class="wf-toggle wf-root-link"
+      v-if="level"
+      class="wf-details wf-door"
       type="button"
-      title="Back to the workflow's chart"
-      data-testid="workflow-toggle"
-      @click="emit('back')"
+      :title="loaded ? 'Close this workflow and go back to the study' : 'Leave the workflows for the study'"
+      data-testid="workflow-exit"
+      @click="emit(loaded ? 'close' : 'leave')"
     >
-      <i class="pi pi-sitemap" /> Workflow<template v-if="name">: {{ name }}</template>
+      <i class="pi pi-arrow-up-left" /> Exit workflows
     </button>
-    <span
-      v-else-if="level"
-      class="wf-root"
-      aria-current="page"
-      data-testid="workflow-toggle"
-    >
-      <i class="pi pi-sitemap" /> {{ loaded ? 'Workflow' : 'Workflows' }}<template v-if="loaded && name">: {{ name }}</template>
-    </span>
     <button
       v-else
-      class="wf-toggle"
+      class="wf-details wf-door"
       type="button"
-      title="The workflows of this working dir: open one, or start one"
-      data-testid="workflow-toggle"
+      title="Calibration workflows: open one, or start one"
+      data-testid="workflow-enter"
       @click="emit('enter')"
     >
-      <i class="pi pi-sitemap" /> Workflows: open or start one
-    </button>
-    <template v-if="step">
-      <span class="wf-crumb-sep" aria-hidden="true">›</span>
-      <strong class="wf-crumb" data-testid="workflow-crumb-step">{{ step }}</strong>
-      <button
-        class="wf-details"
-        type="button"
-        title="This step's details: its settings, inputs and result"
-        data-testid="workflow-step-details"
-        @click="emit('details')"
-      >
-        <i class="pi pi-info-circle" /> Details
-      </button>
-    </template>
-    <button
-      v-if="level && !loaded"
-      class="wf-details"
-      type="button"
-      title="Leave the workflows for the study"
-      data-testid="workflow-leave"
-      @click="emit('leave')"
-    >
-      <i class="pi pi-arrow-left" /> Back to the study
-    </button>
-    <span
-      v-if="props.summary"
-      class="wf-mode"
-      :title="props.summary.text"
-      data-testid="workflow-mode"
-      :data-mode="props.summary.mode"
-    >{{ chip(props.summary) }}</span>
-    <strong
-      v-if="props.summary?.step && props.summary.mode !== 'new_workflow'"
-      class="wf-step"
-      data-testid="workflow-mode-step"
-    >{{ props.summary.step }}</strong>
-    <button
-      v-if="loaded"
-      class="wf-details wf-close"
-      type="button"
-      title="Close this workflow and go back to the study"
-      data-testid="workflow-close"
-      @click="emit('close')"
-    >
-      <i class="pi pi-times" /> Close workflow
+      <i class="pi pi-sitemap" /> Workflows
     </button>
   </div>
 </template>
@@ -118,10 +115,18 @@ function chip(summary) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.3rem 0.5rem;
+  gap: 0.4rem 0.75rem;
+  padding: 0.4rem 0.75rem;
   border-bottom: 1px solid var(--p-content-border-color, #444);
   font-size: 0.8rem;
+}
+/* where you are and what the next run does, on the left */
+.wf-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
 }
 .wf-toggle {
   display: inline-flex;
@@ -159,7 +164,7 @@ function chip(summary) {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.1rem 0.45rem;
+  padding: 0.15rem 0.6rem;
   border: 1px solid var(--p-content-border-color, #555);
   border-radius: 4px;
   background: transparent;
@@ -168,8 +173,11 @@ function chip(summary) {
   cursor: pointer;
   white-space: nowrap;
 }
-.wf-close {
+/* the way in and the way out: one button at the right end, the same size in every state */
+.wf-door {
   margin-left: auto;
+  width: 8.5rem;
+  justify-content: center;
 }
 .wf-crumb-sep {
   opacity: 0.6;
