@@ -64,8 +64,10 @@ needs, so simulation **and** analysis run without any Python setup.
 <details open>
 <summary><b>macOS</b></summary>
 
-Double-click the zip in Finder (it unpacks to `CUFLynx.app`), move `CUFLynx.app` to
-**Applications** if you like, then clear the quarantine flag once:
+Double-click the zip in Finder (it unpacks to `CUFLynx.app`) and move `CUFLynx.app` to
+**Applications** if you like. Or take the disk image instead (`CUFLynx-macos-arm64.dmg`,
+`CUFLynx-macos-x86_64.dmg` on the release page): open it and drag `CUFLynx.app` onto
+**Applications**. Either way, clear the quarantine flag once:
 
 ```bash
 xattr -dr com.apple.quarantine ~/Downloads/CUFLynx.app   # or /Applications/CUFLynx.app

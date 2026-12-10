@@ -70,6 +70,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 
 ### Desktop app and packaging
 - The desktop bundle excludes the proprietary AADC and aadc-ode packages. (#392)
+- Each macOS release also has a disk image (`CUFLynx-macos-<arch>.dmg`): open it and drag `CUFLynx.app` onto Applications. It is not signed yet (#71), so the quarantine flag still needs clearing. (#341)
 
 ### CI and tests
 - The workflows use actions/checkout, setup-node and setup-python v7 (Node 24). (#454)
