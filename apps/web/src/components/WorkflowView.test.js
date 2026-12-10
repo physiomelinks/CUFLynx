@@ -181,8 +181,11 @@ describe('WorkflowView: New workflow (#479)', () => {
     expect(chart().props('steps')).toEqual(STEPS)
     expect(v.find('[data-testid="workflow-new-blank"]').exists()).toBe(false)
 
-    await v.find('[data-testid="workflow-new"]').trigger('click')
+    // "New workflow…" is one of the picker's actions
+    v.findComponent({ name: 'Select' }).vm.$emit('update:modelValue', 'action:new')
+    await v.vm.$nextTick()
     expect(v.emitted('new-workflow')).toEqual([[]])
+    expect(v.emitted('open-workflow')).toBeUndefined()
     // the store sets the target; the view follows it
     await v.setProps({ target: { mode: 'new_workflow' } })
     expect(chart().props()).toMatchObject({ steps: [], layout: null, figures: [], origins: null,
@@ -625,5 +628,33 @@ describe('WorkflowView: the picked step\'s views', () => {
     await flushPromises()
     expect(v.find('[data-testid="workflow-picked-progress"]').attributes('disabled')).toBeDefined()
     expect(v.find('[data-testid="workflow-picked-details"]').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('WorkflowView: the workflow picker', () => {
+  it('opens a picked workflow, and does the file actions it offers below them', async () => {
+    const file = { openFile: vi.fn(), upload: vi.fn(), history: vi.fn() }
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, openPath: '/w/a.json',
+        workflows: [{ path: '/w/a.json', name: 'a', steps: [] }, { path: '/w/b.json', name: 'b', steps: [] }] },
+      global: { stubs: { ...stubs, WorkflowPanel: {
+        setup: () => ({ file }),
+        template: '<div><slot name="header" v-bind="file" /></div>',
+      } } },
+    })
+    const pick = () => v.findComponent({ name: 'Select' })
+    expect((pick().props('options') ?? pick().vm.$attrs.options).map((o) => o.value)).toEqual([
+      '/w/a.json', '/w/b.json', 'action:new', 'action:open', 'action:upload', 'action:history'])
+    pick().vm.$emit('update:modelValue', '/w/b.json')
+    pick().vm.$emit('update:modelValue', '/w/a.json')
+    expect(v.emitted('open-workflow')).toEqual([['/w/b.json']])
+    for (const action of ['open', 'upload', 'history']) {
+      pick().vm.$emit('update:modelValue', `action:${action}`)
+      await v.vm.$nextTick()
+    }
+    expect(file.openFile).toHaveBeenCalledTimes(1)
+    expect(file.upload).toHaveBeenCalledTimes(1)
+    expect(file.history).toHaveBeenCalledTimes(1)
+    expect(v.emitted('open-workflow')).toHaveLength(1)
   })
 })

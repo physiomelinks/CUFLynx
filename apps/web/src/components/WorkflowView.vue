@@ -398,6 +398,30 @@ const options = computed(() => {
   return listed
 })
 
+// What the picker offers below the workflows: start one, or open one from elsewhere. Picking
+// one does it and leaves the picker on the open workflow.
+const FILE_ACTIONS = [
+  { value: 'action:new', label: 'New workflow…', icon: 'pi pi-plus', testid: 'workflow-new', first: true },
+  { value: 'action:open', label: 'Open file…', icon: 'pi pi-folder-open', testid: 'workflow-open-path' },
+  { value: 'action:upload', label: 'Upload…', icon: 'pi pi-upload', testid: 'workflow-upload-pick' },
+  { value: 'action:history', label: 'Reopen a run…', icon: 'pi pi-history', testid: 'workflow-reopen-run' },
+].map((a) => ({ ...a, action: true }))
+// bumped after an action, so the picker shows the open workflow again rather than the action
+const pickKey = ref(0)
+/** A pick in the picker: open that workflow, or do the action (`file`: the panel's own). */
+function onPick(value, file) {
+  if (!value || value === props.openPath) return
+  if (!value.startsWith('action:')) {
+    emit('open-workflow', value)
+    return
+  }
+  pickKey.value++
+  if (value === 'action:new') emit('new-workflow')
+  else if (value === 'action:open') file.openFile()
+  else if (value === 'action:upload') file.upload()
+  else if (value === 'action:history') file.history()
+}
+
 const doomed = computed(() => props.pendingDelete?.deleted ?? [])
 const deleting = computed(() => deleteLines(props.pendingDelete))
 
@@ -453,31 +477,30 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       @edit-input="(p) => emit('edit-input', p)"
       @pick-input="(p) => emit('pick-input', p)"
     >
-      <template #header>
-        <div class="wv-pick">
-          <Select
-            v-if="options.length"
-            :model-value="openPath"
-            :options="options"
-            option-label="label"
-            option-value="value"
-            size="small"
-            placeholder="Workflows in the working dir"
-            :disabled="busy || running"
-            data-testid="workflow-pick"
-            @update:model-value="(p) => p && p !== openPath && emit('open-workflow', p)"
-          />
-          <Button
-            label="New workflow"
-            icon="pi pi-plus"
-            size="small"
-            :outlined="target.mode !== 'new_workflow'"
-            :disabled="running"
-            title="The next run from a panel starts a new workflow of this model"
-            data-testid="workflow-new"
-            @click="emit('new-workflow')"
-          />
-        </div>
+      <template #header="file">
+        <Select
+          :key="pickKey"
+          :model-value="openPath"
+          :options="[...options, ...FILE_ACTIONS]"
+          option-label="label"
+          option-value="value"
+          size="small"
+          class="wv-pick"
+          placeholder="Open or start a workflow"
+          :disabled="busy || running"
+          data-testid="workflow-pick"
+          @update:model-value="(p) => onPick(p, file)"
+        >
+          <template #option="{ option }">
+            <span
+              :class="{ 'wv-pick-action': option.action, 'wv-pick-first': option.first }"
+              :data-testid="option.testid"
+            >
+              <i v-if="option.icon" :class="option.icon" aria-hidden="true" />
+              {{ option.label }}
+            </span>
+          </template>
+        </Select>
       </template>
       <template #toolbar>
         <div class="wv-new-steps">
@@ -853,9 +876,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   flex-shrink: 0;
 }
 .wv-pick {
-  display: flex;
-  gap: 0.4rem;
+  min-width: 14rem;
+  max-width: 24rem;
+}
+/* the picker's actions, below the workflows */
+.wv-pick-action {
+  display: inline-flex;
   align-items: center;
+  gap: 0.45rem;
+}
+.wv-pick-action i {
+  font-size: 0.8rem;
+  opacity: 0.75;
 }
 .wv-new-steps {
   display: flex;

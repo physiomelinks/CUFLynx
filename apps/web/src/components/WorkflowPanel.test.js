@@ -98,11 +98,20 @@ describe('WorkflowPanel', () => {
   })
 
   it('opens a workflow by path, and says when no library is set', async () => {
-    const panel = mountPanel({ described: { loaded: false }, moduleLibraryDirs: [] })
+    const panel = mount(WorkflowPanel, {
+      props: { described: { loaded: false }, moduleLibraryDirs: [] },
+      global: { stubs },
+      // the host's picker, whose "Open file…" reveals the path box
+      slots: { header: '<template #header="file"><button data-testid="reveal" @click="file.openFile()" /></template>' },
+    })
     expect(panel.find('[data-testid="workflow-open-settings"]').exists()).toBe(true)
+    expect(panel.find('[data-testid="workflow-path"]').exists()).toBe(false)
+    await panel.find('[data-testid="reveal"]').trigger('click')
     await panel.find('[data-testid="workflow-path"]').setValue(' /w/calibration_workflow.json ')
     await panel.find('[data-testid="workflow-open"]').trigger('click')
     expect(panel.emitted('open')).toEqual([[{ path: '/w/calibration_workflow.json' }]])
+    // opening hides the box again
+    expect(panel.find('[data-testid="workflow-path"]').exists()).toBe(false)
   })
 
   it('offers the workflow an imported archive carried', async () => {

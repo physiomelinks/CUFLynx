@@ -8,7 +8,7 @@
  * values are named in the target, the run itself and the run directory. This
  * panel only shows what the server reports from CA.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { KIND_WORDS, SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { errorMessage, exportWorkflow } from '../lib/api'
 import Button from 'primevue/button'
@@ -73,6 +73,14 @@ const browseFile = ref(false)
 const browseRun = ref(false)
 const showLog = ref(false)
 const fileInput = ref(null)
+// the path box, Browse and Open: hidden until the picker's "Open file…"
+const openFileShown = ref(false)
+const pathInput = ref(null)
+async function revealOpenFile() {
+  openFileShown.value = true
+  await nextTick()
+  pathInput.value?.$el?.focus?.()
+}
 // The last export: {filename, download_url, member_count}, or {error}.
 const exported = ref(null)
 const exporting = ref(false)
@@ -160,7 +168,9 @@ const STATE_WORDS = {
 
 function openPath(p) {
   const value = (p ?? path.value).trim()
-  if (value) emit('open', { path: value })
+  if (!value) return
+  emit('open', { path: value })
+  openFileShown.value = false
 }
 
 function onFile(event) {
@@ -222,16 +232,34 @@ const progressText = computed(() => {
 <template>
   <div class="workflow-panel" data-testid="workflow-panel">
     <div class="wf-open-bar" data-testid="workflow-open-bar">
-      <slot name="header" />
-      <div class="wf-row wf-open-controls">
+      <!-- the host's picker, which also offers New workflow, Open file, Upload and History:
+           the file controls are not a row of their own -->
+      <slot
+        name="header"
+        :open-file="revealOpenFile"
+        :upload="() => fileInput?.click()"
+        :history="() => (browseRun = true)"
+      />
+      <Button
+        :icon="showDetails ? 'pi pi-eye-slash' : 'pi pi-info-circle'"
+        size="small"
+        text
+        :title="showDetails ? 'Hide the explanatory text and paths' : 'Show what a workflow is, where its runs go and its file'"
+        :aria-pressed="showDetails"
+        data-testid="workflow-details-toggle"
+        @click="showDetails = !showDetails"
+      />
+      <div v-if="openFileShown" class="wf-row wf-open-controls" data-testid="workflow-open-file">
         <InputText
           id="wf-path"
+          ref="pathInput"
           v-model="path"
           size="small"
           class="wf-grow"
-          placeholder="Open a workflow file: /path/to/calibration_workflow.json"
+          placeholder="/path/to/calibration_workflow.json"
           data-testid="workflow-path"
           @keyup.enter="openPath()"
+          @keyup.esc="openFileShown = false"
         />
         <Button
           icon="pi pi-folder-open"
@@ -243,45 +271,29 @@ const progressText = computed(() => {
         <Button
           label="Open"
           size="small"
+          outlined
           :disabled="!path.trim() || busy || running"
           data-testid="workflow-open"
           @click="openPath()"
         />
         <Button
-          icon="pi pi-upload"
+          icon="pi pi-times"
           size="small"
           text
-          title="Upload a workflow file"
-          :disabled="running"
-          @click="fileInput?.click()"
-        />
-        <input
-          ref="fileInput"
-          type="file"
-          accept=".json,application/json"
-          hidden
-          data-testid="workflow-upload"
-          @change="onFile"
-        />
-        <Button
-          icon="pi pi-history"
-          size="small"
-          text
-          title="Reopen a workflow run: a directory a workflow ran into holds the workflow and every step's results"
-          :disabled="running"
-          data-testid="workflow-reopen-run"
-          @click="browseRun = true"
-        />
-        <Button
-          :icon="showDetails ? 'pi pi-eye-slash' : 'pi pi-info-circle'"
-          size="small"
-          text
-          :title="showDetails ? 'Hide the explanatory text and paths' : 'Show what a workflow is, where its runs go and its file'"
-          :aria-pressed="showDetails"
-          data-testid="workflow-details-toggle"
-          @click="showDetails = !showDetails"
+          title="Hide the file box"
+          aria-label="Hide the file box"
+          data-testid="workflow-open-file-close"
+          @click="openFileShown = false"
         />
       </div>
+      <input
+        ref="fileInput"
+        type="file"
+        accept=".json,application/json"
+        hidden
+        data-testid="workflow-upload"
+        @change="onFile"
+      />
     </div>
     <template v-if="!loaded">
       <p v-if="showDetails" class="wf-intro" data-testid="workflow-intro">
@@ -766,7 +778,7 @@ const progressText = computed(() => {
   border-bottom: 1px solid var(--p-content-border-color, #444);
 }
 .wf-open-controls {
-  flex: 1;
+  flex: 1 0 100%;
   min-width: 18rem;
 }
 .wf-steps {
