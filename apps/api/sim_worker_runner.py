@@ -67,7 +67,7 @@ sys.stdout = sys.stderr
 # circulatory_autogen import resolution
 # ---------------------------------------------------------------------------
 # DUPLICATED from ``apps/api/ca_imports.py``, deliberately. This script must stay
-# free of *every* import from the app (see CLAUDE.md): it is the live tier's
+# free of *every* import from the app (see docs/agents/desktop-packaging.md): it is the live tier's
 # standalone child, executed as a file by an external interpreter. The other
 # runners may use ``ca_imports`` because it ships into ``runners/`` beside them;
 # this one does not, so the rule is spelled out here. **Keep the two in step.**

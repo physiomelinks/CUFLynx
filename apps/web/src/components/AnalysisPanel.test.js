@@ -1014,3 +1014,31 @@ describe('AnalysisPanel prediction features in SA and emulator results', () => {
     expect(rows[1].find('[data-testid="emulator-prediction-tag"]').exists()).toBe(true)
   })
 })
+
+describe('AnalysisPanel error bars of observables the cost does not score', () => {
+  it('leaves out a weight-0 reference, so its error does not set the scale, and names it', () => {
+    const w = mount(AnalysisPanel, {
+      props: {
+        percentError: [23455293.9, 5.3, -4.5], stdError: [234552.9, 0.05, -0.04],
+        errorLabels: ['reference', 'ATP_dependence', 'ATP_dependence'],
+        errorScored: [false, true, true],
+      },
+    })
+    const chart = w.find('[data-testid="percent-error-chart"]')
+    expect(chart.text()).not.toContain('23455293')
+    expect(chart.text()).toContain('5.3%')
+    expect(chart.findAll('.bar-row')).toHaveLength(2)
+    expect(w.find('[data-testid="error-unscored"]').text()).toContain('reference')
+    // the biggest scored error now sets the scale: its bar is half the track
+    expect(chart.findAll('.bar-fill')[0].attributes('style')).toContain('width: 50%')
+  })
+
+  it('draws every row when the weights cannot be matched to the vectors', () => {
+    const w = mount(AnalysisPanel, {
+      props: { percentError: [1, 2], stdError: [1, 2], errorLabels: ['a', 'b'],
+        errorScored: [true] },
+    })
+    expect(w.find('[data-testid="percent-error-chart"]').findAll('.bar-row')).toHaveLength(2)
+    expect(w.find('[data-testid="error-unscored"]').exists()).toBe(false)
+  })
+})
