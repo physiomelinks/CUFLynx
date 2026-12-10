@@ -100,7 +100,7 @@ import ca_run_history
 import load_outputs
 import study_manifest
 import study_workflow
-from params_for_id import ParamsForIdError, parse_params_for_id
+from params_for_id import ParamsForIdError, drop_missing_targets, parse_params_for_id
 import saved_runs
 from param_io import ParamIOError, load_param_values, save_param_values
 from runtime_paths import default_python, frontend_dist, is_frozen, resources_dir
@@ -1795,11 +1795,14 @@ def _unpack_workflow(files: dict[str, bytes], directory: Path) -> Path:
 
 
 def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
-                         params: tuple[str, bytes] | None, result: dict) -> None:
+                         params: tuple[str, bytes] | None, result: dict,
+                         drop_missing: bool = False) -> None:
     """Give a loaded study its obs_data and params_for_id (each ``(name, bytes)`` or None),
     filling ``result["obs_data"]`` / ``result["params_for_id"]`` as an import reports them
     and adding the obs_data's warnings to ``result["warnings"]``. A part that fails to
-    parse is reported in its slot without losing the other."""
+    parse is reported in its slot without losing the other. With ``drop_missing``, the
+    params_for_id loses the targets the model has no variable for, and a warning names
+    them (#525)."""
     if obs:
         name, blob = obs
         try:
@@ -1818,6 +1821,14 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
             result["obs_data"] = {"filename": name, "error": str(exc)}
     if params:
         name, blob = params
+        if drop_missing:
+            blob, dropped = drop_missing_targets(
+                blob, record.meta.initial_values, record.meta.component_ids)
+            if dropped:
+                result["warnings"].append(
+                    f"{name}: the model has no variable {', '.join(dropped)}, so "
+                    f"{'it was' if len(dropped) == 1 else 'they were'} removed from the "
+                    "parameters to calibrate.")
         try:
             entries = parse_params_for_id(blob, record.meta.initial_values, record.meta.component_ids)
             record.params_path = _save_params_file(record, blob)
@@ -2022,7 +2033,8 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
     # obs_data and params_for_id are optional: an archive with only a model is a
     # perfectly good archive, and refusing it would be worse than loading what is
     # there. A part that fails to parse is reported without losing the rest.
-    _attach_study_inputs(_models[model_id], parts["obs"], parts["params"], result)
+    _attach_study_inputs(_models[model_id], parts["obs"], parts["params"], result,
+                         drop_missing=True)
 
     # A calibration workflow in the archive is kept (the upload dir) and offered,
     # not opened: opening one replaces the study with the workflow's own tabs,
