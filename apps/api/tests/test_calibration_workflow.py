@@ -953,6 +953,74 @@ def test_one_run_at_a_time_and_it_can_be_cancelled(client, opened, tmp_path):
     assert client.post("/api/workflow/run", json={"from_step": "a", "only": "b"}).status_code == 422
 
 
+# A runner slow to stop, with a child of its own (as mpiexec has its ranks): it writes the
+# child's pid, and takes a second to go once asked.
+STUBBORN_RUNNER = r"""
+import json, os, signal, subprocess, sys, time
+cfg = json.load(open(sys.argv[1]))
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+open(os.path.join(cfg["output_dir"], "child.pid"), "w").write(str(child.pid))
+def slow_exit(*_):
+    time.sleep(1.0)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, slow_exit)
+print("__WORKFLOW_EVENT__" + json.dumps({"event": "step_started", "step": "fit_a"}), flush=True)
+time.sleep(60)
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # a zombie (exited, not yet reaped by its stopped parent) is gone for this purpose
+    try:
+        with os.popen(f"ps -o stat= -p {pid}") as ps:
+            return not ps.read().strip().startswith("Z")
+    except OSError:
+        return True
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX")
+def test_a_cancelled_run_holds_the_workflow_until_it_has_stopped(client, opened, tmp_path):
+    """Cancel asks the runner to stop; until it has, another run would run the same steps
+    beside it (CA clears a step's directory as it starts it: "[Errno 2] No such file or
+    directory"). The runner's whole group stops, so mpiexec's ranks go with it."""
+    _install_runner(tmp_path, STUBBORN_RUNNER)
+    job = client.post("/api/workflow/run", json={}).json()["job_id"]
+    pid_file = Path(opened["output_dir"], "child.pid")
+    deadline = time.time() + 10
+    while not pid_file.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    child = int(pid_file.read_text())
+    assert client.post(f"/api/workflow/{job}/cancel").json() == {"cancelled": True}
+    again = client.post("/api/workflow/run", json={})
+    assert again.status_code == 409 and "still stopping" in again.json()["detail"]
+    deadline = time.time() + 15
+    while workflow_mod.workflow.busy and time.time() < deadline:
+        time.sleep(0.1)
+    assert not workflow_mod.workflow.busy
+    deadline = time.time() + 5
+    while _alive(child) and time.time() < deadline:
+        time.sleep(0.1)
+    assert not _alive(child)
+
+
+def test_a_workflow_waits_for_a_step_a_tab_is_running(client, opened, tmp_path, monkeypatch):
+    """A UQ (or sensitivity, emulation, reduction) run from its tab runs the study workflow's
+    steps in a runner of its own: the workflow does not run them beside it."""
+    import uq as uq_mod
+
+    _install_runner(tmp_path, FAKE_RUNNER)
+    running = types.SimpleNamespace(state="running", study_step={"step": "mcmc-1"})
+    monkeypatch.setattr(uq_mod.uq, "_job", running)
+    r = client.post("/api/workflow/run", json={})
+    assert r.status_code == 409 and "mcmc-1" in r.json()["detail"]
+    monkeypatch.setattr(uq_mod.uq, "_job", types.SimpleNamespace(state="done", study_step=None))
+    assert client.post("/api/workflow/run", json={}).status_code == 200
+
+
 TWO_FAILURES_RUNNER = r"""
 import json, sys
 E = "__WORKFLOW_EVENT__"
