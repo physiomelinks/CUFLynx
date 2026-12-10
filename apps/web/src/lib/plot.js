@@ -1,4 +1,14 @@
-import { expandShape, normaliseShape } from '@physiomelinks/protocol-kit'
+import {
+  expandShape,
+  normaliseShape,
+  SEPARATE_VS_PARAMS_TO_CHANGE,
+  SEPARATE_VS_SUBEXP,
+  subexpInput,
+} from '@physiomelinks/protocol-kit'
+
+// The separate_vs_* plot types and the input their charts are drawn against are
+// protocol-kit's, so the editor and the plots read a document alike.
+export { SEPARATE_VS_PARAMS_TO_CHANGE, SEPARATE_VS_SUBEXP, subexpInput }
 
 /** A protocol_shapes entry over a sub-experiment as a {t, values} trace; null if it is not one. */
 function shapeTrace(shape, duration, name) {
@@ -517,35 +527,7 @@ function modelValueOf(item) {
   return typeof v === 'number' && Number.isFinite(v) ? v : null
 }
 
-/**
- * The plot_type that draws a constant on a chart of its own, one point per
- * sub-experiment against the sub-experiment index (`buildFeatureChartData`).
- */
-export const SEPARATE_VS_SUBEXP = 'separate_vs_subexp'
-/**
- * The same chart against the value a params_to_change entry sets in each
- * sub-experiment (`subexpInput`), or against the index when there is none.
- */
-export const SEPARATE_VS_PARAMS_TO_CHANGE = 'separate_vs_params_to_change'
 const SEPARATE_PLOT_TYPES = new Set([SEPARATE_VS_SUBEXP, SEPARATE_VS_PARAMS_TO_CHANGE])
-
-/**
- * The params_to_change entry experiment `experiment`'s separate charts are drawn
- * against, by CA's rule (`subexp_input`): the first that is a number in every
- * sub-experiment and not the same in all of them; `{ name, values }` or null.
- * protocol-kit's `subexpInput` (#33) once a release has it.
- */
-export function subexpInput(paramsToChange, experiment = 0) {
-  if (!paramsToChange || typeof paramsToChange !== 'object' || Array.isArray(paramsToChange)) return null
-  for (const [name, rows] of Object.entries(paramsToChange)) {
-    const row = Array.isArray(rows) ? rows[experiment] : null
-    if (!Array.isArray(row) || !row.length) continue
-    if (row.every((v) => typeof v === 'number' && Number.isFinite(v)) && new Set(row).size > 1) {
-      return { name, values: row }
-    }
-  }
-  return null
-}
 
 /**
  * The input a separate chart of `plotType` (a group's, `offScaleGroups`) is drawn
