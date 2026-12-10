@@ -1022,8 +1022,10 @@ export async function addWorkflowDraft(col = null, row = null, onTarget = false,
 }
 
 /** Make a Set values by hand box a set step: [{parameter, value, reason}]. */
-export async function setWorkflowValues({ draft, entries, point = false }) {
-  const { data } = await axios.post(url('/api/workflow/set_values'), { draft, entries, point })
+export async function setWorkflowValues({ draft = null, stepId = null, entries, point = false }) {
+  // stepId: the set step its Edit settings rewrites (#517)
+  const { data } = await axios.post(url('/api/workflow/set_values'),
+    { draft: draft || null, step_id: stepId || null, entries, point })
   return data
 }
 
@@ -1032,9 +1034,24 @@ export async function setWorkflowValues({ draft, entries, point = false }) {
  * its origin (one of libcuflynx's; '' for not recorded), data reference and reason. Returns
  * the workflow described again, the value in its origin's box.
  */
-export async function setWorkflowValueOrigin({ name, origin = '', dataReference = '', reason = '' }) {
+export async function setWorkflowValueOrigin({ name, origin = '', dataReference = '', reason = '',
+  value = null }) {
   const { data } = await axios.post(url('/api/workflow/value_origin'), {
     name, origin: origin || null, data_reference: dataReference, reason,
+    // the value itself, set by hand or measured (#517); null keeps the target's
+    value: value === '' || value == null ? null : Number(value),
+  })
+  return data
+}
+
+/**
+ * Calibrate a value of the target between `min` and `max` (#517): added to the calibration
+ * step `step`'s params_for_id, or, with no step, a new calibration step on the study's
+ * (`modelId`) obs_data. Returns the workflow described again.
+ */
+export async function calibrateWorkflowValue({ name, min, max, step = null, modelId = null }) {
+  const { data } = await axios.post(url('/api/workflow/calibrate_value'), {
+    name, min: Number(min), max: Number(max), step: step || null, model_id: modelId,
   })
   return data
 }
@@ -1086,15 +1103,18 @@ export async function makeWorkflowFigure({ draft = null, stepId = null, function
 }
 
 /** The study's params_for_id entries a reduction chosen by hand can keep (CA's labels). */
-export async function workflowReductionCandidates(modelId) {
-  const { data } = await axios.get(url('/api/workflow/reduction_candidates'), { params: { model_id: modelId } })
+export async function workflowReductionCandidates(modelId, stepId = null) {
+  // stepId: a reduction's own params_for_id, for its Edit settings (#517)
+  const params = stepId ? { step_id: stepId } : { model_id: modelId }
+  const { data } = await axios.get(url('/api/workflow/reduction_candidates'), { params })
   return data
 }
 
 /** Make a model box a reduction chosen by hand: the entries kept, and why. */
-export async function chooseWorkflowParameters({ draft, modelId, parameters, reason }) {
+export async function chooseWorkflowParameters({ draft = null, stepId = null, modelId, parameters,
+  reason }) {
   const { data } = await axios.post(url('/api/workflow/choose_parameters'),
-    { draft, model_id: modelId, parameters, reason })
+    { draft: draft || null, step_id: stepId || null, model_id: modelId, parameters, reason })
   return data
 }
 

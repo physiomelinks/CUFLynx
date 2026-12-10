@@ -153,20 +153,44 @@ ORIGIN_BOXES = (
 )
 
 
-def parameter_origins(plan: dict | None) -> dict | None:
+def _set_by_steps(steps) -> dict:
+    """``{parameter: {step, value, reason}}``: the values set steps merge into the target
+    (not a point only), a later step's in place of an earlier's."""
+    out = {}
+    for step in steps or []:
+        if step.get("kind") != "set" or step.get("point"):
+            continue
+        for entry in step.get("set") or []:
+            if entry.get("parameter"):
+                out[str(entry["parameter"]).strip()] = {
+                    "step": step.get("id"), "value": entry.get("value"),
+                    "reason": entry.get("reason") or ""}
+    return out
+
+
+def parameter_origins(plan: dict | None, steps: list | None = None) -> dict | None:
     """Every value of the target in a box by where it comes from, before any step runs, from
     CA's plan (``plan_workflow``'s ``target_values``, a module array's library values included,
     each by the origin its parameterisation records): ``{"boxes": [{id, title, mark, values:
     [{name, value, units, note, calibrated_by, origin, data_reference, reason, source}], to}],
     "model_counts": {}, "editable"}``, the shape of ``value_origins``; ``editable``: the target
-    has a parameters file to record each value's origin in (``set_value_origin``). ``to`` is the chart's model box, whose parameters hold the values, or
+    has a parameters file to record each value's origin in, or is a CellML model, which is
+    given one at its first edit (``set_value_origin``). ``to`` is the chart's model box, whose parameters hold the values, or
     for "to be calibrated" the steps that calibrate them. None when the plan has no
     ``target_values`` (a libcuflynx before it)."""
     values = (plan or {}).get("target_values")
     if values is None:
         return None
     by_box: dict[str, list] = {}
+    # a value a set step of ``steps`` (the workflow file's) merges into the target is set by
+    # hand there, with the step's value and reason and the step as ``set_in`` (#517): before,
+    # it stayed "origin not recorded", at the parameters file's value, while the step set it
+    set_by = _set_by_steps(steps)
     for v in values:
+        hand = set_by.get(v.get("name")) if not v.get("calibrated_by") else None
+        if hand:
+            v = {**v, "value": hand["value"], "origin": "set_by_hand", "reason": hand["reason"],
+                 "data_reference": ""}
         origin = v.get("origin")
         if origin in ("set_by_hand", "derived", "measured", "calibrated"):
             box = origin
@@ -185,7 +209,7 @@ def parameter_origins(plan: dict | None) -> dict | None:
         by_box.setdefault(box, []).append(dict(
             row, calibrated_by=list(v.get("calibrated_by") or []), origin=origin,
             data_reference=v.get("data_reference") or "", reason=v.get("reason") or "",
-            source=source))
+            source=source, set_in=[hand["step"]] if hand else []))
     boxes = []
     for box_id, title, mark in ORIGIN_BOXES:
         rows = by_box.get(box_id)
@@ -194,7 +218,11 @@ def parameter_origins(plan: dict | None) -> dict | None:
         to = ([s for s in dict.fromkeys(s for r in rows for s in r["calibrated_by"])]
               if box_id == "to_calibrate" else [MODEL])
         boxes.append({"id": box_id, "title": title, "mark": mark, "values": rows, "to": to})
-    return {"boxes": boxes, "model_counts": {}, "editable": bool(plan.get("target_parameters"))}
+    # a CellML target with no parameters file is given one at its first edit (#517)
+    target = plan.get("target") or {}
+    editable = bool(plan.get("target_parameters")) or bool(
+        isinstance(target, dict) and target.get("cellml_model_path"))
+    return {"boxes": boxes, "model_counts": {}, "editable": editable}
 
 
 WORDS = {

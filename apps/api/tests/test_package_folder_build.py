@@ -6,6 +6,7 @@ copies casadi's wheel ships of each library are turned into symlinks first.
 """
 import importlib.util
 import os
+import shutil
 import sys
 import tarfile
 import zipfile
@@ -97,3 +98,76 @@ def test_the_windows_download_is_a_zip_of_the_folder(packager, tmp_path):
     names = zipfile.ZipFile(out).namelist()
     assert "CUFLynx/CUFLynx" in names  # one top-level folder, as Extract All makes it
     assert all(n.startswith("CUFLynx/") for n in names)
+
+
+def _record_macos_tools(packager, monkeypatch):
+    """Stand in for ``ditto`` (a copy keeping symlinks) and ``hdiutil`` (recorded with the
+    staged folder's layout as it was when the image was made)."""
+    calls = []
+
+    def run(cmd, check):
+        assert check
+        if cmd[0] == "ditto":
+            shutil.copytree(cmd[1], cmd[2], symlinks=True)
+            return
+        src = Path(cmd[cmd.index("-srcfolder") + 1])
+        layout = {p.name: os.readlink(p) if p.is_symlink() else p.is_dir() for p in src.iterdir()}
+        calls.append((cmd, layout))
+        Path(cmd[-1]).write_bytes(b"dmg")
+
+    monkeypatch.setattr(packager.subprocess, "run", run)
+    return calls
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks")
+def test_the_macos_disk_image_holds_the_app_beside_an_applications_link(
+        packager, tmp_path, monkeypatch):
+    calls = _record_macos_tools(packager, monkeypatch)
+    dist = tmp_path / "dist"
+    exe = packager.executable(dist, "darwin")
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"exe")
+
+    out = packager.write_dmg(packager.app_dir(dist, "darwin"), dist / "CUFLynx-macos-arm64")
+
+    assert out == dist / "CUFLynx-macos-arm64.dmg" and out.is_file()
+    ((cmd, layout),) = calls
+    assert layout == {"CUFLynx.app": True, "Applications": "/Applications"}
+    assert cmd[:2] == ["hdiutil", "create"]
+    assert cmd[cmd.index("-volname") + 1] == "CUFLynx"
+    assert cmd[cmd.index("-format") + 1] == "UDZO"  # compressed, read-only
+    assert sorted(p.name for p in dist.iterdir()) == ["CUFLynx-macos-arm64.dmg", "CUFLynx.app"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("platform, downloads", [
+    ("darwin", ["CUFLynx-x.zip", "CUFLynx-x.dmg"]),
+    ("linux", ["CUFLynx-x.tar.gz"]),
+])
+def test_the_disk_image_is_written_on_macos_only(packager, tmp_path, monkeypatch,
+                                                 platform, downloads):
+    monkeypatch.setattr(packager, "DIST", tmp_path)
+    monkeypatch.setattr(packager.sys, "platform", platform)
+    monkeypatch.setattr(packager.sys, "argv", ["package.py", "--no-build", "--archive", "CUFLynx-x"])
+    for name in ("ensure_build_deps", "check_mpi_is_freezable", "link_duplicates"):
+        monkeypatch.setattr(packager, name, lambda *a: 0)
+    monkeypatch.setattr(packager.subprocess, "run", lambda *a, **k: None)  # PyInstaller
+    exe = packager.executable(tmp_path, platform)
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"exe")
+    written = []
+
+    def writer(suffix):
+        def write(app, stem, *platform_arg):
+            out = stem.with_name(stem.name + suffix)
+            out.write_bytes(b"x")
+            written.append(out.name)
+            return out
+        return write
+
+    monkeypatch.setattr(packager, "write_archive", writer(".zip" if platform == "darwin" else ".tar.gz"))
+    monkeypatch.setattr(packager, "write_dmg", writer(".dmg"))
+
+    assert packager.main() == 0
+    assert written == downloads

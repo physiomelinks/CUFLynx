@@ -183,8 +183,21 @@ describe('WorkflowSetValuesForm', () => {
     await f.find('[data-testid="workflow-set-point"]').setValue(true)
     await f.find('[data-testid="workflow-set-save"]').trigger('click')
     await flushPromises()
-    expect(save).toHaveBeenCalledWith({ draft: 'new-4', point: true, entries: [
+    expect(save).toHaveBeenCalledWith({ draft: 'new-4', stepId: null, point: true, entries: [
       { parameter: 'Kir/K_o', value: 5.4, reason: 'extracellular K+, Smith 2001' }] })
     expect(f.emitted('close')).toHaveLength(1)
+  })
+
+  it("Edit settings opens on a set step's values and rewrites that step (#517)", async () => {
+    const save = vi.fn(async () => '')
+    const step = { id: 'hand', kind: 'set', set: [{ parameter: 'Kir/K_o', value: 5.4, reason: 'Smith 2001' }] }
+    const f = mount(WorkflowSetValuesForm, { props: { draft: null, step, save }, global: { stubs } })
+    const [name, value, reason] = f.find('[data-testid="workflow-set-row-0"]').findAll('input')
+    expect([name.element.value, value.element.value, reason.element.value]).toEqual(['Kir/K_o', '5.4', 'Smith 2001'])
+    await value.setValue(5.0)
+    await f.find('[data-testid="workflow-set-save"]').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith({ draft: null, stepId: 'hand', point: false, entries: [
+      { parameter: 'Kir/K_o', value: 5, reason: 'Smith 2001' }] })
   })
 })

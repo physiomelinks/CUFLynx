@@ -15,6 +15,7 @@ const stubs = {
   WorkflowLinkEditor: true,
   WorkflowDraftChoice: true,
   WorkflowSetValuesForm: true,
+  WorkflowChooseParamsForm: true,
   WorkflowSweepForm: true,
   WorkflowFigureForm: true,
   WorkflowStepPrep: true,
@@ -226,6 +227,25 @@ describe('WorkflowView: New workflow (#479)', () => {
       } } },
     })
     expect(v.find('[data-run-blocked]').attributes('data-run-blocked')).toBe('true')
+  })
+})
+
+describe('WorkflowView: Edit settings on a set step or a reduction chosen by hand (#517)', () => {
+  it('opens its own form on the step, not a panel', async () => {
+    const hand = { id: 'hand', kind: 'set', set: [{ parameter: 'm/a', value: 1, reason: 'r' }] }
+    const keep = { id: 'keep', kind: 'reduction', settings: { param_reduction_options: {
+      method: 'manual', parameters: ['m/a'], reason: 'r' } } }
+    const v = view({ steps: [{ id: 'calibration-1' }, hand, keep], editor: {} })
+    const chart = v.findComponent({ name: 'WorkflowDiagram' })
+    chart.vm.$emit('edit-step', 'hand')
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowSetValuesForm' }).props('step')).toEqual(hand)
+    chart.vm.$emit('edit-step', 'keep')
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowChooseParamsForm' }).props('step')).toEqual(keep)
+    chart.vm.$emit('edit-step', 'calibration-1')
+    await flushPromises()
+    expect(v.emitted('select-step')).toEqual([['calibration-1']])
   })
 })
 

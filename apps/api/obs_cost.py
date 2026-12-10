@@ -29,6 +29,7 @@ which was which.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -246,6 +247,10 @@ def _build_engine(obs_data: dict, output_dir: str | None, dt: float):
         pid._refresh_num_weighted_obs_tables()
     except Exception:  # noqa: BLE001 - an obs_data CA cannot use
         return None
+    # Held for a whole evaluation (_ca_evaluate). The engine is shared by every request for
+    # this obs_data and FastAPI runs the routes in a threadpool; an evaluation sets
+    # emulates_features and CA's table of computed items, so two at once read each other's (#521).
+    pid._cuflynx_eval_lock = threading.Lock()
     return pid
 
 
@@ -398,7 +403,17 @@ def _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt, why=None,  # n
             why.append('circulatory_autogen could not read this obs_data '
                        '(check the CA directory in Settings, and that the obs_data parses)')
         return None
+    # One table of computed items across every segment, as CA's own cost loop keeps it
+    # (paramID ~2907). Otherwise CA clears it per segment, and an item whose operation_kwargs
+    # name an item in another sub-experiment raises "has not been computed yet" (#521).
+    # Absent on an older CA, which keeps the per-segment table.
+    accumulating = getattr(pid, "accumulating_temp_results", None)
+    with pid._cuflynx_eval_lock, (accumulating() if accumulating else contextlib.nullcontext()):
+        return _ca_score(pid, outputs_by_experiment, why, feature_values)
 
+
+def _ca_score(pid, outputs_by_experiment, why, feature_values) -> dict | None:
+    """``_ca_evaluate``'s walk over the protocol, inside its lock and CA's one table."""
     obs_info = pid.obs_info
     feature_operands = None
     if feature_values is not None:
@@ -410,6 +425,9 @@ def _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt, why=None,  # n
     pid.emulates_features = feature_values is not None
     # Absent on a CA that predates cost_kwargs; then no data_item can carry any.
     kwargs_for = getattr(pid, "_cost_kwargs_for", None)
+    # A bare get_obs_output_dict clears the table and evaluates every item against the operands
+    # it is handed; inside its own segment it does neither. Absent on an older CA.
+    in_segment = getattr(pid, "evaluating_segment", None)
     num_sub = ca_obs.subexperiment_counts(pid.protocol_info)
     # Bound above the exp/sub/observable triple below. `evaluate` runs on every simulation --
     # every slider move -- so a lookup here is a lookup per observable per sub-experiment per
@@ -444,7 +462,8 @@ def _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt, why=None,  # n
                 denom += int(pid._num_weighted_obs_by_exp_sub[exp][sub])
                 # The scalar observables this segment produced, for the per-item
                 # rows; taken from CA's own evaluation rather than recomputed.
-                const = pid.get_obs_output_dict(operands).get("const")
+                with (in_segment(exp, sub) if in_segment else contextlib.nullcontext()):
+                    const = pid.get_obs_output_dict(operands).get("const")
                 if const is not None:
                     weights = ca_obs.scaled_scalar_weights(pid.protocol_info)[exp][sub]
                     for k, obs_idx in enumerate(scalar_rows):

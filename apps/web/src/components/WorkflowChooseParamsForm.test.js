@@ -36,8 +36,27 @@ describe('WorkflowChooseParamsForm', () => {
     await f.find('[data-testid="workflow-choose-params-reason"]').setValue(' only beta is constrained ')
     await button().trigger('click')
     await flushPromises()
-    expect(save).toHaveBeenCalledWith({ draft: 'new-1', parameters: ['m/beta'], reason: 'only beta is constrained' })
+    expect(save).toHaveBeenCalledWith({ draft: 'new-1', stepId: null, parameters: ['m/beta'],
+      reason: 'only beta is constrained' })
     expect(f.emitted('close')).toHaveLength(1)
+  })
+
+  it("Edit settings opens on a reduction's own choice, from its own file, and rewrites it (#517)", async () => {
+    const save = vi.fn(async () => '')
+    const load = vi.fn(async () => CANDIDATES)
+    const step = { id: 'keep', kind: 'reduction', settings: { param_reduction_options: {
+      method: 'manual', parameters: ['m/alpha'], reason: 'only alpha' } } }
+    const f = form({ draft: null, step, load, save })
+    await flushPromises()
+    expect(load).toHaveBeenCalledWith('keep')
+    expect(f.find('[data-testid="workflow-choose-param-m/alpha"]').element.checked).toBe(true)
+    expect(f.find('[data-testid="workflow-choose-params-reason"]').element.value).toBe('only alpha')
+    await f.find('[data-testid="workflow-choose-param-m/beta"]').setValue(true)
+    await f.find('[data-testid="workflow-choose-params-save"]').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith({ draft: null, stepId: 'keep', parameters: ['m/alpha', 'm/beta'],
+      reason: 'only alpha' })
+    expect(f.text()).toContain('to fix a value instead')
   })
 
   it("shows why it cannot list them (no params_for_id) or CA's refusal", async () => {
