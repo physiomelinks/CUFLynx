@@ -7,29 +7,53 @@
  * together, it is the curve the points were read from: each item's value
  * against the protocol input that differs between its experiments.
  */
-import { listDataFigures, listInputPlaces, listProtocolInputs } from '@physiomelinks/protocol-kit'
+import {
+  DATA_ITEM_VOCABULARY,
+  listDataFigures,
+  listInputPlaces,
+  listProtocolInputs,
+} from '@physiomelinks/protocol-kit'
 import { isPlottableOverlay, modelFeatureFor, obsModelVar, unitForVars } from './plot'
+
+/**
+ * The kit's vocabulary with the obs_data's own operations too. The kit leaves an item with an
+ * operation of the user's own out of every figure, as its editor cannot edit one; a plot only
+ * needs the grouping, and its model value comes from the backend, which runs any operation.
+ */
+function plottingVocabulary(obsData) {
+  const known = new Set(DATA_ITEM_VOCABULARY.operations.map(({ name }) => name))
+  const own = [...new Set((obsData?.data_items ?? [])
+    .map((item) => item?.operation).filter((name) => name && !known.has(name)))]
+  if (!own.length) return DATA_ITEM_VOCABULARY
+  return { ...DATA_ITEM_VOCABULARY,
+    operations: [...DATA_ITEM_VOCABULARY.operations, ...own.map((name) => ({ name }))] }
+}
 
 const placeOf = (item) => `${Number(item.experiment_idx ?? 0)}:${Number(item.subexperiment_idx ?? 0)}`
 
 /**
- * The groups of `obsData`'s data items that span more than one experiment, as
- * `[{ name, unit, indices }]`, with `indices` the items' places in data_items. A
- * group within one experiment is left out: its time course already draws it as
- * points.
+ * The groups of `obsData`'s data items measured at several settings of the protocol, as
+ * `[{ name, unit, indices }]`, with `indices` the items' places in data_items: a group that
+ * spans experiments, or one within one experiment whose sub-experiments a params_to_change
+ * input steps through (a ratio at each ATP concentration). A group within one experiment and
+ * no such input is left out: its time course already draws it as points, where they were
+ * measured.
  */
 export function groupedItemFigures(obsData) {
   const items = obsData?.data_items ?? []
-  return listDataFigures(obsData)
+  return listDataFigures(obsData, plottingVocabulary(obsData))
     .filter((figure) => figure.kind === 'points')
     .map((figure) => ({
       name: figure.name,
       unit: figure.shared.unit ?? '',
       indices: figure.points.map((point) => point.index),
     }))
-    .filter(({ indices }) =>
-      isPlottableOverlay(items[indices[0]] ?? {}) &&
-      new Set(indices.map((i) => Number(items[i]?.experiment_idx ?? 0))).size > 1)
+    .filter(({ indices }) => {
+      const members = indices.map((i) => items[i] ?? {})
+      if (!isPlottableOverlay(members[0])) return false
+      if (new Set(members.map((item) => Number(item.experiment_idx ?? 0))).size > 1) return true
+      return new Set(members.map(placeOf)).size > 1 && chooseInputAxis(obsData, members) !== null
+    })
 }
 
 /**

@@ -53,11 +53,44 @@ describe('groupedItemFigures', () => {
     expect(figures[0]).toMatchObject({ name: 'peak I_Na', unit: 'nA', indices: [0, 1, 2] })
   })
 
-  it('leaves out a group within one experiment', () => {
+  it('leaves out a group within one experiment that no input steps through', () => {
     const study = ivStudy()
     for (const item of study.data_items) item.experiment_idx = 0
     study.data_items.forEach((item, i) => { item.subexperiment_idx = i % 2 })
+    study.protocol_info.params_to_change['membrane/V_hold'][0] = [-80, -80]
     expect(groupedItemFigures(study)).toEqual([])
+  })
+
+  it("groups one experiment's items when its sub-experiments step an input", () => {
+    // a ratio at each ATP concentration, one sub-experiment each, as in a K_ATP study
+    const ratio = (s, value) => ({
+      data_item_name: `atp_${s}`,
+      data_type: 'constant',
+      operands: ['Katp/I_Katp'],
+      operation: 'calculate_two_observable_division_series',
+      operation_kwargs: { denominator: 'ref' },
+      item_name_for_plotting: 'ATP_dependence',
+      plot_type: 'horizontal',
+      unit: 'dimensionless',
+      value,
+      std: 1,
+      experiment_idx: 0,
+      subexperiment_idx: s,
+    })
+    const study = {
+      protocol_info: {
+        sim_times: [[1, 1, 1, 1]],
+        params_to_change: { 'ip/ATP_conc': [[0.001, 0.01, 0.1, 1]], 'ip/K_i': [[140, 140, 140, 140]] },
+      },
+      data_items: [ratio(1, 0.9), ratio(2, 0.7), ratio(3, 0.1)],
+    }
+    expect(groupedItemFigures(study)).toEqual([
+      { name: 'ATP_dependence', unit: 'dimensionless', indices: [0, 1, 2] }])
+    const items = study.data_items.map((item, i) => ({ ...item, model_value: [0.8, 0.5, 0.2][i] }))
+    const { cells } = groupedItemCells(study, items, [])
+    expect(cells[0].xLabel).toBe('ip/ATP_conc')
+    expect(cells[0].featureItems.map((item) => [item.input_x, item.model_value]))
+      .toEqual([[0.01, 0.8], [0.1, 0.5], [1, 0.2]])
   })
 
   it('leaves out a group drawn with no marker', () => {
