@@ -799,7 +799,7 @@ describe('WorkflowDiagram', () => {
     const c = chart({ steps, details: {}, states: {}, results: {} })
     const box = c.find('[data-testid="workflow-node-keep"]')
     expect(box.classes()).toContain('chosen')
-    expect(box.text()).toContain('chosen by hand · 2 parameters')
+    expect(box.text()).toContain('2 to calibrate · chosen by hand')
     expect(box.text()).toContain('alpha, beta')
   })
 

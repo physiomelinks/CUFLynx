@@ -885,6 +885,8 @@ const workflowEditor = {
   },
   setValues: (form) => wf.setValues(form),
   setValueOrigin: (form) => wf.setValueOrigin(form),
+  // a new calibration step fits the study's obs_data
+  calibrateValue: (form) => wf.calibrateValue({ ...form, modelId: model.modelId.value }),
   combine: (form) => wf.combine(form),
   makeFigure: (form) => wf.makeFigure(form),
   figureFunctions: () => workflowFigureFunctions(),
@@ -894,7 +896,7 @@ const workflowEditor = {
   plotFigure: (form) => plotWorkflowFigure(form),
   // a reduction chosen by hand keeps entries of the study's params_for_id
   chooseParameters: (form) => wf.chooseParameters({ ...form, modelId: model.modelId.value }),
-  reductionCandidates: () => workflowReductionCandidates(model.modelId.value),
+  reductionCandidates: (stepId = null) => workflowReductionCandidates(model.modelId.value, stepId),
   // a simulation's protocol is the study's obs_data unless its form names a file
   makeSweep: (form) => wf.makeSweep({ ...form, modelId: model.modelId.value }),
   chooseDraft: (draft) => wf.chooseDraft(draft),

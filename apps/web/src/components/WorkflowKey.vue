@@ -10,7 +10,7 @@
     <div class="wf-key" aria-label="Colour key">
       <span class="k cal">calibrated: an optimiser fitted it</span>
       <span class="k hand">set by hand</span>
-      <span class="k chosen">parameters chosen by hand</span>
+      <span class="k chosen">parameters to calibrate, chosen by hand</span>
       <span class="k measured">measured: from a cited source</span>
       <span class="k derived">derived from data</span>
       <span class="k analysis">analysis</span>

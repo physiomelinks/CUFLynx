@@ -170,7 +170,8 @@ function tag(step) {
   const n = (props.details[step.id]?.calibrates ?? []).length
   if (byHand(step)) {
     const n = (step.settings.param_reduction_options.parameters ?? []).length
-    return `chosen by hand · ${n} parameter${n === 1 ? '' : 's'}`
+    // which parameters a calibration fits, not their values (#517)
+    return `${n} to calibrate · chosen by hand`
   }
   const parts = [TAGS[kind] ?? kind]
   if (kind === 'set') parts.push(step.point ? 'point only' : `${(step.set ?? []).length} values`)

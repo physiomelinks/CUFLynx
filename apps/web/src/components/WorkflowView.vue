@@ -226,6 +226,11 @@ const sweepDraft = ref(null)
 const OUTPUT_FORMS = { figure: 'figure', simulate: 'sweep', sweep: 'sweep' }
 const editedFigure = ref(null)
 const editedSweep = ref(null)
+// a set step, and a reduction chosen by hand, whose form is open on it (#517)
+const editedSet = ref(null)
+const editedReduction = ref(null)
+const byHand = (step) => step?.kind === 'reduction'
+  && step.settings?.param_reduction_options?.method === 'manual'
 const stepById = (id) => (id ? props.steps.find((s) => s.id === id) ?? null : null)
 const editedFigureStep = computed(() => stepById(editedFigure.value))
 const editedSweepStep = computed(() => stepById(editedSweep.value))
@@ -237,11 +242,15 @@ const editedSweepStep = computed(() => stepById(editedSweep.value))
  * left opens on it (`select-step`). Returns which form opened ('figure', 'sweep') or null.
  */
 function editStep(id) {
-  const form = OUTPUT_FORMS[stepById(id)?.kind]
+  const step = stepById(id)
+  const form = OUTPUT_FORMS[step?.kind] ?? (step?.kind === 'set' ? 'set'
+    : byHand(step) ? 'reduction' : null)
   if (form === 'figure') editedFigure.value = id
   else if (form === 'sweep') editedSweep.value = id
+  else if (form === 'set') editedSet.value = step
+  else if (form === 'reduction') editedReduction.value = step
   else emit('select-step', id)
-  return form ?? null
+  return form
 }
 defineExpose({ editStep })
 function openSweep(id) {
@@ -599,8 +608,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :boxes="origins?.boxes ?? []"
           :origin-kinds="origins?.editable && editor ? (origins.origins ?? []) : []"
           :save-origin="(form) => editor ? editor.setValueOrigin(form) : Promise.resolve('editing is not available')"
+          :calibrate-value="(form) => editor?.calibrateValue ? editor.calibrateValue(form) : Promise.resolve('editing is not available')"
+          :calibrations="steps.filter((s) => (s.kind ?? 'calibration') === 'calibration').map((s) => s.id)"
           @close="clickedEdge = null; clickedFigure = null; clickedOrigin = null"
           @step="(id) => { clickedOrigin = null; emit('open-step', id) }"
+          @edit-step="(id) => { clickedOrigin = null; editStep(id) }"
           @open-origin="onOrigin"
         />
         <WorkflowDraftChoice
@@ -613,17 +625,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         />
         <WorkflowSetValuesForm
           :draft="setDraft"
+          :step="setDraft ? null : editedSet"
           :parameters-offered="parametersOffered"
           :save="(form) => editor ? editor.setValues(form) : Promise.resolve('editing is not available')"
           :busy="busy || running"
-          @close="setDraft = null"
+          @close="setDraft = null; editedSet = null"
         />
         <WorkflowChooseParamsForm
           :draft="choosingParams"
-          :load="() => editor ? editor.reductionCandidates() : Promise.reject(new Error('editing is not available'))"
-          :save="async (form) => { const why = editor ? await editor.chooseParameters(form) : 'editing is not available'; if (!why) onParamsChosen(); return why }"
+          :step="choosingParams ? null : editedReduction"
+          :load="(stepId) => editor ? editor.reductionCandidates(stepId) : Promise.reject(new Error('editing is not available'))"
+          :save="async (form) => { const why = editor ? await editor.chooseParameters(form) : 'editing is not available'; if (!why && form.draft) onParamsChosen(); return why }"
           :busy="busy || running"
-          @close="choosingParams = null"
+          @close="choosingParams = null; editedReduction = null"
         />
         <WorkflowCombineForm
           :draft="combineDraft"
