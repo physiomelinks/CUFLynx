@@ -491,6 +491,26 @@ export function attachModelValues(items, cost, allItems) {
   })
 }
 
+/**
+ * The model's value of an item's feature: the backend's (`model_value`), which
+ * is what the cost scores and covers operations this file cannot compute, else
+ * `computeFeature` over the window its operation reduces (#347) -- `window`, or
+ * its sub-experiment of `subexpTimes` narrowed by any start_frac/end_frac.
+ *
+ * @returns {{value: number, at: number|null}|null}
+ */
+export function modelFeatureFor(item, { time = [], values = [], subexpTimes = [], window = null } = {}) {
+  const model = modelValueOf(item)
+  if (model != null) return { value: model, at: null }
+  const { lo, hi } = window ?? constantLineRange(item, {
+    xMin: time.length ? time[0] : 0,
+    xMax: time.length ? time[time.length - 1] : 1,
+    subexpTimes,
+  })
+  const windowed = sliceByTime(time, values, lo, hi)
+  return computeFeature(item.operation, windowed.time, windowed.values)
+}
+
 /** An item's backend model value (`attachModelValues`), or null. */
 function modelValueOf(item) {
   const v = item?.model_value
@@ -938,15 +958,12 @@ export function buildChartData(simResult, options = {}) {
   // The model's value of an item's feature over the window its operation reduces
   // (#347): its sub-experiment, narrowed by any start_frac/end_frac.
   const windowOf = (item) => constantLineRange(item, { xMin, xMax, subexpTimes })
-  const featureOf = (item, lo, hi) => {
-    const fullSeries = outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? []
-    // The backend's value is the one the cost scores, and covers operations this
-    // file cannot compute; the local one is the fallback.
-    const model = modelValueOf(item)
-    if (model != null) return { value: model, at: null }
-    const windowed = sliceByTime(time, fullSeries, lo, hi)
-    return computeFeature(item.operation, windowed.time, windowed.values)
-  }
+  const featureOf = (item, lo, hi) =>
+    modelFeatureFor(item, {
+      time,
+      values: outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? [],
+      window: { lo, hi },
+    })
 
   const grouped = pointGroups(dataItems, subexpTimes)
   const inGroup = new Set([...grouped.values()].flat())
@@ -1086,6 +1103,9 @@ const ERROR_CAP = 0.08
  * (half the closest spacing beyond the outer ticks) and `yRange` (obs +- std and
  * the model, which Chart.js would not cover on its own: it scales to the points,
  * not to their std).
+ *
+ * Items that all carry a numeric `input_x` (a group measured across experiments,
+ * `groupedItemCells`) are plotted at it instead, a tick on each.
  */
 export function buildFeatureChartData(items, { input = null } = {}) {
   const obs = []
@@ -1093,11 +1113,15 @@ export function buildFeatureChartData(items, { input = null } = {}) {
   const bars = []
   let yMin = Infinity
   let yMax = -Infinity
+  const byItem = !!items?.length && items.every((item) => Number.isFinite(item.input_x))
   const xOf = (s) => (input ? Number(input.values[s]) : s)
-  const xTicks = input
-    ? [...new Set(input.values.map(Number))].sort((a, b) => a - b)
-    : [...Array(Math.max(0, ...(items ?? []).map((d) => Number(d.subexperiment_idx ?? 0))) + 1).keys()]
-  const spacing = input ? Math.min(...xTicks.slice(1).map((x, i) => x - xTicks[i])) : 1
+  const xTicks = byItem
+    ? [...new Set(items.map((item) => item.input_x))].sort((a, b) => a - b)
+    : input
+      ? [...new Set(input.values.map(Number))].sort((a, b) => a - b)
+      : [...Array(Math.max(0, ...(items ?? []).map((d) => Number(d.subexperiment_idx ?? 0))) + 1).keys()]
+  const gaps = xTicks.slice(1).map((x, i) => x - xTicks[i])
+  const spacing = gaps.length ? Math.min(...gaps) : 1
   const cover = (...ys) => {
     for (const y of ys) {
       if (y < yMin) yMin = y
@@ -1106,7 +1130,7 @@ export function buildFeatureChartData(items, { input = null } = {}) {
   }
   const gap = () => ({ x: NaN, y: NaN })
   for (const item of items ?? []) {
-    const x = xOf(Number(item.subexperiment_idx ?? 0))
+    const x = byItem ? item.input_x : xOf(Number(item.subexperiment_idx ?? 0))
     if (!Number.isFinite(x)) continue
     const name = item.data_item_name ?? item.item_name_for_plotting ?? 'obs'
     const value = Number(item.value)
