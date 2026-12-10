@@ -276,10 +276,8 @@ const progressText = computed(() => {
     </template>
 
     <template v-else>
-      <div class="wf-header">
-        <!-- no close here: the Workflow bar's Exit workflows is the one way out -->
-        <strong data-testid="workflow-name">{{ workflow.workflow_name }}</strong>
-      </div>
+      <!-- no header: the workflow's name is in the Workflow bar and the picker above, and the
+           bar's Exit workflows is the one way out -->
       <div v-if="running" class="wf-running" data-testid="workflow-running">
         <i class="pi pi-spin pi-spinner" aria-hidden="true" />
         <span class="wf-progress" data-testid="workflow-progress">{{ progressText }}</span>
@@ -473,29 +471,31 @@ const progressText = computed(() => {
         />
         <Button
           v-if="selectedStep"
-          :label="`Run from ${selectedStep.id}`"
+          label="Run from here"
           size="small"
           outlined
           :disabled="!canRun || coresInvalid"
+          :title="`Run ${selectedStep.id} and every step after it`"
           data-testid="workflow-run-from"
           @click="run({ fromStep: selectedStep.id })"
         />
         <Button
           v-if="selectedStep"
-          :label="`Run up to ${selectedStep.id}`"
+          label="Run up to here"
           size="small"
           outlined
           :disabled="!canRun || coresInvalid"
-          title="Every step it takes from, then it"
+          :title="`Every step ${selectedStep.id} takes from, then ${selectedStep.id}`"
           data-testid="workflow-run-to"
           @click="run({ toStep: selectedStep.id })"
         />
         <Button
           v-if="selectedStep"
-          :label="`Run only ${selectedStep.id}`"
+          label="Run only this"
           size="small"
           outlined
           :disabled="!canRun || coresInvalid"
+          :title="`Run ${selectedStep.id} alone, from the results it takes`"
           data-testid="workflow-run-only"
           @click="run({ only: selectedStep.id })"
         />
@@ -683,11 +683,6 @@ const progressText = computed(() => {
 .wf-open-controls {
   flex: 1;
   min-width: 18rem;
-}
-.wf-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
 }
 .wf-steps {
   margin: 0;
