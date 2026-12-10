@@ -53,7 +53,7 @@ describe('groupedItemFigures', () => {
     expect(figures[0]).toMatchObject({ name: 'peak I_Na', unit: 'nA', indices: [0, 1, 2] })
   })
 
-  it('leaves out a group within one experiment that no input steps through', () => {
+  it('leaves out a group within one experiment', () => {
     const study = ivStudy()
     for (const item of study.data_items) item.experiment_idx = 0
     study.data_items.forEach((item, i) => { item.subexperiment_idx = i % 2 })
@@ -61,7 +61,7 @@ describe('groupedItemFigures', () => {
     expect(groupedItemFigures(study)).toEqual([])
   })
 
-  it("groups one experiment's items when its sub-experiments step an input", () => {
+  it("leaves one experiment's items to its own chart even when an input steps through them", () => {
     // a ratio at each ATP concentration, one sub-experiment each, as in a K_ATP study
     const ratio = (s, value) => ({
       data_item_name: `atp_${s}`,
@@ -84,13 +84,7 @@ describe('groupedItemFigures', () => {
       },
       data_items: [ratio(1, 0.9), ratio(2, 0.7), ratio(3, 0.1)],
     }
-    expect(groupedItemFigures(study)).toEqual([
-      { name: 'ATP_dependence', unit: 'dimensionless', indices: [0, 1, 2] }])
-    const items = study.data_items.map((item, i) => ({ ...item, model_value: [0.8, 0.5, 0.2][i] }))
-    const { cells } = groupedItemCells(study, items, [])
-    expect(cells[0].xLabel).toBe('ip/ATP_conc')
-    expect(cells[0].featureItems.map((item) => [item.input_x, item.model_value]))
-      .toEqual([[0.01, 0.8], [0.1, 0.5], [1, 0.2]])
+    expect(groupedItemFigures(study)).toEqual([])
   })
 
   it('leaves out a group drawn with no marker', () => {
@@ -159,26 +153,29 @@ describe('groupedItemCells', () => {
 })
 
 describe('buildFeatureChartData against an input', () => {
-  it('places points at input_x and joins the model in input order', () => {
+  it('places points at input_x, a tick on each, the model as rings with no line', () => {
     const items = [
       { data_item_name: 'a', value: 1, std: 0.5, model_value: 2, input_x: 10 },
       { data_item_name: 'b', value: 3, model_value: 1, input_x: -10 },
     ]
-    const { datasets, xRange } = buildFeatureChartData(items)
-    const [obs, model] = datasets
+    const { datasets, xRange, xTicks } = buildFeatureChartData(items)
+    const obs = datasets.find((d) => d.kind === 'obs-points')
+    const model = datasets.find((d) => d.kind === 'calc-points')
     expect(obs.data.map((p) => p.x)).toEqual([10, -10])
-    expect(model.data.map((p) => p.x)).toEqual([-10, 10])
-    expect(model.showLine).toBe(true)
-    expect(xRange.min).toBeLessThan(-10)
-    expect(xRange.max).toBeGreaterThan(10)
+    expect(model.data.map((p) => p.x)).toEqual([10, -10])
+    expect(model.showLine).toBeFalsy()
+    expect(xTicks).toEqual([-10, 10])
+    expect(xRange).toEqual({ min: -20, max: 20 })
   })
 
-  it('keeps time placement when an item has no input_x', () => {
-    const items = [{ data_item_name: 'a', value: 1, model_value: 2 }]
-    const { datasets, xRange } = buildFeatureChartData(items, { time: [0, 4] })
-    expect(datasets[0].data[0].x).toBe(2)
-    expect(datasets[1].showLine).toBe(false)
-    expect(xRange).toEqual({ min: 0, max: 4 })
+  it('falls back to the sub-experiment index when an item has no input_x', () => {
+    const items = [
+      { data_item_name: 'a', value: 1, model_value: 2, input_x: 10, subexperiment_idx: 1 },
+      { data_item_name: 'b', value: 3, model_value: 1, subexperiment_idx: 0 },
+    ]
+    const { datasets, xTicks } = buildFeatureChartData(items)
+    expect(datasets.find((d) => d.kind === 'obs-points').data.map((p) => p.x)).toEqual([1, 0])
+    expect(xTicks).toEqual([0, 1])
   })
 })
 
