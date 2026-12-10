@@ -1,6 +1,8 @@
 import {
+  defaultPlotType,
   expandShape,
   normaliseShape,
+  readDataItem,
   SEPARATE_VS_PARAMS_TO_CHANGE,
   SEPARATE_VS_SUBEXP,
   subexpInput,
@@ -143,17 +145,19 @@ export function emulatorFeatureFor(features, item) {
 /**
  * Every `plot_type` libcuflynx draws a data_item with (its obs_data parser's rule):
  * `plot_type` is one type or a list of them, so one constant can be drawn on its
- * trace and in a chart of its own. A missing key takes the data_type's default --
- * `horizontal` for a constant -- while `""`, `null` or `"none"` (alone or in the
- * list) means "draw no marker" and is dropped.
+ * trace and in a chart of its own. A missing key takes libcuflynx's default for the
+ * item in `document` (its obs_data: protocol-kit's `defaultPlotType`, Q-0370), else
+ * the data_type's own -- `horizontal` for a constant -- while `""`, `null` or
+ * `"none"` (alone or in the list) means "draw no marker" and is dropped.
  */
-export function overlayPlotTypes(item) {
+export function overlayPlotTypes(item, document = null) {
   if (item && 'plot_type' in item) {
     const raw = Array.isArray(item.plot_type) ? item.plot_type : [item.plot_type]
     return raw.filter((pt) => !(pt == null || ['', 'none', 'null'].includes(String(pt).toLowerCase()))).map(String)
   }
   const dt = item?.data_type
-  if (dt === 'constant' || dt === 'plot_dist') return ['horizontal']
+  if (dt === 'constant') return defaultPlotType(readDataItem(item), document) ?? ['horizontal']
+  if (dt === 'plot_dist') return ['horizontal']
   if (dt === 'series' || dt === 'frequency') return [dt]
   return []
 }
@@ -549,80 +553,42 @@ export function featureInput(plotType, paramsToChange, experiment = 0) {
 }
 
 /**
- * CA's built-in operations whose result is in the operand's own units, so it can
- * be read against the operand's trace. Only consulted when the item's or the
- * operand's unit is unknown: otherwise the units themselves decide.
+ * Whether a data_item is drawn over its operand's trace: a constant when its
+ * plot_types (`overlayPlotTypes`, with libcuflynx's default from `document`) name a
+ * type other than separate_vs_*. Series items are drawn as before.
  */
-const SAME_SCALE_OPERATIONS = new Set([
-  'max', 'min', 'mean', 'max_in_range', 'min_in_range', 'mean_in_range',
-  'max_first_half', 'steady_state_avg', 'steady_state_min', 'max_minus_min',
-  'max_minus_min_in_range', 'max_minus_mean_in_range', 'mean_in_range_minus_initial',
-  'abs_diff_start_to_last_quarter', 'addition', 'subtraction', 'V_plateau',
-  'mean_AP_threshold', 'calc_min_peak', 'min_between_first_two_spikes',
-  'AHP_minus_steady_state_min',
-])
-
-/**
- * Whether a constant's unit differs from its operand's model unit (`units`,
- * qname -> unit): true or false, or null when either is unknown.
- */
-export function unitDiffersFromOperand(item, units) {
-  const own = String(item?.unit ?? '').trim()
-  const operand = String(units?.[obsModelVar(item ?? {})] ?? '').trim()
-  if (!own || !operand) return null
-  return own !== operand
-}
-
-/**
- * Whether a data_item is drawn over its operand's trace. A constant with a
- * plot_type is when that names a type other than separate_vs_* (a list can name
- * both). With no plot_type it is unless its unit differs from its operand's
- * (`units`, qname -> unit); with either unit unknown, unless its operation is
- * outside `SAME_SCALE_OPERATIONS`. Series items are drawn as before.
- */
-export function isSameScaleItem(item, units = null) {
+export function isSameScaleItem(item, document = null) {
   if (item?.data_type !== 'constant') return true
-  if ('plot_type' in item) return overlayPlotTypes(item).some((pt) => !SEPARATE_PLOT_TYPES.has(pt))
-  const differs = unitDiffersFromOperand(item, units)
-  if (differs != null) return !differs
-  return !item.operation || SAME_SCALE_OPERATIONS.has(item.operation)
+  return overlayPlotTypes(item, document).some((pt) => !SEPARATE_PLOT_TYPES.has(pt))
 }
 
 /**
  * Whether a constant data_item gets a chart of its own (`offScaleGroups`,
- * `buildFeatureChartData`): its plot_type names a separate_vs_* type. With no
- * plot_type, libcuflynx's default (Q-0370): when `isSameScaleItem` keeps it off its
- * trace, and when it is in its operand's unit and its experiment's protocol varies
- * (`protocolInfo` has an input for it to be drawn against, or several sub-experiments),
- * where it is drawn on its trace as well.
+ * `buildFeatureChartData`): its plot_types (`overlayPlotTypes`, with libcuflynx's
+ * default from `document`) name a separate_vs_* type.
  */
-export function hasSeparateChart(item, units = null, protocolInfo = null) {
+export function hasSeparateChart(item, document = null) {
   if (item?.data_type !== 'constant') return false
-  if ('plot_type' in item) return overlayPlotTypes(item).some((pt) => SEPARATE_PLOT_TYPES.has(pt))
-  if (!isSameScaleItem(item, units)) return true
-  const e = Number(item.experiment_idx ?? 0)
-  const varies = !!subexpInput(protocolInfo?.params_to_change, e) || (protocolInfo?.sim_times?.[e]?.length ?? 0) > 1
-  return varies && unitDiffersFromOperand(item, units) === false
+  return overlayPlotTypes(item, document).some((pt) => SEPARATE_PLOT_TYPES.has(pt))
 }
 
 /**
  * The constants of `items` that get a chart of their own (`hasSeparateChart`, with
- * the experiments' `protocolInfo`),
- * grouped one chart each: `[{ key, name, unit, plotType, items }]` in
+ * the obs_data `document` they come from), grouped one chart each: `[{ key, name, unit, plotType, items }]` in
  * first-appearance order. A group is named by `item_name_for_plotting`, else by
  * its trace (or first operand) and operation, so the same feature measured on
  * several sub-experiments shares one chart. `plotType` is the first separate_vs_*
  * plot_type its items name, else null (`featureInput` decides the axis).
  */
-export function offScaleGroups(items, units = null, protocolInfo = null) {
+export function offScaleGroups(items, document = null) {
   const groups = new Map()
   for (const item of items ?? []) {
-    if (!hasSeparateChart(item, units, protocolInfo) || !isPlottableOverlay(item)) continue
+    if (!hasSeparateChart(item, document) || !isPlottableOverlay(item)) continue
     const subject = item.trace_name_for_plotting ?? (item.operands ?? [])[0] ?? item.data_item_name ?? 'obs'
     const name = item.item_name_for_plotting || `${subject} (${item.operation})`
     if (!groups.has(name)) groups.set(name, { key: name, name, unit: item.unit ?? '', plotType: null, items: [] })
     const group = groups.get(name)
-    group.plotType ??= overlayPlotTypes(item).find((pt) => SEPARATE_PLOT_TYPES.has(pt)) ?? null
+    group.plotType ??= overlayPlotTypes(item, document).find((pt) => SEPARATE_PLOT_TYPES.has(pt)) ?? null
     group.items.push(item)
   }
   return [...groups.values()]

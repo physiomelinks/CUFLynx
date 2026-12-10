@@ -31,7 +31,6 @@ import {
   offScaleGroups,
   buildFeatureChartData,
   modelFeatureFor,
-  unitDiffersFromOperand,
   SEPARATE_VS_SUBEXP,
   SEPARATE_VS_PARAMS_TO_CHANGE,
   subexpInput,
@@ -1379,7 +1378,13 @@ describe('features scored off the operand scale', () => {
     expect(datasets.find((d) => d.kind === 'calc-points').data.map((p) => p.y)).toEqual(items.map((_, s) => s))
   })
 
-  it('reads only whitelisted constants against the operand trace when units are unknown', () => {
+  // An obs_data document with a recorded trace of cell/I in fA, as libcuflynx reads the
+  // trace's unit (it reads no model units).
+  const trace = { data_item_name: 'I', data_type: 'series', unit: 'fA', operands: ['cell/I'] }
+  const doc = (protocolInfo = {}, dataItems = [trace]) => ({ data_items: dataItems, protocol_info: protocolInfo })
+  const twoSubs = { sim_times: [[1, 2]] }
+
+  it('reads a constant with no recorded trace against it by its operation', () => {
     expect(isSameScaleItem(peak)).toBe(true)
     expect(isSameScaleItem({ data_type: 'constant' })).toBe(true)
     expect(isSameScaleItem({ data_type: 'constant', operation: 'max_minus_min_in_range' })).toBe(true)
@@ -1388,70 +1393,62 @@ describe('features scored off the operand scale', () => {
     expect(isSameScaleItem({ data_type: 'series', operation: 'calculate_period' })).toBe(true)
   })
 
-  it('decides by unit when the item and its operand both have one', () => {
-    const units = { 'cell/I': 'fA' }
-    expect(unitDiffersFromOperand(ratio(0, 0.9), units)).toBe(true)
-    expect(unitDiffersFromOperand({ ...peak, unit: 'fA' }, units)).toBe(false)
-    expect(unitDiffersFromOperand(peak, units)).toBe(null)
-    expect(unitDiffersFromOperand(ratio(0, 0.9), {})).toBe(null)
+  it('decides by the unit of a series item on the same operand when there is one', () => {
     // A unit of its own moves even a whitelisted operation off the trace ...
-    expect(isSameScaleItem({ ...peak, unit: 'pA' }, units)).toBe(false)
-    // ... and the operand's unit keeps an unlisted one on it.
-    expect(isSameScaleItem(ratio(0, 0.9, { unit: 'fA' }), units)).toBe(true)
-    expect(isSameScaleItem(ratio(0, 0.9), units)).toBe(false)
+    expect(isSameScaleItem({ ...peak, unit: 'pA' }, doc())).toBe(false)
+    // ... and the trace's unit keeps an unlisted one on it.
+    expect(isSameScaleItem(ratio(0, 0.9, { unit: 'fA' }), doc())).toBe(true)
+    expect(isSameScaleItem(ratio(0, 0.9), doc())).toBe(false)
   })
 
   it('follows an explicit plot_type over the units', () => {
-    const units = { 'cell/I': 'fA' }
-    expect(isSameScaleItem({ ...peak, unit: 'fA', plot_type: SEPARATE_VS_SUBEXP }, units)).toBe(false)
-    expect(isSameScaleItem(ratio(0, 0.9, { plot_type: 'horizontal' }), units)).toBe(true)
-    expect(offScaleGroups([{ ...peak, unit: 'fA', plot_type: SEPARATE_VS_SUBEXP }], units)).toHaveLength(1)
+    expect(isSameScaleItem({ ...peak, unit: 'fA', plot_type: SEPARATE_VS_SUBEXP }, doc())).toBe(false)
+    expect(isSameScaleItem(ratio(0, 0.9, { plot_type: 'horizontal' }), doc())).toBe(true)
+    expect(offScaleGroups([{ ...peak, unit: 'fA', plot_type: SEPARATE_VS_SUBEXP }], doc())).toHaveLength(1)
   })
 
   it('draws an item whose plot_type is a list on its trace and in a chart of its own', () => {
-    const units = { 'cell/I': 'fA' }
     const both = { ...peak, unit: 'fA', plot_type: [SEPARATE_VS_PARAMS_TO_CHANGE, 'horizontal'] }
     expect(overlayPlotTypes(both)).toEqual([SEPARATE_VS_PARAMS_TO_CHANGE, 'horizontal'])
     // The trace draws it with its on-trace type, whatever the list's order.
     expect(overlayPlotType(both)).toBe('horizontal')
     expect(isPlottableOverlay(both)).toBe(true)
-    expect(isSameScaleItem(both, units)).toBe(true)
-    expect(hasSeparateChart(both, units)).toBe(true)
-    const [group] = offScaleGroups([both], units)
+    expect(isSameScaleItem(both, doc())).toBe(true)
+    expect(hasSeparateChart(both, doc())).toBe(true)
+    const [group] = offScaleGroups([both], doc())
     expect(group.plotType).toBe(SEPARATE_VS_PARAMS_TO_CHANGE)
     expect(group.items).toEqual([both])
     // "none" in a list is dropped; a list of only separate types stays off the trace.
     const separateOnly = { ...peak, plot_type: ['none', SEPARATE_VS_SUBEXP] }
     expect(overlayPlotTypes(separateOnly)).toEqual([SEPARATE_VS_SUBEXP])
-    expect(isSameScaleItem(separateOnly, units)).toBe(false)
-    expect(hasSeparateChart(separateOnly, units)).toBe(true)
+    expect(isSameScaleItem(separateOnly, doc())).toBe(false)
+    expect(hasSeparateChart(separateOnly, doc())).toBe(true)
     // An empty list draws nothing, as plot_type "none" does.
     const none = { ...peak, plot_type: [] }
     expect([isPlottableOverlay(none), isSameScaleItem(none), hasSeparateChart(none)]).toEqual([false, false, false])
-    // A string still works, and an item with no plot_type is unchanged.
-    expect(hasSeparateChart({ ...peak, unit: 'fA', plot_type: 'horizontal' }, units)).toBe(false)
-    expect(hasSeparateChart(ratio(0, 0.9), units)).toBe(true)
-    expect(hasSeparateChart(peak, units)).toBe(false)
+    // A string still works.
+    expect(hasSeparateChart({ ...peak, unit: 'fA', plot_type: 'horizontal' }, doc())).toBe(false)
   })
 
   it("gives a constant with no plot_type libcuflynx's default by unit and protocol (Q-0370)", () => {
-    const units = { 'cell/I': 'fA' }
     const sameUnit = { ...peak, unit: 'fA' }
-    const twoSubs = { sim_times: [[1, 2]] }
-    // In its operand's unit and a protocol that varies: on its trace and on a chart of its own.
-    expect([isSameScaleItem(sameUnit, units), hasSeparateChart(sameUnit, units, twoSubs)]).toEqual([true, true])
+    // In its trace's unit and a protocol with several sub-experiments: on its trace and on a chart of its own.
+    expect(overlayPlotTypes(sameUnit, doc(twoSubs))).toEqual([SEPARATE_VS_SUBEXP, 'horizontal'])
+    expect([isSameScaleItem(sameUnit, doc(twoSubs)), hasSeparateChart(sameUnit, doc(twoSubs))]).toEqual([true, true])
     // ... a single sub-experiment: on its trace only.
-    expect(hasSeparateChart(sameUnit, units, { sim_times: [[1]] })).toBe(false)
-    expect(hasSeparateChart(sameUnit, units)).toBe(false)
-    // ... a params_to_change input varies across one sub-experiment list.
-    expect(hasSeparateChart(sameUnit, units, { params_to_change: { 'cell/g': [[1, 2]] } })).toBe(true)
+    expect(overlayPlotTypes(sameUnit, doc({ sim_times: [[1]] }))).toEqual(['horizontal'])
+    expect(hasSeparateChart(sameUnit, doc())).toBe(false)
+    // ... an input varying over its sub-experiments names the chart's axis.
+    const varied = doc({ sim_times: [[1, 2]], params_to_change: { 'cell/g': [[1, 2]] } })
+    expect(overlayPlotTypes(sameUnit, varied)).toEqual([SEPARATE_VS_PARAMS_TO_CHANGE, 'horizontal'])
     // A unit of its own: its own chart only, whatever the protocol.
-    expect([isSameScaleItem(ratio(0, 0.9), units), hasSeparateChart(ratio(0, 0.9), units, { sim_times: [[1]] })]).toEqual([false, true])
-    // An unknown operand unit keeps the operation rule, never two charts.
-    expect(hasSeparateChart(peak, {}, twoSubs)).toBe(false)
+    expect(overlayPlotTypes(ratio(0, 0.9), doc({ sim_times: [[1]] }))).toEqual([SEPARATE_VS_SUBEXP])
+    // No trace recorded: its operation decides its unit.
+    expect(hasSeparateChart(peak, doc(twoSubs, []))).toBe(true)
+    expect(isSameScaleItem(peak, doc(twoSubs, []))).toBe(true)
     // An explicit plot_type is followed as written.
-    expect(hasSeparateChart({ ...sameUnit, plot_type: 'horizontal' }, units, twoSubs)).toBe(false)
-    expect(offScaleGroups([sameUnit, peak], units, twoSubs).map((g) => g.items)).toEqual([[sameUnit]])
+    expect(hasSeparateChart({ ...sameUnit, plot_type: 'horizontal' }, doc(twoSubs))).toBe(false)
+    expect(offScaleGroups([sameUnit, { ...sameUnit, plot_type: 'horizontal' }], doc(twoSubs)).map((g) => g.items)).toEqual([[sameUnit]])
   })
 
   it('groups off-scale items by plotting name, else trace and operation', () => {
@@ -1540,22 +1537,21 @@ describe('features scored off the operand scale', () => {
   })
 
   it('keeps separate_vs_params_to_change off the trace and records a group plot_type', () => {
-    const units = { 'cell/I': 'fA' }
     const item = { ...peak, unit: 'fA', plot_type: SEPARATE_VS_PARAMS_TO_CHANGE }
-    expect(isSameScaleItem(item, units)).toBe(false)
+    expect(isSameScaleItem(item, doc())).toBe(false)
     expect(isPlottableOverlay(item)).toBe(true)
-    const [named] = offScaleGroups([ratio(0, 0.9), ratio(1, 0.8, { plot_type: SEPARATE_VS_SUBEXP })], units)
-    expect(named.plotType).toBe(SEPARATE_VS_SUBEXP)
-    expect(offScaleGroups([ratio(0, 0.9)], units)[0].plotType).toBe(null)
+    const [named] = offScaleGroups([ratio(0, 0.9, { plot_type: [] }), ratio(1, 0.8, { plot_type: SEPARATE_VS_PARAMS_TO_CHANGE })], doc())
+    expect(named.plotType).toBe(SEPARATE_VS_PARAMS_TO_CHANGE)
+    // The default names the type it draws (separate_vs_subexp with no varying input).
+    expect(offScaleGroups([ratio(0, 0.9)], doc())[0].plotType).toBe(SEPARATE_VS_SUBEXP)
   })
 
   it('draws a same-unit default against the input its experiment varies', () => {
-    const units = { 'cell/I': 'fA' }
     const protocolInfo = { params_to_change: { 'cell/I_stim': [[0.5, 1, 2], [1, 1, 1]] }, sim_times: [[1, 1, 1], [1]] }
-    const [group] = offScaleGroups([{ ...peak, unit: 'fA' }, { ...peak, unit: 'fA', experiment_idx: 1 }], units, protocolInfo)
+    const [group] = offScaleGroups([{ ...peak, unit: 'fA' }, { ...peak, unit: 'fA', experiment_idx: 1 }], doc(protocolInfo))
     expect(group.items).toHaveLength(1)
-    // No plot_type names the axis, so the input decides it, as libcuflynx's default does.
-    expect(group.plotType).toBe(null)
+    // libcuflynx's default names the input's axis.
+    expect(group.plotType).toBe(SEPARATE_VS_PARAMS_TO_CHANGE)
     expect(featureInput(group.plotType, protocolInfo.params_to_change, 0)).toEqual({ name: 'cell/I_stim', values: [0.5, 1, 2] })
   })
 

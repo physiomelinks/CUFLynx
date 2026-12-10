@@ -3377,14 +3377,14 @@ const plotDataItems = computed(() => {
   return attachModelValues(items, currentCost.value, items)
 })
 
-// A constant is drawn over its operand's trace only when it is in that trace's
-// units (`isSameScaleItem`); the rest (a separate_vs_* plot_type, or a unit of
-// their own: a ratio, a period, a custom operation's result) would sit on the
-// trace's zero.
-const sameScale = (d) => isSameScaleItem(d, modelUnits.value)
+// A constant is drawn over its operand's trace only when its plot_types, or
+// libcuflynx's default for it (Q-0370), name a type other than separate_vs_*
+// (`isSameScaleItem`): one in a unit of its own (a ratio, a period, a custom
+// operation's result) would sit on the trace's zero.
+const sameScale = (d) => isSameScaleItem(d, obs.obsData.value)
 
 // One cell per group of an experiment's features drawn on a chart of their own
-// (`hasSeparateChart`: off-scale ones, and same-scale ones whose protocol varies):
+// (`hasSeparateChart`: a separate_vs_* plot_type, or libcuflynx's default of one):
 // their own axis, after the experiment's variables, against the params_to_change
 // entry that varies over its sub-experiments (`featureInput`), else the sub-experiment index.
 // Items in `skip` (data_items places) are drawn elsewhere (the Data items plots).
@@ -3392,9 +3392,8 @@ function featureCellsFor(keyPrefix, e, skip = new Set()) {
   const items = plotDataItems.value.filter(
     (d, i) => Number(d.experiment_idx ?? 0) === e && !skip.has(i),
   )
-  const protocolInfo = obs.obsData.value?.protocol_info
-  const paramsToChange = protocolInfo?.params_to_change
-  return offScaleGroups(items, modelUnits.value, protocolInfo).map((g) => {
+  const paramsToChange = obs.obsData.value?.protocol_info?.params_to_change
+  return offScaleGroups(items, obs.obsData.value).map((g) => {
     const input = featureInput(g.plotType, paramsToChange, e)
     return {
       key: `${keyPrefix}feature:${g.key}`,

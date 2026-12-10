@@ -1777,10 +1777,11 @@ describe('App.vue off-scale feature cells', () => {
     expect(cells[1].featureInput).toBe(null)
   })
 
-  it("moves a constant off the trace by its unit once the model's units are known", async () => {
+  it("moves a constant off the trace by the unit of its recorded trace, as libcuflynx does", async () => {
     const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }, { model: 0.85 }] })
-    wrapper.vm.model.variables.value = { params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA' } }
-    // A max in fA stays on the trace; the same max in pA, or plot_type separate_vs_subexp, moves.
+    wrapper.vm.model.variables.value = { params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'pA' } }
+    // The trace is recorded in fA (the model's own unit is not read): a max in fA stays on the
+    // trace; the same max in pA, or plot_type separate_vs_subexp, moves.
     wrapper.vm.obs.setObsData({
       protocol_info: { pre_times: [0], sim_times: [[1]] },
       data_items: [
@@ -1788,12 +1789,13 @@ describe('App.vue off-scale feature cells', () => {
         { ...PEAK, data_item_name: 'I_max_pA', unit: 'pA' },
         { ...PEAK, data_item_name: 'I_max_sep', unit: 'fA', plot_type: 'separate_vs_subexp', item_name_for_plotting: 'sep' },
         { ...RATIO, unit: 'fA' },
+        { data_item_name: 'I_trace', data_type: 'series', unit: 'fA', operands: ['m/I'], value: [1, 2], obs_dt: 0.5 },
       ],
     })
     await nextTick()
     const cells = wrapper.vm.plotGroups[0].cells
     const onTrace = cells.find((c) => c.key === '0:m/I').dataItems.map((d) => d.data_item_name)
-    expect(onTrace).toEqual(['I_max', 'I_ratio'])
+    expect(onTrace).toEqual(['I_max', 'I_ratio', 'I_trace'])
     const moved = cells.filter((c) => c.featureItems).map((c) => c.featureItems.map((d) => d.data_item_name))
     expect(moved).toEqual([['I_max_pA'], ['I_max_sep']])
   })
