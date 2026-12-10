@@ -100,6 +100,8 @@ const props = defineProps({
   // done, else why not; and what the Calibration panel is given, for that dialog's form.
   saveStepSettings: { type: Function, default: null },
   calibrationDefaults: { type: Object, default: () => ({}) },
+  // async (stepId, role) => {path, content}: a step's own obs_data or params_for_id
+  readStepInput: { type: Function, default: null },
   gradientSources: { type: Array, default: () => [] },
   adAvailable: { type: Boolean, default: false },
   // A step whose details (WorkflowStepDetail) to show: a step's Details in the Workflow bar.
@@ -758,6 +760,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :calibration-defaults="calibrationDefaults"
           :gradient-sources="gradientSources"
           :ad-available="adAvailable"
+          :read-input="readStepInput"
           @edit-input="(p) => fromDetail('edit-input', p)"
           @pick-input="(p) => emit('pick-input', p)"
           :can-run="run.canRun"

@@ -898,10 +898,22 @@ const configureArrows = computed(() => {
 })
 const configureFitChoices = computed(() =>
   fitChoices(loadedParamsRaw.value, model.variables.value))
-const configureInputs = computed(() => ({
-  obsData: loadedObsFilename.value, params: loadedParamsFilename.value,
-  fits: calibrationFits.value,
-}))
+// An existing step's params_for_id as its Configure dialog loaded it: an edit since (its
+// Edit) is the study's until Save gives it to the step, which the dialog says.
+const configureParamsAtOpen = ref(null)
+const configureInputs = computed(() => {
+  const box = configureBox.value
+  const step = box?.mode === 'step' ? workflowFileSteps.value.find((s) => s.id === box.id) : null
+  const file = typeof step?.params_for_id === 'string' ? step.params_for_id : null
+  return {
+    obsData: loadedObsFilename.value, params: loadedParamsFilename.value,
+    fits: calibrationFits.value,
+    paramsEdited: !!step && configureParamsAtOpen.value !== null
+      && JSON.stringify(loadedParamsRaw.value) !== configureParamsAtOpen.value,
+    sharedWith: file ? workflowFileSteps.value
+      .filter((s) => s.id !== step.id && s.params_for_id === file).map((s) => s.id) : [],
+  }
+})
 
 /** A step's "Change its settings" (or its menu's Edit settings) in the Workflow view: the
  * Configure dialog on it, its own obs_data and params_for_id loaded as the study's. */
@@ -910,9 +922,13 @@ async function onConfigureStep(stepId) {
   if (!step) return
   wf.error.value = ''
   wf.editStep(stepId)
+  configureParamsAtOpen.value = null
   configureBox.value = { id: stepId, form: STEP_FORMS[step.kind ?? 'calibration'],
     mode: 'step', tab: stepPanel(step.kind), initial: panelSettings(step, wf.described.value) }
   await loadWorkflowStep(step)
+  if (configureBox.value?.id === stepId) {
+    configureParamsAtOpen.value = JSON.stringify(loadedParamsRaw.value)
+  }
 }
 
 /**
@@ -4121,6 +4137,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :calibration-defaults="calibDefaults"
           :gradient-sources="gradientSources"
           :ad-available="adAvailable"
+          :read-step-input="getWorkflowStepInput"
           :copy-step="(step) => wf.copyStep(step)"
           :layout="wf.described.value?.layout ?? null"
           :link-kinds="wf.described.value?.link_kinds ?? {}"

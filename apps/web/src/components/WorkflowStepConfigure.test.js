@@ -164,3 +164,14 @@ describe('WorkflowStepConfigure: what a calibration fits', () => {
     expect(d.emitted('edit-input')).toEqual([['obs_data'], ['params_for_id']])
   })
 })
+
+describe('WorkflowStepConfigure: a step set up again', () => {
+  it('says an edited params_for_id is the step\'s only once saved, and who shares its file', () => {
+    const d = dialog({ box: { id: 'calibration-3', form: 'calibration', mode: 'step' },
+      inputs: { obsData: 'o.json', params: 'p.json', paramsEdited: true, sharedWith: ['mcmc-1'] } })
+    expect(d.find('[data-testid="workflow-configure-params-edited"]').text())
+      .toContain('Save gives calibration-3 the new one')
+    expect(d.find('[data-testid="workflow-configure-params-shared"]').text())
+      .toContain('mcmc-1 uses the same params_for_id')
+  })
+})

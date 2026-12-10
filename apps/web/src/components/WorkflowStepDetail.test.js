@@ -200,3 +200,20 @@ describe('WorkflowStepDetail', () => {
     expect(d.find('[data-testid="workflow-step-detail-open"]').exists()).toBe(false)
   })
 })
+
+describe('WorkflowStepDetail: the bounds a step fits within', () => {
+  it("reads its own params_for_id's bounds, and names steps sharing the file", async () => {
+    const doc = { version: 1, params: [{ targets: ['ip/K__OC'], min: 0.0001, max: 1000000 }] }
+    const readInput = vi.fn(async () => ({ path: 'p.json', content: JSON.stringify(doc) }))
+    const uq = { id: 'mcmc-1', kind: 'uq', params_for_id: steps[1].params_for_id }
+    const d = mount(WorkflowStepDetail, {
+      props: { step: steps[1], steps: [...steps, uq], readInput, state: 'done' },
+      global: { stubs: { Dialog: DialogStub, Button: ButtonStub, Select: true, InputNumber: true,
+        InputText: true, Checkbox: true } },
+    })
+    await flushPromises()
+    expect(readInput).toHaveBeenCalledWith('calibration-1', 'params_for_id')
+    expect(d.find('[data-testid="workflow-step-bounds"]').text()).toContain('K__OC 0.0001 … 1000000')
+    expect(d.find('[data-testid="workflow-step-shared"]').text()).toContain('mcmc-1')
+  })
+})

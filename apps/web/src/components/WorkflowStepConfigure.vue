@@ -180,6 +180,15 @@ async function onSave(run) {
                    @change="onPicked('params_for_id', $event)" />
           </template>
         </div>
+        <p v-if="inputs.paramsEdited" class="wc-missing" data-testid="workflow-configure-params-edited">
+          The params_for_id has changed since this step was set up: Save gives {{ box.id }} the
+          new one.
+        </p>
+        <p v-if="inputs.sharedWith?.length" class="wc-note" data-testid="workflow-configure-params-shared">
+          {{ inputs.sharedWith.join(', ') }} {{ inputs.sharedWith.length === 1 ? 'uses' : 'use' }}
+          the same params_for_id: set {{ inputs.sharedWith.length === 1 ? 'it' : 'them' }} up again
+          to give {{ inputs.sharedWith.length === 1 ? 'it' : 'them' }} a change too.
+        </p>
         <div v-if="showsTicks" class="wc-fits" data-testid="workflow-configure-ticks">
           <span>calibrates</span>
           <div class="wc-tick-list">

@@ -19,6 +19,9 @@ import { workflowFigures } from '../lib/workflowFigures'
 const props = defineProps({
   // The step as the workflow file has it, or null when nothing is inspected.
   step: { type: Object, default: null },
+  // async (stepId, role) => {path, content}: a step's own obs_data or params_for_id, as the
+  // workflow names it (GET /api/workflow/step_input), for the bounds it fits within.
+  readInput: { type: Function, default: null },
   // Every step of the file, so its references can be named.
   steps: { type: Array, default: () => [] },
   // The tab's words for it (workflowTabs), and CA's status row ({status, best_cost, ...}).
@@ -109,6 +112,32 @@ async function save(run) {
   saveError.value = await props.saveSettings(id, formSettings.value)
   saving.value = false
   if (!saveError.value && run) emit('run', { fromStep: id })
+}
+
+// The bounds the step fits within, read from its own params_for_id: [{name, min, max}], or
+// null while unread (or when it names none). A step keeps the file it was set up with, so
+// these can differ from the study's params_for_id edited since.
+const bounds = ref(null)
+watch(() => [props.step?.id, props.step?.params_for_id], async ([id, file]) => {
+  bounds.value = null
+  if (!id || typeof file !== 'string' || !props.readInput) return
+  try {
+    const { content } = await props.readInput(id, 'params_for_id')
+    const doc = typeof content === 'string' ? JSON.parse(content) : content
+    if (props.step?.id !== id) return
+    bounds.value = (doc?.params ?? []).map((p) => ({
+      name: p.name ?? (p.targets ?? []).join(' + '), min: p.min, max: p.max }))
+  } catch {
+    bounds.value = null
+  }
+}, { immediate: true })
+// The other steps naming the same params_for_id file: an edit given to one is not theirs.
+const sharedWith = computed(() => (typeof props.step?.params_for_id === 'string'
+  ? props.steps.filter((s) => s.id !== props.step.id && s.params_for_id === props.step.params_for_id)
+    .map((s) => s.id)
+  : []))
+function fmtBound(v) {
+  return typeof v === 'number' ? Number(v.toPrecision(4)).toString() : '—'
 }
 
 // The step's obs_data from a file the user picks.
@@ -253,6 +282,19 @@ function num(value) {
                       data-testid="workflow-step-change-params" @click="paramsFile?.click()" />
             </span>
           </dd>
+          <template v-if="bounds?.length">
+            <dt>fits within</dt>
+            <dd data-testid="workflow-step-bounds">
+              <div v-for="b in bounds" :key="b.name" class="sd-bound">
+                <code>{{ String(b.name).split('/').pop() }}</code>
+                {{ fmtBound(b.min) }} … {{ fmtBound(b.max) }}
+              </div>
+              <div v-if="sharedWith.length" class="sd-shared" data-testid="workflow-step-shared">
+                The same file as {{ sharedWith.join(', ') }}: a change given to this step is not
+                theirs.
+              </div>
+            </dd>
+          </template>
         </template>
         <template v-else>
           <dt>Values</dt>
@@ -470,6 +512,8 @@ function num(value) {
   align-items: baseline;
   gap: 0.4rem;
 }
+.sd-bound { font-size: 0.9em; }
+.sd-shared { font-size: 0.85em; opacity: 0.75; margin-top: 0.2rem; }
 .sd-input-actions {
   margin-left: auto;
   display: inline-flex;
