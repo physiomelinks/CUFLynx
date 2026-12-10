@@ -953,10 +953,11 @@ function onConfigureOpenTab() {
   }
 }
 
-/** The dialog's Change… for an input: Imports highlight its box (the dialog stays open). */
-function onConfigureChangeInput(role) {
-  if (role === 'obs_data') needsObsData.value = true
-  else needsParams.value = true
+/** The dialog's Change…: the file chosen loads as the study's, as a drop on its Imports box
+ * would, and the dialog shows it (Save then gives it to the step). */
+function onConfigureChangeInput({ role, file }) {
+  if (role === 'obs_data') fileImport.value?.loadObsFile(file)
+  else fileImport.value?.loadParamsFile(file)
 }
 
 /**

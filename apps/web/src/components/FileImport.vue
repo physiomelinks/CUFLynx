@@ -720,6 +720,9 @@ defineExpose({
   isZipName,
   // the obs_data editor, opened from elsewhere (a workflow Simulate or Sweep box's protocol)
   openObsEditor,
+  // a file chosen elsewhere (the Workflow view's Configure dialog), loaded as a drop on its box
+  loadObsFile: (file) => onObsDrop({ target: { files: [file] } }),
+  loadParamsFile: (file) => onParamsDrop({ target: { files: [file] } }),
 })
 
 function openObsEditor() {

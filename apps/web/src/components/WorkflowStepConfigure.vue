@@ -34,6 +34,7 @@ const props = defineProps({
   save: { type: Function, required: true },
   busy: { type: Boolean, default: false },
 })
+// change-input: {role: 'obs_data' | 'params_for_id', file}, a file chosen to take instead
 const emit = defineEmits(['close', 'open-tab', 'change-input'])
 
 const FORMS = {
@@ -62,6 +63,14 @@ const START_CHOICES = [
 ]
 
 const form = ref(null)
+// the file pickers behind each Change…
+const obsPicker = ref(null)
+const paramsPicker = ref(null)
+function onPicked(role, event) {
+  const [file] = event.target.files ?? []
+  event.target.value = ''
+  if (file) emit('change-input', { role, file })
+}
 // a model box's Identifiability: which of the tab's two analyses it is
 const iaChoice = ref('identifiability')
 const start = ref('model')
@@ -123,10 +132,12 @@ async function onSave(run) {
           <code v-if="inputs.obsData">{{ inputs.obsData }}</code>
           <em v-else class="wc-missing">none: give it one</em>
           <Button label="Change…" size="small" text data-testid="workflow-configure-obs"
-                  @click="emit('change-input', 'obs_data')" />
+                  @click="obsPicker?.click()" />
+          <input ref="obsPicker" type="file" accept=".json" hidden
+                 data-testid="workflow-configure-obs-file" @change="onPicked('obs_data', $event)" />
         </div>
         <div class="wc-row">
-          <span>parameters</span>
+          <span>params_for_id</span>
           <template v-if="inputs.fits">
             <span data-testid="workflow-configure-fits"><template
               v-if="inputs.fits.parameters?.length">only <code>{{ fitsNames }}</code>, </template>chosen in <strong>{{ inputs.fits.from }}</strong></span>
@@ -135,7 +146,10 @@ async function onSave(run) {
             <code v-if="inputs.params">{{ inputs.params }}</code>
             <em v-else class="wc-missing">no params_for_id: give it one</em>
             <Button label="Change…" size="small" text data-testid="workflow-configure-params"
-                    @click="emit('change-input', 'params_for_id')" />
+                    @click="paramsPicker?.click()" />
+            <input ref="paramsPicker" type="file" accept=".json,.csv" hidden
+                   data-testid="workflow-configure-params-file"
+                   @change="onPicked('params_for_id', $event)" />
           </template>
         </div>
         <div v-for="a in arrowRows" :key="`${a.key}:${a.source}`" class="wc-row"

@@ -101,11 +101,20 @@ describe('WorkflowStepConfigure', () => {
     expect(save.mock.calls[0][0].form).toBe('reduction')
   })
 
-  it('Change… and Open in the tab are the caller’s', async () => {
+  it('Change… picks a file to take instead; Open in the tab is the caller’s', async () => {
     const d = dialog({ box: { id: 'new-2', form: 'sensitivity', mode: 'draft', tab: 'sensitivity' } })
-    await d.find('[data-testid="workflow-configure-obs"]').trigger('click')
-    await d.find('[data-testid="workflow-configure-params"]').trigger('click')
-    expect(d.emitted('change-input')).toEqual([['obs_data'], ['params_for_id']])
+    expect(d.text()).toContain('params_for_id')
+    const pick = async (id, name) => {
+      const input = d.find(`[data-testid="${id}"]`)
+      const file = new File(['{}'], name)
+      Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+      await input.trigger('change')
+      return file
+    }
+    const obs = await pick('workflow-configure-obs-file', 'obs.json')
+    const params = await pick('workflow-configure-params-file', 'p.json')
+    expect(d.emitted('change-input')).toEqual([[{ role: 'obs_data', file: obs }],
+      [{ role: 'params_for_id', file: params }]])
     const open = d.find('[data-testid="workflow-configure-open-tab"]')
     expect(open.text()).toBe('Open in the sensitivity tab')
     await open.trigger('click')
