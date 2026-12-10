@@ -825,14 +825,17 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
       model: boxModel ?? null }
     return
   }
-  if (view) await onSelectWorkflowTab(view, { inputs: false })
   if (chooseParams) {
     // no panel makes it: Choose parameters in the Workflow view does, from the study's
-    // params_for_id, which Imports ask for
-    needsParams.value = true
+    // params_for_id. On the target's model the study stays as it is, so its params_for_id is
+    // there to choose from and the form opens at once; Imports ask for one only when there is
+    // none (or the box is on another model, which loads with none)
+    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, { inputs: false })
+    needsParams.value = !loadedParamsFilename.value
     reductionDraft.value = draft
     return
   }
+  if (view) await onSelectWorkflowTab(view, { inputs: false })
   needsObsData.value = !simulation || !loadedObsFilename.value || !!view
   if (simulation) {
     // no panel makes it: Add simulation in the Workflow view does, once it has its obs_data
