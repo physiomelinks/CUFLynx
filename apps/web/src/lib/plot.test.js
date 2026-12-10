@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import * as protocolKit from '@physiomelinks/protocol-kit'
 import {
   obsModelVar,
   isPlottableOverlay,
@@ -1472,6 +1473,12 @@ describe('features scored off the operand scale', () => {
       [[0.92, 0.8], [1.08, 0.8]],
       [[0.92, 1], [1.08, 1]],
     ])
+  })
+
+  it("is protocol-kit's input rule and plot types, not a copy of them", () => {
+    expect(subexpInput).toBe(protocolKit.subexpInput)
+    expect(SEPARATE_VS_SUBEXP).toBe(protocolKit.SEPARATE_VS_SUBEXP)
+    expect(SEPARATE_VS_PARAMS_TO_CHANGE).toBe(protocolKit.SEPARATE_VS_PARAMS_TO_CHANGE)
   })
 
   // CA's subexp_input: the first entry that is a number in every sub-experiment and varies.
