@@ -49,6 +49,9 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A data modifier can read the recording's other channels, and validation recordings become held-out prediction items. (#380)
 - The Analysis tab validates the best fit against held-out data and shows the result. (#365)
 - Prediction items with an operation can be included as features in sensitivity analysis and emulator training. (#366)
+- A data item whose operation's result isn't in its operand's units (a custom ratio, a period, a frequency) is plotted on a chart of its own, observed ± std beside the model value the cost scores, which the backend computes, custom operations included. Plain reductions (max, min, mean) stay over the trace, and take that model value too. (#519)
+- That chart is the plot_type `separate_vs_subexp`: one point per sub-experiment against its index, observed with a std error bar and the model value beside it. A constant with no plot_type whose unit differs from its variable's model unit is drawn so, and the obs_data editor fills its plot_type box with it. (#528)
+- The plot_type `separate_vs_params_to_change` draws the same chart against the value a `params_to_change` entry sets in each sub-experiment: the first entry that is a number in every sub-experiment of the experiment and not the same in all of them, else the index. It is the default, in the plots and in the obs_data editor, for a constant in units other than its variable's when its experiment has such an entry. Needs libcuflynx with circulatory_autogen #793. (#543)
 
 ### Analyses
 - The Identifiability tab runs parameter reduction and identifiability analysis. (#412)

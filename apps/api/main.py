@@ -100,7 +100,7 @@ import ca_run_history
 import load_outputs
 import study_manifest
 import study_workflow
-from params_for_id import ParamsForIdError, parse_params_for_id
+from params_for_id import ParamsForIdError, drop_missing_targets, parse_params_for_id
 import saved_runs
 from param_io import ParamIOError, load_param_values, save_param_values
 from runtime_paths import default_python, frontend_dist, is_frozen, resources_dir
@@ -1446,9 +1446,10 @@ async def upload_model(
 ) -> dict:
     """Upload a CellML model. Accepts either a single self-contained ``.cellml``
     (``file``, back-compatible) or a bundle of files (``files``): a non-flattened
-    main model plus the sister files it imports. A non-flattened / CellML 1.1
-    bundle is resolved and flattened to one self-contained CellML 2.0 document
-    before it is saved, so the rest of the pipeline sees a flat model as usual.
+    main model plus the files it imports, or a whole folder, each file named by its
+    path in it (``units/ticks.cellml``). A bundle is loaded as an archive of those
+    files (``import_omex_bytes``, and its answer): the model runs flattened and the
+    files are kept as they came.
     """
     uploads = list(files) + ([file] if file is not None else [])
     if not uploads:
@@ -1568,16 +1569,25 @@ async def upload_model(
         import_warnings = list(read["warnings"])
         protocol = _protocol_from_easyml(read, only_name, _obs_input_dir(output_dir))
 
-    if single and not has_imports(only_bytes):
+    if not single:
+        # A main model + its modules, or a whole folder (each file named by its path
+        # in it, so `units/` hrefs resolve): loaded as an archive of those files, so
+        # the modules are kept and a send to PhLynx returns them (#524). The answer is
+        # an archive import's, which also loads an obs_data or params_for_id among them.
+        try:
+            bundle = omex_import.bundle_zip(raw_by_name)
+        except omex_import.OmexImportError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return import_omex_bytes(bundle, output_dir)
+
+    if not has_imports(only_bytes):
         # Self-contained single file: save as-is (unchanged behaviour).
         raw = only_bytes
     else:
-        # A main model + sisters (or a single file that itself imports): resolve
-        # imports and flatten to one CellML 2.0 document.
+        # A single file that imports: flattened, which reports the missing imports.
         try:
-            bundle = {os.path.basename(name): data for name, data in raw_by_name.items()}
-            main_name = pick_main_cellml(bundle)
-            raw = flatten_bundle(bundle, main_name).encode("utf-8")
+            name = Path(only_name).name
+            raw = flatten_bundle({name: only_bytes}, name).encode("utf-8")
         except CellMLFlattenError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1594,18 +1604,9 @@ async def upload_model(
     # The file the user dropped names the study, whatever the CellML calls itself
     # inside. A .mmt converted at the door keeps its own stem for the same reason:
     # the study is the thing the user has a name for.
-    source_name = converted_from or (main_name if not single else only_name)
     _models[model_id] = _ModelRecord(
-        model_id, path, meta, _remember_prefix(model_id, source_name))
-    directory = _working_dir_arg(output_dir or "")
-    if directory and not single:
-        # A multi-file CellML as given, a version of its own beside the flattened copy
-        # that runs.
-        with tempfile.TemporaryDirectory() as given:
-            for name, data in raw_by_name.items():
-                (Path(given) / Path(name).name).write_bytes(data)
-            working_dir.store(directory, "model", given, Path(main_name).name)
-    _bind_working_dir(_models[model_id], directory)
+        model_id, path, meta, _remember_prefix(model_id, converted_from or only_name))
+    _bind_working_dir(_models[model_id], _working_dir_arg(output_dir or ""))
 
     return {
         "model_id": model_id,
@@ -1794,11 +1795,14 @@ def _unpack_workflow(files: dict[str, bytes], directory: Path) -> Path:
 
 
 def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
-                         params: tuple[str, bytes] | None, result: dict) -> None:
+                         params: tuple[str, bytes] | None, result: dict,
+                         drop_missing: bool = False) -> None:
     """Give a loaded study its obs_data and params_for_id (each ``(name, bytes)`` or None),
     filling ``result["obs_data"]`` / ``result["params_for_id"]`` as an import reports them
     and adding the obs_data's warnings to ``result["warnings"]``. A part that fails to
-    parse is reported in its slot without losing the other."""
+    parse is reported in its slot without losing the other. With ``drop_missing``, the
+    params_for_id loses the targets the model has no variable for, and a warning names
+    them (#525)."""
     if obs:
         name, blob = obs
         try:
@@ -1817,6 +1821,14 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
             result["obs_data"] = {"filename": name, "error": str(exc)}
     if params:
         name, blob = params
+        if drop_missing:
+            blob, dropped = drop_missing_targets(
+                blob, record.meta.initial_values, record.meta.component_ids)
+            if dropped:
+                result["warnings"].append(
+                    f"{name}: the model has no variable {', '.join(dropped)}, so "
+                    f"{'it was' if len(dropped) == 1 else 'they were'} removed from the "
+                    "parameters to calibrate.")
         try:
             entries = parse_params_for_id(blob, record.meta.initial_values, record.meta.component_ids)
             record.params_path = _save_params_file(record, blob)
@@ -2021,7 +2033,8 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
     # obs_data and params_for_id are optional: an archive with only a model is a
     # perfectly good archive, and refusing it would be worse than loading what is
     # there. A part that fails to parse is reported without losing the rest.
-    _attach_study_inputs(_models[model_id], parts["obs"], parts["params"], result)
+    _attach_study_inputs(_models[model_id], parts["obs"], parts["params"], result,
+                         drop_missing=True)
 
     # A calibration workflow in the archive is kept (the upload dir) and offered,
     # not opened: opening one replaces the study with the workflow's own tabs,
@@ -3770,8 +3783,9 @@ async def inspect_working_dir_zip(
     A working dir (a ``*_cuflynx_study.json`` at its root or one folder down) is staged
     until :func:`extract_working_dir_zip` is told where to put it, and the answer proposes
     a folder named after the study: beside the zip when ``zip_path`` (where the desktop
-    shell says the zip is) is given, else in the user's documents dir. An OMEX answers
-    ``{"kind": "omex"}`` and is loaded through ``/api/omex/upload`` like any archive.
+    shell says the zip is) is given, else in the user's documents dir. An OMEX, or a plain
+    zip of a model's files (a modular model's folder), answers ``{"kind": "omex"}`` and is
+    loaded through ``/api/omex/upload`` like any archive.
     A member that would land outside the folder (``..``, an absolute path, a link) is a
     422 and nothing is staged.
     """
@@ -3787,7 +3801,8 @@ async def inspect_working_dir_zip(
         raise HTTPException(
             status_code=422,
             detail="This zip holds no study: a zipped working dir has a "
-                   "<study>_cuflynx_study.json at its top, and an OMEX a manifest.xml.")
+                   "<study>_cuflynx_study.json at its top, an OMEX a manifest.xml, and "
+                   "a zipped model folder a .cellml, .mmt or .model file.")
     if found["kind"] == "omex":
         return {"kind": "omex"}
     filename = os.path.basename(file.filename or "study.zip")

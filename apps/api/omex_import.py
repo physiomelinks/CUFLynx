@@ -652,6 +652,31 @@ def unpack(data: bytes) -> dict:
     return out
 
 
+def bundle_zip(files: dict[str, bytes]) -> bytes:
+    """A zip (no ``manifest.xml``) of loose files keyed by their relative paths.
+
+    How a folder or several dropped files become an archive :func:`unpack` reads, so a
+    modular model keeps its module and ``units/`` files. A folder shared by every path
+    (the dropped folder's own name) is stripped, and so is a leading ``/`` (a browser's
+    ``fullPath``). A path with ``..`` or a drive letter is refused.
+    """
+    paths = {}
+    for name, blob in files.items():
+        path = str(name).replace("\\", "/").lstrip("/")
+        parts = [p for p in path.split("/") if p not in ("", ".")]
+        if not parts or ".." in parts or re.match(r"^[A-Za-z]:$", parts[0]):
+            raise OmexImportError(f"{name!r} is not a path inside the folder")
+        paths["/".join(parts)] = blob
+    split = [p.split("/") for p in paths]
+    while all(len(s) > 1 for s in split) and len({s[0] for s in split}) == 1:
+        split = [s[1:] for s in split]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for parts, blob in zip(split, paths.values()):
+            zf.writestr("/".join(parts), blob)
+    return buf.getvalue()
+
+
 def _study_member(names: list[str], members: dict[str, bytes]) -> dict | None:
     """The first embedded study manifest that reads, with the func members it names.
 

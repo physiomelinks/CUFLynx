@@ -189,10 +189,16 @@ step); `null` is the plain study. A click on a box only selects it; opening a st
 (`onOpenWorkflowStep`) loads it once, to look at: it never calls `wf.editStep` (only the
 details' "Change its settings", `onSelectWorkflowStep`, does), and a step that has run is
 held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output
-plots' Simulate is pressed, which shows its saved results meanwhile. While a workflow is loaded the column is always in it (no
-toggle): loading one goes to `'chart'`, and only the bar's Close workflow (`wf.close()`) leaves.
-With none loaded the bar is one entry, "Workflows: open or start one", to the chart's open/new
-controls, with "Back to the study". **A step's failure is kept on the step** (#465): the job keeps every
+plots' Simulate is pressed, which shows its saved results meanwhile. A workflow loaded does
+not open the column by itself: a tab's run makes and reloads the study workflow, and someone
+working from the tabs (how CUFLynx is taught) is never taken to it. The column goes to
+`'chart'` when asked (the bar's entry, opening a workflow or its run directory, a study that
+carries one), and only the bar's Exit workflows (`wf.close()`) leaves.
+The way in and out is one button at the bar's right end, one fixed width, two labels:
+"Workflows" on the plain study (to the chart's open/new controls) and "Exit workflows" in the
+workflows (leaves, closing a loaded workflow). That is on purpose: kept apart from the
+breadcrumb, steady from state to state, and quiet for users not using workflows; the next-run
+chip and the breadcrumb show only in the workflows. **A step's failure is kept on the step** (#465): the job keeps every
 `step_failed` as `step_errors`, puts a failure before any step started on the step about to
 run (`only` / `from_step` / first queued), cancels queued steps on cancel, and counts CA's
 `simulation failed` lines per step as `step_warnings`. CA's `workflow_status` knows only done
@@ -508,7 +514,13 @@ Three traps:
   writes the values into the archive's own `model.cellml` text (PhLynx keeps every
   value in its `instance_parameters`) and returns the module and units files
   verbatim; a value whose constant lives in a module file comes back `unresolved`
-  rather than being written into PhLynx's module.
+  rather than being written into PhLynx's module. **A folder or a plain zip is the
+  same archive** (#524): the CellML box sends a dropped or chosen folder, or several
+  files, each named by its path (`lib/droppedFiles.js`), and `/api/models/upload`
+  zips them (`omex_import.bundle_zip`, no manifest) into `import_omex_bytes`; a zip
+  with no `manifest.xml` and no study manifest but a model file is `omex` to
+  `/api/working-dir/zip`. Sent back, such an archive gets a manifest listing every
+  member with the model as master.
 
 **A module-library archive opens at its calibrated values**
 (`apps/api/library_calibration.py`). physiome-modules ships
@@ -597,7 +609,7 @@ where truncation bites in the low thousands of characters. What is load-bearing:
 
 - **obs_data.json** — `EditObsDataDialog.vue` mounts **`@physiomelinks/protocol-kit`'s `ObsDataEditor`** (the editor PhLynx mounts too) on the study's whole obs_data document (`GET /api/obs_data/document`): `protocol_info` on a timeline, `data_items`, `prediction_items`, `prediction_plots`, and every key it does not know, which it keeps. Reading, editing, checking and expanding protocol shapes (`expandShape`, which `lib/plot.js` also uses) are protocol-kit's, checked against CA by its golden vectors — fix them there, not here. Time-varying inputs are written as **`protocol_shapes`** (Myokit's `[[protocol]]` vocabulary), which CA expands into `protocol_traces` on read (CA#339). Save writes the dated copy (`versionedJsonName` in `lib/obsDataJson.js`) and waits while protocol-kit reports what CA would refuse. The vocabulary comes from `apps/api/obs_options.py` (`GET /api/obs_data/options`, read with protocol-kit's `readObsDataOptions`), which introspects CA registries — **never hardcode** operations/cost_types/data_types/plot_types. A host can give the dialog a `document`, a `save` and `preselect` parameters (lanes with no value, `withParameters`): the Workflow tab edits a step's own obs_data that way. `apps/api/obs_cost.py` calls cost funcs through CA's `call_cost_func`, so the panel's cost is the call the calibration makes: `std`/`weight` only when the signature declares them, plus the data_item's `cost_kwargs`.
 - **Calibrating PhLynx selections (PhLynx #492, CA #594)** — a workflow step whose model is `{"select": [...]}` calibrates instances of its module-array target. An imported archive whose workflow has any (`calibration_workflow.select_steps`) opens it straight away. CA's `UnsetParametersError` (a boundary the selection cuts, with no protocol) reaches the GUI as a 422 from `/api/workflow/view` with `detail.unset_parameters {step_id, names}`, and from a run as the runner's `unset_parameters` event; either opens the step's own obs_data (`/api/workflow/step_input`, target names, not the tab's `mod` copy) with those names preselected. A study sent to PhLynx from a workflow tab also carries the target's module array and its parameters, top level, once every step has a current result: the merged values as CA writes them (`write_calibrated_parameters_to`, nested JSON) with the send's chosen values (sliders or best fit) set over them (`workflow_manager.set_parameter_values`, matched by CA's `model_name`; a changed one becomes `set_by_hand`, an unmatched qname is the response's `workflow_values.unmatched`). The study manifest's `system` names the array and that JSON, with the packed workflow's module libraries (`sent_system`): the files the flat target.cellml was generated from, which PhLynx opens the study at, while the packed workflow keeps its own parameters so a rerun is unchanged (Q-0263, agreed with CA; CA's `generation_inputs` reads the same block). Such a manifest's `file_prefix` is the array's prefix, not the tab's stem: CA's generator reads `<file_prefix>_module_array.*` and has no key for another name. The selection integration tests regenerate each sent archive through `generation_inputs` and compare its values with the sent model. `workflow_manager.phlynx_parameters_csv` also converts the JSON to the `<prefix>_parameters.csv` PhLynx reads (`parameter_rows`: `<instance>/<variable>`, `heart/lv/E_A`, a global by its name). `tests/fixtures/phlynx_send_back_parameters.csv` is that CSV, and PhLynx's tests read it. A step's params_for_id is written as JSON; a picked CSV is converted.
-- **params_for_id.json** — `EditParamsDialog.vue` + `apps/web/src/lib/paramsCsv.js`; edits ranges/selection, writes a dated JSON, can apply best-fit to sliders. **An uploaded CSV is converted to JSON on the way in** (by CA, which owns the conversion; `params_json.csv_to_file_text`) and stored as `<study>_params_for_id.json`: CA reads no other form. Without CA, `params_json._csv_to_json_without_ca` does the same mapping (the packaged app starts with no CA directory set); `test_params_csv_fallback_matches_ca` pins it to CA's.
+- **params_for_id.json** — `EditParamsDialog.vue` + `apps/web/src/lib/paramsCsv.js`; edits ranges/selection, writes a dated JSON, can apply best-fit to sliders. **An uploaded CSV is converted to JSON on the way in** (by CA, which owns the conversion; `params_json.csv_to_file_text`) and stored as `<study>_params_for_id.json`: CA reads no other form. CUFLynx keeps no copy of the mapping (#242): the app bundles libcuflynx, and a CA chosen in Settings without the converter gets a 422 asking for the JSON form (`params_json.CSV_NEEDS_CONVERTER`), never "set the CA directory".
 
 **User-authored funcs** (`apps/api/user_funcs.py`) come in **three** kinds, one
 file and one CA config key each, all under `<working dir>/inputs/funcs/` (an older
