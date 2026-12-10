@@ -722,6 +722,10 @@ defineExpose({
   openObsEditor,
   // a file chosen elsewhere (the Workflow view's Configure dialog), loaded as a drop on its box
   loadObsFile: (file) => onObsDrop({ target: { files: [file] } }),
+  // the params_for_id editor, opened from elsewhere (the Configure dialog's Edit)
+  openParamsEditor: () => {
+    if (props.modelId) editParamsOpen.value = true
+  },
   loadParamsFile: (file) => onParamsDrop({ target: { files: [file] } }),
 })
 

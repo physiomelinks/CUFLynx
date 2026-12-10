@@ -65,7 +65,7 @@ describe('WorkflowStepConfigure', () => {
     await d.find('[data-testid="workflow-configure-start"]').setValue('current')
     await d.find('[data-testid="workflow-configure-save"]').trigger('click')
     await flushPromises()
-    expect(save).toHaveBeenCalledWith({ form: 'calibration', run: false,
+    expect(save).toHaveBeenCalledWith({ form: 'calibration', run: false, fit: null,
       settings: { param_id_method: 'CMA-ES', start_from: 'current' } })
     expect(d.emitted('close')).toHaveLength(1)
     await d.find('[data-testid="workflow-configure-run"]').trigger('click')
@@ -84,7 +84,8 @@ describe('WorkflowStepConfigure', () => {
     const d = dialog({ box: { id: 'new-2', form: 'uq', mode: 'draft' }, save })
     await d.find('[data-testid="workflow-configure-save"]').trigger('click')
     await flushPromises()
-    expect(save).toHaveBeenCalledWith({ form: 'uq', run: false, settings: { method: 'mcmc' } })
+    expect(save).toHaveBeenCalledWith({ form: 'uq', run: false, fit: null,
+      settings: { method: 'mcmc' } })
     expect(d.find('[data-testid="workflow-configure-why"]').text()).toContain('draw an arrow')
     expect(d.emitted('close')).toBeUndefined()
   })
@@ -119,5 +120,47 @@ describe('WorkflowStepConfigure', () => {
     expect(open.text()).toBe('Open in the sensitivity tab')
     await open.trigger('click')
     expect(d.emitted('open-tab')).toHaveLength(1)
+  })
+})
+
+describe('WorkflowStepConfigure: what a calibration fits', () => {
+  const CHOICES = [{ key: 'ip/K__OC', label: 'ip/K__OC', min: 1e-5, max: 1e6 },
+    { key: 'ip/kappa', label: 'ip/kappa', min: 1e-4, max: 1e6 }]
+
+  it('ticks every entry; unticking some sends those it keeps, all ticked sends none', async () => {
+    const save = vi.fn(async () => '')
+    const d = dialog({ box: { id: 'new-2', form: 'calibration', mode: 'draft' }, save,
+      fitChoices: CHOICES, inputs: { obsData: 'o.json', params: 'p.json' } })
+    expect(d.find('[data-testid="workflow-configure-ticks"]').text()).toContain('ip/kappa')
+    await d.find('[data-testid="workflow-configure-save"]').trigger('click')
+    await flushPromises()
+    expect(save.mock.calls[0][0].fit).toBe(null)
+    await d.setProps({ box: { id: 'new-3', form: 'calibration', mode: 'draft' } })
+    await d.find('[data-testid="workflow-configure-tick-ip/kappa"]').setValue(false)
+    await d.find('[data-testid="workflow-configure-save"]').trigger('click')
+    await flushPromises()
+    expect(save.mock.calls[1][0].fit).toEqual(['ip/K__OC'])
+  })
+
+  it('refuses none ticked, and shows no ticks when an orange box chooses them', async () => {
+    const save = vi.fn(async () => '')
+    const d = dialog({ box: { id: 'new-2', form: 'calibration', mode: 'draft' }, save,
+      fitChoices: CHOICES })
+    for (const c of CHOICES) {
+      await d.find(`[data-testid="workflow-configure-tick-${c.key}"]`).setValue(false)
+    }
+    await d.find('[data-testid="workflow-configure-save"]').trigger('click')
+    expect(save).not.toHaveBeenCalled()
+    expect(d.find('[data-testid="workflow-configure-why"]').text()).toContain('tick at least one')
+    await d.setProps({ inputs: { fits: { from: 'new-1', parameters: ['ip/K__OC'] } } })
+    expect(d.find('[data-testid="workflow-configure-ticks"]').exists()).toBe(false)
+  })
+
+  it('Edit opens the study file’s editor', async () => {
+    const d = dialog({ box: { id: 'new-2', form: 'calibration', mode: 'draft' },
+      inputs: { obsData: 'o.json', params: 'p.json' } })
+    await d.find('[data-testid="workflow-configure-obs-edit"]').trigger('click')
+    await d.find('[data-testid="workflow-configure-params-edit"]').trigger('click')
+    expect(d.emitted('edit-input')).toEqual([['obs_data'], ['params_for_id']])
   })
 })

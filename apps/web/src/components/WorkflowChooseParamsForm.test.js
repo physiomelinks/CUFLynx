@@ -73,12 +73,8 @@ describe('WorkflowDraftChoice: Choose parameters', () => {
       global: { plugins: [PrimeVue], stubs: { Dialog: dialog } },
     })
   }
-  it('is offered where CA has a reduction chosen by hand (#686), and chooses it', async () => {
-    const off = choice(false).find('[data-testid="workflow-draft-choice-params"]')
-    expect(off.attributes('disabled')).toBeDefined()
-    const c = choice(true)
-    await c.find('[data-testid="workflow-draft-choice-params"]').trigger('click')
-    expect(c.emitted('choose')[0][0]).toEqual({ chooseParams: true })
+  it('is no longer a model box choice: a calibration set up ticks its parameters', () => {
+    expect(choice(true).find('[data-testid="workflow-draft-choice-params"]').exists()).toBe(false)
   })
 
   it('Make the step and calibrate asks for a calibration of it next', async () => {

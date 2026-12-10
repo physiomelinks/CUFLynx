@@ -16,6 +16,7 @@ import UQPanel from './components/UQPanel.vue'
 import WorkflowBar from './components/WorkflowBar.vue'
 import WorkflowView from './components/WorkflowView.vue'
 import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
+import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
 import { PANEL_KINDS, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { workflowFigures } from './lib/workflowFigures'
@@ -50,6 +51,7 @@ import { anyRunEnded, useWorkflow } from './stores/useWorkflow'
 import { useParamReduction, useIdentifiabilityAnalysis } from './stores/useIdentifiability'
 import {
   startCalibration,
+  uploadParamsForId,
   startEmulatorTraining,
   startParamReduction,
   startSensitivity,
@@ -894,6 +896,8 @@ const configureArrows = computed(() => {
   }
   return out
 })
+const configureFitChoices = computed(() =>
+  fitChoices(loadedParamsRaw.value, model.variables.value))
 const configureInputs = computed(() => ({
   obsData: loadedObsFilename.value, params: loadedParamsFilename.value,
   fits: calibrationFits.value,
@@ -916,10 +920,15 @@ async function onConfigureStep(stepId) {
  * step is written and nothing runs; Save and run now then runs it (and a calibration it made
  * first) in the workflow. '' when done, else why not.
  */
-async function saveConfigured({ form, settings, run }) {
+async function saveConfigured({ form, settings, run, fit = null }) {
   const box = configureBox.value
   if (!box || !FORM_RUNS[form]) return 'nothing to set up'
   if (!workingDir.value.trim()) return 'choose a working directory first'
+  if (fit) {
+    // only some entries ticked: the step names a params_for_id of those, stored as the
+    // params_for_id editor stores one; the study's own is loaded back after
+    return withFitSubset(fit, () => saveConfigured({ form, settings, run }))
+  }
   const [kind, start, slidersToo] = FORM_RUNS[form]
   const where = box.mode === 'draft' ? { mode: 'new_step', draft: box.id }
     : { mode: 'edit', step: box.id }
@@ -939,6 +948,47 @@ async function saveConfigured({ form, settings, run }) {
     onRunWorkflow(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) })
   }
   return ''
+}
+
+/**
+ * Run `save` with the study's params_for_id cut to the entries `keep` names (a new stored
+ * version, as the params_for_id editor saves one), then load the study's full one back, so
+ * the left-hand tabs and the next box see what they did. '' when done, else why not.
+ */
+async function withFitSubset(keep, save) {
+  const { full, subset } = fitDocs(loadedParamsRaw.value, model.variables.value, keep)
+  const original = loadedParamsFilename.value ?? 'params_for_id.json'
+  const stem = original.replace(/\.(csv|json)$/i, '')
+  const upload = async (doc, filename) => {
+    const file = new File([JSON.stringify(doc, null, 1)], filename, { type: 'application/json' })
+    const data = await uploadParamsForId(file, model.modelId.value,
+      { filename, workingDir: workingDir.value.trim() })
+    onParamsLoaded({ ...data, filename })
+  }
+  try {
+    await upload(subset, `${stem}_${configureBox.value?.id ?? 'step'}.json`)
+  } catch (e) {
+    return errorMessage(e)
+  }
+  let why
+  try {
+    why = await save()
+  } finally {
+    try {
+      await upload(full, original.replace(/\.csv$/i, '.json'))
+    } catch (e) {
+      why = why || `set up, but the study's params_for_id was not loaded back: ${errorMessage(e)}`
+    }
+  }
+  return why
+}
+
+/** The dialog's Edit: the study's obs_data or params_for_id in its editor; saved, the new
+ * version is the study's and the dialog shows it. */
+function onConfigureEditInput(role) {
+  if (rhsCollapsed.value) restoreRhs()
+  if (role === 'obs_data') fileImport.value?.openObsEditor()
+  else fileImport.value?.openParamsEditor()
 }
 
 /** The dialog's Open in the tab: the tab's own flow (run as you go) instead. */
@@ -4142,6 +4192,8 @@ watch(() => obs.obsData.value, scheduleRun)
           @close="configureBox = null"
           @open-tab="onConfigureOpenTab"
           @change-input="onConfigureChangeInput"
+          @edit-input="onConfigureEditInput"
+          :fit-choices="configureFitChoices"
         />
         <EditObsDataDialog
             v-if="stepEditor"

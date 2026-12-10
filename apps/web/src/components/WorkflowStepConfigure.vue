@@ -30,12 +30,16 @@ const props = defineProps({
   inputs: { type: Object, default: () => ({}) },
   // The arrows drawn into the box: [{key, source}].
   arrows: { type: Array, default: () => [] },
-  // async (settings, {run}) => '' when done, else why not.
+  // async ({form, settings, run, fit}) => '' when done, else why not. `fit`: the keys of the
+  // entries a calibration fits, when only some are ticked; else null.
   save: { type: Function, required: true },
+  // The study's params_for_id entries a calibration can fit: [{key, label, min, max}].
+  fitChoices: { type: Array, default: () => [] },
   busy: { type: Boolean, default: false },
 })
-// change-input: {role: 'obs_data' | 'params_for_id', file}, a file chosen to take instead
-const emit = defineEmits(['close', 'open-tab', 'change-input'])
+// change-input: {role: 'obs_data' | 'params_for_id', file}, a file chosen to take instead;
+// edit-input: role, its editor opened on the study's file
+const emit = defineEmits(['close', 'open-tab', 'change-input', 'edit-input'])
 
 const FORMS = {
   calibration: CalibrationSettingsForm,
@@ -74,6 +78,16 @@ function onPicked(role, event) {
 // a model box's Identifiability: which of the tab's two analyses it is
 const iaChoice = ref('identifiability')
 const start = ref('model')
+// the entries a calibration fits: every one, until some are unticked
+const ticked = ref([])
+const showsTicks = computed(() => formName.value === 'calibration' && !props.inputs.fits
+  && props.fitChoices.length > 0)
+watch(() => [props.box?.id, props.fitChoices.map((c) => c.key).join('|')], () => {
+  ticked.value = props.fitChoices.map((c) => c.key)
+}, { immediate: true })
+function fmt(v) {
+  return typeof v === 'number' ? Number(v.toPrecision(4)).toString() : '—'
+}
 const why = ref('')
 const saving = ref(false)
 
@@ -95,8 +109,14 @@ const arrowRows = computed(() => props.arrows.filter((a) => ARROW_WORDS[a.key]))
 async function onSave(run) {
   const built = form.value?.buildSettings?.() ?? {}
   const settings = formName.value === 'calibration' ? { ...built, start_from: start.value } : built
+  if (showsTicks.value && !ticked.value.length) {
+    why.value = 'tick at least one parameter to calibrate'
+    return
+  }
+  const fit = showsTicks.value && ticked.value.length < props.fitChoices.length
+    ? [...ticked.value] : null
   saving.value = true
-  why.value = await props.save({ form: formName.value, settings, run })
+  why.value = await props.save({ form: formName.value, settings, run, fit })
   saving.value = false
   if (!why.value) emit('close')
 }
@@ -131,6 +151,8 @@ async function onSave(run) {
           <span>obs_data</span>
           <code v-if="inputs.obsData">{{ inputs.obsData }}</code>
           <em v-else class="wc-missing">none: give it one</em>
+          <Button label="Edit" size="small" text data-testid="workflow-configure-obs-edit"
+                  :disabled="!inputs.obsData" @click="emit('edit-input', 'obs_data')" />
           <Button label="Change…" size="small" text data-testid="workflow-configure-obs"
                   @click="obsPicker?.click()" />
           <input ref="obsPicker" type="file" accept=".json" hidden
@@ -145,12 +167,25 @@ async function onSave(run) {
           <template v-else>
             <code v-if="inputs.params">{{ inputs.params }}</code>
             <em v-else class="wc-missing">no params_for_id: give it one</em>
+            <Button label="Edit" size="small" text data-testid="workflow-configure-params-edit"
+                    @click="emit('edit-input', 'params_for_id')" />
             <Button label="Change…" size="small" text data-testid="workflow-configure-params"
                     @click="paramsPicker?.click()" />
             <input ref="paramsPicker" type="file" accept=".json,.csv" hidden
                    data-testid="workflow-configure-params-file"
                    @change="onPicked('params_for_id', $event)" />
           </template>
+        </div>
+        <div v-if="showsTicks" class="wc-fits" data-testid="workflow-configure-ticks">
+          <span>calibrates</span>
+          <div class="wc-tick-list">
+            <label v-for="c in fitChoices" :key="c.key" class="wc-tick">
+              <input v-model="ticked" type="checkbox" :value="c.key"
+                     :data-testid="`workflow-configure-tick-${c.key}`" />
+              <code>{{ c.label }}</code>
+              <span class="wc-bounds">{{ fmt(c.min) }} … {{ fmt(c.max) }}</span>
+            </label>
+          </div>
         </div>
         <div v-for="a in arrowRows" :key="`${a.key}:${a.source}`" class="wc-row"
              :data-testid="`workflow-configure-arrow-${a.key}`">
@@ -207,6 +242,11 @@ async function onSave(run) {
 .wc-row { display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap; }
 .wc-row > span:first-child { min-width: 6.5rem; opacity: 0.75; }
 .wc-missing { color: #d29922; }
+.wc-fits { display: flex; gap: 0.6rem; align-items: baseline; margin-top: 0.2rem; }
+.wc-fits > span:first-child { min-width: 6.5rem; opacity: 0.75; }
+.wc-tick-list { display: flex; flex-direction: column; gap: 0.15rem; }
+.wc-tick { display: flex; gap: 0.4rem; align-items: baseline; }
+.wc-bounds { opacity: 0.65; font-size: 0.85em; }
 .wc-note { margin: 0.2rem 0 0; opacity: 0.7; font-size: 0.85em; }
 .wc-why { color: #c8372d; margin: 0.4rem 0 0; }
 .wc-gap { flex: 1; }

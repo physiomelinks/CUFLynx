@@ -1,9 +1,9 @@
 <script setup>
 /**
  * What a model box on the chart does, chosen by clicking it: a calibration or analysis opens
- * the Configure dialog (set up now, run with the workflow); a simulation and choosing
- * parameters by hand open their forms, once the study has the obs_data or params_for_id
- * they need.
+ * the Configure dialog (set up now, run with the workflow, its ticks choosing which
+ * parameters a calibration fits); a simulation opens its form, once the study has the
+ * obs_data it needs.
  */
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
@@ -58,16 +58,6 @@ const PANELS = {
           @click="emit('choose', { simulation: true })"
         >
           <strong>Simulation</strong><span>run it over an obs_data's protocol</span>
-        </button>
-        <button
-          type="button"
-          class="dc-item hand"
-          :disabled="!props.manualReduction"
-          :title="props.manualReduction ? '' : 'Needs a circulatory_autogen with a reduction chosen by hand (#686)'"
-          data-testid="workflow-draft-choice-params"
-          @click="emit('choose', { chooseParams: true })"
-        >
-          <strong>Parameters</strong><span>choose which of its params_for_id a calibration fits{{ props.manualReduction ? '' : ' (needs a newer circulatory_autogen)' }}</span>
         </button>
       </div>
     </template>
