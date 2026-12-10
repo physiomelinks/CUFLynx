@@ -96,6 +96,7 @@ import {
   withOverlayVars,
   timeUnit,
 } from './lib/plot'
+import { groupedItemCells, keepsTimeCourse } from './lib/dataItemPlots'
 import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
@@ -3378,8 +3379,11 @@ const plotDataItems = computed(() => {
 // One cell per group of an experiment's off-scale features (a ratio, a period,
 // a custom operation's result): drawn over their operand's trace they would sit
 // on its zero, so they get their own axis, after the experiment's variables.
-function featureCellsFor(keyPrefix, e, time, subexpTimes) {
-  const items = plotDataItems.value.filter((d) => Number(d.experiment_idx ?? 0) === e)
+// Items in `skip` (data_items places) are drawn elsewhere.
+function featureCellsFor(keyPrefix, e, time, subexpTimes, skip = new Set()) {
+  const items = plotDataItems.value.filter(
+    (d, i) => Number(d.experiment_idx ?? 0) === e && !skip.has(i),
+  )
   return offScaleGroups(items).map((g) => ({
     key: `${keyPrefix}feature:${g.key}`,
     title: g.name,
@@ -3395,12 +3399,23 @@ function featureCellsFor(keyPrefix, e, time, subexpTimes) {
 
 // Plots grouped by experiment: each group has a heading and its plot cells.
 // A protocol run shows every experiment, prefixing each with the controlled
-// (params_to_change) inputs, then one plot per (experiment, variable).
+// (params_to_change) inputs, then one plot per (experiment, variable). Data
+// items measured across experiments come first, one plot per group of them
+// against the input that varies (lib/dataItemPlots), and leave the per-experiment
+// plots they used to be split over.
 const plotGroups = computed(() => {
   if (obs.hasProtocol.value && sim.experiments.value.length) {
     const vars = obs.plotVariables.value
     const labels = obs.experimentLabels.value
     const pi = obs.obsData.value?.protocol_info
+    const allItems = plotDataItems.value
+    const itemPlots = groupedItemCells(
+      obs.obsData.value, allItems, sim.experiments.value, modelUnits.value,
+    )
+    const notGrouped = (d) => !itemPlots.indices.has(allItems.indexOf(d))
+    const predictionVars = new Set(
+      (obs.predictionItems.value ?? []).map((p) => (p.operands ?? [])[0]).filter(Boolean),
+    )
     const groups = sim.experiments.value.map((exp, e) => {
       const cells = []
       // Controlled inputs first, flagged so they get a "controlled" label.
@@ -3415,8 +3430,13 @@ const plotGroups = computed(() => {
           dataItems: [],
         })
       }
-      const allItems = plotDataItems.value
       for (const v of vars) {
+        const qnames = v.qnames ?? [v.qname]
+        // The whole group's qnames: one trace can be named by several (#347).
+        const drawn = overlayItemsFor({ data_items: allItems }, e, qnames).filter(isSameScaleItem)
+        const overlays = drawn.filter(notGrouped)
+        const isPrediction = qnames.some((q) => predictionVars.has(q))
+        if (!keepsTimeCourse(drawn.length, overlays.length, isPrediction)) continue
         cells.push({
           key: `${e}:${v.qname}`,
           title: v.label,
@@ -3428,15 +3448,12 @@ const plotGroups = computed(() => {
           // This experiment's sub-experiment durations, so a constant's line is
           // drawn only across the one its operation reduced (#347).
           subexpTimes: (pi?.sim_times ?? [])[e] ?? [],
-          dataItems: attachOutputSeries(
-            // The whole group's qnames: one trace can be named by several (#347).
-            overlayItemsFor({ data_items: allItems }, e, v.qnames ?? [v.qname]).filter(isSameScaleItem),
-            exp.output_series,
-            allItems,
-          ),
+          dataItems: attachOutputSeries(overlays, exp.output_series, allItems),
         })
       }
-      cells.push(...featureCellsFor(`${e}:`, e, exp.time, (pi?.sim_times ?? [])[e] ?? []))
+      cells.push(...featureCellsFor(
+        `${e}:`, e, exp.time, (pi?.sim_times ?? [])[e] ?? [], itemPlots.indices,
+      ))
       cells.push(...extraCellsFor(`exp${e}`, exp.time, exp.outputs, e))
       const label = labels[e]
         ? `Experiment ${e}: ${labels[e]}`
@@ -3452,6 +3469,10 @@ const plotGroups = computed(() => {
     // at the end, rather than repeated under every experiment.
     if (groups.length && solverPlotCells.value.length) {
       groups[groups.length - 1].cells.push(...solverPlotCells.value)
+    }
+    if (itemPlots.cells.length) {
+      // Not an experiment's: "Add plot" has no outputs to draw here.
+      groups.unshift({ key: 'data-items', expIdx: 0, label: 'Data items', noAdd: true, cells: itemPlots.cells })
     }
     return groups
   }
@@ -4242,7 +4263,7 @@ watch(() => obs.obsData.value, scheduleRun)
                 :saved-series="cell.savedSeries ?? []"
                 :subexp-times="cell.subexpTimes ?? []"
                 :removable="!!cell.removeId"
-                :switchable="!!cell.xLabel"
+                :switchable="!!cell.xLabel && !!cell.removeId"
                 :addable="!!cell.addable && plottableVariables.length > 0"
                 :mixed-units="!!cell.mixedUnits"
                 :align-width="alignsWithTime(cell) ? sharedAxisWidth : 0"
@@ -4256,7 +4277,7 @@ watch(() => obs.obsData.value, scheduleRun)
               />
               </template>
             </div>
-            <div v-if="plottableVariables.length && !effectiveMaximized" class="add-plot-row">
+            <div v-if="plottableVariables.length && !effectiveMaximized && !g.noAdd" class="add-plot-row">
               <Button
                 label="Add plot"
                 icon="pi pi-plus"

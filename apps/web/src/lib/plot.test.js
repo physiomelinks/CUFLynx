@@ -27,6 +27,7 @@ import {
   isSameScaleItem,
   offScaleGroups,
   buildFeatureChartData,
+  modelFeatureFor,
 } from './plot'
 
 // Mirrors the SN_simple obs_data shape (3 experiments, predictions + overlays).
@@ -1416,5 +1417,31 @@ describe('features scored off the operand scale', () => {
     expect(yRange.max).toBeGreaterThan(3)
     const none = buildFeatureChartData([ratio(0, 0.9)], { time: [0, 10] }).datasets
     expect(none.map((d) => d.kind)).toEqual(['obs-points'])
+  })
+})
+
+describe('modelFeatureFor', () => {
+  const time = [0, 1, 2, 3, 4]
+  const values = [5, 1, 9, 2, 3]
+
+  it("prefers the backend's model value", () => {
+    expect(modelFeatureFor({ operation: 'max', model_value: 4 }, { time, values })).toEqual({ value: 4, at: null })
+  })
+
+  it('reduces only its sub-experiment', () => {
+    const item = { operation: 'max', subexperiment_idx: 1 }
+    expect(modelFeatureFor(item, { time, values, subexpTimes: [2, 2] })).toEqual({ value: 9, at: 2 })
+    expect(modelFeatureFor({ ...item, subexperiment_idx: 0 }, { time, values, subexpTimes: [2, 2] }).value).toBe(9)
+  })
+
+  it('narrows to start_frac/end_frac', () => {
+    const item = { operation: 'max', operation_kwargs: { start_frac: 0.5, end_frac: 1 } }
+    expect(modelFeatureFor(item, { time, values }).value).toBe(9)
+    const late = { operation: 'max', operation_kwargs: { start_frac: 0.75, end_frac: 1 } }
+    expect(modelFeatureFor(late, { time, values }).value).toBe(3)
+  })
+
+  it('takes an explicit window', () => {
+    expect(modelFeatureFor({ operation: 'min' }, { time, values, window: { lo: 2, hi: 4 } }).value).toBe(2)
   })
 })

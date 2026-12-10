@@ -491,6 +491,26 @@ export function attachModelValues(items, cost, allItems) {
   })
 }
 
+/**
+ * The model's value of an item's feature: the backend's (`model_value`), which
+ * is what the cost scores and covers operations this file cannot compute, else
+ * `computeFeature` over the window its operation reduces (#347) -- `window`, or
+ * its sub-experiment of `subexpTimes` narrowed by any start_frac/end_frac.
+ *
+ * @returns {{value: number, at: number|null}|null}
+ */
+export function modelFeatureFor(item, { time = [], values = [], subexpTimes = [], window = null } = {}) {
+  const model = modelValueOf(item)
+  if (model != null) return { value: model, at: null }
+  const { lo, hi } = window ?? constantLineRange(item, {
+    xMin: time.length ? time[0] : 0,
+    xMax: time.length ? time[time.length - 1] : 1,
+    subexpTimes,
+  })
+  const windowed = sliceByTime(time, values, lo, hi)
+  return computeFeature(item.operation, windowed.time, windowed.values)
+}
+
 /** An item's backend model value (`attachModelValues`), or null. */
 function modelValueOf(item) {
   const v = item?.model_value
@@ -854,15 +874,12 @@ export function buildChartData(simResult, options = {}) {
   // The model's value of an item's feature over the window its operation reduces
   // (#347): its sub-experiment, narrowed by any start_frac/end_frac.
   const windowOf = (item) => constantLineRange(item, { xMin, xMax, subexpTimes })
-  const featureOf = (item, lo, hi) => {
-    const fullSeries = outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? []
-    // The backend's value is the one the cost scores, and covers operations this
-    // file cannot compute; the local one is the fallback.
-    const model = modelValueOf(item)
-    if (model != null) return { value: model, at: null }
-    const windowed = sliceByTime(time, fullSeries, lo, hi)
-    return computeFeature(item.operation, windowed.time, windowed.values)
-  }
+  const featureOf = (item, lo, hi) =>
+    modelFeatureFor(item, {
+      time,
+      values: outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? [],
+      window: { lo, hi },
+    })
 
   const grouped = pointGroups(dataItems, subexpTimes)
   const inGroup = new Set([...grouped.values()].flat())
@@ -997,10 +1014,16 @@ export function buildChartData(simResult, options = {}) {
  * `xRange` (the experiment's time, so points sit where they were measured) and
  * `yRange` (obs +- std and the model, which Chart.js would not cover on its own:
  * it scales to the points, not to their std).
+ *
+ * Items that all carry a numeric `input_x` (a group measured across experiments,
+ * `groupedItemCells`) are plotted against it instead, the model's values joined
+ * by a line in input order.
  */
 export function buildFeatureChartData(items, { subexpTimes = [], time = [] } = {}) {
-  const xMin = time?.length ? time[0] : 0
-  const xMax = time?.length ? time[time.length - 1] : 1
+  const byInput = !!items?.length && items.every((item) => Number.isFinite(item.input_x))
+  const inputs = byInput ? items.map((item) => item.input_x) : []
+  const xMin = byInput ? Math.min(...inputs) : time?.length ? time[0] : 0
+  const xMax = byInput ? Math.max(...inputs) : time?.length ? time[time.length - 1] : 1
   const obs = []
   const calc = []
   let yMin = Infinity
@@ -1012,7 +1035,7 @@ export function buildFeatureChartData(items, { subexpTimes = [], time = [] } = {
     }
   }
   for (const item of items ?? []) {
-    const { lo, hi } = constantLineRange(item, { xMin, xMax, subexpTimes })
+    const { lo, hi } = byInput ? { lo: item.input_x, hi: item.input_x } : constantLineRange(item, { xMin, xMax, subexpTimes })
     const x = (lo + hi) / 2
     const name = item.data_item_name ?? item.item_name_for_plotting ?? 'obs'
     const value = Number(item.value)
@@ -1038,7 +1061,12 @@ export function buildFeatureChartData(items, { subexpTimes = [], time = [] } = {
   const c = color(0)
   const datasets = [points({ label, op, role: 'obs', kind: 'obs-points', color: c, data: obs, style: 'point' })]
   if (calc.length) {
-    datasets.push(points({ label, op, role: 'calc', kind: 'calc-points', color: c, data: calc, style: 'ring' }))
+    const model = points({ label, op, role: 'calc', kind: 'calc-points', color: c, data: calc, style: 'ring' })
+    if (byInput) {
+      model.data = [...calc].sort((a, b) => a.x - b.x)
+      model.showLine = true
+    }
+    datasets.push(model)
   }
   let yRange = null
   if (Number.isFinite(yMin)) {
@@ -1046,7 +1074,9 @@ export function buildFeatureChartData(items, { subexpTimes = [], time = [] } = {
     const pad = (yMax - yMin) * 0.05 || Math.abs(yMax) * 0.05 || 1
     yRange = { min: yMin - pad, max: yMax + pad }
   }
-  return { datasets, xRange: { min: xMin, max: xMax }, yRange }
+  // Inputs need headroom too, or the end points sit on the frame.
+  const xPad = byInput ? (xMax - xMin) * 0.05 || Math.abs(xMax) * 0.05 || 1 : 0
+  return { datasets, xRange: { min: xMin - xPad, max: xMax + xPad }, yRange }
 }
 
 /**
