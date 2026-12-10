@@ -772,6 +772,9 @@ class Plan:
     #: drawn on the chart and what goes with them.
     KEPT_KEYS = ("fixed_from", "priors_from", "emulator_from", "params_for_id_from",
                  "sensitivity_from", "store_distribution")
+    #: Kept too when the step is only set up (the Workflow view's Configure dialog): its
+    #: point is the arrow drawn to it, since no best fit is known before the workflow runs.
+    POINT_KEYS = ("start_from", "result_from")
 
     def _keep_drawn(self, path: str) -> None:
         """The changed step keeps the arrows drawn to it in the Workflow view (and a prior's
@@ -783,7 +786,9 @@ class Plan:
             return
         ids = {s["id"] for s in raw["steps"]}
         changed = False
-        for key in self.KEPT_KEYS:
+        keys = self.KEPT_KEYS + (self.POINT_KEYS if getattr(self, "configure_only", False)
+                                 else ())
+        for key in keys:
             if key in old and key not in step:
                 value = old[key]
                 if key in ("fixed_from", "priors_from"):
@@ -800,6 +805,11 @@ class Plan:
             if "objective_function" not in opts:
                 opts["objective_function"] = objective
                 changed = True
+        if step.get("params_for_id_from") and "params_for_id" in step:
+            # the run named the study's params_for_id, but the step fits what the reduction
+            # keeps: CA takes one or the other
+            step.pop("params_for_id")
+            changed = True
         if changed:
             _checked(raw, path)
             _write_raw(path, raw)
