@@ -267,8 +267,8 @@ const drafts = computed(() => [
        ...(d.model ? { draftModel: d.model } : {}), ...(d.action ? { action: d.action } : {}) })),
   ...(props.nextRunNew && props.runTab ? [{ id: NEXT_RUN, draft: true, placeholder: true }] : []),
 ])
-/** "+ Calibration tab's next run": where the open tab's Run puts a new step. */
-const nextRunWords = computed(() => `+ ${props.runTab} tab's next run`)
+/** The "+" chip's tooltip: where the open tab's Run puts a new step. */
+const nextRunWords = computed(() => `Running from the ${props.runTab} tab makes this new step.`)
 const chipTitle = computed(() =>
   `Running from the ${props.runTab} tab updates this step and reruns what follows it.`)
 
@@ -934,6 +934,8 @@ const keyCategories = computed(() => {
   for (const ob of originBoxes.value) on.add(ORIGIN_CLASS[ob.origin.mark] ?? 'analysis')
   if (modelBox.value) on.add('inherited')
   if (props.runTab && props.steps.some((st) => st.id === props.editing)) on.add('tab')
+  if (props.runTab && boxes.value.some((b) => b.step.placeholder
+      || (b.step.draft && b.step.id === props.editing))) on.add('next')
   return [...on].sort()
 })
 watch(keyCategories, (ks) => emit('key', ks), { immediate: true })
@@ -972,10 +974,10 @@ function isFailed(step) {
   return !step.draft && (props.states[step.id] === 'failed' || !!props.results[step.id]?.error)
 }
 
-/** The open tab's chip: on the box's top edge, near its left, moving with it. */
+/** The open tab's chip: in the box's bottom-right corner, moving with it. */
 function chipStyle(b) {
   const st = boxStyle(b)
-  return { left: `${parseFloat(st.left) + 10}px`, top: st.top }
+  return { left: `${parseFloat(st.left) + W}px`, top: `${parseFloat(st.top) + H}px` }
 }
 
 /** A failed step's badge: centred on its box's top-right corner (outside the box, which clips). */
@@ -1479,7 +1481,6 @@ onBeforeUnmount(closeMenu)
       >
         <template v-if="b.step.placeholder">
           <div class="wf-row1"><strong class="wf-id">New step</strong></div>
-          <div class="wf-row2"><span class="wf-detail">made when you run it from the {{ runTab }} tab</span></div>
         </template>
         <template v-else-if="b.step.draft">
           <div class="wf-row1">
@@ -1549,8 +1550,9 @@ onBeforeUnmount(closeMenu)
         </template>
       </div>
       <!-- beside the box, not in it: the box clips its text, and the handle sits on its edge -->
-      <!-- on the box's top edge, outside it (the box clips, and hides its tag zoomed out): the
-           open tab whose Run changes this step, or the new step that Run makes -->
+      <!-- over the box's bottom-right corner, inside it so it touches no neighbour (the box
+           itself clips, and hides its tag zoomed out): ✎ the step the open tab's Run changes,
+           + the new step it makes; the tab is named in the tooltip -->
       <button
         v-if="b.step.id === editing && runTab && !b.step.draft"
         type="button"
@@ -1562,13 +1564,15 @@ onBeforeUnmount(closeMenu)
         @pointerdown.stop
         @click.stop="onChip($event, b.step)"
         @dblclick.stop
-      >✎ {{ runTab }} tab</button>
+      >✎</button>
       <span
         v-else-if="runTab && (b.step.placeholder || b.step.id === editing)"
         class="wf-tab-chip wf-tab-label"
         :style="chipStyle(b)"
+        :title="nextRunWords"
+        aria-label="New step"
         data-testid="workflow-next-run-label"
-      >{{ nextRunWords }}</span>
+      >+</span>
       <span
         v-if="!b.step.placeholder"
         class="wf-port"
@@ -2258,8 +2262,14 @@ onBeforeUnmount(closeMenu)
   --wf-chip-k: max(var(--wf-scale, 1), 0.5);
   position: absolute;
   z-index: 3;
-  transform: translateY(-55%);
-  padding: calc(1px / var(--wf-chip-k)) calc(7px / var(--wf-chip-k));
+  box-sizing: border-box;
+  width: calc(18px / var(--wf-chip-k));
+  height: calc(18px / var(--wf-chip-k));
+  transform: translate(calc(-100% - 5px), calc(-100% - 5px));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   border: 0;
   border-radius: 999px;
   background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 35%, var(--p-content-background, #1e1e1e));
@@ -2267,7 +2277,7 @@ onBeforeUnmount(closeMenu)
   font: inherit;
   font-size: calc(11px / var(--wf-chip-k));
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1;
   white-space: nowrap;
   cursor: pointer;
 }

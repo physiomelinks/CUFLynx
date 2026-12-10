@@ -23,7 +23,8 @@ const CATEGORIES = [
   ['inherited', 'inherited: from the model'],
   ['unrecorded', 'origin not recorded'],
   ['failed', 'failed: its last run did not finish'],
-  ['tab', "✎ updated by the open tab's Run"],
+  ['tab', '✎ updated when you run from the open tab'],
+  ['next', '+ where a new step lands'],
 ]
 const shown = computed(() => CATEGORIES.filter(([k]) => props.present.includes(k)))
 </script>
@@ -81,8 +82,10 @@ const shown = computed(() => CATEGORIES.filter(([k]) => props.present.includes(k
 .wf-key .derived::before { border-color: var(--derived); }
 .wf-key .unrecorded::before { border: 2px dotted var(--hand); }
 .wf-key .tocal::before { border-color: var(--inherited); }
-.wf-key .tab::before { display: none; }
-.wf-key .tab {
+.wf-key .tab::before,
+.wf-key .next::before { display: none; }
+.wf-key .tab,
+.wf-key .next {
   padding: 0 0.35rem;
   border-radius: 999px;
   background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 30%, transparent);
