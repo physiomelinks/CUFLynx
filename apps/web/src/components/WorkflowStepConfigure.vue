@@ -151,10 +151,12 @@ async function onSave(run) {
           <span>obs_data</span>
           <code v-if="inputs.obsData">{{ inputs.obsData }}</code>
           <em v-else class="wc-missing">none: give it one</em>
-          <Button label="Edit" size="small" text data-testid="workflow-configure-obs-edit"
-                  :disabled="!inputs.obsData" @click="emit('edit-input', 'obs_data')" />
-          <Button label="Change…" size="small" text data-testid="workflow-configure-obs"
-                  @click="obsPicker?.click()" />
+          <span class="wc-actions">
+            <Button label="Edit" size="small" text data-testid="workflow-configure-obs-edit"
+                    :disabled="!inputs.obsData" @click="emit('edit-input', 'obs_data')" />
+            <Button label="Change…" size="small" text data-testid="workflow-configure-obs"
+                    @click="obsPicker?.click()" />
+          </span>
           <input ref="obsPicker" type="file" accept=".json" hidden
                  data-testid="workflow-configure-obs-file" @change="onPicked('obs_data', $event)" />
         </div>
@@ -167,10 +169,12 @@ async function onSave(run) {
           <template v-else>
             <code v-if="inputs.params">{{ inputs.params }}</code>
             <em v-else class="wc-missing">no params_for_id: give it one</em>
-            <Button label="Edit" size="small" text data-testid="workflow-configure-params-edit"
-                    @click="emit('edit-input', 'params_for_id')" />
-            <Button label="Change…" size="small" text data-testid="workflow-configure-params"
-                    @click="paramsPicker?.click()" />
+            <span class="wc-actions">
+              <Button label="Edit" size="small" text data-testid="workflow-configure-params-edit"
+                      @click="emit('edit-input', 'params_for_id')" />
+              <Button label="Change…" size="small" text data-testid="workflow-configure-params"
+                      @click="paramsPicker?.click()" />
+            </span>
             <input ref="paramsPicker" type="file" accept=".json,.csv" hidden
                    data-testid="workflow-configure-params-file"
                    @change="onPicked('params_for_id', $event)" />
@@ -242,6 +246,8 @@ async function onSave(run) {
 .wc-row { display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap; }
 .wc-row > span:first-child { min-width: 6.5rem; opacity: 0.75; }
 .wc-missing { color: #d29922; }
+/* a row's Edit and Change…, at its right end */
+.wc-actions { margin-left: auto; display: inline-flex; gap: 0.2rem; }
 .wc-fits { display: flex; gap: 0.6rem; align-items: baseline; margin-top: 0.2rem; }
 .wc-fits > span:first-child { min-width: 6.5rem; opacity: 0.75; }
 .wc-tick-list { display: flex; flex-direction: column; gap: 0.15rem; }

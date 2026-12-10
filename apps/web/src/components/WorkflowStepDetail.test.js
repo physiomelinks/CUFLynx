@@ -150,6 +150,18 @@ describe('WorkflowStepDetail', () => {
       await input.trigger('change')
       expect(d.emitted('pick-input')).toEqual([[
         { stepId: 'calibration-1', role: 'params_for_id', file }]])
+      // the same row's Edit sets the step up again (its Configure dialog)
+      await d.find('[data-testid="workflow-step-edit-params"]').trigger('click')
+      expect(d.emitted('select')).toEqual([['calibration-1']])
+      // Change… on the obs_data row takes a file too
+      const obs = d.find('[data-testid="workflow-step-obs-file"]')
+      const obsFile = new File(['{}'], 'o.json')
+      Object.defineProperty(obs.element, 'files', { value: [obsFile] })
+      await obs.trigger('change')
+      expect(d.emitted('pick-input')[1]).toEqual([{ stepId: 'calibration-1', role: 'obs_data', file: obsFile }])
+      // both rows carry their buttons
+      expect(d.find('[data-testid="workflow-step-change-obs"]').exists()).toBe(true)
+      expect(d.find('[data-testid="workflow-step-change-params"]').exists()).toBe(true)
     })
 
     it('a step with an analytic gradient keeps it, rather than saving FD', () => {

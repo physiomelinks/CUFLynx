@@ -111,6 +111,14 @@ async function save(run) {
   if (!saveError.value && run) emit('run', { fromStep: id })
 }
 
+// The step's obs_data from a file the user picks.
+const obsFile = ref(null)
+function onObsFile(event) {
+  const file = event.target.files?.[0]
+  if (file && props.step) emit('pick-input', { stepId: props.step.id, role: 'obs_data', file })
+  event.target.value = ''
+}
+
 // The step's params_for_id from a file the user picks (JSON, or a CSV CUFLynx converts).
 const paramsFile = ref(null)
 function onParamsFile(event) {
@@ -222,9 +230,29 @@ function num(value) {
         </template>
         <template v-else-if="kind !== 'set'">
           <dt>obs_data</dt>
-          <dd><code>{{ path(step.obs_data) }}</code></dd>
+          <dd class="sd-input">
+            <code>{{ path(step.obs_data) }}</code>
+            <span v-if="configurable" class="sd-input-actions">
+              <Button label="Edit" size="small" text :disabled="busy || saving"
+                      data-testid="workflow-step-edit-obs"
+                      @click="emit('edit-input', { stepId: step.id, role: 'obs_data', preselect: [] })" />
+              <Button label="Change…" size="small" text :disabled="busy || saving"
+                      title="Give this step an obs_data file of its own"
+                      data-testid="workflow-step-change-obs" @click="obsFile?.click()" />
+            </span>
+          </dd>
           <dt>params_for_id</dt>
-          <dd><code>{{ path(step.params_for_id ?? (step.params_for_id_from ? `from ${step.params_for_id_from}` : null)) }}</code></dd>
+          <dd class="sd-input">
+            <code>{{ path(step.params_for_id ?? (step.params_for_id_from ? `from ${step.params_for_id_from}` : null)) }}</code>
+            <span v-if="configurable" class="sd-input-actions">
+              <Button label="Edit" size="small" text :disabled="busy || saving"
+                      title="Set the step up again: tick the parameters it fits, or edit the params_for_id"
+                      data-testid="workflow-step-edit-params" @click="emit('select', step.id)" />
+              <Button label="Change…" size="small" text :disabled="busy || saving"
+                      title="Give this step a params_for_id file of its own (JSON, or a CSV)"
+                      data-testid="workflow-step-change-params" @click="paramsFile?.click()" />
+            </span>
+          </dd>
         </template>
         <template v-else>
           <dt>Values</dt>
@@ -279,22 +307,13 @@ function num(value) {
           @change="(s) => (formSettings = s)"
         />
         <div class="sd-config-actions">
-          <Button
-            label="Edit obs_data"
-            size="small"
-            outlined
-            :disabled="busy || saving"
-            data-testid="workflow-step-edit-obs"
-            @click="emit('edit-input', { stepId: step.id, role: 'obs_data', preselect: [] })"
-          />
-          <Button
-            label="Edit params_for_id"
-            size="small"
-            outlined
-            :disabled="busy || saving"
-            title="Give this step a params_for_id file of its own (JSON, or a CSV)"
-            data-testid="workflow-step-edit-params"
-            @click="paramsFile?.click()"
+          <input
+            ref="obsFile"
+            type="file"
+            accept=".json"
+            hidden
+            data-testid="workflow-step-obs-file"
+            @change="onObsFile"
           />
           <input
             ref="paramsFile"
@@ -444,6 +463,18 @@ function num(value) {
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* an input's path, its Edit and Change… at the row's right end */
+.sd-kv dd.sd-input {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+.sd-input-actions {
+  margin-left: auto;
+  display: inline-flex;
+  flex: none;
+  gap: 0.2rem;
 }
 .sd-config {
   border-top: 1px solid var(--p-content-border-color, #ccc);
