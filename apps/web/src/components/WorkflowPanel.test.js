@@ -110,6 +110,12 @@ describe('WorkflowPanel', () => {
     expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
   })
 
+  it('has no close of its own: the Workflow bar\'s Exit workflows is the way out', () => {
+    const panel = mountPanel({ described, tabs })
+    expect(panel.find('[data-testid="workflow-name"]').exists()).toBe(true)
+    expect(panel.find('[data-testid="workflow-close"]').exists()).toBe(false)
+  })
+
   it('lists the steps with what each calibrates and is given', () => {
     const panel = mountPanel({ described, tabs, states: { fit_a: 'done', rest: 'stale' } })
     const rest = panel.find('[data-testid="workflow-step-rest"]')

@@ -46,7 +46,6 @@ const props = defineProps({
 })
 const emit = defineEmits([
   'open',
-  'close',
   'select',
   'run',
   'cancel',
@@ -278,16 +277,8 @@ const progressText = computed(() => {
 
     <template v-else>
       <div class="wf-header">
+        <!-- no close here: the Workflow bar's Exit workflows is the one way out -->
         <strong data-testid="workflow-name">{{ workflow.workflow_name }}</strong>
-        <Button
-          icon="pi pi-times"
-          size="small"
-          text
-          title="Close this workflow"
-          :disabled="running"
-          data-testid="workflow-close"
-          @click="emit('close')"
-        />
       </div>
       <div v-if="running" class="wf-running" data-testid="workflow-running">
         <i class="pi pi-spin pi-spinner" aria-hidden="true" />
