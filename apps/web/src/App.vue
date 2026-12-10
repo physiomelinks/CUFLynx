@@ -89,6 +89,7 @@ import {
   attachModelValues,
   isSameScaleItem,
   offScaleGroups,
+  featureInput,
   controlledSeries,
   buildExtraPlotCells,
   unitForVars,
@@ -3376,27 +3377,33 @@ const plotDataItems = computed(() => {
 })
 
 // A constant is drawn over its operand's trace only when it is in that trace's
-// units (`isSameScaleItem`); the rest (`plot_type: separate_vs_subexp`, or a unit
-// of their own: a ratio, a period, a custom operation's result) would sit on the
+// units (`isSameScaleItem`); the rest (a separate_vs_* plot_type, or a unit of
+// their own: a ratio, a period, a custom operation's result) would sit on the
 // trace's zero.
 const sameScale = (d) => isSameScaleItem(d, modelUnits.value)
 
 // One cell per group of an experiment's off-scale features: their own axis,
-// against the sub-experiment index, after the experiment's variables.
+// after the experiment's variables, against the params_to_change entry that
+// varies over its sub-experiments (`featureInput`), else the sub-experiment index.
 function featureCellsFor(keyPrefix, e) {
   const items = plotDataItems.value.filter((d) => Number(d.experiment_idx ?? 0) === e)
-  return offScaleGroups(items, modelUnits.value).map((g) => ({
-    key: `${keyPrefix}feature:${g.key}`,
-    title: g.name,
-    varLabel: g.name,
-    yUnit: g.unit,
-    xLabel: 'sub-experiment',
-    xUnit: '',
-    controlled: false,
-    simResult: { time: [], outputs: {} },
-    featureItems: g.items,
-    dataItems: [],
-  }))
+  const paramsToChange = obs.obsData.value?.protocol_info?.params_to_change
+  return offScaleGroups(items, modelUnits.value).map((g) => {
+    const input = featureInput(g.plotType, paramsToChange, e)
+    return {
+      key: `${keyPrefix}feature:${g.key}`,
+      title: g.name,
+      varLabel: g.name,
+      yUnit: g.unit,
+      xLabel: input ? input.name : 'sub-experiment',
+      xUnit: input ? (modelUnits.value[input.name] ?? '') : '',
+      controlled: false,
+      simResult: { time: [], outputs: {} },
+      featureItems: g.items,
+      featureInput: input,
+      dataItems: [],
+    }
+  })
 }
 
 // Plots grouped by experiment: each group has a heading and its plot cells.
@@ -4244,6 +4251,7 @@ watch(() => obs.obsData.value, scheduleRun)
                 :sim-result="cell.simResult"
                 :data-items="cell.dataItems"
                 :feature-items="cell.featureItems ?? null"
+                :feature-input="cell.featureInput ?? null"
                 :emulator-features="emulatorFeatureMap"
                 :saved-series="cell.savedSeries ?? []"
                 :subexp-times="cell.subexpTimes ?? []"

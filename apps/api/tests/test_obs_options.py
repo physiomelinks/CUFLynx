@@ -34,6 +34,8 @@ def test_obs_data_options_fallback_when_ca_unavailable(monkeypatch):
     assert opts["cost_kwargs_accepts_any"] == {}
     assert opts["data_types"] == obs_options.FALLBACK_DATA_TYPES
     assert opts["plot_types"] == obs_options.FALLBACK_PLOT_TYPES
+    # Both separate charts stay offered when CA cannot be read (CA #784, #793).
+    assert {"separate_vs_subexp", "separate_vs_params_to_change"} <= set(opts["plot_types"])
     obs_options.reset_cache()
 
 
