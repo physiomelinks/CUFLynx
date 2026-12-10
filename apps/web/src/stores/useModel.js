@@ -34,6 +34,8 @@ export function useModel() {
       odes: vars.odes ?? [],
       algebraic: vars.algebraic ?? [],
       all_names: vars.all_names ?? [],
+      // alias -> the connected variable all_names lists it under (#355).
+      aliases: vars.aliases ?? {},
       initial_values: vars.initial_values ?? {},
       // qname -> CellML units identifier, used to annotate plot axes (#125).
       units: vars.units ?? {},
