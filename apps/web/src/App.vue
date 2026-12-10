@@ -2445,6 +2445,17 @@ function onRunCalibration(settings) {
   )
 }
 
+// Whether the cost scores each observable of the calibration's error vectors (the data_item's
+// weight is not 0), in data_items order, which CA's vectors follow: the Analysis tab leaves the
+// rest (a reference another item divides by) out of its error charts. Null when the counts
+// differ, so nothing is matched up wrongly.
+const errorScored = computed(() => {
+  const items = obs.obsData.value?.data_items ?? []
+  const n = (calib.percentError.value ?? []).length
+  if (!n || items.length !== n) return null
+  return items.map((item) => Number(item?.weight ?? 1) !== 0)
+})
+
 // Live calibration settings, mirrored from the Calibration panel so the
 // sensitivity tab's "run calibration first" can reuse the same configuration.
 const calibSettings = ref({})
@@ -4321,6 +4332,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :percent-error="calib.percentError.value"
             :std-error="calib.stdError.value"
             :error-labels="calib.errorLabels.value"
+            :error-scored="errorScored"
             :validation="calib.validation.value"
             :validation-note="validationNote"
             :current-cost="currentCost"

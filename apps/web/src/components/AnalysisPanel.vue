@@ -32,6 +32,11 @@ const props = defineProps({
   percentError: { type: Array, default: null },
   stdError: { type: Array, default: null },
   errorLabels: { type: Array, default: () => [] },
+  // Whether the cost scores each of those observables (its data_item's weight is not 0),
+  // aligned with errorLabels; null when unknown. CA's error vectors list a reference item
+  // (weight 0, a denominator another item divides by) too, and its error -- often vast --
+  // would set the scale every bar is drawn to.
+  errorScored: { type: Array, default: null },
   // The best fit against the obs_data's held-out data (CA #535): CA's
   // validation_results.json, {items: [{data_item_name, operand, unit, data_type,
   // n_points, rmse, nrmse, mean_abs_z, within_2std, t, data, std, model}]}.
@@ -545,15 +550,43 @@ function errorBars(values, hi, fmt, labels = null) {
 // The selected source's rows where there is a choice, and the calibration's own
 // vectors where there is not -- the same bars either way, only the numbers
 // behind them change.
+/** The calibration's own error vector with the observables the cost does not score left
+ * out (errorScored), and their labels. */
+function scoredSeries(values) {
+  const vals = values ?? []
+  const scored = props.errorScored
+  if (!Array.isArray(scored) || scored.length !== vals.length) {
+    return { values: vals, labels: props.errorLabels }
+  }
+  const keep = vals.map((_, i) => scored[i] !== false)
+  return {
+    values: vals.filter((_, i) => keep[i]),
+    labels: props.errorLabels.filter((_, i) => keep[i]),
+  }
+}
+// The observables left out of the error charts, named under them.
+const unscoredLabels = computed(() => {
+  const scored = props.errorScored
+  if (calibrationSource.value || !Array.isArray(scored)
+      || scored.length !== (props.percentError ?? []).length) return []
+  return [...new Set(props.errorLabels.filter((_, i) => scored[i] === false))]
+})
+
 const percentBars = computed(() => {
   const fmt = (v) => `${v.toFixed(1)}%`
-  if (!calibrationSource.value) return errorBars(props.percentError, 20, fmt)
+  if (!calibrationSource.value) {
+    const { values, labels } = scoredSeries(props.percentError)
+    return errorBars(values, 20, fmt, labels)
+  }
   const { values, labels } = sourceSeries('percent_error')
   return errorBars(values, 20, fmt, labels)
 })
 const stdBars = computed(() => {
   const fmt = (v) => `${v.toFixed(2)}σ`
-  if (!calibrationSource.value) return errorBars(props.stdError, 3, fmt)
+  if (!calibrationSource.value) {
+    const { values, labels } = scoredSeries(props.stdError)
+    return errorBars(values, 3, fmt, labels)
+  }
   const { values, labels } = sourceSeries('std_error')
   return errorBars(values, 3, fmt, labels)
 })
@@ -1329,6 +1362,10 @@ function sectionOpen(key) {
       <template v-else-if="hasCalibration">
         <section v-fold class="error-chart">
           <h3>Percentage error per observable</h3>
+          <p v-if="unscoredLabels.length" class="hint" data-testid="error-unscored">
+            Not shown, as the cost does not score them (weight 0):
+            <span v-html="unscoredLabels.map(renderMath).join(', ')" />
+          </p>
           <div class="bar-list" data-testid="percent-error-chart">
             <div v-for="(b, i) in percentBars" :key="i" class="bar-row">
               <span class="bar-label" v-html="renderMath(b.label)" />
@@ -1609,6 +1646,11 @@ function sectionOpen(key) {
 </template>
 
 <style scoped>
+.error-chart .hint {
+  margin: 0 0 0.3rem;
+  font-size: 0.8em;
+  opacity: 0.7;
+}
 .workflow-figures {
   display: flex;
   flex-wrap: wrap;
