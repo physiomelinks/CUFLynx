@@ -23,6 +23,7 @@ import {
 import { ObsDataEditor } from '@physiomelinks/protocol-kit/editor'
 import '@physiomelinks/protocol-kit/editor.css'
 import { versionedJsonName, withParameters } from '../lib/obsDataJson'
+import { fillSeparatePlotTypes } from '../lib/plot'
 import { errorMessage, getObsDataDocument, getObsDataOptions, uploadObsData } from '../lib/api'
 import { readStoredWorkingDir } from '../lib/workingDir'
 import AddFromDatasetDialog from './AddFromDatasetDialog.vue'
@@ -92,7 +93,13 @@ watch(
         }
       }
       // An obs_data always has a protocol_info: a new one starts from one experiment.
-      doc.value = withParameters(start ?? null, props.preselect)
+      // A constant in units other than its operand's shows the plot_type it is drawn
+      // with (separate_vs_subexp), which Save then writes.
+      doc.value = fillSeparatePlotTypes(
+        withParameters(start ?? null, props.preselect),
+        props.modelVariables?.units,
+        vocabulary.value.plotTypes,
+      )
     } finally {
       loading.value = false
     }

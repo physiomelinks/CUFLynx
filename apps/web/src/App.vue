@@ -86,6 +86,10 @@ import {
 import {
   overlayItemsFor,
   attachOutputSeries,
+  attachModelValues,
+  isSameScaleItem,
+  offScaleGroups,
+  featureInput,
   controlledSeries,
   buildExtraPlotCells,
   unitForVars,
@@ -801,8 +805,11 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
   const same = (m) => JSON.stringify(m ?? null) === JSON.stringify(boxModel ?? null)
   const step = boxModel ? workflowFileSteps.value.find((s) => s.model && same(s.model)) : null
   const target = wf.described.value?.workflow?.target
-  const view = step && workflowDetails.value[step.id]?.viewable !== false ? step.id
-    : boxModel && !step && same(target) ? 'target' : null
+  // a new workflow with no step yet (#512) is of the study already loaded, and CA builds no
+  // target of it until it has one: the box goes on as the study is
+  const view = wf.described.value?.empty ? null
+    : step && workflowDetails.value[step.id]?.viewable !== false ? step.id
+      : boxModel && !step && same(target) ? 'target' : null
   if (view) await onSelectWorkflowTab(view, { inputs: false })
   if (chooseParams) {
     // no panel makes it: Choose parameters in the Workflow view does, from the study's
@@ -843,13 +850,39 @@ function onSimulationMade() {
   needsObsData.value = false
 }
 
+/**
+ * The first box on the blank chart of New workflow: the workflow is written now, with no
+ * steps, so the box has somewhere to go (#512). False when it could not be (the workflow
+ * store's error says why).
+ */
+async function startEmptyWorkflow() {
+  const refusal = workingDirRefusal(workingDir.value)
+  if (refusal || !model.modelId.value) {
+    wf.error.value = refusal || "load a model first: it is the new workflow's target"
+    return false
+  }
+  const dir = workingDir.value.trim()
+  if (!(await wf.startEmpty(model.modelId.value, dir))) return false
+  await wf.listIn(dir)
+  return true
+}
+
 // The chart's edits, for the Workflow view (each async, '' when done, else why not).
 const workflowEditor = {
   link: (arrow) => wf.link(arrow),
   unlink: (arrow) => wf.unlink(arrow),
   place: (node, col, row) => wf.place(node, col, row),
   placeMany: (positions) => wf.placeMany(positions),
-  addDraft: (col, row, onTarget, boxModel, action) => wf.addDraft(col, row, onTarget, boxModel, action),
+  nameColumn: (col, name) => wf.nameColumn(col, name),
+  shiftColumnNames: (fromCol) => wf.shiftColumnNames(fromCol),
+  addDraft: async (col, row, onTarget, boxModel, action) => {
+    if (wf.target.value.mode === 'new_workflow') {
+      if (!(await startEmptyWorkflow())) return null
+      // the blank chart's model box stands for the study's model: the new workflow's target
+      if (boxModel) boxModel = wf.described.value?.workflow?.target ?? null
+    }
+    return wf.addDraft(col, row, onTarget, boxModel, action)
+  },
   setValues: (form) => wf.setValues(form),
   setValueOrigin: (form) => wf.setValueOrigin(form),
   combine: (form) => wf.combine(form),
@@ -2118,7 +2151,8 @@ function extraCellsFor(groupKey, time, outputs, expIdx = null) {
  * ticking a saved run would redraw only half of a two-variable comparison.
  */
 function withUserVars(cell, outputs, expIdx = null) {
-  if (cell.controlled) return cell
+  // A feature cell plots values, not a model variable over time: nothing to add.
+  if (cell.controlled || cell.featureItems) return cell
   const added = plotVars.value[cell.key]
   const merged = withOverlayVars(cell, added, outputs, modelUnits.value)
   if (merged === cell) return { ...cell, addable: true }
@@ -2412,6 +2446,17 @@ function onRunCalibration(settings) {
     { ...sliders.analysisDict.value },
   )
 }
+
+// Whether the cost scores each observable of the calibration's error vectors (the data_item's
+// weight is not 0), in data_items order, which CA's vectors follow: the Analysis tab leaves the
+// rest (a reference another item divides by) out of its error charts. Null when the counts
+// differ, so nothing is matched up wrongly.
+const errorScored = computed(() => {
+  const items = obs.obsData.value?.data_items ?? []
+  const n = (calib.percentError.value ?? []).length
+  if (!n || items.length !== n) return null
+  return items.map((item) => Number(item?.weight ?? 1) !== 0)
+})
 
 // Live calibration settings, mirrored from the Calibration panel so the
 // sensitivity tab's "run calibration first" can reuse the same configuration.
@@ -3336,6 +3381,43 @@ const solverPlotCells = computed(() =>
   })),
 )
 
+// The data_items as the plots draw them: each carrying the backend's model value
+// of its feature (`model_value`), which is what the displayed cost scores.
+const plotDataItems = computed(() => {
+  const items = obs.obsData.value?.data_items ?? []
+  return attachModelValues(items, currentCost.value, items)
+})
+
+// A constant is drawn over its operand's trace only when it is in that trace's
+// units (`isSameScaleItem`); the rest (a separate_vs_* plot_type, or a unit of
+// their own: a ratio, a period, a custom operation's result) would sit on the
+// trace's zero.
+const sameScale = (d) => isSameScaleItem(d, modelUnits.value)
+
+// One cell per group of an experiment's off-scale features: their own axis,
+// after the experiment's variables, against the params_to_change entry that
+// varies over its sub-experiments (`featureInput`), else the sub-experiment index.
+function featureCellsFor(keyPrefix, e) {
+  const items = plotDataItems.value.filter((d) => Number(d.experiment_idx ?? 0) === e)
+  const paramsToChange = obs.obsData.value?.protocol_info?.params_to_change
+  return offScaleGroups(items, modelUnits.value).map((g) => {
+    const input = featureInput(g.plotType, paramsToChange, e)
+    return {
+      key: `${keyPrefix}feature:${g.key}`,
+      title: g.name,
+      varLabel: g.name,
+      yUnit: g.unit,
+      xLabel: input ? input.name : 'sub-experiment',
+      xUnit: input ? (modelUnits.value[input.name] ?? '') : '',
+      controlled: false,
+      simResult: { time: [], outputs: {} },
+      featureItems: g.items,
+      featureInput: input,
+      dataItems: [],
+    }
+  })
+}
+
 // Plots grouped by experiment: each group has a heading and its plot cells.
 // A protocol run shows every experiment, prefixing each with the controlled
 // (params_to_change) inputs, then one plot per (experiment, variable).
@@ -3358,7 +3440,7 @@ const plotGroups = computed(() => {
           dataItems: [],
         })
       }
-      const allItems = obs.obsData.value?.data_items ?? []
+      const allItems = plotDataItems.value
       for (const v of vars) {
         cells.push({
           key: `${e}:${v.qname}`,
@@ -3373,12 +3455,13 @@ const plotGroups = computed(() => {
           subexpTimes: (pi?.sim_times ?? [])[e] ?? [],
           dataItems: attachOutputSeries(
             // The whole group's qnames: one trace can be named by several (#347).
-            overlayItemsFor(obs.obsData.value, e, v.qnames ?? [v.qname]),
+            overlayItemsFor({ data_items: allItems }, e, v.qnames ?? [v.qname]).filter(sameScale),
             exp.output_series,
             allItems,
           ),
         })
       }
+      cells.push(...featureCellsFor(`${e}:`, e))
       cells.push(...extraCellsFor(`exp${e}`, exp.time, exp.outputs, e))
       const label = labels[e]
         ? `Experiment ${e}: ${labels[e]}`
@@ -3400,7 +3483,7 @@ const plotGroups = computed(() => {
   // Data-only obs_data: one group, no heading, one plot per referenced variable.
   if (obs.hasObsData.value && obs.plotVariables.value.length && sim.result.value) {
     const out = sim.result.value.outputs ?? {}
-    const allItems = obs.obsData.value?.data_items ?? []
+    const allItems = plotDataItems.value
     const cells = obs.plotVariables.value.map((v) => ({
       key: v.qname,
       title: v.label,
@@ -3410,11 +3493,12 @@ const plotGroups = computed(() => {
       simResult: { time: sim.result.value.time, outputs: { [v.qname]: out[v.qname] ?? [] } },
       savedSeries: savedRuns.seriesFor(v.qname),
       dataItems: attachOutputSeries(
-        overlayItemsFor(obs.obsData.value, 0, v.qnames ?? [v.qname]),
+        overlayItemsFor({ data_items: allItems }, 0, v.qnames ?? [v.qname]).filter(sameScale),
         sim.result.value.output_series,
         allItems,
       ),
     }))
+    cells.push(...featureCellsFor('', 0))
     cells.push(...extraCellsFor('data-only', sim.result.value.time, out))
     return [
       {
@@ -3849,6 +3933,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :workflows="wf.workflows.value"
           :open-path="wf.loaded.value ? (wf.described.value?.path ?? null) : null"
           :target="wf.target.value"
+          :study-model="model.filePrefix.value"
           :steps="workflowFileSteps"
           :details="workflowDetails"
           :states="workflowStates"
@@ -4176,11 +4261,13 @@ watch(() => obs.obsData.value, scheduleRun)
                 :stepped="cell.controlled"
                 :sim-result="cell.simResult"
                 :data-items="cell.dataItems"
+                :feature-items="cell.featureItems ?? null"
+                :feature-input="cell.featureInput ?? null"
                 :emulator-features="emulatorFeatureMap"
                 :saved-series="cell.savedSeries ?? []"
                 :subexp-times="cell.subexpTimes ?? []"
                 :removable="!!cell.removeId"
-                :switchable="!!cell.xLabel"
+                :switchable="!!cell.xLabel && !cell.featureItems"
                 :addable="!!cell.addable && plottableVariables.length > 0"
                 :mixed-units="!!cell.mixedUnits"
                 :align-width="alignsWithTime(cell) ? sharedAxisWidth : 0"
@@ -4253,6 +4340,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :percent-error="calib.percentError.value"
             :std-error="calib.stdError.value"
             :error-labels="calib.errorLabels.value"
+            :error-scored="errorScored"
             :validation="calib.validation.value"
             :validation-note="validationNote"
             :current-cost="currentCost"

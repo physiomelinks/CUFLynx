@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { relativePath } from './droppedFiles.js'
 
 // Default to same-origin: in production the FastAPI server serves this built app
 // and the API under /api; in dev the Vite proxy forwards /api to :8000. Override
@@ -106,7 +107,8 @@ export async function uploadCellML(fileOrFiles, workingDir = '') {
   if (files.length === 1) {
     form.append('file', files[0])
   } else {
-    for (const f of files) form.append('files', f)
+    // Named by its path in a dropped folder, so a module's `units/` href still resolves.
+    for (const f of files) form.append('files', f, relativePath(f))
   }
   // A dropped Myokit model is converted to CellML server-side (#27); the output
   // dir is where the converted file is kept for the user.
@@ -1102,6 +1104,18 @@ export async function placeWorkflowNodes(positions) {
   return data
 }
 
+/** Name a stage column of the chart (`col` in the layout's numbering); '' gives its own back. */
+export async function nameWorkflowColumn(col, name) {
+  const { data } = await axios.post(url('/api/workflow/column'), { col, name })
+  return data
+}
+
+/** A new stage at `fromCol`: the column names from there on move one column on. */
+export async function shiftWorkflowColumnNames(fromCol) {
+  const { data } = await axios.post(url('/api/workflow/column/shift'), { from_col: fromCol })
+  return data
+}
+
 /**
  * Make an after-target new step a simulation of the merged target: its protocol (`obsData`,
  * else the study `modelId`'s obs_data), `outputs` recorded, swept `parameters`
@@ -1132,6 +1146,18 @@ export async function loadWorkflow({ path = '', runDir = '', workingDir = '' } =
     path,
     run_dir: runDir,
     working_dir: workingDir,
+  })
+  return data
+}
+
+/**
+ * Start a new workflow of the study's model in the working dir, with no steps yet, and open
+ * it: New step puts boxes on it before any run (#512).
+ */
+export async function newWorkflowFile(modelId, workingDir) {
+  const { data } = await axios.post(url('/api/workflow/new'), {
+    model_id: modelId,
+    config_outputs_dir: workingDir,
   })
   return data
 }

@@ -432,8 +432,14 @@ class WorkflowManager:
 
     @property
     def busy(self) -> bool:
+        """A run is going, or a cancelled one has not exited yet. Cancel only asks the runner
+        to stop; a run started before it has gone would run the same steps beside it, and
+        CA clears a step's directory when it starts one, so each pulls the other's files
+        away ("[Errno 2] No such file or directory")."""
         job = self._job
-        return job is not None and job.state == "running"
+        if job is None:
+            return False
+        return job.state == "running" or (job.proc is not None and job.proc.poll() is None)
 
     # -- loading -------------------------------------------------------------
 
@@ -525,6 +531,12 @@ class WorkflowManager:
         out["fixed_parameters"] = workflow_layout.fixed_parameters_supported()
         out["step_kinds"] = workflow_layout.step_kinds()
         out["manual_reduction"] = workflow_layout.manual_reduction_supported()
+        if out["workflow"].get("steps") == []:
+            # a new workflow with only boxes on its chart (#512): nothing for CA to plan or
+            # run until a run or a form makes its first step
+            out["empty"] = True
+            out["problems"] = []
+            return out
         try:
             # CA's warnings about the workflow itself (two steps calibrating one parameter of
             # the target, the later replacing the earlier) are shown as problems in the view
@@ -786,10 +798,12 @@ class WorkflowManager:
     def write_step_input(self, step_id: str, role: str, content: str) -> str:
         """Write a step's obs_data or params_for_id, and return its path.
 
-        The file the step names is overwritten; CA then marks the step and every step after
-        it stale. A step naming none gets ``<step>_obs_data.json`` (or
+        The file the step names is overwritten when it is the step's own: beside the workflow
+        and named by no other step. CA then marks the step and every step after it stale. A
+        step naming none, or one naming a file it shares (with another step, or a stored
+        version of the study's inputs under ``inputs/``), gets ``<step>_obs_data.json`` (or
         ``<step>_params_for_id.json``) beside the workflow file, which the workflow file then
-        names. A params_for_id CSV is converted to the JSON CA reads (``cuflynx-upgrade
+        names: the other steps keep theirs. A params_for_id CSV is converted to the JSON CA reads (``cuflynx-upgrade
         params-for-id``'s form), and a step that names a CSV is pointed at a new ``.json``.
 
         A workflow opened from a version stored in a working dir is edited as ``_edit`` says.
@@ -912,6 +926,10 @@ class WorkflowManager:
                                        if os.path.normpath(f) != os.path.normpath(named)]
         elif isinstance(named, str) and named:
             first = os.path.splitext(named)[0] + ".json"    # a CSV's .json beside the CSV
+        if path is not None and not self._owns(raw, step_id, role, path):
+            # a file other steps (or the study's stored inputs) read too: the step gets one of
+            # its own, so an edit for it is not theirs
+            path, first = None, None
         if path is None:
             # a new file; one already there is never taken over
             first = first or f"{step_id}{STEP_INPUTS[role]}"
@@ -929,6 +947,23 @@ class WorkflowManager:
                 json.dump(raw, fh, indent=2)
                 fh.write("\n")
         return path
+
+    def _owns(self, raw: dict, step_id: str, role: str, path: str) -> bool:
+        """Whether ``path`` (the ``role`` file the step names) is the step's own to overwrite:
+        inside the workflow's folder, and named by no other step for any input."""
+        folder = os.path.dirname(os.path.abspath(self.path))
+        if not working_dir.is_inside(folder, path):
+            return False
+        mine = os.path.normcase(os.path.realpath(path))
+        for other in raw.get("steps") or []:
+            if other.get("id") == step_id:
+                continue
+            for key in STEP_INPUTS:
+                named = other.get(key)
+                if isinstance(named, str) and named and \
+                        os.path.normcase(os.path.realpath(self._resolve(named))) == mine:
+                    return False
+        return True
 
     def calibrated_target(self, dest_dir: str, values: dict[str, float] | None = None,
                           ) -> tuple[dict[str, bytes], list[str]]:
@@ -990,9 +1025,15 @@ class WorkflowManager:
             if not self.output_dir:
                 raise WorkflowError("the workflow has no run directory; set a working dir")
             if self.busy:
-                raise RuntimeError("a workflow is already running")
+                raise RuntimeError("a workflow is already running" if self._job.state == "running"
+                                   else "the cancelled run is still stopping; run again in a "
+                                        "moment")
             if calibration.busy:
                 raise RuntimeError("a calibration is running; a workflow runs after it")
+            panel_step = _panel_study_step()
+            if panel_step:
+                raise RuntimeError(f"step {panel_step} of the study workflow is running from its "
+                                   f"tab; a workflow runs after it")
             run_steps = self._steps_up_to(to_step) if to_step else None
             config = {
                 "workflow": self.path, "output_dir": self.output_dir, "run_steps": run_steps,
@@ -1020,6 +1061,9 @@ class WorkflowManager:
                 # a directory that no longer existed, and failed at its first Myokit
                 # compile with "[Errno 2] No such file or directory".
                 cwd=self.output_dir,
+                # its own process group, so Cancel stops the runner and everything it started
+                # (mpiexec's ranks) together
+                **({"start_new_session": True} if os.name == "posix" else {}),
             )
             self._job = job
         threading.Thread(target=self._reader, args=(job,), daemon=True).start()
@@ -1222,8 +1266,37 @@ class WorkflowManager:
                     if state in ("running", "queued"):
                         job.step_states[step] = "cancelled"
                 if job.proc and job.proc.poll() is None:
-                    job.proc.terminate()
+                    _stop(job.proc)
         return True
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """Ask a runner to stop, with everything it started: its process group on POSIX (it is
+    started in a session of its own), so mpiexec's ranks stop with it."""
+    if os.name == "posix":
+        import signal  # noqa: PLC0415
+
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            return
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    proc.terminate()
+
+
+def _panel_study_step() -> str | None:
+    """The study-workflow step a left-hand tab's run (sensitivity, UQ, emulation, a
+    reduction) is running, or None: it runs the workflow's steps too, in a runner of its own."""
+    from emulator import emulator  # noqa: PLC0415
+    from sensitivity import param_reduction, sensitivity  # noqa: PLC0415
+    from uq import uq  # noqa: PLC0415
+
+    for manager in (sensitivity, param_reduction, uq, emulator):
+        job = getattr(manager, "_job", None)
+        if job is not None and getattr(job, "state", None) == "running" \
+                and getattr(job, "study_step", None):
+            return job.study_step.get("step") or "a step"
+    return None
 
 
 workflow = WorkflowManager()

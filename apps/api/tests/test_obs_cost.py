@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import obs_cost
 import math
+import threading
+import time
 import pytest
 
 
@@ -825,3 +827,46 @@ def test_no_module_spells_a_ca_import_flat_outside_the_resolver():
         "circulatory_autogen must be reached through ca_imports.ca_import / "
         "ca_from, never by a literal import: " + "; ".join(offenders)
     )
+
+
+class _SlowDict(dict):
+    """A dict whose membership test and pop give way to other threads, so the races in a
+    cache that checks, then reads, then evicts without a lock show up in a short run."""
+
+    def __contains__(self, key):
+        found = super().__contains__(key)
+        time.sleep(0.0005)
+        return found
+
+    def pop(self, *args):
+        time.sleep(0.0005)
+        return super().pop(*args)
+
+
+def test_the_engine_cache_is_safe_across_threads(monkeypatch):
+    # Cost requests run in FastAPI's thread pool. Eight threads over six obs_data documents
+    # and a cache of four keep evicting: an unlocked cache raises KeyError (a key evicted
+    # between the check and the read, or popped twice) (#523).
+    import ca_imports
+
+    monkeypatch.setattr(ca_imports, "ensure_ca_path", lambda: None)
+    monkeypatch.setattr(ca_imports, "ca_first_of", lambda *_a: object)
+    monkeypatch.setattr(obs_cost, "_build_engine", lambda obs, _out, _dt: {"engine": obs["n"]})
+    monkeypatch.setattr(obs_cost, "_ENGINES", _SlowDict())
+    errors = []
+
+    def work(start):
+        try:
+            for i in range(60):
+                n = (start + i) % 6
+                assert obs_cost._ca_engine({"n": n}, None, 0.01) == {"engine": n}
+        except Exception as exc:  # noqa: BLE001 - collected and reported below
+            errors.append(repr(exc))
+
+    threads = [threading.Thread(target=work, args=(s,)) for s in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(obs_cost._ENGINES) <= obs_cost._ENGINES_LIMIT

@@ -216,20 +216,20 @@ export const TOUR_STEPS = Object.freeze([
     target: '[data-testid="od-data-items"]',
     side: 'right',
     title: 'data_items contain the desired output features (observables)',
-    text: 'One row is one number (or one series) the model output features are compared against. The calibration cost is built from summing the cost from each of these rows.',
+    text: 'Each data item is one number (or one series) the model output features are compared against, and the calibration cost sums the cost of each. Items plotted together, such as the points of an I–V curve, share one row. Import data items from CSV, under the list, adds a whole set of them at once.',
     when: (ctx) => ctx.hasObsData(),
   },
   {
     id: 'data-item-row',
     target: '[data-testid="od-data-row"]',
     side: 'right',
-    text: 'On each row: the variable it produces, the measured value, and its std — the uncertainty, which is what weights the row in the cost. Then which experiment and subexperiment it came from.',
+    text: 'On a row of one item: the variable it produces, the measured value, and its std — the uncertainty, which is what weights it in the cost. Then which experiment and subexperiment it came from. A row of several items says how many points it holds and in which experiments.',
   },
   {
     id: 'data-item-detail',
     target: '[data-testid="od-data-row"]',
     side: 'right',
-    text: 'The operation turns the simulated trace into that number — max, mean, a series comparison. Open a row with the chevron for its operands, its weight and its cost_type (how the mismatch is scored).',
+    text: 'The operation turns the simulated trace into that number — max, mean, a series comparison. Open a row with the chevron for its operands, its weight and its cost_type (how the mismatch is scored). A row of several items opens on its table of points, where you can edit them, add one, or import them from a CSV.',
   },
   {
     id: 'custom-funcs',

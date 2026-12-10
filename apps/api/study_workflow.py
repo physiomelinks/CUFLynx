@@ -387,6 +387,32 @@ def new_workflow(working_dir: str, target: dict):
     return Builder(name, target, directory=directory)
 
 
+def create_empty(working_dir: str, target: dict) -> str:
+    """Write a new workflow of ``target`` with no steps yet, for New step to put boxes on
+    before any run (#512); its path. CA writes no workflow without a step, so this is the
+    file as CA would write it with ``steps`` empty: ``Builder.load`` reads it, and the first
+    step a run or a form adds makes it a workflow CA accepts."""
+    builder = new_workflow(working_dir, target)
+    directory = os.fspath(builder.directory)
+    model = target
+    if isinstance(target, dict):
+        model = {k: (os.path.relpath(v, directory).replace(os.sep, "/")
+                     if k in _MODEL_PATH_KEYS and isinstance(v, str) else v)
+                 for k, v in target.items()}
+    raw = {"schema_version": 1, "workflow_name": builder.name, "target": model, "steps": []}
+    path = os.fspath(builder.path)
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(raw, indent=2) + "\n")
+    os.replace(tmp, path)
+    return path
+
+
+def is_empty(raw: dict) -> bool:
+    """Whether a workflow file has no steps yet (:func:`create_empty`)."""
+    return isinstance(raw, dict) and raw.get("steps") == []
+
+
 def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
                   new: bool = False):
     """``(builder, note)``: the workflow a run of ``target`` goes to, and a note for the run
@@ -407,7 +433,8 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
     for candidate in files:
         builder = Builder.load(candidate)
         directory = os.path.dirname(candidate)
-        if _model_file(builder.to_dict().get("target"), directory) == _model_file(
+        # builder.target, not to_dict(): a workflow with no steps yet has no to_dict
+        if _model_file(builder.target, directory) == _model_file(
                 target, directory):
             note = None
             if asked and candidate != asked:

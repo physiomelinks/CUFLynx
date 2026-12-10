@@ -317,34 +317,28 @@ def no_ca(monkeypatch):
     ImportError, regardless of sys.path -- necessary because dev machines have
     CA as a sibling and it is usually already imported by earlier tests.
     """
-    import sys
-
     set_ca_module(monkeypatch, "parsers", None)
     set_ca_module(monkeypatch, "parsers.PrimitiveParsers", None)
 
 
-def test_reading_a_csv_without_ca_uses_the_local_mapping(no_ca):
-    """A packaged app starts with no CA directory, and a study starts with a CSV.
-
-    This used to raise, pointing the user at Settings -- the #208 position, that
-    a fallback only exercised where CA is absent drifts unobserved. The state
-    turned out not to be a corner: it is every fresh download, and it left the
-    app unable to open a params_for_id at all. The drift objection is answered
-    instead of ignored, by test_params_csv_fallback_matches_ca in
-    test_params_csv_without_ca.py, which compares the two where CA *is* present.
-    """
-    doc = params_json.csv_to_json("vessel_name,param_name,min,max\na,x,1,2\n")
-    assert doc["params"][0]["targets"] == ["a/x"]
+def test_reading_a_csv_without_cas_converter_asks_for_json(no_ca):
+    """CA is the only reader of a params_for_id CSV. Without its converter the
+    error asks for the JSON form, and never says to set the CA directory: the
+    app ships libcuflynx (#242)."""
+    with pytest.raises(params_json.ParamsJsonError) as err:
+        params_json.csv_to_json("vessel_name,param_name,min,max\na,x,1,2\n")
+    assert "as JSON" in str(err.value)
+    assert "director" not in str(err.value).lower()
 
 
-def test_uploading_a_csv_without_ca_now_succeeds(no_ca, client):
+def test_uploading_a_csv_without_cas_converter_is_a_422(no_ca, client):
     resp = client.post(
         "/api/params_for_id/upload",
         content="vessel_name,param_name,min,max\na,x,1,2\n",
         headers={"content-type": "text/csv"},
     )
-    assert resp.status_code == 200, resp.text
-    assert [p["qname"] for p in resp.json()["params"]] == ["a/x"]
+    assert resp.status_code == 422, resp.text
+    assert "as JSON" in resp.text
 
 
 def test_uploading_json_without_ca_still_works(no_ca, client):
@@ -564,36 +558,20 @@ def _twin_record():
 TWIN_CSV = b"vessel_name,param_name,param_type,min,max\nheart__lv,C,constant,1,2.5e-3\n"
 
 
-def test_a_csv_is_stored_as_json_even_without_ca(monkeypatch):
-    """CA reads no params_for_id CSV, so one is never stored: without CA the local
-    mapping converts it. A stale ``.csv`` twin is removed, so two params files
-    cannot disagree about which is current. Driven at ``_save_params_file``
-    because the route parses first, which is not what this is about."""
+def test_a_csv_is_stored_as_cuflynx_upgrade_writes_it(requires_params_csv):
+    """CA reads no params_for_id CSV, so one is never stored: the stored file is
+    CA's conversion as ``cuflynx-upgrade params-for-id`` writes it (targets as
+    paths, numbers as JSON numbers, no ``name`` and no empty ``defaults``), and a
+    stale ``.csv`` twin is removed, so two params files cannot disagree about
+    which is current."""
     import main
-    import params_json
 
-    for name in ("_ca_csv_converter", "_ca_doc_resolver", "_ca_dump"):
-        monkeypatch.setattr(params_json, name, lambda: None)
     record = _twin_record()
     stale = main._study_file(record, "_params_for_id.csv")
     stale.write_bytes(TWIN_CSV)
-
     path = main._save_params_file(record, TWIN_CSV)
     assert path.name == "twin_study_params_for_id.json"
     assert not stale.exists(), "stale .csv twin left beside the .json"
-    doc = json.loads(path.read_text())
-    assert doc["params"][0]["targets"] == ["heart/lv/C"]
-    path.unlink(missing_ok=True)
-
-
-def test_a_csv_is_stored_as_cuflynx_upgrade_writes_it(requires_params_csv):
-    """With CA, the stored file is CA's conversion as ``cuflynx-upgrade
-    params-for-id`` writes it: targets as paths, numbers as JSON numbers, no
-    ``name`` and no empty ``defaults``."""
-    import main
-
-    record = _twin_record()
-    path = main._save_params_file(record, TWIN_CSV)
     doc = json.loads(path.read_text())
     assert doc == {"version": 1, "params": [
         {"targets": ["heart/lv/C"], "min": 1, "max": 2.5e-3, "param_type": "constant"}]}

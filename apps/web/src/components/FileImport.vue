@@ -24,6 +24,7 @@ import {
   extractWorkingDirZip,
 } from '../lib/api'
 import { phlynxOpenUrl } from '../lib/examples'
+import { droppedFiles, folderName, fromFolder, relativePath } from '../lib/droppedFiles'
 
 const props = defineProps({
   modelId: { type: String, default: null },
@@ -479,6 +480,9 @@ onUnmounted(() => {
   if (inboxTimer) clearInterval(inboxTimer)
 })
 
+// The hidden folder picker (`webkitdirectory`) behind the CellML box's folder button.
+const folderInput = ref(null)
+
 function filesFrom(event) {
   if (event.dataTransfer?.files?.length) return Array.from(event.dataTransfer.files)
   if (event.target?.files?.length) return Array.from(event.target.files)
@@ -754,12 +758,19 @@ async function onCellmlDrop(event) {
   if (event) event.cuflynxHandledByBox = true
   error.value = ''
   warnings.value = []
-  // Accept a whole bundle: a non-flattened model plus the sister files it
-  // imports. The server picks the main file, resolves imports and flattens to
-  // one CellML 2.0 document. A single self-contained file is just a bundle of 1.
-  const files = filesFrom(event)
+  // Accept a whole bundle: a non-flattened model plus the files it imports, or its
+  // folder. The server reads several files as an archive of them (uploadBundle): the
+  // model runs flattened and its module files are kept.
+  const files = await droppedFiles(event)
   resetPicker(event)
   if (!files.length) return
+  // A folder (dropped, or chosen with "Choose a folder") goes whole: the server reads it
+  // as an archive, so a modular model keeps its module and units files (#524), and an
+  // obs_data or params_for_id in it loads too.
+  if (fromFolder(files)) {
+    await uploadBundle(files, folderName(files) || relativePath(files[0]))
+    return
+  }
   // An archive is taken whole and returns early; what follows is the loose-file
   // path. .mmt and openCARP's EasyML .model are accepted there and converted to
   // CellML server-side (#27) -- both are single files, so neither ever joins a
@@ -784,6 +795,10 @@ async function onCellmlDrop(event) {
   // The main file (for the display name) is the one importing sisters, if any;
   // a dropped .mmt is on its own, so it is simply the file itself.
   const main = files.find((f) => f.name.toLowerCase().endsWith('.cellml')) ?? files[0]
+  if (files.length > 1) {
+    await uploadBundle(files, main.name)
+    return
+  }
   try {
     const data = await uploadCellML(files, props.workingDir)
     // What the import had to decide for itself. An EasyML model always has some:
@@ -794,6 +809,23 @@ async function onCellmlDrop(event) {
     // its obs store and after any pending obs_data has been re-attached.
     derivedObs.value = data.protocol_obs_data || null
     emit('model-loaded', { ...data, filename: main.name })
+  } catch (e) {
+    error.value = e?.response?.data?.detail || String(e)
+  }
+}
+
+/**
+ * A model with the files it imports, or a whole folder: the server loads them as an
+ * archive of those files, and answers as an archive import does.
+ */
+async function uploadBundle(files, label) {
+  const unreadable = files.map(unreadableDrop).find(Boolean)
+  if (unreadable) {
+    error.value = unreadable
+    return
+  }
+  try {
+    applyImportedStudy(await uploadCellML(files, props.workingDir), label)
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)
   }
@@ -899,10 +931,27 @@ async function onParamsDrop(event) {
           <i class="pi pi-file" /> Drop <strong>CellML</strong> (.cellml),
           <strong>Myokit</strong> (.mmt), <strong>EasyML</strong> (.model) or
           <strong>External Python</strong> (.py)
-          <small>one file, a non-flattened model with its sisters, a .omex archive, or a .zip of a working dir</small>
+          <small>one file, a modular model's folder or its files, a .omex archive, or a .zip of a model folder or a working dir</small>
         </template>
         <input type="file" accept=".cellml,.xml,.mmt,.model,.py,.omex,.zip" multiple @change="onCellmlDrop" />
       </label>
+      <Button
+        icon="pi pi-folder-open"
+        size="small"
+        class="params-edit-btn"
+        data-testid="cellml-folder-pick"
+        title="Choose a folder: a modular CellML model (its main model, modules and units/), loaded with its files kept"
+        aria-label="Choose a model folder"
+        @click="folderInput?.click()"
+      />
+      <input
+        ref="folderInput"
+        type="file"
+        webkitdirectory
+        hidden
+        data-testid="cellml-folder-input"
+        @change="onCellmlDrop"
+      />
       <Button
         :label="startEditLabel"
         :icon="modelId ? 'pi pi-pencil' : 'pi pi-plus'"
