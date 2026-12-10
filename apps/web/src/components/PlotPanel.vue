@@ -34,8 +34,10 @@ const props = defineProps({
   dataItems: { type: Array, default: () => [] },
   // Off-scale features (a ratio, a period, a custom operation's result) whose
   // values mean nothing on their operand's axis. When given, the cell plots these
-  // as points over the experiment's time instead of `simResult`'s traces.
+  // as points against the sub-experiment index instead of `simResult`'s traces,
+  // or against `featureInput`'s values ({ name, values }, `featureInput` in plot.js).
   featureItems: { type: Array, default: null },
+  featureInput: { type: Object, default: null },
   // { [emulator feature label]: value } when an emulator is in use, so each
   // data_item can draw the surrogate's prediction beside the model's own
   // feature and the measurement (CA #333). Null when none is in use.
@@ -90,7 +92,7 @@ const emit = defineEmits([
 
 const chartData = computed(() =>
   props.featureItems
-    ? buildFeatureChartData(props.featureItems)
+    ? buildFeatureChartData(props.featureItems, { input: props.featureInput })
     : buildChartData(props.simResult, {
         dataItems: props.dataItems,
         emulatorFeatures: props.emulatorFeatures,
@@ -306,13 +308,11 @@ function scaledRange(range, factor, suggested = false) {
   return suggested ? { suggestedMin: min, suggestedMax: max } : { min, max }
 }
 
-// Ticks at the multiples of `step` inside the axis. Chart.js's own stepSize counts
-// from the axis minimum, which for a sub-experiment axis is half a step out.
-function stepTicks(step) {
+// Ticks at `values` (in model units, scaled by `factor`) inside the axis: a feature
+// cell's sub-experiments, which Chart.js's own steps would put half a step out.
+function fixedTicks(values, factor) {
   return (scale) => {
-    const ticks = []
-    for (let v = Math.ceil(scale.min / step) * step + 0; v <= scale.max; v += step) ticks.push({ value: v })
-    scale.ticks = ticks
+    scale.ticks = values.map((v) => v * factor).filter((v) => v >= scale.min && v <= scale.max).map((value) => ({ value }))
   }
 }
 
@@ -327,8 +327,10 @@ const chartOptions = computed(() => ({
     x: {
       type: 'linear',
       ticks: sciTicks,
-      // A feature cell's x is the sub-experiment index: a tick on each one.
-      ...(chartData.value.xStep ? { afterBuildTicks: stepTicks(chartData.value.xStep) } : {}),
+      // A feature cell's x is a sub-experiment's index or input value: a tick on each one.
+      ...(chartData.value.xTicks
+        ? { afterBuildTicks: fixedTicks(chartData.value.xTicks, xAxis.conversion.value?.factor || 1) }
+        : {}),
       ...scaledRange(chartData.value.xRange, xAxis.conversion.value?.factor || 1),
     },
     y: {
