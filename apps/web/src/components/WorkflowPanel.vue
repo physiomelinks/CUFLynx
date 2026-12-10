@@ -488,30 +488,30 @@ const progressText = computed(() => {
           <Button
             v-if="selectedStep"
             label="Run from here"
+            :title="`Run ${selectedStep.id} and every step after it`"
             size="small"
             outlined
             :disabled="!canRun || coresInvalid"
-            :title="`Run ${selectedStep.id} and every step after it`"
             data-testid="workflow-run-from"
             @click="run({ fromStep: selectedStep.id })"
           />
           <Button
             v-if="selectedStep"
             label="Run up to here"
+            :title="`Every step ${selectedStep.id} takes from, then ${selectedStep.id}`"
             size="small"
             outlined
             :disabled="!canRun || coresInvalid"
-            :title="`Every step ${selectedStep.id} takes from, then ${selectedStep.id}`"
             data-testid="workflow-run-to"
             @click="run({ toStep: selectedStep.id })"
           />
           <Button
             v-if="selectedStep"
             label="Run only this"
+            :title="`Run ${selectedStep.id} alone, from the results it takes`"
             size="small"
             outlined
             :disabled="!canRun || coresInvalid"
-            :title="`Run ${selectedStep.id} alone, from the results it takes`"
             data-testid="workflow-run-only"
             @click="run({ only: selectedStep.id })"
           />
