@@ -155,9 +155,12 @@ describe('WorkflowDiagram', () => {
     } })
     const replaced = c.find('[data-testid="workflow-step-replaced-sliders-1"]')
     expect(replaced.text()).toBe('↻ 1 replaced later')
+    // not in the box's tag line, which is clipped to the box's width
+    expect(c.find('.wf-tag [data-testid="workflow-step-replaced-sliders-1"]').exists()).toBe(false)
+    expect(c.find('.wf-notes [data-testid="workflow-step-differs-mcmc-1"]').exists()).toBe(true)
     expect(replaced.attributes('title')).toContain('m/alpha: replaced by calibration-1')
     const differs = c.find('[data-testid="workflow-step-differs-mcmc-1"]')
-    expect(differs.text()).toBe('≠ 1 values differ')
+    expect(differs.text()).toBe('≠ 1 value differs')
     expect(c.find('[data-testid="workflow-node-mcmc-1"]').attributes('title'))
       .toContain('m/beta: 1 here, but calibrated in calibration-1 (before it)')
     expect(c.find('[data-testid="workflow-step-replaced-calibration-1"]').exists()).toBe(false)
