@@ -569,7 +569,7 @@ def test_a_file_without_the_columns_is_unaffected(client):
     assert r.json()["params"][0]["prior_params"] == {}
 
 
-def test_the_columns_are_read_even_without_ca(monkeypatch):
+def test_the_columns_are_read_even_without_ca(monkeypatch, requires_params_csv):
     """The names decide whether the user's column is read at all. Dropping them
     when CA is unreachable would silently discard the hyper-parameters -- the same
     data loss this support exists to fix. Only validation degrades."""
