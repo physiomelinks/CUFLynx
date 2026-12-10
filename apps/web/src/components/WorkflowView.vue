@@ -406,6 +406,20 @@ const deleting = computed(() => deleteLines(props.pendingDelete))
 // pastes it (not while typing).
 const clipboard = ref(null)
 const picked = ref(null)
+
+// The step picked on the chart (a click on its box), and where it can be looked at: an
+// analysis a left-hand tab runs has its Output plots, Progress and Analysis (each opening the
+// step on that tab); every step has its details. Shown in a bar above the chart, so the boxes
+// keep their room.
+const VIEWS = [
+  { tab: 'plots', label: 'Output plots', icon: 'pi pi-chart-line' },
+  { tab: 'progress', label: 'Progress', icon: 'pi pi-history' },
+  { tab: 'analysis', label: 'Analysis', icon: 'pi pi-chart-bar' },
+]
+const ANALYSIS_KINDS = ['calibration', 'sensitivity', 'uq', 'emulation', 'identifiability']
+const pickedStep = computed(() => stepById(picked.value))
+const pickedViews = computed(() =>
+  (ANALYSIS_KINDS.includes(pickedStep.value?.kind ?? 'calibration') ? VIEWS : []))
 async function onCopy(id) {
   editError.value = props.copyStep ? await props.copyStep(id) : 'copying is not available'
 }
@@ -497,6 +511,36 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
       </template>
       <template #steps="run">
+        <div v-if="pickedStep" class="wv-picked" data-testid="workflow-picked-bar">
+          <strong>{{ pickedStep.id }}</strong>
+          <span class="wv-picked-state">{{ states[pickedStep.id] === 'running' ? 'running' : '' }}</span>
+          <Button
+            v-for="v in pickedViews"
+            :key="v.tab"
+            :label="v.label"
+            :icon="v.icon"
+            size="small"
+            text
+            :data-testid="`workflow-picked-${v.tab}`"
+            @click="emit('open-step', pickedStep.id, v.tab)"
+          />
+          <Button
+            label="Details"
+            icon="pi pi-info-circle"
+            size="small"
+            text
+            data-testid="workflow-picked-details"
+            @click="inspected = pickedStep.id"
+          />
+          <Button
+            icon="pi pi-times"
+            size="small"
+            text
+            title="Unpick it"
+            aria-label="Unpick it"
+            @click="picked = null"
+          />
+        </div>
         <Message
           v-if="blank"
           severity="info"
@@ -638,7 +682,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :layout="blank ? null : layout"
           :busy="busy || running"
           @open="(id) => emit('open-step', id)"
-          @view-step="({ id, tab }) => emit('open-step', id, tab)"
           @pick="(id) => (picked = id)"
           :can-run="!!run.canRun && !blank && !empty"
           :can-rename="!!renameStep"
@@ -781,6 +824,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </template>
 
 <style scoped>
+.wv-picked {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  padding: 0.15rem 0.5rem;
+  margin-bottom: 0.3rem;
+  border: 1px solid var(--p-content-border-color, #555);
+  border-radius: 6px;
+}
+.wv-picked-state {
+  font-size: 0.8em;
+  color: #ffc000;
+  margin-right: auto;
+}
 .workflow-view {
   padding: 0.5rem 0.75rem 0;
   overflow: auto;

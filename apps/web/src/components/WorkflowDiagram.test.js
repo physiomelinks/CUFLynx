@@ -1365,8 +1365,7 @@ describe('two independent calibration pipelines (#405)', () => {
 
   it('gives a step\'s name the header: copy and delete are in its right-click menu, not on the box', () => {
     const node = mountPipelines().find('[data-testid="workflow-node-calibration-3"]')
-    // the only buttons on a box are its views (Output plots, Progress, Analysis, Details)
-    expect(node.findAll('button').every((b) => b.classes().includes('wf-view'))).toBe(true)
+    expect(node.find('button').exists()).toBe(false)
     expect(node.find('.wf-row1 .wf-id').text()).toBe('calibration-3')
   })
 
@@ -1516,29 +1515,5 @@ describe('WorkflowDiagram: the right-click menu', () => {
     expect(c.find('[data-testid="workflow-context-menu"]').exists()).toBe(false)
     expect(c.emitted('select')).toBeUndefined()
     c.unmount()
-  })
-})
-
-describe('WorkflowDiagram: a step box\'s views', () => {
-  const chart = (props) => mount(WorkflowDiagram, { props: { target: { cellml_model_path: 'm.cellml' }, ...props } })
-  it('an analysis step has Output plots, Progress, Analysis and Details; others Details', async () => {
-    const steps = [{ id: 'calibration-1', model: { cellml_model_path: 'm.cellml' } },
-      { id: 'hand', kind: 'set', set: [{ parameter: 'm/a', value: 1 }] }]
-    const c = chart({ steps, details: {}, states: {}, results: {} })
-    for (const tab of ['plots', 'progress', 'analysis']) {
-      await c.find(`[data-testid="workflow-view-${tab}-calibration-1"]`).trigger('click')
-    }
-    expect(c.emitted('view-step')).toEqual([[{ id: 'calibration-1', tab: 'plots' }],
-      [{ id: 'calibration-1', tab: 'progress' }], [{ id: 'calibration-1', tab: 'analysis' }]])
-    await c.find('[data-testid="workflow-view-details-calibration-1"]').trigger('click')
-    expect(c.emitted('inspect')).toEqual([['calibration-1']])
-    expect(c.find('[data-testid="workflow-view-plots-hand"]').exists()).toBe(false)
-    expect(c.find('[data-testid="workflow-view-details-hand"]').exists()).toBe(true)
-  })
-
-  it("a running step's Progress is marked live", () => {
-    const steps = [{ id: 'calibration-1', model: { cellml_model_path: 'm.cellml' } }]
-    const c = chart({ steps, details: {}, states: { 'calibration-1': 'running' }, results: {} })
-    expect(c.find('[data-testid="workflow-view-progress-calibration-1"]').classes()).toContain('live')
   })
 })

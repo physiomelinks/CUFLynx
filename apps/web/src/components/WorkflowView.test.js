@@ -603,3 +603,26 @@ describe('WorkflowView: Calibrate these', () => {
     expect(calibrateReduction).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('WorkflowView: the picked step\'s views', () => {
+  it("a box picked on the chart offers its Output plots, Progress, Analysis and details", async () => {
+    const steps = [{ id: 'calibration-3' }, { id: 'hand', kind: 'set', set: [] }]
+    const v = view({ steps, states: { 'calibration-3': 'running' } })
+    expect(v.find('[data-testid="workflow-picked-bar"]').exists()).toBe(false)
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('pick', 'calibration-3')
+    await flushPromises()
+    const bar = v.find('[data-testid="workflow-picked-bar"]')
+    expect(bar.text()).toContain('calibration-3')
+    expect(bar.text()).toContain('running')
+    await v.find('[data-testid="workflow-picked-progress"]').trigger('click')
+    await v.find('[data-testid="workflow-picked-analysis"]').trigger('click')
+    expect(v.emitted('open-step')).toEqual([['calibration-3', 'progress'], ['calibration-3', 'analysis']])
+    await v.find('[data-testid="workflow-picked-details"]').trigger('click')
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')).toEqual(steps[0])
+    // a set step has no plots of its own: only its details
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('pick', 'hand')
+    await flushPromises()
+    expect(v.find('[data-testid="workflow-picked-progress"]').exists()).toBe(false)
+    expect(v.find('[data-testid="workflow-picked-details"]').exists()).toBe(true)
+  })
+})
