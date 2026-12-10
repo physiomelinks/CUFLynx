@@ -134,11 +134,38 @@ const variables = computed(() => {
       unit: mv.units?.[name],
     })
   }
+  // A name connected to a listed variable (#355) is not offered, but one the document
+  // already uses keeps the kind, unit and value of the variable it is connected to.
+  const byName = new Map(out.map((v) => [v.name, v]))
+  for (const name of namedAliases(doc.value, mv.aliases)) {
+    if (seen.has(name)) continue
+    seen.add(name)
+    out.push({ ...byName.get(mv.aliases[name]), name })
+  }
   return out
 })
 
+/** The aliases a document names, as a value or a key anywhere in it. */
+function namedAliases(document, aliases) {
+  if (!aliases || !document) return []
+  const found = new Set()
+  const walk = (node) => {
+    if (typeof node === 'string') {
+      if (Object.hasOwn(aliases, node)) found.add(node)
+    } else if (node && typeof node === 'object') {
+      for (const [key, value] of Object.entries(node)) {
+        if (!Array.isArray(node)) walk(key)
+        walk(value)
+      }
+    }
+  }
+  walk(document)
+  return [...found]
+}
+
 function getValue(name) {
-  return props.modelVariables?.initial_values?.[name]
+  const mv = props.modelVariables ?? {}
+  return mv.initial_values?.[mv.aliases?.[name] ?? name]
 }
 
 /** What circulatory_autogen would refuse of the document; Save waits for none. */

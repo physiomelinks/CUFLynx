@@ -137,6 +137,14 @@ def test_validate_rejects_a_variable_the_model_does_not_have():
         validate(binding, SN_VARIABLES)
 
 
+def test_validate_accepts_an_alias_of_a_parameter():
+    """A name connected to a parameter is not in all_names but is checked as that parameter (#355)."""
+    binding = ModelBinding(current_command_param="cell/g_Na")
+    variables = {**SN_VARIABLES, "aliases": {"cell/g_Na": "soma_SN/g_Na"}}
+    assert validate(binding, variables) == validate(
+        ModelBinding(current_command_param="soma_SN/g_Na"), SN_VARIABLES)
+
+
 def test_validate_rejects_a_command_bound_to_a_state():
     binding = ModelBinding(current_command_param="soma_SN/V")
     with pytest.raises(ObsExtractError, match="not a parameter"):

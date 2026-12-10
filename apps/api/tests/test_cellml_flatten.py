@@ -89,8 +89,13 @@ def test_upload_unflattened_bundle_flattens_and_registers(client, requires_simul
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["name"] == "CardiovascularSystem"
-    assert data["variable_count"] == 456
+    # 456 variables in 171 connected sets, each listed once (#355).
+    assert data["variable_count"] == 171
     assert len(data["odes"]) == 27
+    variables = client.get(f"/api/models/{data['model_id']}/variables").json()
+    assert len(variables["all_names"]) + len(variables["aliases"]) == 456
+    assert variables["aliases"]["aortic_root/u"] == "aortic_root_module/u"
+    assert variables["aliases"]["heart/rho"] == "parameters_global/rho"
     # what was persisted is the flattened, self-contained CellML 2.0.
     import main
     saved = (Path(main.UPLOAD_DIR) / f"{data['model_id']}.cellml").read_text()
