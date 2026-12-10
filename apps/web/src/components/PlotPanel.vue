@@ -34,8 +34,10 @@ const props = defineProps({
   dataItems: { type: Array, default: () => [] },
   // Off-scale features (a ratio, a period, a custom operation's result) whose
   // values mean nothing on their operand's axis. When given, the cell plots these
-  // as points over the experiment's time instead of `simResult`'s traces.
+  // as points against the sub-experiment index instead of `simResult`'s traces,
+  // or against `featureInput`'s values ({ name, values }, `featureInput` in plot.js).
   featureItems: { type: Array, default: null },
+  featureInput: { type: Object, default: null },
   // { [emulator feature label]: value } when an emulator is in use, so each
   // data_item can draw the surrogate's prediction beside the model's own
   // feature and the measurement (CA #333). Null when none is in use.
@@ -90,10 +92,7 @@ const emit = defineEmits([
 
 const chartData = computed(() =>
   props.featureItems
-    ? buildFeatureChartData(props.featureItems, {
-        subexpTimes: props.subexpTimes,
-        time: props.simResult?.time ?? [],
-      })
+    ? buildFeatureChartData(props.featureItems, { input: props.featureInput })
     : buildChartData(props.simResult, {
         dataItems: props.dataItems,
         emulatorFeatures: props.emulatorFeatures,
@@ -188,6 +187,9 @@ const displayData = computed(() => {
     })),
   }
 })
+
+// The legend's rows: an error bar is drawn with its point and has none.
+const legendDatasets = computed(() => displayData.value.datasets.filter((d) => !d.decoration))
 
 // Neither axis carries a canvas title. The y variable is named above the plot
 // in LaTeX and the x variable below it, both as HTML — which lets them share
@@ -306,6 +308,14 @@ function scaledRange(range, factor, suggested = false) {
   return suggested ? { suggestedMin: min, suggestedMax: max } : { min, max }
 }
 
+// Ticks at `values` (in model units, scaled by `factor`) inside the axis: a feature
+// cell's sub-experiments, which Chart.js's own steps would put half a step out.
+function fixedTicks(values, factor) {
+  return (scale) => {
+    scale.ticks = values.map((v) => v * factor).filter((v) => v >= scale.min && v <= scale.max).map((value) => ({ value }))
+  }
+}
+
 // Custom HTML legend (below) renders LaTeX labels, so disable the canvas one.
 const chartOptions = computed(() => ({
   responsive: true,
@@ -317,6 +327,10 @@ const chartOptions = computed(() => ({
     x: {
       type: 'linear',
       ticks: sciTicks,
+      // A feature cell's x is a sub-experiment's index or input value: a tick on each one.
+      ...(chartData.value.xTicks
+        ? { afterBuildTicks: fixedTicks(chartData.value.xTicks, xAxis.conversion.value?.factor || 1) }
+        : {}),
       ...scaledRange(chartData.value.xRange, xAxis.conversion.value?.factor || 1),
     },
     y: {
@@ -329,6 +343,8 @@ const chartOptions = computed(() => ({
   plugins: {
     legend: { display: false },
     tooltip: {
+      // An error bar is part of its point, which reports the std.
+      filter: (item) => !item.dataset?.decoration,
       callbacks: {
         // Title is the shared x value of the hovered points. On a phase-plane
         // cell that x is another variable rather than the time, but it wants the
@@ -576,7 +592,7 @@ defineExpose({
       </template>
     </Dialog>
     <ul class="legend" data-testid="legend">
-      <li v-for="(d, i) in displayData.datasets" :key="i" class="legend-item">
+      <li v-for="(d, i) in legendDatasets" :key="i" class="legend-item">
         <svg class="swatch" width="22" height="10" aria-hidden="true">
           <circle
             v-if="d.legendStyle === 'point'"

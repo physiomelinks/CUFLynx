@@ -1752,7 +1752,50 @@ describe('App.vue off-scale feature cells', () => {
     const feature = cells[cells.indexOf(trace) + 1]
     expect(feature).toMatchObject({ title: 'I (calculate_two_observable_division_series)', yUnit: 'dimensionless' })
     expect(feature.featureItems).toEqual([{ ...RATIO, model_value: 0.85 }])
-    expect(feature.simResult.time).toEqual([0, 1])
+    // Against the sub-experiment index, not the run's time.
+    expect(feature).toMatchObject({ xLabel: 'sub-experiment', xUnit: '' })
+    expect(feature.simResult.time).toEqual([])
+  })
+
+  it('draws a feature against the params_to_change entry its sub-experiments vary', async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 0.85 }, { model: 0.7 }, { model: 0.6 }] })
+    wrapper.vm.model.variables.value = {
+      params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA', 'm/I_stim': 'pA' },
+    }
+    const ratios = [0, 1].map((s) => ({ ...RATIO, data_item_name: `r${s}`, experiment_idx: 0, subexperiment_idx: s }))
+    wrapper.vm.obs.setObsData({
+      protocol_info: {
+        pre_times: [0], sim_times: [[1, 1]], params_to_change: { 'm/label': [['a', 'b']], 'm/I_stim': [[5, 10]] },
+      },
+      // The same ratio as separate_vs_subexp stays on the index.
+      data_items: [...ratios, { ...ratios[0], data_item_name: 'r_idx', item_name_for_plotting: 'idx', plot_type: 'separate_vs_subexp' }],
+    })
+    await nextTick()
+    const cells = wrapper.vm.plotGroups[0].cells.filter((c) => c.featureItems)
+    expect(cells.map((c) => [c.xLabel, c.xUnit])).toEqual([['m/I_stim', 'pA'], ['sub-experiment', '']])
+    expect(cells[0].featureInput).toEqual({ name: 'm/I_stim', values: [5, 10] })
+    expect(cells[1].featureInput).toBe(null)
+  })
+
+  it("moves a constant off the trace by its unit once the model's units are known", async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }, { model: 0.85 }] })
+    wrapper.vm.model.variables.value = { params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA' } }
+    // A max in fA stays on the trace; the same max in pA, or plot_type separate_vs_subexp, moves.
+    wrapper.vm.obs.setObsData({
+      protocol_info: { pre_times: [0], sim_times: [[1]] },
+      data_items: [
+        { ...PEAK, unit: 'fA' },
+        { ...PEAK, data_item_name: 'I_max_pA', unit: 'pA' },
+        { ...PEAK, data_item_name: 'I_max_sep', unit: 'fA', plot_type: 'separate_vs_subexp', item_name_for_plotting: 'sep' },
+        { ...RATIO, unit: 'fA' },
+      ],
+    })
+    await nextTick()
+    const cells = wrapper.vm.plotGroups[0].cells
+    const onTrace = cells.find((c) => c.key === '0:m/I').dataItems.map((d) => d.data_item_name)
+    expect(onTrace).toEqual(['I_max', 'I_ratio'])
+    const moved = cells.filter((c) => c.featureItems).map((c) => c.featureItems.map((d) => d.data_item_name))
+    expect(moved).toEqual([['I_max_pA'], ['I_max_sep']])
   })
 
   it('still draws the feature, without a model value, when the cost is of other items', async () => {

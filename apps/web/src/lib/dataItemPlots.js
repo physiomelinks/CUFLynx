@@ -32,12 +32,11 @@ function plottingVocabulary(obsData) {
 const placeOf = (item) => `${Number(item.experiment_idx ?? 0)}:${Number(item.subexperiment_idx ?? 0)}`
 
 /**
- * The groups of `obsData`'s data items measured at several settings of the protocol, as
- * `[{ name, unit, indices }]`, with `indices` the items' places in data_items: a group that
- * spans experiments, or one within one experiment whose sub-experiments a params_to_change
- * input steps through (a ratio at each ATP concentration). A group within one experiment and
- * no such input is left out: its time course already draws it as points, where they were
- * measured.
+ * The groups of `obsData`'s data items that span more than one experiment, as
+ * `[{ name, unit, indices }]`, with `indices` the items' places in data_items. A
+ * group within one experiment is left out: its time course draws it as points, or,
+ * off its trace's scale, its experiment's own chart against the input its
+ * sub-experiments step through (`featureCellsFor` in App.vue, by CA's rule).
  */
 export function groupedItemFigures(obsData) {
   const items = obsData?.data_items ?? []
@@ -48,12 +47,9 @@ export function groupedItemFigures(obsData) {
       unit: figure.shared.unit ?? '',
       indices: figure.points.map((point) => point.index),
     }))
-    .filter(({ indices }) => {
-      const members = indices.map((i) => items[i] ?? {})
-      if (!isPlottableOverlay(members[0])) return false
-      if (new Set(members.map((item) => Number(item.experiment_idx ?? 0))).size > 1) return true
-      return new Set(members.map(placeOf)).size > 1 && chooseInputAxis(obsData, members) !== null
-    })
+    .filter(({ indices }) =>
+      isPlottableOverlay(items[indices[0]] ?? {}) &&
+      new Set(indices.map((i) => Number(items[i]?.experiment_idx ?? 0))).size > 1)
 }
 
 /**
