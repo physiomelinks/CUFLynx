@@ -1798,6 +1798,26 @@ describe('App.vue off-scale feature cells', () => {
     expect(moved).toEqual([['I_max_pA'], ['I_max_sep']])
   })
 
+  it("moves a feature measured across experiments to Data items, out of each experiment's chart", async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 0.85 }, { model: 0.7 }, { model: 0.6 }] })
+    const across = [0, 1].map((e) => ({ ...RATIO, data_item_name: `r${e}`, experiment_idx: e, item_name_for_plotting: 'ratio' }))
+    wrapper.vm.obs.setObsData({
+      protocol_info: { pre_times: [0, 0], sim_times: [[1], [1]] },
+      data_items: [...across, { ...RATIO, data_item_name: 'r_own', experiment_idx: 1 }],
+    })
+    wrapper.vm.sim.setExperiments(
+      [0, 1].map(() => ({ time: [0, 1], outputs: { 'm/I': [1, 2] } })), [], 1,
+      { cost: 1, items: [{ model: 0.85 }, { model: 0.7 }, { model: 0.6 }] },
+    )
+    await nextTick()
+    const [items, exp0, exp1] = wrapper.vm.plotGroups
+    expect(items).toMatchObject({ label: 'Data items', noAdd: true })
+    expect(items.cells.map((c) => c.featureItems.map((d) => d.data_item_name))).toEqual([['r0', 'r1']])
+    const features = (g) => g.cells.filter((c) => c.featureItems).map((c) => c.featureItems.map((d) => d.data_item_name))
+    expect(features(exp0)).toEqual([])
+    expect(features(exp1)).toEqual([['r_own']])
+  })
+
   it('still draws the feature, without a model value, when the cost is of other items', async () => {
     const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }] })
     const feature = wrapper.vm.plotGroups[0].cells.find((c) => c.featureItems)
