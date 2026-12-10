@@ -117,6 +117,8 @@ const emit = defineEmits([
   'cancel-new-workflow',
   'new-step',
   'select-step',
+  // an analysis step's settings, in the Configure dialog (App)
+  'configure-step',
   'delete-step',
   'confirm-delete',
   'cancel-delete',
@@ -259,11 +261,17 @@ const stepById = (id) => (id ? props.steps.find((s) => s.id === id) ?? null : nu
 const editedFigureStep = computed(() => stepById(editedFigure.value))
 const editedSweepStep = computed(() => stepById(editedSweep.value))
 
+// The step kinds whose settings the Configure dialog (App) changes: the analyses a left-hand
+// tab runs. A manual reduction, set, sweep and figure step have their own forms here.
+const CONFIGURED = ['calibration', 'sensitivity', 'uq', 'emulation', 'identifiability',
+  'reduction']
+
 /**
  * Edit the settings of the step `id`: the one entry for "change this step's settings" (a
  * click on its box, and a chart menu's Edit settings). An output step opens its own form here
- * and the form's Save rewrites it in place; any other step is selected, so its panel on the
- * left opens on it (`select-step`). Returns which form opened ('figure', 'sweep') or null.
+ * and the form's Save rewrites it in place; an analysis step opens the Configure dialog
+ * (`configure-step`, App); any other step is selected, so its panel on the left opens on it
+ * (`select-step`). Returns which form opened ('figure', 'sweep') or null.
  */
 function editStep(id) {
   const step = stepById(id)
@@ -273,6 +281,7 @@ function editStep(id) {
   else if (form === 'sweep') editedSweep.value = id
   else if (form === 'set') editedSet.value = step
   else if (form === 'reduction') editedReduction.value = step
+  else if (CONFIGURED.includes(step?.kind ?? 'calibration')) emit('configure-step', id)
   else emit('select-step', id)
   return form
 }
@@ -354,7 +363,8 @@ function onChoose({ panel, simulation, chooseParams }) {
   if (!d) return
   if (chooseParams) emit('draft-action', { draft: d.id, model: d.model ?? null, chooseParams: true })
   else if (simulation) simulate(d)
-  else emit('draft-action', { draft: d.id, model: d.model, panel })
+  // an analysis is set up in the Configure dialog, run with the workflow or at once
+  else emit('draft-action', { draft: d.id, model: d.model, panel, configure: true })
 }
 
 /** "New step" dragged from its button onto the chart. */

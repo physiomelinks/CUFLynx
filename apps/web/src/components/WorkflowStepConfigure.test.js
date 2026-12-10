@@ -1,0 +1,114 @@
+import { describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import WorkflowStepConfigure from './WorkflowStepConfigure.vue'
+
+const ButtonStub = {
+  props: ['label', 'disabled', 'loading'],
+  emits: ['click'],
+  template: '<button v-bind="$attrs" :disabled="disabled" @click="$emit(\'click\')">{{ label }}</button>',
+}
+// each form, as the dialog uses it: its settings built on Save
+const form = (name, built) => ({
+  name, props: { defaults: Object, forStep: Boolean, initial: Object },
+  methods: { buildSettings: () => built },
+  template: `<div data-testid="form-${name}" :data-for-step="forStep" />`,
+})
+const stubs = {
+  Dialog: { props: ['visible', 'header'], template: '<div v-if="visible"><h3>{{ header }}</h3><slot /><slot name="footer" /></div>' },
+  Button: ButtonStub,
+  Select: { props: ['modelValue', 'options'], emits: ['update:modelValue'],
+    template: '<select v-bind="$attrs" :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>' },
+  CalibrationSettingsForm: form('calibration', { param_id_method: 'CMA-ES' }),
+  SensitivitySettingsForm: form('sensitivity', { method: 'sobol' }),
+  UQSettingsForm: form('uq', { method: 'mcmc' }),
+  EmulatorSettingsForm: form('emulation', {}),
+  IASettingsForm: form('identifiability', { method: 'laplace' }),
+  ReductionSettingsForm: form('reduction', { source: 'sobol_first' }),
+}
+
+function dialog(props) {
+  return mount(WorkflowStepConfigure, {
+    props: { box: null, save: vi.fn(async () => ''), ...props },
+    global: { stubs },
+  })
+}
+
+describe('WorkflowStepConfigure', () => {
+  it("shows a box's calibration form as a step's, what it takes and its arrows", () => {
+    const d = dialog({
+      box: { id: 'new-2', form: 'calibration', mode: 'draft', tab: 'calibration' },
+      inputs: { obsData: 'obs.json', params: 'p.json' },
+      arrows: [{ key: 'start_from', source: 'calibration-1' }],
+    })
+    expect(d.text()).toContain('Set up new-2: Calibration')
+    expect(d.find('[data-testid="form-calibration"]').attributes('data-for-step')).toBe('true')
+    expect(d.find('[data-testid="workflow-configure-inputs"]').text()).toContain('obs.json')
+    expect(d.find('[data-testid="workflow-configure-arrow-start_from"]').text())
+      .toContain('starts from calibration-1')
+    expect(d.text()).toContain('Run workflow')
+  })
+
+  it('names the orange box it fits instead of the params_for_id', () => {
+    const d = dialog({
+      box: { id: 'new-2', form: 'calibration', mode: 'draft' },
+      inputs: { obsData: 'obs.json', params: 'p.json',
+        fits: { from: 'new-1', parameters: ['instance_parameters/K__OC'] } },
+    })
+    expect(d.find('[data-testid="workflow-configure-fits"]').text())
+      .toBe('only K__OC, chosen in new-1')
+    expect(d.find('[data-testid="workflow-configure-params"]').exists()).toBe(false)
+  })
+
+  it('Save sends the form and its start point, not running; Save and run now runs', async () => {
+    const save = vi.fn(async () => '')
+    const d = dialog({ box: { id: 'new-2', form: 'calibration', mode: 'draft' }, save })
+    await d.find('[data-testid="workflow-configure-start"]').setValue('current')
+    await d.find('[data-testid="workflow-configure-save"]').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith({ form: 'calibration', run: false,
+      settings: { param_id_method: 'CMA-ES', start_from: 'current' } })
+    expect(d.emitted('close')).toHaveLength(1)
+    await d.find('[data-testid="workflow-configure-run"]').trigger('click')
+    await flushPromises()
+    expect(save.mock.calls[1][0].run).toBe(true)
+  })
+
+  it("asks for a start-point arrow when it continues a best fit and none is drawn", async () => {
+    const d = dialog({ box: { id: 'new-2', form: 'calibration', mode: 'draft' } })
+    await d.find('[data-testid="workflow-configure-start"]').setValue('best_fit')
+    expect(d.text()).toContain('Draw a start-point arrow into new-2')
+  })
+
+  it("keeps the dialog open with the server's reason when refused", async () => {
+    const save = vi.fn(async () => 'draw an arrow from the calibration it starts from')
+    const d = dialog({ box: { id: 'new-2', form: 'uq', mode: 'draft' }, save })
+    await d.find('[data-testid="workflow-configure-save"]').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith({ form: 'uq', run: false, settings: { method: 'mcmc' } })
+    expect(d.find('[data-testid="workflow-configure-why"]').text()).toContain('draw an arrow')
+    expect(d.emitted('close')).toBeUndefined()
+  })
+
+  it("a box's Identifiability chooses which of its two analyses it is", async () => {
+    const save = vi.fn(async () => '')
+    const d = dialog({ box: { id: 'new-3', form: 'ia', mode: 'draft', tab: 'ia' }, save })
+    expect(d.find('[data-testid="form-identifiability"]').exists()).toBe(true)
+    await d.find('[data-testid="workflow-configure-ia-choice"] input[value="reduction"]')
+      .setValue(true)
+    expect(d.find('[data-testid="form-reduction"]').exists()).toBe(true)
+    await d.find('[data-testid="workflow-configure-save"]').trigger('click')
+    await flushPromises()
+    expect(save.mock.calls[0][0].form).toBe('reduction')
+  })
+
+  it('Change… and Open in the tab are the caller’s', async () => {
+    const d = dialog({ box: { id: 'new-2', form: 'sensitivity', mode: 'draft', tab: 'sensitivity' } })
+    await d.find('[data-testid="workflow-configure-obs"]').trigger('click')
+    await d.find('[data-testid="workflow-configure-params"]').trigger('click')
+    expect(d.emitted('change-input')).toEqual([['obs_data'], ['params_for_id']])
+    const open = d.find('[data-testid="workflow-configure-open-tab"]')
+    expect(open.text()).toBe('Open in the sensitivity tab')
+    await open.trigger('click')
+    expect(d.emitted('open-tab')).toHaveLength(1)
+  })
+})

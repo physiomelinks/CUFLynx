@@ -15,6 +15,7 @@ import SensitivityPanel from './components/SensitivityPanel.vue'
 import UQPanel from './components/UQPanel.vue'
 import WorkflowBar from './components/WorkflowBar.vue'
 import WorkflowView from './components/WorkflowView.vue'
+import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
 import { PANEL_KINDS, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { workflowFigures } from './lib/workflowFigures'
@@ -47,6 +48,13 @@ import { useSensitivity } from './stores/useSensitivity'
 import { useUQ } from './stores/useUQ'
 import { anyRunEnded, useWorkflow } from './stores/useWorkflow'
 import { useParamReduction, useIdentifiabilityAnalysis } from './stores/useIdentifiability'
+import {
+  startCalibration,
+  startEmulatorTraining,
+  startParamReduction,
+  startSensitivity,
+  startUQ,
+} from './lib/api'
 import {
   getVariables,
   getUnitOptions,
@@ -792,7 +800,7 @@ async function onNewWorkflowStep() {
  * chosen tab opens on the left, and its next run makes the box that step.
  */
 async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation = false,
-  chooseParams = false, sweep = false }) {
+  chooseParams = false, sweep = false, configure = false }) {
   if (sweep) {
     // a Sweep box runs the merged target over the study's obs_data, set up in its own form in
     // the Workflow view: Imports ask for the obs_data when there is none
@@ -807,6 +815,16 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
   const view = wf.described.value?.empty ? null
     : step && workflowDetails.value[step.id]?.viewable !== false ? step.id
       : boxModel && !step && same(target) ? 'target' : null
+  if (configure) {
+    // the Configure dialog: on the target's model (every step of a working dir's study
+    // workflow is), the study stays as it is, its obs_data and params_for_id the step's to
+    // take; a box on another model (a library module) loads that model, as the tab would
+    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, { inputs: false })
+    wf.chooseDraft(draft)
+    configureBox.value = { id: draft, form: PANEL_FORMS[panel], mode: 'draft', tab: panel,
+      model: boxModel ?? null }
+    return
+  }
   if (view) await onSelectWorkflowTab(view, { inputs: false })
   if (chooseParams) {
     // no panel makes it: Choose parameters in the Workflow view does, from the study's
@@ -823,6 +841,119 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
   }
   wf.chooseDraft(draft)
   if (PANEL_REFS[panel]) leftTab.value = panel
+}
+
+// ----- the Workflow view's Configure dialog: a step set up without running it -----------
+// The box whose dialog is open: {id, form, mode: 'draft' | 'step', tab, initial}, or null.
+const configureBox = ref(null)
+// The dialog's form for each left-hand tab, and for each step kind.
+const PANEL_FORMS = { calibration: 'calibration', sensitivity: 'sensitivity', uq: 'uq',
+  emulator: 'emulation', ia: 'ia' }
+const STEP_FORMS = { calibration: 'calibration', sensitivity: 'sensitivity', uq: 'uq',
+  emulation: 'emulation', identifiability: 'identifiability', reduction: 'reduction' }
+// The run that makes a step of each form, and whether it takes the slider values.
+const FORM_RUNS = {
+  calibration: ['calibration', startCalibration, true],
+  sensitivity: ['sensitivity', startSensitivity, true],
+  uq: ['uq', startUQ, false],
+  emulation: ['emulation', startEmulatorTraining, false],
+  identifiability: ['ia', startUQ, false],
+  reduction: ['reduction', startParamReduction, true],
+}
+// Each form's props: what its tab gives it.
+const configureFormProps = computed(() => ({
+  calibration: { defaults: calibDefaults.value, adAvailable: adAvailable.value,
+    gradientSources: gradientSources.value, mpiexecAvailable: mpiexecAvailable.value },
+  sensitivity: { defaults: saDefaults.value, adAvailable: adAvailable.value,
+    gradientSources: localGradientSources.value, mpiexecAvailable: mpiexecAvailable.value,
+    predictionFeatureCount: predictionFeatureCount.value },
+  uq: { defaults: uqDefaults.value, mpiexecAvailable: mpiexecAvailable.value },
+  emulation: { defaults: emuDefaults.value, mpiexecAvailable: mpiexecAvailable.value,
+    predictionFeatureCount: predictionFeatureCount.value },
+  identifiability: { defaults: iaDefaults.value },
+  reduction: { defaults: iaDefaults.value, sobolRuns: sobolRuns.value },
+}))
+// The arrows drawn into the box being set up: pending on a box, written on a step.
+const configureArrows = computed(() => {
+  const box = configureBox.value
+  if (!box) return []
+  if (box.mode === 'draft') {
+    return (wf.described.value?.layout?.links ?? [])
+      .filter((l) => l.target === box.id).map((l) => ({ key: l.key, source: l.source }))
+  }
+  const step = workflowFileSteps.value.find((s) => s.id === box.id) ?? {}
+  const out = []
+  for (const key of ['start_from', 'result_from', 'params_for_id_from', 'emulator_from',
+    'sensitivity_from', 'fixed_from', 'priors_from']) {
+    for (const v of [].concat(step[key] ?? [])) {
+      out.push({ key, source: typeof v === 'string' ? v : (v.step ?? v.from ?? '') })
+    }
+  }
+  return out
+})
+const configureInputs = computed(() => ({
+  obsData: loadedObsFilename.value, params: loadedParamsFilename.value,
+  fits: calibrationFits.value,
+}))
+
+/** A step's "Change its settings" (or its menu's Edit settings) in the Workflow view: the
+ * Configure dialog on it, its own obs_data and params_for_id loaded as the study's. */
+async function onConfigureStep(stepId) {
+  const step = workflowFileSteps.value.find((s) => s.id === stepId)
+  if (!step) return
+  wf.error.value = ''
+  wf.editStep(stepId)
+  configureBox.value = { id: stepId, form: STEP_FORMS[step.kind ?? 'calibration'],
+    mode: 'step', tab: stepPanel(step.kind), initial: panelSettings(step, wf.described.value) }
+  await loadWorkflowStep(step)
+}
+
+/**
+ * The dialog's Save: the run its tab would make, with workflow_target.configure_only, so the
+ * step is written and nothing runs; Save and run now then runs it (and a calibration it made
+ * first) in the workflow. '' when done, else why not.
+ */
+async function saveConfigured({ form, settings, run }) {
+  const box = configureBox.value
+  if (!box || !FORM_RUNS[form]) return 'nothing to set up'
+  if (!workingDir.value.trim()) return 'choose a working directory first'
+  const [kind, start, slidersToo] = FORM_RUNS[form]
+  const where = box.mode === 'draft' ? { mode: 'new_step', draft: box.id }
+    : { mode: 'edit', step: box.id }
+  const target = { ...where, workflow: wf.described.value?.path ?? undefined,
+    configure_only: true }
+  let made
+  try {
+    made = await start(model.modelId.value, runPayload(kind, settings, target),
+      slidersToo ? { ...sliders.analysisDict.value } : null)
+  } catch (e) {
+    return errorMessage(e)
+  }
+  await wf.refresh()
+  wf.useDefault()
+  const steps = made?.configured ?? []
+  if (run && steps.length) {
+    onRunWorkflow(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) })
+  }
+  return ''
+}
+
+/** The dialog's Open in the tab: the tab's own flow (run as you go) instead. */
+function onConfigureOpenTab() {
+  const box = configureBox.value
+  configureBox.value = null
+  if (!box) return
+  if (box.mode === 'draft') {
+    onWorkflowDraftAction({ draft: box.id, model: box.model, panel: box.tab })
+  } else {
+    onSelectWorkflowStep(box.id)
+  }
+}
+
+/** The dialog's Change… for an input: Imports highlight its box (the dialog stays open). */
+function onConfigureChangeInput(role) {
+  if (role === 'obs_data') needsObsData.value = true
+  else needsParams.value = true
 }
 
 /**
@@ -3804,7 +3935,6 @@ watch(() => obs.obsData.value, scheduleRun)
             v-model="emu.useEmulator.value"
             :defaults="emuDefaults"
             :can-run="canCalibrate"
-            :fits="calibrationFits"
             :mpiexec-available="mpiexecAvailable"
             :lines="emu.lines.value"
             :state="emu.state.value"
@@ -3866,6 +3996,7 @@ watch(() => obs.obsData.value, scheduleRun)
             ref="calibrationPanel"
             :defaults="calibDefaults"
             :can-run="canCalibrate"
+            :fits="calibrationFits"
             :mpiexec-available="mpiexecAvailable"
             :ad-available="adAvailable"
             :gradient-sources="gradientSources"
@@ -3976,6 +4107,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @cancel-new-workflow="wf.useDefault()"
           @new-step="onNewWorkflowStep"
           @draft-action="onWorkflowDraftAction"
+          @configure-step="onConfigureStep"
           @simulation-made="onSimulationMade"
           @edit-obs-data="openObsDataEditor"
           @reduction-made="onReductionMade"
@@ -3995,6 +4127,17 @@ watch(() => obs.obsData.value, scheduleRun)
           @edit-input="onEditStepInput"
           @pick-input="onPickStepInput"
           @build-tabs="(everything) => wf.buildTabs(everything)"
+        />
+        <WorkflowStepConfigure
+          :box="configureBox"
+          :form-props="configureFormProps"
+          :inputs="configureInputs"
+          :arrows="configureArrows"
+          :save="saveConfigured"
+          :busy="wf.busy.value || wf.running.value"
+          @close="configureBox = null"
+          @open-tab="onConfigureOpenTab"
+          @change-input="onConfigureChangeInput"
         />
         <EditObsDataDialog
             v-if="stepEditor"

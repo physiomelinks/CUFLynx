@@ -246,7 +246,9 @@ describe('WorkflowView: Edit settings on a set step or a reduction chosen by han
     expect(v.findComponent({ name: 'WorkflowChooseParamsForm' }).props('step')).toEqual(keep)
     chart.vm.$emit('edit-step', 'calibration-1')
     await flushPromises()
-    expect(v.emitted('select-step')).toEqual([['calibration-1']])
+    // an analysis step's settings are the Configure dialog's (App)
+    expect(v.emitted('configure-step')).toEqual([['calibration-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
   })
 })
 
@@ -258,7 +260,7 @@ describe('WorkflowView: an output step edited with its own form', () => {
   const sweepForm = (v) => v.findComponent({ name: 'WorkflowSweepForm' })
   const figureForm = (v) => v.findComponent({ name: 'WorkflowFigureForm' })
 
-  it("the step window's Change its settings opens an output step's form, another step's panel", async () => {
+  it("the step window's Change its settings opens an output step's form, an analysis step's dialog", async () => {
     const v = view({ steps: STEPS, editor: { makeSweep: vi.fn(), makeFigure: vi.fn() } })
     v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('inspect', 'run')
     await flushPromises()
@@ -270,10 +272,11 @@ describe('WorkflowView: an output step edited with its own form', () => {
     v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('inspect', 'calibration-1')
     await flushPromises()
     v.findComponent({ name: 'WorkflowStepDetail' }).vm.$emit('select', 'calibration-1')
-    expect(v.emitted('select-step')).toEqual([['calibration-1']])
+    expect(v.emitted('configure-step')).toEqual([['calibration-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
   })
 
-  it("Edit settings (the box's menu) on a figure, simulate or sweep step opens its form; others' panels open", async () => {
+  it("Edit settings (the box's menu) on a figure, simulate or sweep step opens its form; an analysis its dialog", async () => {
     const makeSweep = vi.fn().mockResolvedValue('')
     const makeFigure = vi.fn().mockResolvedValue('')
     const v = view({ steps: STEPS, editor: { makeSweep, makeFigure } })
@@ -300,10 +303,11 @@ describe('WorkflowView: an output step edited with its own form', () => {
     }
     expect(v.emitted('select-step')).toBeUndefined()
 
-    // a calibration has a panel: it is selected, and no form opens
+    // a calibration is set up in the Configure dialog (App), and no form here opens
     chart.vm.$emit('select', 'calibration-1')
     await flushPromises()
-    expect(v.emitted('select-step')).toEqual([['calibration-1']])
+    expect(v.emitted('configure-step')).toEqual([['calibration-1']])
+    expect(v.emitted('select-step')).toBeUndefined()
     expect(sweepForm(v).props('step')).toBe(null)
     expect(figureForm(v).props('step')).toBe(null)
   })
@@ -315,7 +319,7 @@ describe('WorkflowView: an output step edited with its own form', () => {
     expect(sweepForm(v).props('step').id).toBe('scan')
     expect(v.vm.editStep('fig16')).toBe('figure')
     expect(v.vm.editStep('calibration-1')).toBe(null)
-    expect(v.emitted('select-step')).toEqual([['calibration-1']])
+    expect(v.emitted('configure-step')).toEqual([['calibration-1']])
   })
 })
 
