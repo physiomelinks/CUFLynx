@@ -634,8 +634,8 @@ describe('WorkflowView: the picked step\'s views', () => {
   })
 })
 
-describe('WorkflowView: the workflow picker', () => {
-  it('opens a picked workflow, and does the file actions it offers below them', async () => {
+describe('WorkflowView: the workflow picker and Open', () => {
+  it('opens a picked workflow or starts one; Open ▾ opens one from elsewhere', async () => {
     const file = { openFile: vi.fn(), upload: vi.fn(), history: vi.fn() }
     const v = mount(WorkflowView, {
       props: { target: { mode: 'default' }, openPath: '/w/a.json',
@@ -644,20 +644,29 @@ describe('WorkflowView: the workflow picker', () => {
         setup: () => ({ file }),
         template: '<div><slot name="header" v-bind="file" /></div>',
       } } },
+      attachTo: document.body,
     })
     const pick = () => v.findComponent({ name: 'Select' })
     expect((pick().props('options') ?? pick().vm.$attrs.options).map((o) => o.value)).toEqual([
-      '/w/a.json', '/w/b.json', 'action:new', 'action:open', 'action:upload', 'action:history'])
+      '/w/a.json', '/w/b.json', 'action:new'])
     pick().vm.$emit('update:modelValue', '/w/b.json')
     pick().vm.$emit('update:modelValue', '/w/a.json')
     expect(v.emitted('open-workflow')).toEqual([['/w/b.json']])
-    for (const action of ['open', 'upload', 'history']) {
-      pick().vm.$emit('update:modelValue', `action:${action}`)
-      await v.vm.$nextTick()
+    for (const id of ['workflow-open-path', 'workflow-upload-pick', 'workflow-reopen-run']) {
+      expect(v.find(`[data-testid="${id}"]`).exists()).toBe(false)
+      await v.find('[data-testid="workflow-open-menu"]').trigger('click')
+      await v.find(`[data-testid="${id}"]`).trigger('click')
+      // each closes the menu
+      expect(v.find(`[data-testid="${id}"]`).exists()).toBe(false)
     }
     expect(file.openFile).toHaveBeenCalledTimes(1)
     expect(file.upload).toHaveBeenCalledTimes(1)
     expect(file.history).toHaveBeenCalledTimes(1)
-    expect(v.emitted('open-workflow')).toHaveLength(1)
+    // a click elsewhere closes it too
+    await v.find('[data-testid="workflow-open-menu"]').trigger('click')
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await v.vm.$nextTick()
+    expect(v.find('[data-testid="workflow-open-path"]').exists()).toBe(false)
+    v.unmount()
   })
 })

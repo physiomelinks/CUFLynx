@@ -406,17 +406,31 @@ const options = computed(() => {
 // What the picker offers below the workflows: start one, or open one from elsewhere. Picking
 // one does it and leaves the picker on the open workflow.
 const FILE_ACTIONS = [
-  { value: 'action:new', label: 'New workflow…', icon: 'pi pi-plus', testid: 'workflow-new', first: true },
-  { value: 'action:open', label: 'Open file…', icon: 'pi pi-folder-open', testid: 'workflow-open-path' },
-  { value: 'action:upload', label: 'Upload…', icon: 'pi pi-upload', testid: 'workflow-upload-pick' },
-  { value: 'action:history', label: 'Reopen a run…', icon: 'pi pi-history', testid: 'workflow-reopen-run' },
-].map((a) => ({ ...a, action: true }))
+  { value: 'action:new', label: 'New workflow…', icon: 'pi pi-plus', testid: 'workflow-new', first: true, action: true },
+]
+// the Open ▾ menu beside the picker: a workflow from elsewhere; `act` names the panel's own
+const OPEN_ACTIONS = [
+  { act: 'openFile', label: 'Open file…', icon: 'pi pi-folder-open', testid: 'workflow-open-path' },
+  { act: 'upload', label: 'Upload…', icon: 'pi pi-upload', testid: 'workflow-upload-pick' },
+  { act: 'history', label: 'Reopen a run…', icon: 'pi pi-history', testid: 'workflow-reopen-run' },
+]
+const openMenu = ref(false)
+const openWrap = ref(null)
+function onOpenOutside(event) {
+  if (openMenu.value && !openWrap.value?.contains(event.target)) openMenu.value = false
+}
+onMounted(() => document.addEventListener('pointerdown', onOpenOutside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onOpenOutside))
+function onOpenAction(file, act) {
+  openMenu.value = false
+  file[act]()
+}
 // bumped after an action, so the picker shows the open workflow again rather than the action
 const pickKey = ref(0)
 // the colour key's categories the chart draws (WorkflowDiagram's `key`)
 const keyCategories = ref([])
-/** A pick in the picker: open that workflow, or do the action (`file`: the panel's own). */
-function onPick(value, file) {
+/** A pick in the picker: open that workflow, or start a new one. */
+function onPick(value) {
   if (!value || value === props.openPath) return
   if (!value.startsWith('action:')) {
     emit('open-workflow', value)
@@ -424,9 +438,6 @@ function onPick(value, file) {
   }
   pickKey.value++
   if (value === 'action:new') emit('new-workflow')
-  else if (value === 'action:open') file.openFile()
-  else if (value === 'action:upload') file.upload()
-  else if (value === 'action:history') file.history()
 }
 
 const doomed = computed(() => props.pendingDelete?.deleted ?? [])
@@ -497,7 +508,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           placeholder="Open or start a workflow"
           :disabled="busy || running"
           data-testid="workflow-pick"
-          @update:model-value="(p) => onPick(p, file)"
+          @update:model-value="onPick"
         >
           <template #option="{ option }">
             <span
@@ -509,6 +520,33 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             </span>
           </template>
         </Select>
+        <div ref="openWrap" class="wv-open">
+          <Button
+            label="Open"
+            icon="pi pi-folder-open"
+            size="small"
+            text
+            aria-haspopup="menu"
+            :aria-expanded="openMenu"
+            :disabled="running"
+            title="Open a workflow file, upload one, or reopen a run"
+            data-testid="workflow-open-menu"
+            @click="openMenu = !openMenu"
+          ><i class="pi pi-folder-open" aria-hidden="true" /> Open <i class="pi pi-chevron-down wv-caret" aria-hidden="true" /></Button>
+          <div v-if="openMenu" class="wv-open-menu" role="menu">
+            <Button
+              v-for="a in OPEN_ACTIONS"
+              :key="a.act"
+              :label="a.label"
+              :icon="a.icon"
+              size="small"
+              text
+              role="menuitem"
+              :data-testid="a.testid"
+              @click="onOpenAction(file, a.act)"
+            />
+          </div>
+        </div>
       </template>
       <template #toolbar>
         <div class="wv-new-steps">
@@ -886,6 +924,31 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .wv-pick {
   min-width: 14rem;
   max-width: 24rem;
+}
+.wv-open {
+  position: relative;
+}
+.wv-caret {
+  font-size: 0.65rem;
+}
+.wv-open-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 11rem;
+  padding: 0.3rem;
+  border: 1px solid var(--p-content-border-color, #444);
+  border-radius: 6px;
+  background: var(--p-content-background, #1e1e1e);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 25%);
+  white-space: nowrap;
+}
+.wv-open-menu :deep(.p-button) {
+  justify-content: flex-start;
 }
 /* the picker's actions, below the workflows */
 .wv-pick-action {
