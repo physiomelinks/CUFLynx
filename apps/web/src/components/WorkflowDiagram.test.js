@@ -181,9 +181,11 @@ describe('WorkflowDiagram', () => {
     // another box clicked moves the outline
     await c.find('[data-testid="workflow-node-sobol-1"]').trigger('click')
     expect(node.classes()).not.toContain('picked')
-    // the help (WorkflowKey) and the tooltips say so
-    const help = fs.readFileSync('src/components/WorkflowKey.vue', 'utf8').replace(/\s+/g, ' ')
-    expect(help).toContain('click a step to select it')
+    // the help behind "?" and the tooltips say so
+    expect(c.find('[data-testid="workflow-help"]').exists()).toBe(false)
+    await c.find('[data-testid="workflow-help-toggle"]').trigger('click')
+    const help = c.find('[data-testid="workflow-help"]').text().replace(/\s+/g, ' ')
+    expect(help).toContain('Click a step to select it')
     expect(help).not.toContain('change its settings ·')
     expect(node.attributes('title')).toContain('Click: select it. Double-click: open it')
   })
@@ -413,6 +415,17 @@ describe('WorkflowDiagram', () => {
   it('leaves the colour key to the bottom of the window (WorkflowKey), not the chart', () => {
     const c = chart()
     expect(c.find('.wf-key').exists()).toBe(false)
+  })
+
+  it('tells the key which categories it draws, failed among them', async () => {
+    const c = chart()
+    const last = () => c.emitted('key').at(-1)[0]
+    expect(last()).toContain('cal')
+    expect(last()).toContain('inherited')
+    expect(last()).not.toContain('failed')
+    expect(last()).not.toContain('surrogate')
+    await c.setProps({ states: { 'calibration-1': 'failed' } })
+    expect(last()).toContain('failed')
   })
 
   it('clicking the target opens it', async () => {
@@ -1000,7 +1013,7 @@ describe('WorkflowDiagram', () => {
     expect(src).toMatch(/\.wf-box\.tocal \.wf-tag \{ color: var\(--inherited\); \}/)
     const key = fs.readFileSync('src/components/WorkflowKey.vue', 'utf8')
     expect(key).toMatch(/\.wf-key \.tocal::before \{ border-color: var\(--inherited\); \}/)
-    expect(key).toContain('<span class="k tocal">to be calibrated</span>')
+    expect(key).toContain("['tocal', 'to be calibrated']")
   })
 
   it('labels every column: inputs, model, each stage by its kinds, target, outputs', () => {

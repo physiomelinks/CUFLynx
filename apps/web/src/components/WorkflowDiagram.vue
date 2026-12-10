@@ -63,7 +63,7 @@ const props = defineProps({
   // Whether a step can be renamed (the right-click menu's Rename).
   canRename: { type: Boolean, default: false },
 })
-const emit = defineEmits(['select', 'open', 'pick', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
+const emit = defineEmits(['select', 'open', 'pick', 'key', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
   'name-column', 'shift-columns',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
   'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction'])
@@ -898,6 +898,31 @@ function onDropNew(event) {
 // also fires two clicks) is what loads a step, so a click loads nothing.
 const picked = ref(null)
 
+// "?" beside the zoom: how to use the chart, until a click elsewhere
+const helpOpen = ref(false)
+const helpButton = ref(null)
+const helpPanel = ref(null)
+function onHelpOutside(event) {
+  if (helpOpen.value && !helpPanel.value?.contains(event.target)
+      && !helpButton.value?.contains(event.target)) helpOpen.value = false
+}
+onMounted(() => document.addEventListener('pointerdown', onHelpOutside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onHelpOutside))
+
+// The colour key's categories this chart draws (WorkflowKey shows only these): the boxes'
+// colours, folded or not, the origin boxes', the model's, and a failed step's mark.
+const keyCategories = computed(() => {
+  const on = new Set()
+  for (const b of boxes.value) {
+    on.add(classOf(b.step))
+    if (isFailed(b.step)) on.add('failed')
+  }
+  for (const ob of originBoxes.value) on.add(ORIGIN_CLASS[ob.origin.mark] ?? 'analysis')
+  if (modelBox.value) on.add('inherited')
+  return [...on].sort()
+})
+watch(keyCategories, (ks) => emit('key', ks), { immediate: true })
+
 /** A click on a box selects it, unless the box was just moved. */
 function onBoxClick(step) {
   if (justMoved) {
@@ -1206,6 +1231,26 @@ onBeforeUnmount(closeMenu)
           @click="fit"><svg class="wf-fit-icon" width="14" height="14" viewBox="0 0 14 14" fill="none"
             stroke="currentColor" stroke-width="1.6" aria-hidden="true">
             <path d="M1 5V1h4M9 1h4v4M13 9v4H9M5 13H1V9" /></svg> Fit</button>
+        <button
+          ref="helpButton"
+          type="button"
+          class="wf-help-toggle"
+          title="How to use the chart"
+          aria-label="How to use the chart"
+          :aria-expanded="helpOpen"
+          data-testid="workflow-help-toggle"
+          @click="helpOpen = !helpOpen"
+        ><i class="pi pi-question-circle" /></button>
+      </div>
+      <div v-if="helpOpen" ref="helpPanel" class="wf-help-pop" role="note" data-testid="workflow-help">
+        <ul>
+          <li>Drag the chart to move along it; Ctrl/⌘ + scroll or the buttons zoom.</li>
+          <li>Click a step to select it; double-click to open it and see its results (Details there changes its settings).</li>
+          <li>Drag a step to move it; drag from its right-hand handle onto another to draw an arrow.</li>
+          <li>Double-click an arrow to change what it passes; the bin deletes it.</li>
+          <li>Right-click a step to run, copy, rename or delete it, or empty space in a column to add a step.</li>
+          <li>Double-click a stage's name to rename it.</li>
+        </ul>
       </div>
     </div>
     <div
@@ -1670,6 +1715,24 @@ onBeforeUnmount(closeMenu)
 .wf-chart-bar-host {
   flex: 1;
   min-width: 0;
+}
+.wf-help-pop {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 20;
+  max-width: 26rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--p-content-border-color, #444);
+  border-radius: 6px;
+  background: var(--p-content-background, #1e1e1e);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 25%);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+.wf-help-pop ul {
+  margin: 0;
+  padding-left: 1rem;
 }
 .wf-zoom {
   display: flex;

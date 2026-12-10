@@ -408,6 +408,8 @@ const FILE_ACTIONS = [
 ].map((a) => ({ ...a, action: true }))
 // bumped after an action, so the picker shows the open workflow again rather than the action
 const pickKey = ref(0)
+// the colour key's categories the chart draws (WorkflowDiagram's `key`)
+const keyCategories = ref([])
 /** A pick in the picker: open that workflow, or do the action (`file`: the panel's own). */
 function onPick(value, file) {
   if (!value || value === props.openPath) return
@@ -707,6 +709,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @edge="(e) => (clickedEdge = e)"
           @figure="(id) => (clickedFigure = figures.find((f) => f.id === id) ?? null)"
           @origin="onOrigin"
+          @key="(ks) => (keyCategories = ks)"
         >
           <!-- only for a picked step, in the row above the chart (it takes no room of its own):
                the picked box is marked on the chart, with its state, so this only acts on it -->
@@ -843,7 +846,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         />
       </template>
     </WorkflowPanel>
-    <WorkflowKey v-if="$attrs.described?.loaded || blank" />
+    <WorkflowKey v-if="$attrs.described?.loaded && !blank" :present="keyCategories" />
   </div>
 </template>
 

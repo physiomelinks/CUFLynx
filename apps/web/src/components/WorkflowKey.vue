@@ -1,32 +1,37 @@
 <script setup>
 /**
- * The Workflow view's colour key and how to use its chart, at the bottom of the window: below
- * the chart when it is short, kept in sight at the bottom when the view scrolls.
+ * The Workflow view's colour key, at the bottom of the window: below the chart when it is
+ * short, kept in sight at the bottom when the view scrolls. It names only the categories the
+ * chart draws (WorkflowDiagram's `key` event); how to use the chart is behind its "?".
  */
+import { computed } from 'vue'
+
+const props = defineProps({
+  // the categories on the chart: cal, hand, chosen, measured, ... (WorkflowDiagram classOf)
+  present: { type: Array, default: () => [] },
+})
+
+const CATEGORIES = [
+  ['cal', 'calibrated: an optimiser fitted it'],
+  ['hand', 'set by hand'],
+  ['chosen', 'parameters to calibrate, chosen by hand'],
+  ['measured', 'measured: from a cited source'],
+  ['derived', 'derived from data'],
+  ['analysis', 'analysis'],
+  ['surrogate', 'surrogate'],
+  ['tocal', 'to be calibrated'],
+  ['inherited', 'inherited: from the model'],
+  ['unrecorded', 'origin not recorded'],
+  ['failed', 'failed: its last run did not finish'],
+]
+const shown = computed(() => CATEGORIES.filter(([k]) => props.present.includes(k)))
 </script>
 
 <template>
-  <footer class="wf-foot" data-testid="workflow-key">
+  <footer v-if="shown.length" class="wf-foot" data-testid="workflow-key">
     <div class="wf-key" aria-label="Colour key">
-      <span class="k cal">calibrated: an optimiser fitted it</span>
-      <span class="k hand">set by hand</span>
-      <span class="k chosen">parameters to calibrate, chosen by hand</span>
-      <span class="k measured">measured: from a cited source</span>
-      <span class="k derived">derived from data</span>
-      <span class="k analysis">analysis</span>
-      <span class="k surrogate">surrogate</span>
-      <span class="k tocal">to be calibrated</span>
-      <span class="k inherited">inherited: from the model</span>
-      <span class="k unrecorded">origin not recorded</span>
-      <span class="k failed">failed: its last run did not finish</span>
+      <span v-for="[k, words] in shown" :key="k" :class="['k', k]" :data-testid="`workflow-key-${k}`">{{ words }}</span>
     </div>
-    <p class="wf-help">
-      Drag the chart to move along it · Ctrl/⌘ + scroll or the buttons to zoom · click a step to select it ·
-      double-click to open it and see its results (Details there changes its settings) · drag a step to move it ·
-      drag from a step's right-hand handle onto another to draw an arrow · double-click an arrow to change what
-      it passes · the bin deletes it · right-click a step to run, copy, rename or delete it, or empty space in a
-      column to add a step · double-click a stage's name to rename it
-    </p>
   </footer>
 </template>
 
@@ -54,9 +59,7 @@
   flex-wrap: wrap;
   gap: 0.4rem 1rem;
   margin-top: 0;
-  font-size: 0.68rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
 }
 .wf-key .k::before {
   content: '';
@@ -78,9 +81,4 @@
 .wf-key .unrecorded::before { border: 2px dotted var(--hand); }
 .wf-key .tocal::before { border-color: var(--inherited); }
 .wf-key .failed::before { border: none; border-radius: 50%; background: #e84a5f; }
-.wf-help {
-  margin: 0.3rem 0 0;
-  font-size: 0.75rem;
-  opacity: 0.7;
-}
 </style>
