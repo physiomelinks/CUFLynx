@@ -148,6 +148,25 @@ describe('WorkflowDiagram', () => {
     expect(c.find('[data-testid="workflow-step-error-mcmc-1"]').exists()).toBe(false)
   })
 
+  it('marks a step whose values a later step replaces, and steps on one path that differ', () => {
+    const c = chart({ valueNotes: {
+      'sliders-1': { replaced: ['m/alpha: replaced by calibration-1'], differs: [] },
+      'mcmc-1': { replaced: [], differs: ['m/beta: 1 here, but calibrated in calibration-1 (before it)'] },
+    } })
+    const replaced = c.find('[data-testid="workflow-step-replaced-sliders-1"]')
+    expect(replaced.text()).toBe('↻ 1 replaced later')
+    // not in the box's tag line, which is clipped to the box's width
+    expect(c.find('.wf-tag [data-testid="workflow-step-replaced-sliders-1"]').exists()).toBe(false)
+    expect(c.find('.wf-notes [data-testid="workflow-step-differs-mcmc-1"]').exists()).toBe(true)
+    expect(replaced.attributes('title')).toContain('m/alpha: replaced by calibration-1')
+    const differs = c.find('[data-testid="workflow-step-differs-mcmc-1"]')
+    expect(differs.text()).toBe('≠ 1 value differs')
+    expect(c.find('[data-testid="workflow-node-mcmc-1"]').attributes('title'))
+      .toContain('m/beta: 1 here, but calibrated in calibration-1 (before it)')
+    expect(c.find('[data-testid="workflow-step-replaced-calibration-1"]').exists()).toBe(false)
+    expect(c.find('[data-testid="workflow-step-differs-sliders-1"]').exists()).toBe(false)
+  })
+
   it('marks a failed step with a red ! on its corner, not a red border (set by hand is red)', () => {
     const c = chart({
       states: { 'calibration-1': 'failed' },
@@ -799,7 +818,7 @@ describe('WorkflowDiagram', () => {
     const c = chart({ steps, details: {}, states: {}, results: {} })
     const box = c.find('[data-testid="workflow-node-keep"]')
     expect(box.classes()).toContain('chosen')
-    expect(box.text()).toContain('chosen by hand · 2 parameters')
+    expect(box.text()).toContain('2 to calibrate · chosen by hand')
     expect(box.text()).toContain('alpha, beta')
   })
 

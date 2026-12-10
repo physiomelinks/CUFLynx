@@ -886,6 +886,8 @@ const workflowEditor = {
   },
   setValues: (form) => wf.setValues(form),
   setValueOrigin: (form) => wf.setValueOrigin(form),
+  // a new calibration step fits the study's obs_data
+  calibrateValue: (form) => wf.calibrateValue({ ...form, modelId: model.modelId.value }),
   combine: (form) => wf.combine(form),
   makeFigure: (form) => wf.makeFigure(form),
   figureFunctions: () => workflowFigureFunctions(),
@@ -895,7 +897,7 @@ const workflowEditor = {
   plotFigure: (form) => plotWorkflowFigure(form),
   // a reduction chosen by hand keeps entries of the study's params_for_id
   chooseParameters: (form) => wf.chooseParameters({ ...form, modelId: model.modelId.value }),
-  reductionCandidates: () => workflowReductionCandidates(model.modelId.value),
+  reductionCandidates: (stepId = null) => workflowReductionCandidates(model.modelId.value, stepId),
   // a simulation's protocol is the study's obs_data unless its form names a file
   makeSweep: (form) => wf.makeSweep({ ...form, modelId: model.modelId.value }),
   chooseDraft: (draft) => wf.chooseDraft(draft),
@@ -1354,7 +1356,7 @@ for (const [job, kind] of [[calib, 'calibration'], [sa, 'sensitivity'], [uq, 'uq
 // loaded), 'chart' (the whole chart and its run controls, no plots tabs) or 'step' (inside
 // one step, `workflowStep`: the bar's breadcrumb, the mini map, and its Output plots,
 // Progress and Analysis tabs, which then stay inside the step). While a workflow is loaded
-// the column is always in it: only the bar's Close workflow, which closes it, gets out.
+// the column is always in it: only the bar's Exit workflows, which closes it, gets out.
 const workflowLevel = ref(null)
 const workflowStep = ref(null)
 // The step whose details the chart shows (the bar's Details, inside a step), or null.
@@ -1368,13 +1370,14 @@ const workflowOpen = computed({
     else if (!wf.loaded.value) workflowLevel.value = null
   },
 })
-// A workflow loaded (opened, made by a run, restored on a reload): to its chart. Closed
-// (or gone): back to the study.
+// A workflow closed (or gone): back to the study. A workflow loaded does not open the view
+// by itself: a tab's run makes and reloads the study workflow, and someone working from
+// the tabs need never see it (Finbar teaches from them). The view opens when asked: the
+// Workflow bar, opening a workflow or its run directory, a study that carries one.
 watch(() => wf.loaded.value, (loaded, before) => {
-  if (loaded && workflowLevel.value === null) workflowLevel.value = 'chart'
-  else if (!loaded && before) workflowLevel.value = null
+  if (!loaded && before) workflowLevel.value = null
 }, { immediate: true })
-/** The bar's Close workflow: close it, back to the plain study. */
+/** The bar's Exit workflows with one loaded: close it, back to the plain study. */
 async function onCloseWorkflow() {
   await wf.close()
   if (!wf.loaded.value) workflowLevel.value = null
@@ -2446,6 +2449,17 @@ function onRunCalibration(settings) {
     { ...sliders.analysisDict.value },
   )
 }
+
+// Whether the cost scores each observable of the calibration's error vectors (the data_item's
+// weight is not 0), in data_items order, which CA's vectors follow: the Analysis tab leaves the
+// rest (a reference another item divides by) out of its error charts. Null when the counts
+// differ, so nothing is matched up wrongly.
+const errorScored = computed(() => {
+  const items = obs.obsData.value?.data_items ?? []
+  const n = (calib.percentError.value ?? []).length
+  if (!n || items.length !== n) return null
+  return items.map((item) => Number(item?.weight ?? 1) !== 0)
+})
 
 // Live calibration settings, mirrored from the Calibration panel so the
 // sensitivity tab's "run calibration first" can reuse the same configuration.
@@ -4005,7 +4019,6 @@ watch(() => obs.obsData.value, scheduleRun)
           @move-step="({ step, index }) => wf.moveStep(step, index)"
           @open-step-view="onSelectWorkflowTab"
           @open="onOpenWorkflow"
-          @close="onCloseWorkflow"
           @select="onSelectWorkflowTab"
           @run="onRunWorkflow"
           @cancel="wf.cancel()"
@@ -4349,6 +4362,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :percent-error="calib.percentError.value"
             :std-error="calib.stdError.value"
             :error-labels="calib.errorLabels.value"
+            :error-scored="errorScored"
             :validation="calib.validation.value"
             :validation-note="validationNote"
             :current-cost="currentCost"

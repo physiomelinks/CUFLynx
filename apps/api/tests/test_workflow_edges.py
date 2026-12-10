@@ -263,3 +263,31 @@ def test_a_combined_arrow_says_whether_the_combine_step_chose_its_values(tmp_pat
         "best chose these: fit-a has the lowest cost (cost 0.3).")
     assert we.edge_detail(run, COMBINED, "fit-b", "best", "combine_from")["note"] == (
         "best chose fit-a's values; fit-b's cost (cost 0.4) is higher.")
+
+
+def test_a_value_a_set_step_merges_into_the_target_is_set_by_hand_there():
+    """#517 (Finbar): a value fixed by a Set values by hand step stayed "origin not recorded",
+    at the parameters file's value. It is set by hand, at the step's value and reason, in that
+    step; a point only, or a value a step calibrates, is not."""
+    import workflow_edges
+
+    plan = {"target_values": [
+        {"name": "env/T", "value": 306.0, "units": "kelvin", "origin": None, "calibrated_by": []},
+        {"name": "env/k", "value": 0.5, "units": "per_s", "origin": None, "calibrated_by": ["fit"]},
+        {"name": "env/x0", "value": 1.0, "units": "", "origin": None, "calibrated_by": []}],
+        "target_parameters": "p.json"}
+    steps = [
+        {"id": "fit"},
+        {"id": "room", "kind": "set", "set": [{"parameter": "env/T", "value": 300.0, "reason": "room"},
+                                              {"parameter": "env/k", "value": 0.3, "reason": "guess"}]},
+        {"id": "start", "kind": "set", "point": True, "set": [{"parameter": "env/x0", "value": 2.0,
+                                                               "reason": "a start"}]}]
+    out = workflow_edges.parameter_origins(plan, steps)
+    boxes = {b["id"]: {v["name"]: v for v in b["values"]} for b in out["boxes"]}
+    t = boxes["set_by_hand"]["env/T"]
+    assert (t["value"], t["note"], t["set_in"], t["origin"]) == (300.0, "room", ["room"], "set_by_hand")
+    assert "env/k" in boxes["to_calibrate"] and "env/x0" in boxes["unrecorded"]
+    assert boxes["unrecorded"]["env/x0"]["set_in"] == []
+    # no steps: as before
+    assert "env/T" in {v["name"] for b in workflow_edges.parameter_origins(plan)["boxes"]
+                       if b["id"] == "unrecorded" for v in b["values"]}

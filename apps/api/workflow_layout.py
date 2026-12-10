@@ -418,13 +418,15 @@ def make_sweep(workflow_path: str, draft: str | None = None, *, obs_data: str | 
     return new_id
 
 
-def make_set(workflow_path: str, draft: str, entries: list, point: bool = False) -> str:
-    """Make the action box ``draft`` a set step: each entry a value set by hand, with its
-    reason (``{parameter, value, reason}``, CA's set entry). ``point``: only a point for a
-    step to start from or be analysed at, not merged into the target. Checked by CA."""
+def make_set(workflow_path: str, draft: str | None, entries: list, point: bool = False,
+             step_id: str | None = None) -> str:
+    """Make the action box ``draft`` a set step, or rewrite the set step ``step_id`` (its Edit
+    settings, #517): each entry a value set by hand, with its reason (``{parameter, value,
+    reason}``, CA's set entry). ``point``: only a point for a step to start from or be
+    analysed at, not merged into the target. Checked by CA."""
+    _one_of(draft, step_id)
     layout = read(workflow_path)
-    entry = next((d for d in layout["drafts"] if d.get("id") == draft), None)
-    if entry is None:
+    if draft and not any(d.get("id") == draft for d in layout["drafts"]):
         raise StudyWorkflowError(f"there is no new step {draft!r}")
     rows = []
     for e in entries:
@@ -438,14 +440,14 @@ def make_set(workflow_path: str, draft: str, entries: list, point: bool = False)
     if not rows:
         raise StudyWorkflowError("give at least one parameter and its value")
     raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
-    step = {"id": draft, "kind": "set", "set": rows}
+    old = _existing(raw, step_id, ("set",), "Set values by hand") if step_id else None
+    step = {"id": step_id or draft, "kind": "set", "set": rows}
     if point:
         step["point"] = True
-    raw.setdefault("steps", []).append(step)
+    _put(raw, step, old, ("kind", "set", "point"))
     _write_checked(workflow_path, raw)
-    layout["drafts"] = [d for d in layout["drafts"] if d.get("id") != draft]
-    write(workflow_path, layout)
-    return draft
+    _drop_draft(workflow_path, layout, draft)
+    return step["id"]
 
 
 def make_combine(workflow_path: str, draft: str, method: str = "best_fit") -> str:
@@ -756,21 +758,36 @@ def reduction_candidates(params_for_id_path: str) -> list:
     return out
 
 
-def make_manual_reduction(workflow_path: str, draft: str, params_for_id: str, parameters: list,
-                          reason: str) -> str:
+def step_params_for_id(workflow_path: str, step_id: str) -> str:
+    """The params_for_id file a step names, as an absolute path."""
+    raw = study_workflow.read_raw(workflow_path)
+    step = next((x for x in raw.get("steps") or [] if x.get("id") == step_id), None)
+    if step is None or not step.get("params_for_id"):
+        raise StudyWorkflowError(f"the workflow has no step {step_id!r} with a params_for_id")
+    base = os.path.dirname(os.path.abspath(workflow_path))
+    return os.path.normpath(os.path.join(base, step["params_for_id"]))
+
+
+def make_manual_reduction(workflow_path: str, draft: str | None, params_for_id: str,
+                          parameters: list, reason: str, step_id: str | None = None) -> str:
     """Make the model box ``draft`` a reduction chosen by hand (CA's ``kind: reduction``,
     ``method: manual``): the ``parameters`` of ``params_for_id`` it keeps, and why. The
     params_for_id is kept beside the workflow (``data/<draft>_params_for_id.json``), as the
     step depends on it and a session's uploads are pruned. Its arrows out wait until now (a
-    calibration taking it with params_for_id_from). Checked by CA."""
+    calibration taking it with params_for_id_from). With ``step_id`` instead, that reduction
+    keeps other parameters of its own params_for_id, or another reason (its Edit settings,
+    #517). Checked by CA."""
+    _one_of(draft, step_id)
     layout = read(workflow_path)
-    if not any(d.get("id") == draft for d in layout["drafts"]):
+    if draft and not any(d.get("id") == draft for d in layout["drafts"]):
         raise StudyWorkflowError(f"there is no new step {draft!r}")
     names = [str(n).strip() for n in parameters or [] if str(n).strip()]
     if not names:
         raise StudyWorkflowError("tick the parameters to keep")
     if not str(reason or "").strip():
         raise StudyWorkflowError("say why these parameters were chosen")
+    if step_id:
+        params_for_id = step_params_for_id(workflow_path, step_id)
     if not params_for_id or not os.path.isfile(params_for_id):
         raise StudyWorkflowError("the study has no params_for_id to choose from: load one first")
     # CA checks the names only when it plans the workflow; refused here, before the step
@@ -780,20 +797,96 @@ def make_manual_reduction(workflow_path: str, draft: str, params_for_id: str, pa
     if unknown:
         raise StudyWorkflowError(f"the params_for_id has no entry {unknown} (its parameters: "
                                  f"{labels})")
+    raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
+    options = {"method": "manual", "parameters": names, "reason": str(reason).strip()}
+    if step_id:
+        step = _existing(raw, step_id, ("reduction",), "Choose parameters")
+        settings = step.setdefault("settings", {})
+        settings["param_reduction_options"] = {
+            **(settings.get("param_reduction_options") or {}), **options}
+        _write_checked(workflow_path, raw)
+        return step_id
     base = os.path.dirname(os.path.abspath(workflow_path))
     kept = os.path.join(base, "data", f"{draft}_params_for_id.json")
     os.makedirs(os.path.dirname(kept), exist_ok=True)
     shutil.copyfile(params_for_id, kept)
-    raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
     raw.setdefault("steps", []).append({
         "id": draft, "kind": "reduction", "params_for_id": _relative(kept, base),
-        "settings": {"param_reduction_options": {
-            "method": "manual", "parameters": names, "reason": str(reason).strip()}}})
+        "settings": {"param_reduction_options": options}})
     _write_checked(workflow_path, raw)
     layout["drafts"] = [d for d in layout["drafts"] if d.get("id") != draft]
     write(workflow_path, layout)
     apply_pending(workflow_path)
     return draft
+
+
+# -- calibrating a value from its origin box ----------------------------------------------
+
+def _params_doc(path: str) -> dict:
+    with open(path, encoding="utf-8-sig") as handle:
+        doc = json.load(handle)
+    if not isinstance(doc, dict) or not isinstance(doc.get("params"), list):
+        raise StudyWorkflowError(f"{path} is not a params_for_id (version 1, with params)")
+    return doc
+
+
+def calibrate_value(workflow_path: str, name: str, minimum: float, maximum: float,
+                    step_id: str | None = None, obs_data: str | None = None) -> str:
+    """Calibrate the target's value ``name`` between ``minimum`` and ``maximum`` (from its
+    origin box, #517): added to the params_for_id of the calibration step ``step_id``, or,
+    with no step, a new calibration step on the target with ``obs_data`` and that one
+    parameter, on the target's model, its settings those of the workflow's last calibration. The step's
+    params_for_id is written to ``data/<step>_params_for_id.json``, so a file other steps
+    share is left as it is. Returns the step's id. Checked by CA."""
+    name = str(name or "").strip()
+    if not name:
+        raise StudyWorkflowError("name the value to calibrate")
+    try:
+        low, high = float(minimum), float(maximum)
+    except (TypeError, ValueError) as exc:
+        raise StudyWorkflowError("give the bounds to calibrate it between as numbers") from exc
+    if not low < high:
+        raise StudyWorkflowError(f"{name}: the lower bound must be below the upper one")
+    entry = {"targets": [name], "min": low, "max": high}
+    base = os.path.dirname(os.path.abspath(workflow_path))
+    raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
+    steps = raw.setdefault("steps", [])
+    calibrations = [x for x in steps if (x.get("kind") or "calibration") == "calibration"]
+    if step_id:
+        step = _existing(raw, step_id, ("calibration",), "Calibrate it")
+        source = os.path.normpath(os.path.join(base, step.get("params_for_id") or ""))
+        doc = _params_doc(source) if step.get("params_for_id") else {"version": 1, "params": []}
+        if any(name in (p.get("targets") or [p.get("name")]) for p in doc["params"]):
+            raise StudyWorkflowError(f"{step_id} already calibrates {name}")
+        doc["params"].append(entry)
+    else:
+        if not obs_data or not os.path.isfile(obs_data):
+            raise StudyWorkflowError(
+                "a new calibration step needs data to fit: load an obs_data in the study first")
+        taken = {x.get("id") for x in steps} | {d.get("id") for d in read(workflow_path)["drafts"]}
+        n = 1
+        while f"calibration-{n}" in taken:
+            n += 1
+        # on the target as the file writes it (a CellML target's parameters file included:
+        # CA needs one model throughout)
+        step = {"id": f"calibration-{n}", "model": copy.deepcopy(raw.get("target"))}
+        obs_copy = os.path.join(base, "data", f"{step['id']}_obs_data.json")
+        os.makedirs(os.path.dirname(obs_copy), exist_ok=True)
+        shutil.copyfile(obs_data, obs_copy)
+        step["obs_data"] = _relative(obs_copy, base)
+        if calibrations and calibrations[-1].get("settings"):
+            step["settings"] = copy.deepcopy(calibrations[-1]["settings"])
+        steps.append(step)
+        doc = {"version": 1, "params": [entry]}
+    kept = os.path.join(base, "data", f"{step['id']}_params_for_id.json")
+    os.makedirs(os.path.dirname(kept), exist_ok=True)
+    tmp = f"{kept}.tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(doc, indent=1) + "\n")
+    os.replace(tmp, kept)
+    step["params_for_id"] = _relative(kept, base)
+    _write_checked(workflow_path, raw)
+    return step["id"]
 
 
 def step_kinds() -> list:

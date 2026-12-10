@@ -13,6 +13,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - libCellML 0.7.2 or later is required. (#387, #410)
 
 ### Calibration workflows and the Workflow view
+- A step box says when a later step replaces a value it calibrates, sets or combines (`↻ n replaced later`), and when it and a step it takes from, or that takes from it, run with different values of a parameter (`≠ n values differ`); the tooltip names each parameter. Needs libcuflynx's `overwritten_by` / `value_differences` in the plan (CA #803).
 - The Workflow tab opens, runs and steps through a calibration workflow, from submodules to the supermodule. (#369)
 - Every calibration, sensitivity analysis and UQ run is a step of one growing workflow per working dir, with CA's provenance diagram shown as the workflow grows. (#414)
 - The Workflow view is an editable diagram of the study workflow; a run from a panel changes its step, and New step or New workflow adds one. (#417)
@@ -49,6 +50,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A data modifier can read the recording's other channels, and validation recordings become held-out prediction items. (#380)
 - The Analysis tab validates the best fit against held-out data and shows the result. (#365)
 - Prediction items with an operation can be included as features in sensitivity analysis and emulator training. (#366)
+- A data item whose `operation_kwargs` name an item in another sub-experiment (a ratio to a reference mean, say) is scored by circulatory_autogen in the live cost, as the calibration scores it. Before, the live cost and the per-item model values were missing for such a study. (#521)
 - A data item whose operation's result isn't in its operand's units (a custom ratio, a period, a frequency) is plotted on a chart of its own, observed ± std beside the model value the cost scores, which the backend computes, custom operations included. Plain reductions (max, min, mean) stay over the trace, and take that model value too. (#519)
 - That chart is the plot_type `separate_vs_subexp`: one point per sub-experiment against its index, observed with a std error bar and the model value beside it. A constant with no plot_type whose unit differs from its variable's model unit is drawn so, and the obs_data editor fills its plot_type box with it. (#528)
 - The plot_type `separate_vs_params_to_change` draws the same chart against the value a `params_to_change` entry sets in each sub-experiment: the first entry that is a number in every sub-experiment of the experiment and not the same in all of them, else the index. It is the default, in the plots and in the obs_data editor, for a constant in units other than its variable's when its experiment has such an entry. Needs libcuflynx with circulatory_autogen #793. (#543)

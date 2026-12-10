@@ -28,6 +28,7 @@ import { figureInputs, figureReads, layoutSteps, modelShort, referencesOf, steps
 import { routeEdges } from '../lib/workflowRoutes'
 import { STATE_ICONS } from '../lib/workflowRunState'
 import { planDrop, stageName } from '../lib/workflowDrop'
+import { notesTitle } from '../lib/workflowOverwrites'
 
 const props = defineProps({
   // The workflow file's steps ({id, kind, result_from, settings, ...}), in order.
@@ -38,6 +39,9 @@ const props = defineProps({
   states: { type: Object, default: () => ({}) },
   // CA's status of each step ({best_cost, duration_s, ...}), by id.
   results: { type: Object, default: () => ({}) },
+  // What CA's plan says of each step's values (workflowOverwrites.stepValueNotes): id ->
+  // {replaced, differs}, each a list of lines, one per parameter.
+  valueNotes: { type: Object, default: () => ({}) },
   // The workflow's target model (the file's `target`), for the model and target boxes.
   target: { type: Object, default: null },
   // The workflow's external figures (`external_figures`: {id, from, command, reads, writes}).
@@ -170,7 +174,8 @@ function tag(step) {
   const n = (props.details[step.id]?.calibrates ?? []).length
   if (byHand(step)) {
     const n = (step.settings.param_reduction_options.parameters ?? []).length
-    return `chosen by hand · ${n} parameter${n === 1 ? '' : 's'}`
+    // which parameters a calibration fits, not their values (#517)
+    return `${n} to calibrate · chosen by hand`
   }
   const parts = [TAGS[kind] ?? kind]
   if (kind === 'set') parts.push(step.point ? 'point only' : `${(step.set ?? []).length} values`)
@@ -229,6 +234,9 @@ function time(step) {
   return s >= 90 ? `${(s / 60).toPrecision(2)} min` : `${s.toPrecision(2)} s`
 }
 
+const REPLACED_HEADING = 'A later step replaces values this step gives:'
+const DIFFERS_HEADING = 'A step this one takes from, or that takes from it, runs with other values:'
+
 function fileName(path) {
   return typeof path === 'string' ? path.split(/[\\/]/).pop() : ''
 }
@@ -241,6 +249,9 @@ function data(step) {
   if (step.description) out.push(step.description)
   if (props.results[step.id]?.error) out.push(`failed: ${props.results[step.id].error}`)
   if (props.results[step.id]?.warning) out.push(props.results[step.id].warning)
+  const notes = props.valueNotes[step.id]
+  if (notes?.replaced.length) out.push(notesTitle(REPLACED_HEADING, notes.replaced))
+  if (notes?.differs.length) out.push(notesTitle(DIFFERS_HEADING, notes.differs))
   out.push('Click: select it. Double-click: open it, with its saved results. Drag onto another step: move it there.')
   return out.join('\n')
 }
@@ -916,6 +927,12 @@ function openBox(step) {
   else emit(step.draft ? 'select-draft' : 'select', step.id)
 }
 
+/** The value notes' strip: the box's width, across its top edge, the chips at its right. */
+function notesStyle(b) {
+  const { left, top } = boxStyle(b)
+  return { left, top, width: `${W}px` }
+}
+
 function boxStyle(b) {
   const m = moving.value
   const dx = m?.id === b.step.id ? m.dx : 0
@@ -1457,6 +1474,21 @@ onBeforeUnmount(closeMenu)
         :title="results[b.step.id]?.error ?? 'this step failed'"
         :data-testid="`workflow-failed-${b.step.id}`"
       >!</span>
+      <!-- across the box's top edge, beside it like the port: the box clips its text -->
+      <div v-if="valueNotes[b.step.id]" class="wf-notes" :style="notesStyle(b)">
+        <span
+          v-if="valueNotes[b.step.id].replaced.length"
+          class="wf-badge replaced"
+          :title="notesTitle(REPLACED_HEADING, valueNotes[b.step.id].replaced)"
+          :data-testid="`workflow-step-replaced-${b.step.id}`"
+        >↻ {{ valueNotes[b.step.id].replaced.length }} replaced later</span>
+        <span
+          v-if="valueNotes[b.step.id].differs.length"
+          class="wf-badge warn"
+          :title="notesTitle(DIFFERS_HEADING, valueNotes[b.step.id].differs)"
+          :data-testid="`workflow-step-differs-${b.step.id}`"
+        >≠ {{ valueNotes[b.step.id].differs.length }} {{ valueNotes[b.step.id].differs.length === 1 ? 'value differs' : 'values differ' }}</span>
+      </div>
       </template>
 
       <div
@@ -2097,6 +2129,29 @@ onBeforeUnmount(closeMenu)
 }
 .wf-badge.warn {
   background: color-mix(in srgb, #d29922 40%, transparent);
+}
+.wf-notes {
+  position: absolute;
+  display: flex;
+  justify-content: flex-end;
+  padding-right: 0.5rem;
+  box-sizing: border-box;
+  transform: translateY(-55%);
+  font-size: 0.66rem;
+  line-height: 1.1rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.wf-notes .wf-badge { pointer-events: auto; }
+.wf-notes .wf-badge {
+  background: var(--p-content-background, #1e1e1e);
+  box-shadow: inset 0 0 0 1rem color-mix(in srgb, var(--p-text-muted-color, #888) 40%, transparent);
+}
+.wf-notes .wf-badge.warn {
+  box-shadow: inset 0 0 0 1rem color-mix(in srgb, #d29922 40%, transparent);
+}
+.wf-badge.replaced {
+  background: color-mix(in srgb, var(--p-text-muted-color, #888) 40%, transparent);
 }
 .wf-error {
   font-size: 0.64rem;

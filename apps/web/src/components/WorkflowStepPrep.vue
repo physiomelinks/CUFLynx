@@ -55,7 +55,8 @@ const ACTIONS = [
     about: 'Combines calibrations: keeps the lowest-cost set of those drawn to it.',
     tag: 'action', payload: { action: 'combine' } },
   { key: 'action:set', kind: 'set', title: 'Set values by hand',
-    about: 'Fixes parameter values by hand, each with the reason it was chosen.',
+    about: 'Fixes parameter values by hand, each with the reason it was chosen. (One value of '
+      + 'the model can also be set from its origin box on the chart.)',
     tag: 'action · set by hand', payload: { action: 'set' } },
   { key: 'action:figure', kind: 'figure', title: 'Draw figures',
     about: 'Draws figures from the results of the steps it reads.',

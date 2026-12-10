@@ -67,7 +67,7 @@ const PANELS = {
           data-testid="workflow-draft-choice-params"
           @click="emit('choose', { chooseParams: true })"
         >
-          <strong>Choose parameters</strong><span>by hand, from its params_for_id: an orange box a calibration takes{{ props.manualReduction ? '' : ' (needs a newer circulatory_autogen)' }}</span>
+          <strong>Choose parameters to calibrate</strong><span>which of its params_for_id a calibration fits: an orange box a calibration takes. To fix values instead, use Set values by hand{{ props.manualReduction ? '' : ' (needs a newer circulatory_autogen)' }}</span>
         </button>
       </div>
     </template>
