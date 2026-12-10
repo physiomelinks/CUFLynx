@@ -38,6 +38,7 @@ import WorkflowChooseParamsForm from './WorkflowChooseParamsForm.vue'
 import { deleteLines, revertWords } from '../lib/workflowDelete.js'
 import WorkflowDraftChoice from './WorkflowDraftChoice.vue'
 import { modelShort } from '../lib/workflowTarget'
+import { stepValueNotes } from '../lib/workflowOverwrites'
 
 defineOptions({ inheritAttrs: false })
 
@@ -149,6 +150,8 @@ const blank = computed(() => props.target?.mode === 'new_workflow')
 const blankWorkflow = computed(() => (props.studyModel ? { target: props.studyModel, steps: [] } : null))
 // A new workflow with boxes on its chart but no step yet: nothing to run until one is made.
 const empty = computed(() => !!attrs.described?.empty)
+// what CA's plan says of each step's values: replaced by a later step, or different on one path
+const valueNotes = computed(() => stepValueNotes(attrs.described?.plan))
 
 // The step being inspected (a step's Details in the Workflow bar), or null.
 const inspected = ref(null)
@@ -564,6 +567,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :states="blank ? {} : states"
           :storage-key="openPath"
           :results="blank ? {} : results"
+          :value-notes="blank ? {} : valueNotes"
           :target="blank ? null : workflowTarget"
           :figures="blank ? [] : figures"
           :active="clickedEdge"
