@@ -1,6 +1,8 @@
 import {
+  defaultPlotType,
   expandShape,
   normaliseShape,
+  readDataItem,
   SEPARATE_VS_PARAMS_TO_CHANGE,
   SEPARATE_VS_SUBEXP,
   subexpInput,
@@ -141,20 +143,32 @@ export function emulatorFeatureFor(features, item) {
 }
 
 /**
- * The `plot_type` libcuflynx draws a data_item with (its obs_data parser's rule):
- * a missing key takes the data_type's default -- `horizontal` for a constant --
- * while a key set to `""`, `null` or `"none"` means "draw no marker" (null here).
+ * Every `plot_type` libcuflynx draws a data_item with (its obs_data parser's rule):
+ * `plot_type` is one type or a list of them, so one constant can be drawn on its
+ * trace and in a chart of its own. A missing key takes libcuflynx's default for the
+ * item in `document` (its obs_data: protocol-kit's `defaultPlotType`, Q-0370), else
+ * the data_type's own -- `horizontal` for a constant -- while `""`, `null` or
+ * `"none"` (alone or in the list) means "draw no marker" and is dropped.
  */
-export function overlayPlotType(item) {
+export function overlayPlotTypes(item, document = null) {
   if (item && 'plot_type' in item) {
-    const pt = item.plot_type
-    if (pt == null || ['', 'none', 'null'].includes(String(pt).toLowerCase())) return null
-    return String(pt)
+    const raw = Array.isArray(item.plot_type) ? item.plot_type : [item.plot_type]
+    return raw.filter((pt) => !(pt == null || ['', 'none', 'null'].includes(String(pt).toLowerCase()))).map(String)
   }
   const dt = item?.data_type
-  if (dt === 'constant' || dt === 'plot_dist') return 'horizontal'
-  if (dt === 'series' || dt === 'frequency') return dt
-  return null
+  if (dt === 'constant') return defaultPlotType(readDataItem(item), document) ?? ['horizontal']
+  if (dt === 'plot_dist') return ['horizontal']
+  if (dt === 'series' || dt === 'frequency') return [dt]
+  return []
+}
+
+/**
+ * The `plot_type` a data_item is drawn with over its trace: the first of
+ * `overlayPlotTypes` that is not a separate_vs_* one, else the first, else null.
+ */
+export function overlayPlotType(item) {
+  const types = overlayPlotTypes(item)
+  return types.find((pt) => !SEPARATE_PLOT_TYPES.has(pt)) ?? types[0] ?? null
 }
 
 /** A data_item that renders as a reference line (horizontal or vertical). */
@@ -166,9 +180,10 @@ export function isPlottableOverlay(item) {
   // a trace (typically at weight 0, purely so it can be seen behind the simulation)
   // showed nothing at all.
   if (item.data_type === 'series') return true
-  const pt = overlayPlotType(item)
   // 'horizontal', 'horizontal_from_min', ..., 'vertical' and the separate_vs_* types.
-  return (typeof pt === 'string' && pt.startsWith('horizontal')) || pt === 'vertical' || SEPARATE_PLOT_TYPES.has(pt)
+  return overlayPlotTypes(item).some(
+    (pt) => pt.startsWith('horizontal') || pt === 'vertical' || SEPARATE_PLOT_TYPES.has(pt),
+  )
 }
 
 /**
@@ -501,6 +516,26 @@ export function attachModelValues(items, cost, allItems) {
   })
 }
 
+/**
+ * The model's value of an item's feature: the backend's (`model_value`), which
+ * is what the cost scores and covers operations this file cannot compute, else
+ * `computeFeature` over the window its operation reduces (#347) -- `window`, or
+ * its sub-experiment of `subexpTimes` narrowed by any start_frac/end_frac.
+ *
+ * @returns {{value: number, at: number|null}|null}
+ */
+export function modelFeatureFor(item, { time = [], values = [], subexpTimes = [], window = null } = {}) {
+  const model = modelValueOf(item)
+  if (model != null) return { value: model, at: null }
+  const { lo, hi } = window ?? constantLineRange(item, {
+    xMin: time.length ? time[0] : 0,
+    xMax: time.length ? time[time.length - 1] : 1,
+    subexpTimes,
+  })
+  const windowed = sliceByTime(time, values, lo, hi)
+  return computeFeature(item.operation, windowed.time, windowed.values)
+}
+
 /** An item's backend model value (`attachModelValues`), or null. */
 function modelValueOf(item) {
   const v = item?.model_value
@@ -518,89 +553,42 @@ export function featureInput(plotType, paramsToChange, experiment = 0) {
 }
 
 /**
- * CA's built-in operations whose result is in the operand's own units, so it can
- * be read against the operand's trace. Only consulted when the item's or the
- * operand's unit is unknown: otherwise the units themselves decide.
+ * Whether a data_item is drawn over its operand's trace: a constant when its
+ * plot_types (`overlayPlotTypes`, with libcuflynx's default from `document`) name a
+ * type other than separate_vs_*. Series items are drawn as before.
  */
-const SAME_SCALE_OPERATIONS = new Set([
-  'max', 'min', 'mean', 'max_in_range', 'min_in_range', 'mean_in_range',
-  'max_first_half', 'steady_state_avg', 'steady_state_min', 'max_minus_min',
-  'max_minus_min_in_range', 'max_minus_mean_in_range', 'mean_in_range_minus_initial',
-  'abs_diff_start_to_last_quarter', 'addition', 'subtraction', 'V_plateau',
-  'mean_AP_threshold', 'calc_min_peak', 'min_between_first_two_spikes',
-  'AHP_minus_steady_state_min',
-])
-
-/**
- * Whether a constant's unit differs from its operand's model unit (`units`,
- * qname -> unit): true or false, or null when either is unknown.
- */
-export function unitDiffersFromOperand(item, units) {
-  const own = String(item?.unit ?? '').trim()
-  const operand = String(units?.[obsModelVar(item ?? {})] ?? '').trim()
-  if (!own || !operand) return null
-  return own !== operand
-}
-
-/**
- * Whether a data_item can be drawn over its operand's trace. A constant cannot
- * when its plot_type is a separate_vs_* one, or, with no plot_type, when its
- * unit differs from its operand's (`units`, qname -> unit); with either unit
- * unknown, when its operation is outside `SAME_SCALE_OPERATIONS`. Those get a
- * chart of their own (`buildFeatureChartData`). Series items are drawn as before.
- */
-export function isSameScaleItem(item, units = null) {
+export function isSameScaleItem(item, document = null) {
   if (item?.data_type !== 'constant') return true
-  if ('plot_type' in item) return !SEPARATE_PLOT_TYPES.has(overlayPlotType(item))
-  const differs = unitDiffersFromOperand(item, units)
-  if (differs != null) return !differs
-  return !item.operation || SAME_SCALE_OPERATIONS.has(item.operation)
+  return overlayPlotTypes(item, document).some((pt) => !SEPARATE_PLOT_TYPES.has(pt))
 }
 
 /**
- * The obs_data document with a separate plot_type written into each constant
- * data_item that has no plot_type and whose unit differs from its operand's:
- * `separate_vs_params_to_change` when its experiment has an input to be drawn
- * against (`subexpInput`), else `separate_vs_subexp`, each only when `plotTypes`
- * (the vocabulary offered) has it. So the editor's plot_type box shows what the
- * plots draw and a saved copy tells CA the same. Unchanged when nothing needs filling.
+ * Whether a constant data_item gets a chart of its own (`offScaleGroups`,
+ * `buildFeatureChartData`): its plot_types (`overlayPlotTypes`, with libcuflynx's
+ * default from `document`) name a separate_vs_* type.
  */
-export function fillSeparatePlotTypes(doc, units, plotTypes) {
-  const items = doc?.data_items
-  if (!Array.isArray(items)) return doc
-  const offered = plotTypes ?? []
-  const paramsToChange = doc.protocol_info?.params_to_change
-  const typeFor = (d) => {
-    if (d?.data_type !== 'constant' || 'plot_type' in d || unitDiffersFromOperand(d, units) !== true) return null
-    const e = Number(d.experiment_idx ?? 0)
-    if (offered.includes(SEPARATE_VS_PARAMS_TO_CHANGE) && subexpInput(paramsToChange, e)) {
-      return SEPARATE_VS_PARAMS_TO_CHANGE
-    }
-    return offered.includes(SEPARATE_VS_SUBEXP) ? SEPARATE_VS_SUBEXP : null
-  }
-  const types = items.map(typeFor)
-  if (!types.some(Boolean)) return doc
-  return { ...doc, data_items: items.map((d, i) => (types[i] ? { ...d, plot_type: types[i] } : d)) }
+export function hasSeparateChart(item, document = null) {
+  if (item?.data_type !== 'constant') return false
+  return overlayPlotTypes(item, document).some((pt) => SEPARATE_PLOT_TYPES.has(pt))
 }
 
 /**
- * The constants of `items` that `isSameScaleItem` keeps off their operand's
- * trace, grouped one chart each: `[{ key, name, unit, plotType, items }]` in
+ * The constants of `items` that get a chart of their own (`hasSeparateChart`, with
+ * the obs_data `document` they come from), grouped one chart each: `[{ key, name, unit, plotType, items }]` in
  * first-appearance order. A group is named by `item_name_for_plotting`, else by
  * its trace (or first operand) and operation, so the same feature measured on
  * several sub-experiments shares one chart. `plotType` is the first separate_vs_*
  * plot_type its items name, else null (`featureInput` decides the axis).
  */
-export function offScaleGroups(items, units = null) {
+export function offScaleGroups(items, document = null) {
   const groups = new Map()
   for (const item of items ?? []) {
-    if (isSameScaleItem(item, units) || !isPlottableOverlay(item)) continue
+    if (!hasSeparateChart(item, document) || !isPlottableOverlay(item)) continue
     const subject = item.trace_name_for_plotting ?? (item.operands ?? [])[0] ?? item.data_item_name ?? 'obs'
     const name = item.item_name_for_plotting || `${subject} (${item.operation})`
     if (!groups.has(name)) groups.set(name, { key: name, name, unit: item.unit ?? '', plotType: null, items: [] })
     const group = groups.get(name)
-    const pt = 'plot_type' in item ? overlayPlotType(item) : null
-    if (!group.plotType && SEPARATE_PLOT_TYPES.has(pt)) group.plotType = pt
+    group.plotType ??= overlayPlotTypes(item, document).find((pt) => SEPARATE_PLOT_TYPES.has(pt)) ?? null
     group.items.push(item)
   }
   return [...groups.values()]
@@ -920,15 +908,12 @@ export function buildChartData(simResult, options = {}) {
   // The model's value of an item's feature over the window its operation reduces
   // (#347): its sub-experiment, narrowed by any start_frac/end_frac.
   const windowOf = (item) => constantLineRange(item, { xMin, xMax, subexpTimes })
-  const featureOf = (item, lo, hi) => {
-    const fullSeries = outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? []
-    // The backend's value is the one the cost scores, and covers operations this
-    // file cannot compute; the local one is the fallback.
-    const model = modelValueOf(item)
-    if (model != null) return { value: model, at: null }
-    const windowed = sliceByTime(time, fullSeries, lo, hi)
-    return computeFeature(item.operation, windowed.time, windowed.values)
-  }
+  const featureOf = (item, lo, hi) =>
+    modelFeatureFor(item, {
+      time,
+      values: outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? [],
+      window: { lo, hi },
+    })
 
   const grouped = pointGroups(dataItems, subexpTimes)
   const inGroup = new Set([...grouped.values()].flat())
@@ -1068,6 +1053,9 @@ const ERROR_CAP = 0.08
  * (half the closest spacing beyond the outer ticks) and `yRange` (obs +- std and
  * the model, which Chart.js would not cover on its own: it scales to the points,
  * not to their std).
+ *
+ * Items that all carry a numeric `input_x` (a group measured across experiments,
+ * `groupedItemCells`) are plotted at it instead, a tick on each.
  */
 export function buildFeatureChartData(items, { input = null } = {}) {
   const obs = []
@@ -1075,11 +1063,15 @@ export function buildFeatureChartData(items, { input = null } = {}) {
   const bars = []
   let yMin = Infinity
   let yMax = -Infinity
+  const byItem = !!items?.length && items.every((item) => Number.isFinite(item.input_x))
   const xOf = (s) => (input ? Number(input.values[s]) : s)
-  const xTicks = input
-    ? [...new Set(input.values.map(Number))].sort((a, b) => a - b)
-    : [...Array(Math.max(0, ...(items ?? []).map((d) => Number(d.subexperiment_idx ?? 0))) + 1).keys()]
-  const spacing = input ? Math.min(...xTicks.slice(1).map((x, i) => x - xTicks[i])) : 1
+  const xTicks = byItem
+    ? [...new Set(items.map((item) => item.input_x))].sort((a, b) => a - b)
+    : input
+      ? [...new Set(input.values.map(Number))].sort((a, b) => a - b)
+      : [...Array(Math.max(0, ...(items ?? []).map((d) => Number(d.subexperiment_idx ?? 0))) + 1).keys()]
+  const gaps = xTicks.slice(1).map((x, i) => x - xTicks[i])
+  const spacing = gaps.length ? Math.min(...gaps) : 1
   const cover = (...ys) => {
     for (const y of ys) {
       if (y < yMin) yMin = y
@@ -1088,7 +1080,7 @@ export function buildFeatureChartData(items, { input = null } = {}) {
   }
   const gap = () => ({ x: NaN, y: NaN })
   for (const item of items ?? []) {
-    const x = xOf(Number(item.subexperiment_idx ?? 0))
+    const x = byItem ? item.input_x : xOf(Number(item.subexperiment_idx ?? 0))
     if (!Number.isFinite(x)) continue
     const name = item.data_item_name ?? item.item_name_for_plotting ?? 'obs'
     const value = Number(item.value)

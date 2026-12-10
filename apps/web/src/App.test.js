@@ -1777,10 +1777,11 @@ describe('App.vue off-scale feature cells', () => {
     expect(cells[1].featureInput).toBe(null)
   })
 
-  it("moves a constant off the trace by its unit once the model's units are known", async () => {
+  it("moves a constant off the trace by the unit of its recorded trace, as libcuflynx does", async () => {
     const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }, { model: 0.85 }] })
-    wrapper.vm.model.variables.value = { params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA' } }
-    // A max in fA stays on the trace; the same max in pA, or plot_type separate_vs_subexp, moves.
+    wrapper.vm.model.variables.value = { params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'pA' } }
+    // The trace is recorded in fA (the model's own unit is not read): a max in fA stays on the
+    // trace; the same max in pA, or plot_type separate_vs_subexp, moves.
     wrapper.vm.obs.setObsData({
       protocol_info: { pre_times: [0], sim_times: [[1]] },
       data_items: [
@@ -1788,14 +1789,53 @@ describe('App.vue off-scale feature cells', () => {
         { ...PEAK, data_item_name: 'I_max_pA', unit: 'pA' },
         { ...PEAK, data_item_name: 'I_max_sep', unit: 'fA', plot_type: 'separate_vs_subexp', item_name_for_plotting: 'sep' },
         { ...RATIO, unit: 'fA' },
+        { data_item_name: 'I_trace', data_type: 'series', unit: 'fA', operands: ['m/I'], value: [1, 2], obs_dt: 0.5 },
       ],
     })
     await nextTick()
     const cells = wrapper.vm.plotGroups[0].cells
     const onTrace = cells.find((c) => c.key === '0:m/I').dataItems.map((d) => d.data_item_name)
-    expect(onTrace).toEqual(['I_max', 'I_ratio'])
+    expect(onTrace).toEqual(['I_max', 'I_ratio', 'I_trace'])
     const moved = cells.filter((c) => c.featureItems).map((c) => c.featureItems.map((d) => d.data_item_name))
     expect(moved).toEqual([['I_max_pA'], ['I_max_sep']])
+  })
+
+  it('draws a constant whose plot_type is a list both on the trace and in its own chart', async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }] })
+    wrapper.vm.model.variables.value = { params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA' } }
+    wrapper.vm.obs.setObsData({
+      protocol_info: { pre_times: [0], sim_times: [[1]] },
+      data_items: [
+        { ...PEAK, unit: 'fA', plot_type: ['separate_vs_subexp', 'horizontal'], item_name_for_plotting: 'both' },
+      ],
+    })
+    await nextTick()
+    const cells = wrapper.vm.plotGroups[0].cells
+    expect(cells.find((c) => c.key === '0:m/I').dataItems.map((d) => d.data_item_name)).toEqual(['I_max'])
+    const moved = cells.filter((c) => c.featureItems)
+    expect(moved.map((c) => [c.title, c.xLabel, c.featureItems.map((d) => d.data_item_name)])).toEqual([
+      ['both', 'sub-experiment', ['I_max']],
+    ])
+  })
+
+  it("moves a feature measured across experiments to Data items, out of each experiment's chart", async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 0.85 }, { model: 0.7 }, { model: 0.6 }] })
+    const across = [0, 1].map((e) => ({ ...RATIO, data_item_name: `r${e}`, experiment_idx: e, item_name_for_plotting: 'ratio' }))
+    wrapper.vm.obs.setObsData({
+      protocol_info: { pre_times: [0, 0], sim_times: [[1], [1]] },
+      data_items: [...across, { ...RATIO, data_item_name: 'r_own', experiment_idx: 1 }],
+    })
+    wrapper.vm.sim.setExperiments(
+      [0, 1].map(() => ({ time: [0, 1], outputs: { 'm/I': [1, 2] } })), [], 1,
+      { cost: 1, items: [{ model: 0.85 }, { model: 0.7 }, { model: 0.6 }] },
+    )
+    await nextTick()
+    const [items, exp0, exp1] = wrapper.vm.plotGroups
+    expect(items).toMatchObject({ label: 'Data items', noAdd: true })
+    expect(items.cells.map((c) => c.featureItems.map((d) => d.data_item_name))).toEqual([['r0', 'r1']])
+    const features = (g) => g.cells.filter((c) => c.featureItems).map((c) => c.featureItems.map((d) => d.data_item_name))
+    expect(features(exp0)).toEqual([])
+    expect(features(exp1)).toEqual([['r_own']])
   })
 
   it('still draws the feature, without a model value, when the cost is of other items', async () => {
