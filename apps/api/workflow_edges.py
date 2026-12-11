@@ -173,12 +173,15 @@ def parameter_origins(plan: dict | None, steps: list | None = None) -> dict | No
     CA's plan (``plan_workflow``'s ``target_values``, a module array's library values included,
     each by the origin its parameterisation records): ``{"boxes": [{id, title, mark, values:
     [{name, value, units, note, calibrated_by, origin, data_reference, reason, source, set_in,
-    derivation}], to}],
+    derivation, constant_of}], to}],
     "model_counts": {}, "editable"}``, the shape of ``value_origins``; ``editable``: the target
     has a parameters file to record each value's origin in, or is a CellML model, which is
     given one at its first edit (``set_value_origin``). ``derivation``: the derivation
     whose output the value is (CA's, '' for none): its value comes from the derivation, so it
-    is in "Values from data" whatever origin its leaf records. ``to`` is the chart's model box, whose parameters hold the values, or
+    is in "Values from data" whatever origin its leaf records. ``constant_of``: the derivation
+    whose own parameter the value is (``derivation_<name>/<symbol>``, CA's, '' for none): it
+    can vary and be calibrated, and the derivation's outputs follow it; one with no value is an
+    obs_data input (each step's obs_data gives it), in "Values from data". ``to`` is the chart's model box, whose parameters hold the values, or
     for "to be calibrated" the steps that calibrate them. None when the plan has no
     ``target_values`` (a libcuflynx before it)."""
     values = (plan or {}).get("target_values")
@@ -198,7 +201,8 @@ def parameter_origins(plan: dict | None, steps: list | None = None) -> dict | No
         # a value a derivation sets (CA names it unless the value is kept: calibrated, or set
         # by hand where CA keeps that) takes the derivation's value, whatever its leaf records
         derivation = (v.get("derivation") or "") if not hand else ""
-        if derivation:
+        constant_of = v.get("constant_of") or ""
+        if derivation or (constant_of and v.get("value") is None):
             box = "derived"
         elif origin in ("set_by_hand", "derived", "measured", "calibrated"):
             box = origin
@@ -210,6 +214,8 @@ def parameter_origins(plan: dict | None, steps: list | None = None) -> dict | No
         note = note or v.get("reason") or v.get("data_reference") or ""
         if derivation:
             note = f"from derivation {derivation}" + (f": {note}" if note else "")
+        elif constant_of:
+            note = f"constant of derivation {constant_of}" + (f": {note}" if note else "")
         source = v.get("source") or ""
         if source:
             # a module array's value from its library: the note names the parameterisation,
@@ -219,7 +225,8 @@ def parameter_origins(plan: dict | None, steps: list | None = None) -> dict | No
         by_box.setdefault(box, []).append(dict(
             row, calibrated_by=list(v.get("calibrated_by") or []), origin=origin,
             data_reference=v.get("data_reference") or "", reason=v.get("reason") or "",
-            source=source, set_in=[hand["step"]] if hand else [], derivation=derivation))
+            source=source, set_in=[hand["step"]] if hand else [], derivation=derivation,
+            constant_of=constant_of))
     boxes = []
     for box_id, title, mark in ORIGIN_BOXES:
         rows = by_box.get(box_id)

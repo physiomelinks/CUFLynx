@@ -939,6 +939,11 @@ class WorkflowManager:
                 leaf["value"] = str(float(value))
             except (TypeError, ValueError) as exc:
                 raise WorkflowError(f"{name}: {value!r} is not a number") from exc
+        if leaf.get("value") is None:
+            # a derivation's obs_data input: each step's obs_data gives its value until the
+            # parameters file has one of its own
+            raise WorkflowError(f"{name}: each step's obs_data gives its value; give it a value "
+                                "to set it by hand")
         for key, text in (("origin", origin), ("reason", str(reason or "").strip())):
             if text:
                 leaf[key] = text
