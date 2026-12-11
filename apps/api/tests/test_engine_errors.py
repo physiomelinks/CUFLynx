@@ -1,3 +1,4 @@
+import pytest
 
 
 def test_a_trace_on_a_backend_that_cannot_drive_one_points_at_the_solver():
@@ -67,3 +68,34 @@ def test_the_other_confirmed_compile_failure_routes_the_same_way():
     )
     assert "MaximumStep" not in message and "rtol" not in message
     assert "casadi_python" in message
+
+
+def test_an_algebraic_model_on_an_old_libcuflynx_names_the_upgrade():
+    """A model with no variable of integration (#511), run by a libcuflynx without
+    CA #765: Myokit refuses a simulation with no time. No tolerance can fix that;
+    the libcuflynx that adds a time to the solver's copy can."""
+    from engine import _failure_hint
+
+    message = _failure_hint(
+        "MissingTimeVariableError: No variable bound to time. At least one of the "
+        "model's variables must be bound to \"time\"."
+    )
+    assert "no variable of integration" in message
+    assert "libcuflynx 0.8.1" in message
+    assert "MaximumStep" not in message and "rtol" not in message
+
+
+@pytest.mark.parametrize("reason", [
+    # CA's generators from #765 on (PythonGenerator, kernel_ir).
+    "ValueError: Python generation: the model has no variable of integration (it is "
+    "algebraic: no state has a derivative), so there is nothing to integrate; simulate "
+    "it with the CVODE_myokit solver, which evaluates its outputs",
+    # kernel_ir before #765.
+    "KernelIRError: the analysed model is algebraic, not an ODE model",
+])
+def test_an_algebraic_model_on_an_ode_only_solver_points_at_cvode_myokit(reason):
+    from engine import _failure_hint
+
+    message = _failure_hint(reason)
+    assert "CVODE_myokit" in message
+    assert "MaximumStep" not in message and "rtol" not in message
