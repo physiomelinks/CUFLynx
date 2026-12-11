@@ -178,6 +178,45 @@ def test_a_library_value_is_boxed_by_its_parameterisations_origin_and_names_it()
     assert boxes["unrecorded"]["values"][0]["note"] == "from lin_c/v1 parameterisation default"
 
 
+def test_a_value_a_derivation_sets_is_from_data_and_names_the_derivation():
+    """Q-0358 [1]: a value CA says a derivation sets takes the derivation's value, so it is in
+    "Values from data" whatever its leaf records, and names the derivation; one kept by its
+    origin (CA names no derivation) stays in its own box, as does one a set step sets."""
+    plan = {"target_values": [
+        _value("heart/E_ratio", "measured", data_reference="copied", derivation="heart/lv_e"),
+        _value("R_T", None, derivation="r_t"),
+        _value("C/k", "calibrated"),
+        _value("C/j", None, derivation="j_from_k")]}
+    steps = [{"id": "fix", "kind": "set", "set": [{"parameter": "C/j", "value": 2.0,
+                                                   "reason": "a round number"}]}]
+    boxes = {b["id"]: b for b in we.parameter_origins(plan, steps)["boxes"]}
+    ratio, rt = boxes["derived"]["values"]
+    assert (ratio["derivation"], ratio["note"]) == ("heart/lv_e", "from derivation heart/lv_e: copied")
+    assert (rt["name"], rt["derivation"], rt["note"]) == ("R_T", "r_t", "from derivation r_t")
+    assert boxes["calibrated"]["values"][0]["derivation"] == ""
+    (j,) = boxes["set_by_hand"]["values"]
+    assert (j["derivation"], j["set_in"]) == ("", ["fix"])
+
+
+def test_a_derivations_own_parameters_name_it_and_an_obs_input_is_from_data():
+    """Q-0379: CA lists an embedded derivation's own parameters with ``constant_of``. A fixed
+    constant stays in its origin's box and names the derivation; an obs_data input (no value:
+    each step's obs_data gives it) is in "Values from data"; other values name none."""
+    plan = {"target_values": [
+        _value("lv/E_max", "measured"),
+        _value("derivation_e_a/frac", "measured", data_reference="Smith 2001",
+               constant_of="e_a"),
+        dict(_value("derivation_e_a/MAP", "measured", data_reference="obs_data input_item MAP",
+                    constant_of="e_a"), value=None)]}
+    boxes = {b["id"]: b for b in we.parameter_origins(plan)["boxes"]}
+    e_max, frac = boxes["measured"]["values"]
+    assert e_max["constant_of"] == "" and e_max["note"] == ""
+    assert (frac["constant_of"], frac["note"]) == ("e_a", "constant of derivation e_a: Smith 2001")
+    (map_,) = boxes["derived"]["values"]
+    assert (map_["constant_of"], map_["derivation"], map_["note"]) == (
+        "e_a", "", "constant of derivation e_a: obs_data input_item MAP")
+
+
 def test_a_plan_without_target_values_leaves_the_boxes_to_the_provenance_graph():
     assert we.parameter_origins({"steps": []}) is None and we.parameter_origins(None) is None
     assert we.parameter_origins({"target_values": []}) == {"boxes": [], "model_counts": {},

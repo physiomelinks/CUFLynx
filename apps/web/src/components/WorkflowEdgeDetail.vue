@@ -52,7 +52,15 @@ const HOW = [
   { id: 'inherited', label: 'Inherited from the model', fields: [] },
   { id: '', label: 'Not recorded', fields: [] },
 ]
+// A value a derivation sets takes the derivation's value (Q-0358 [1]): it can only keep a value
+// of its own instead, set by hand or calibrated, which drops that one output of the derivation.
+const KEEPS = ['set_by_hand', 'calibrate']
+// A derivation's own parameter with no value is an obs_data input (Q-0379): each step's obs_data
+// gives it, unless it is set by hand or calibrated.
+const obsInput = (r) => !!r?.constant_of && (r.value === null || r.value === undefined)
+const keepsOnly = (r) => !!r?.derivation || obsInput(r)
 const hows = computed(() => HOW.filter((h) => {
+  if (keepsOnly(editingRow.value) && !KEEPS.includes(h.id)) return false
   if (h.id === 'calibrate') return !!props.calibrateValue
   return h.id === '' || props.originKinds.includes(h.origin ?? h.id)
 }))
@@ -80,7 +88,7 @@ function bounds(v) {
 function startEdit(r) {
   editing.value = r.name
   form.value = {
-    how: r.calibrated_by?.length ? 'calibrate' : (r.origin ?? ''),
+    how: r.calibrated_by?.length ? 'calibrate' : keepsOnly(r) ? 'set_by_hand' : (r.origin ?? ''),
     value: r.value ?? '', dataReference: r.data_reference ?? '', reason: r.reason ?? '',
     constant: '', step: props.calibrations.at(-1) ?? '', ...bounds(r.value),
   }
@@ -126,7 +134,9 @@ async function save() {
 // -- several values at once (#517): tick them, then one way for all of them --------------
 const ticked = ref([])
 const editable = (r) => !(r.set_in ?? []).length
-const tickable = computed(() => (props.origin?.values ?? []).filter(editable).map((r) => r.name))
+// a derived value, or an obs_data input, is kept one at a time, from its own form
+const tickable = computed(() => (props.origin?.values ?? [])
+  .filter((r) => editable(r) && !keepsOnly(r)).map((r) => r.name))
 const allTicked = computed(() => tickable.value.length > 0
   && tickable.value.every((n) => ticked.value.includes(n)))
 function tickAll(on) {
@@ -329,7 +339,7 @@ function splitName(qname) {
           <tr>
             <td v-if="originKinds.length" class="ed-tick">
               <input
-                v-if="editable(r)"
+                v-if="tickable.includes(r.name)"
                 v-model="ticked"
                 type="checkbox"
                 :value="r.name"
@@ -376,6 +386,16 @@ function splitName(qname) {
           <tr v-if="editing === r.name" class="ed-form-row">
             <td colspan="7">
               <form class="ed-form" data-testid="workflow-origin-form" @submit.prevent="save">
+                <p v-if="r.derivation" class="ed-hint" data-testid="workflow-origin-derived">
+                  Derivation <code>{{ r.derivation }}</code> sets this value. Set it by hand or
+                  calibrate it to keep a value of its own: the derivation then no longer sets it.
+                </p>
+                <p v-else-if="r.constant_of" class="ed-hint" data-testid="workflow-origin-constant-of">
+                  A constant of derivation <code>{{ r.constant_of }}</code>: the values it derives
+                  follow this one, in a calibration too.<template v-if="obsInput(r)"> Each step's
+                  obs_data gives its value; set it by hand or calibrate it to use a value of its
+                  own.</template>
+                </p>
                 <label class="ed-how">How is it set?
                   <select v-model="form.how" data-testid="workflow-origin-kind">
                     <option v-for="h in hows" :key="h.id" :value="h.id">{{ h.label }}</option>
