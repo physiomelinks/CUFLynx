@@ -796,6 +796,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :origin-kinds="origins?.editable && editor ? (origins.origins ?? []) : []"
           :save-origin="(form) => editor ? editor.setValueOrigin(form) : Promise.resolve('editing is not available')"
           :calibrate-value="(form) => editor?.calibrateValue ? editor.calibrateValue(form) : Promise.resolve('editing is not available')"
+          :python-derivations="editor?.setPythonDerivation ? { read: editor.pythonDerivation, save: editor.setPythonDerivation, remove: editor.removePythonDerivation } : null"
           :calibrations="steps.filter((s) => (s.kind ?? 'calibration') === 'calibration').map((s) => s.id)"
           @close="clickedEdge = null; clickedFigure = null; clickedOrigin = null"
           @step="(id) => { clickedOrigin = null; emit('open-step', id) }"

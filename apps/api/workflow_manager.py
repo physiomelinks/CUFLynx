@@ -63,6 +63,7 @@ from calibration import (
 )
 from runtime_paths import runner_command, runner_launch_env, runner_path
 import working_dir
+import workflow_derivations
 
 RUNNER_PATH = str(runner_path("workflow_runner.py"))
 WORKFLOW_FILE_NAME = "calibration_workflow.json"
@@ -862,6 +863,46 @@ class WorkflowManager:
         return self._edit(lambda: self._write_value_origin(name, origin or None,
                                                            data_reference, reason, value))
 
+    def python_derivation(self, name: str) -> dict | None:
+        """The target's own Python derivation ``name``, for its form
+        (``workflow_derivations.read``); None for a CellML or a module library's one."""
+        _, _, path, _, _ = self._target_parameters(give=False)
+        return self._derivations(workflow_derivations.read, path, name) if path else None
+
+    def set_python_derivation(self, output: str, derivation: dict) -> str:
+        """Set the target's value ``output`` by the Python derivation ``derivation`` (the
+        form's; ``workflow_derivations.write``), written beside the target's parameters file.
+        Returns the derivations file's path."""
+        if self.busy:
+            raise RuntimeError("a workflow is running; its inputs change after it")
+
+        def write():
+            _, plan, path, kind, row = self._target_parameters(output)
+            names = {v.get("name") for v in plan.get("target_values") or []}
+            return self._derivations(workflow_derivations.write, path, kind, row, derivation,
+                                     names)
+        return self._edit(write)
+
+    def remove_python_derivation(self, name: str) -> str:
+        """Remove the target's own Python derivation ``name`` (``workflow_derivations.remove``):
+        the values it set keep their value, with no origin recorded."""
+        if self.busy:
+            raise RuntimeError("a workflow is running; its inputs change after it")
+
+        def write():
+            _, _, path, kind, _ = self._target_parameters()
+            return self._derivations(workflow_derivations.remove, path, kind, name)
+        return self._edit(write)
+
+    @staticmethod
+    def _derivations(fn, *args):
+        try:
+            return fn(*args)
+        except workflow_derivations.DerivationsUnavailable as exc:
+            raise WorkflowUnavailable(str(exc)) from exc
+        except workflow_derivations.DerivationEditError as exc:
+            raise WorkflowError(str(exc)) from exc
+
     #: Where a CellML target's own parameters file goes, relative to the workflow file.
     TARGET_PARAMETERS = "data/target_parameters.json"
 
@@ -901,21 +942,30 @@ class WorkflowManager:
                 fh.write(json.dumps(raw, indent=2) + "\n")
         return path
 
-    def _write_value_origin(self, name, origin, data_reference, reason, value=None) -> str:
+    def _target_parameters(self, name: str | None = None, give: bool = True):
+        """The target's parameters file, for an edit: ``(pf, plan, path, kind, row)`` with
+        libcuflynx's parameters_file, CA's plan, the file's path, its kind (MODEL or MODULE)
+        and the plan's ``target_values`` row ``name`` (None without ``name``). A CellML target
+        with no file is given one (``give``; else ``path`` is None). Refused for an external
+        Python target and a version stored in a working dir."""
         ensure_ca_path()
         try:
             pf = ca_import("utilities.parameters_file")
         except CaImportError as exc:
             raise WorkflowUnavailable(NEEDS_CA) from exc
-        if origin is not None and origin not in pf.ORIGINS:
-            raise WorkflowError(f'"{origin}" is not an origin: one of {", ".join(pf.ORIGINS)}')
         plan = _ca_call("plan_workflow", self.path, self.module_library_dirs)
-        row = next((v for v in plan.get("target_values") or [] if v.get("name") == name), None)
-        if row is None:
-            raise WorkflowError(f'the target has no parameter "{name}"')
+        row = None
+        if name is not None:
+            row = next((v for v in plan.get("target_values") or [] if v.get("name") == name),
+                       None)
+            if row is None:
+                raise WorkflowError(f'the target has no parameter "{name}"')
         path = plan.get("target_parameters")
         target = plan.get("target") or {}
+        kind = pf.MODULE if "module_type" in target else pf.MODEL
         if not path and target.get("cellml_model_path"):
+            if not give:
+                return pf, plan, None, kind, row
             path = self._give_target_parameters()
         if not path:
             raise WorkflowError(
@@ -928,7 +978,12 @@ class WorkflowManager:
             raise WorkflowError(
                 f"{path} is a version stored in a working dir, which is never rewritten: store "
                 "an edited copy as a new version and point the workflow at that")
-        kind = pf.MODULE if "module_type" in target else pf.MODEL
+        return pf, plan, path, kind, row
+
+    def _write_value_origin(self, name, origin, data_reference, reason, value=None) -> str:
+        pf, _, path, kind, row = self._target_parameters(name)
+        if origin is not None and origin not in pf.ORIGINS:
+            raise WorkflowError(f'"{origin}" is not an origin: one of {", ".join(pf.ORIGINS)}')
         doc = pf.read_parameters_file(path, kind=kind) if os.path.isfile(path) else pf.new_document()
         where = pf.name_path(name, kind)
         leaf = dict(pf.get_leaf(doc, where) or {

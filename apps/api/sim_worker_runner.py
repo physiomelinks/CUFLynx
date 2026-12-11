@@ -89,6 +89,7 @@ _CA_PACKAGES = frozenset({
     "calibration_workflow",
     "checks",
     "coupler",
+    "derivations",
     "emulators",
     "external_testing",
     "generators",
