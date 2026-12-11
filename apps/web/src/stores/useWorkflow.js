@@ -19,6 +19,8 @@ import {
   setWorkflowValues,
   setWorkflowValueOrigin,
   calibrateWorkflowValue,
+  removeWorkflowPythonDerivation,
+  setWorkflowPythonDerivation,
   combineWorkflowSteps,
   makeWorkflowFigure,
   chooseWorkflowParameters,
@@ -739,6 +741,9 @@ export function useWorkflow(options = {}) {
   const setValueOrigin = (form) => layoutEdit(() => setWorkflowValueOrigin(form))
   // a value of the target sent to be calibrated, from its origin box (#517)
   const calibrateValue = (form) => layoutEdit(() => calibrateWorkflowValue(form))
+  // a value of the target set by a Python derivation the user writes (Q-0337)
+  const setPythonDerivation = (form) => layoutEdit(() => setWorkflowPythonDerivation(form))
+  const removePythonDerivation = (name) => layoutEdit(() => removeWorkflowPythonDerivation(name))
   const combine = (form) => layoutEdit(() => combineWorkflowSteps(form))
   const makeFigure = (form) => layoutEdit(() => makeWorkflowFigure(form))
   const chooseParameters = (form) => layoutEdit(() => chooseWorkflowParameters(form))
@@ -795,6 +800,8 @@ export function useWorkflow(options = {}) {
     setValues,
     setValueOrigin,
     calibrateValue,
+    setPythonDerivation,
+    removePythonDerivation,
     combine,
     makeFigure,
     chooseParameters,

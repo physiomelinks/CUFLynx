@@ -90,6 +90,7 @@ import {
   workflowReductionCandidates,
   adoptWorkflowReduction,
   workflowFigureFunctions,
+  getWorkflowPythonDerivation,
   openWorkflowFigureScript,
   writeWorkflowFigureScript,
   plotWorkflowFigure,
@@ -1148,6 +1149,10 @@ const workflowEditor = {
   setValueOrigin: (form) => wf.setValueOrigin(form),
   // a new calibration step fits the study's obs_data
   calibrateValue: (form) => wf.calibrateValue({ ...form, modelId: model.modelId.value }),
+  // a Python derivation for a value (Q-0337): read for its form, set, removed
+  pythonDerivation: (name) => getWorkflowPythonDerivation(name),
+  setPythonDerivation: (form) => wf.setPythonDerivation(form),
+  removePythonDerivation: (name) => wf.removePythonDerivation(name),
   combine: (form) => wf.combine(form),
   makeFigure: (form) => wf.makeFigure(form),
   figureFunctions: () => workflowFigureFunctions(),

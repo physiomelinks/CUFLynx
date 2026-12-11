@@ -6534,6 +6534,40 @@ def workflow_value_origin(req: WorkflowValueOriginRequest) -> dict:
     return _workflow_http(workflow.describe)
 
 
+@app.get("/api/workflow/python_derivation")
+def workflow_python_derivation(name: str) -> dict:
+    """The target's own Python derivation ``name`` for its form (``{derivation}``, null for a
+    CellML or a module library's derivation)."""
+    return {"derivation": _workflow_http(workflow.python_derivation, name)}
+
+
+class WorkflowPythonDerivationRequest(BaseModel):
+    #: The target's value the derivation sets, as its origin box names it.
+    output: str
+    #: {name, symbol, source, function, inputs: {symbol: {parameter|input_item|data_item: name}},
+    #: fixed_constants: [{name, value, units, origin, reason, data_reference}], comment}
+    derivation: dict
+
+
+@app.post("/api/workflow/python_derivation")
+def workflow_set_python_derivation(req: WorkflowPythonDerivationRequest) -> dict:
+    """Set a value of the target by a Python derivation (Q-0337: CellML stays the default),
+    then describe the workflow again."""
+    _workflow_http(workflow.set_python_derivation, req.output, req.derivation)
+    return _workflow_http(workflow.describe)
+
+
+class WorkflowRemovePythonDerivationRequest(BaseModel):
+    name: str
+
+
+@app.post("/api/workflow/python_derivation/remove")
+def workflow_remove_python_derivation(req: WorkflowRemovePythonDerivationRequest) -> dict:
+    """Remove the target's own Python derivation, then describe the workflow again."""
+    _workflow_http(workflow.remove_python_derivation, req.name)
+    return _workflow_http(workflow.describe)
+
+
 class WorkflowCalibrateValueRequest(BaseModel):
     #: The target's value, as its origin box names it (``component/variable``).
     name: str
