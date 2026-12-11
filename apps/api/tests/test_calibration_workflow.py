@@ -772,6 +772,18 @@ def test_a_completed_workflow_sends_its_target_back_with_the_merged_values(
     assert json.loads(members["whole_parameters.json"])["C"]["x"]["value"] == 2.5
 
 
+def test_a_sent_system_never_carries_use_builtin_modules():
+    """libcuflynx 0.8.1 drops built-in modules and the key (Q-0397): a workflow written for an
+    older CA sends only its module sources, so CA reads the study without refusing it."""
+    from workflow_manager import sent_system
+
+    packed = json.dumps({"module_library_dirs": "lib", "external_modules_dir": "ext",
+                         "use_builtin_modules": False}).encode()
+    assert sent_system(packed, "a_module_array.json", "a_parameters.json", "workflow/") == {
+        "module_array": "a_module_array.json", "parameters": "a_parameters.json",
+        "module_library_dirs": ["workflow/lib"], "external_modules_dir": "workflow/ext"}
+
+
 def test_the_chosen_values_are_set_over_the_merged_ones(client, step_workflow):
     (step_workflow.parent / "whole_module_array.json").write_text('[{"name": "C"}]')
     view = client.post("/api/workflow/view", json={"view": "left"})

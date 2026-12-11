@@ -178,11 +178,6 @@ def _number(text) -> float | None:
         return None
 
 
-#: The workflow keys a study manifest's ``system`` copies, so CA can generate the target again
-#: from the archive alone (``cuflynx_study.generation_inputs``).
-SYSTEM_MODULE_KEYS = ("module_library_dirs", "external_modules_dir", "use_builtin_modules")
-
-
 def sent_system(packed_workflow: bytes, module_array: str, parameters: str,
                 pack_dir: str) -> dict:
     """The study manifest's ``system`` for a sent target: its ``module_array`` and
@@ -197,8 +192,6 @@ def sent_system(packed_workflow: bytes, module_array: str, parameters: str,
         system["module_library_dirs"] = [f"{pack_dir}{d}" for d in dirs]
     if isinstance(raw.get("external_modules_dir"), str):
         system["external_modules_dir"] = f"{pack_dir}{raw['external_modules_dir']}"
-    if "use_builtin_modules" in raw:
-        system["use_builtin_modules"] = raw["use_builtin_modules"]
     return system
 
 
