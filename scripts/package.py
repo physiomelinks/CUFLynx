@@ -8,7 +8,8 @@
 
 Output: ``dist/CUFLynx/`` with ``CUFLynx`` (``CUFLynx.exe`` on Windows) inside it, and on
 macOS ``dist/CUFLynx.app``. ``--archive NAME`` packs what users download into ``dist/``:
-``NAME.tar.gz`` on Linux, ``NAME.zip`` on Windows and macOS (the .app).
+``NAME.tar.gz`` on Linux, ``NAME.zip`` on Windows and macOS (the .app), and on macOS also
+``NAME.dmg``, a disk image to drag ``CUFLynx.app`` from into Applications (unsigned: #71).
 
 PyInstaller cannot cross-compile: run this on the OS you want to ship for. The
 release workflow (.github/workflows/release.yml) does exactly that on Linux,
@@ -26,6 +27,7 @@ import hashlib
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -148,7 +150,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--archive", metavar="NAME",
-        help="also write the download, dist/NAME.tar.gz (Linux) or dist/NAME.zip",
+        help="also write the download, dist/NAME.tar.gz (Linux) or dist/NAME.zip, "
+        "and dist/NAME.dmg on macOS",
     )
     args = parser.parse_args()
 
@@ -188,8 +191,11 @@ def main() -> int:
         print(f"Linked duplicate libraries: {saved / 2 ** 20:.0f} MB saved", flush=True)
     print(f"\nBuilt {app}  ({_size_mb(app):.0f} MB)\nRun {exe}.")
     if args.archive:
-        out = write_archive(app, DIST / args.archive, sys.platform)
-        print(f"Download: {out}  ({out.stat().st_size / 2 ** 20:.0f} MB)")
+        outs = [write_archive(app, DIST / args.archive, sys.platform)]
+        if sys.platform == "darwin":
+            outs.append(write_dmg(app, DIST / args.archive))
+        for out in outs:
+            print(f"Download: {out}  ({out.stat().st_size / 2 ** 20:.0f} MB)")
     return 0
 
 
@@ -244,6 +250,28 @@ def write_archive(app: Path, stem: Path, platform: str) -> Path:
         return out
     fmt = "zip" if platform == "win32" else "gztar"
     return Path(shutil.make_archive(str(stem), fmt, root_dir=app.parent, base_dir=app.name))
+
+
+def stage_dmg(app: Path, folder: Path) -> Path:
+    """Lay out the disk image's contents in ``folder``: ``app`` copied by ``ditto`` (which
+    keeps the bundle's symlinks and signature) next to an ``Applications`` link, so the
+    window that opens shows where to drag it."""
+    folder.mkdir(parents=True)
+    subprocess.run(["ditto", str(app), str(folder / app.name)], check=True)
+    (folder / "Applications").symlink_to("/Applications")
+    return folder
+
+
+def write_dmg(app: Path, stem: Path) -> Path:
+    """Pack ``app`` as ``stem.dmg``, a compressed read-only disk image (macOS only, made by
+    ``hdiutil``). It is not signed or notarised (#71), so Finder still blocks the copied app
+    until its quarantine flag is cleared, as for the zip."""
+    out = stem.with_name(stem.name + ".dmg")
+    with tempfile.TemporaryDirectory(dir=stem.parent) as tmp:
+        staged = stage_dmg(app, Path(tmp) / "CUFLynx")
+        subprocess.run(["hdiutil", "create", "-volname", "CUFLynx", "-srcfolder", str(staged),
+                        "-fs", "HFS+", "-format", "UDZO", "-ov", str(out)], check=True)
+    return out
 
 
 def _size_mb(path: Path) -> float:

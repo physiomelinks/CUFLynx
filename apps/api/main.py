@@ -2535,6 +2535,8 @@ def get_variables(model_id: str) -> dict:
         "odes": m.odes,
         "algebraic": m.algebraic,
         "all_names": m.all_names,
+        # alias -> the connected variable all_names lists it under (#355).
+        "aliases": m.aliases,
         "initial_values": m.initial_values,
         # qname -> CellML units identifier, used to label plot axes (#125).
         "units": m.units,
@@ -3353,7 +3355,7 @@ def obs_extract_scan(req: ObsExtractScanRequest) -> dict:
         meta = record.meta
         found["suggested_binding"] = obs_extract.suggested_binding({
             "params": meta.params, "odes": meta.odes, "algebraic": meta.algebraic,
-            "all_names": meta.all_names, "units": meta.units,
+            "all_names": meta.all_names, "aliases": meta.aliases, "units": meta.units,
         }).to_dict()
     return found
 
@@ -3403,7 +3405,7 @@ def obs_extract_run(req: ObsExtractRunRequest) -> dict:
         meta = _get_model(req.model_id).meta
         variables = {"params": meta.params, "odes": meta.odes,
                      "algebraic": meta.algebraic, "all_names": meta.all_names,
-                     "units": meta.units}
+                     "aliases": meta.aliases, "units": meta.units}
     output_dir = _obs_extract_dir(req.output_dir)
     try:
         job_id = obs_extract_jobs.start(
@@ -4328,6 +4330,48 @@ def _study_note(text: str) -> str:
     return f"Study workflow: {text}"
 
 
+def _configuring(settings: dict | None) -> bool:
+    """Whether a panel run only sets its step up in the study workflow, without running it
+    (``workflow_target.configure_only``: the Workflow view's Configure dialog). The step then
+    runs with the rest of the workflow (``POST /api/workflow/run``)."""
+    target = (settings or {}).get("workflow_target")
+    return isinstance(target, dict) and bool(target.get("configure_only"))
+
+
+def _configured(config: dict, what: str) -> dict:
+    """The answer of a run that only set its steps up: ``{configured: [step ids]}``, or a
+    422 when the run would not be a workflow step (a direct run has no step to set up)."""
+    steps = config.get("configured_steps")
+    if not steps:
+        why = " ".join(config.get("log_preamble") or []) or "it runs outside the study workflow"
+        raise HTTPException(status_code=422, detail=(
+            f"this {what} cannot be set up as a workflow step without running it: {why}"))
+    return {"configured": steps}
+
+
+#: The arrow a run asking for the previous best fit takes instead when it is only set up:
+#: the best fit is known only once a calibration has run.
+POINT_WORDS = {"start_from": "the calibration (or set values) it starts from",
+               "result_from": "the calibration (or set values) it is analysed at"}
+
+
+def _drawn_point(plan, key: str) -> None:
+    """A step set up without running that asks for the previous best fit takes it from an
+    arrow drawn in the Workflow view (``key``: start_from or result_from), pending on its box
+    or kept on the step it changes; a 422 saying so when none is drawn."""
+    import workflow_layout  # noqa: PLC0415
+
+    if plan.draft and any(link.get("target") == plan.draft and link.get("key") == key
+                          for link in workflow_layout.read(plan.path)["links"]):
+        return
+    if plan.edit and (plan.before.get(plan.edit) or {}).get(key):
+        return
+    where = plan.draft or plan.edit or "the new step"
+    raise HTTPException(status_code=422, detail=(
+        f"the previous best fit is known only once a calibration has run: draw an arrow from "
+        f"{POINT_WORDS[key]} into {where}, or choose another point"))
+
+
 def _study_running_step() -> str | None:
     """The study-workflow step a panel or the Workflow tab is running, or None."""
     for manager in (calibration, sensitivity, uq, param_reduction_jobs):
@@ -4436,6 +4480,7 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
             f"of the same workflow, so start it when that one has finished"))
     external = _external_draft_plan(configured, config)
     if external:
+        external[0].configure_only = _configuring(config)
         return external
     # the CellML the workflow's model is, for a model type CA generates from it; a study
     # opened from a study workflow's step runs as that workflow's own target
@@ -4466,6 +4511,7 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
             f"steps that take from it (choose a new step in the Workflow view to add one "
             f"instead)."))
     plan = study_workflow.Plan(builder, configured, edit=edit)
+    plan.configure_only = _configuring(config)
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:
@@ -4562,11 +4608,16 @@ def _previous_best_fit(record: "_ModelRecord", settings: dict) -> dict | None:
             or (_reopened_calibration(record, settings) or {}).get("best"))
 
 
-def _study_point(plan, model_id: str, qnames: list) -> str | None:
+def _study_point(plan, model_id: str, qnames: list, key: str = "result_from") -> str | None:
     """The step a run starts from or is analysed at when it asks for the previous best fit:
     that calibration's step when it finished in this workflow (this session's, else the
     latest done one of a reopened working dir), else a set step with the best fit (or the
-    best-so-far of a calibration stopped early), its reason saying which."""
+    best-so-far of a calibration stopped early), its reason saying which. A step only set up
+    takes it from the ``key`` arrow drawn to it instead (None here; the arrow is written with
+    the step)."""
+    if getattr(plan, "configure_only", False):
+        _drawn_point(plan, key)
+        return None
     finished = calibration.last_completed_step(model_id)
     if finished and finished["workflow"] == plan.path and finished["step"] == plan.edit:
         # the step this run changes: its best fit as it stands, as values, since a step
@@ -4620,11 +4671,22 @@ def _study_start(plan, config: dict, markers: tuple, notes: list) -> None:
             raise HTTPException(status_code=422, detail=(
                 f"step {plan.step} was added, but an arrow drawn to it was refused: {exc}. "
                 f"Change the arrow in the Workflow view and run again.")) from exc
+    if getattr(plan, "configure_only", False):
+        # set up only: written, and run with the rest of the workflow
+        config["configured_steps"] = list(plan.added)
+        config["log_preamble"] = notes
+        _study_show(plan)
+        return
     config.update(plan.runner_config({"done": markers[0], "fail": markers[1]}))
     config["log_preamble"] = notes + [_study_note(
         f"step {plan.step} of {plan.path} ({'changes' if plan.edit else 'adds'} "
         f"{', '.join(plan.added)}); its results "
         f"go to {plan.step_dir()}.")]
+    _study_show(plan)
+
+
+def _study_show(plan) -> None:
+    """Open the workflow a run wrote in the Workflow tab, unless another is in use."""
     if not workflow.busy and (not workflow.loaded or workflow.path == plan.path
                               or study_workflow.working_dir_of(workflow.path)):
         try:
@@ -4701,7 +4763,7 @@ def _study_calibration(record, req, config: dict, configured: str) -> list:
             start = plan.add_set("sliders", study_workflow.set_entries(
                 req.current_params, qnames, study_workflow.SLIDER_REASON))
         elif start_from == "best_fit":
-            start = _study_point(plan, record.model_id, qnames)
+            start = _study_point(plan, record.model_id, qnames, key="start_from")
         extra = _calibration_step_extra(settings, config["model_type"])
         method = extra["param_id_method"]
         if start and method == "genetic_algorithm":
@@ -4958,7 +5020,7 @@ def _study_uq(record, config: dict, configured: str) -> list:
                      **_study_inputs(config, obs), uq_options=uq_options, result_from=at,
                      settings=_study_settings(config, settings, extra))
         _study_start(plan, config, (DONE_MARKER, FAIL_MARKER), notes)
-        if profile:
+        if profile and "study_step" in config:
             # the uq manager reads the profiles where CA recorded them, not a uq posterior
             config["study_step"]["ia_method"] = "profile_likelihood"
     return config["log_preamble"]
@@ -5032,7 +5094,8 @@ def calibration_run(req: CalibrationRequest) -> dict:
     # (#83) — including one you stopped early (its best-so-far is recovered). The
     # backend supplies those values so the UI needn't carry them.
     best_fit_params = None
-    if req.settings.get("start_from") == "best_fit":
+    configuring = _configuring(req.settings)
+    if req.settings.get("start_from") == "best_fit" and not configuring:
         best_fit_params = _previous_best_fit(record, req.settings)
         if not best_fit_params:
             raise HTTPException(
@@ -5081,9 +5144,11 @@ def calibration_run(req: CalibrationRequest) -> dict:
     if workflow.busy:
         raise HTTPException(status_code=409,
                             detail="a calibration workflow is running; calibrate after it")
-    if calibration.busy:
+    if calibration.busy and not configuring:
         raise HTTPException(status_code=409, detail="a calibration job is already running")
     config.setdefault("log_preamble", _study_calibration(record, req, config, configured))
+    if configuring:
+        return _configured(config, "calibration")
     try:
         job_id = calibration.start(config)
     except RuntimeError as exc:
@@ -5183,6 +5248,8 @@ class WorkflowRunRequest(BaseModel):
     only: str = ""
     # this step and every step it takes from
     to_step: str = ""
+    # only the steps that have not run, or whose inputs changed since (Run what's left)
+    stale_only: bool = False
     num_cores: int = 1
     # Write the merged values beside the target (CA's <prefix>_calibrated_parameters.json)
     # when the run completes.
@@ -5865,6 +5932,56 @@ def workflow_choose_parameters(req: WorkflowChooseParametersRequest) -> dict:
                         req.parameters, req.reason, step_id=req.step_id)
 
 
+class WorkflowCalibrateReductionRequest(BaseModel):
+    #: The reduction whose kept parameters a new calibration fits.
+    step_id: str
+
+
+@app.post("/api/workflow/calibrate_reduction")
+def workflow_calibrate_reduction(req: WorkflowCalibrateReductionRequest) -> dict:
+    """An orange box's Calibrate these: a model box right of the reduction, taking its kept
+    parameters (``params_for_id_from``), for the Calibration tab's next run to make
+    (``workflow_layout.calibrate_reduction``). ``draft`` in the response is its id."""
+    import workflow_layout  # noqa: PLC0415
+
+    path = _editable_workflow()
+    with study_workflow.lock():
+        try:
+            draft = workflow_layout.calibrate_reduction(path, req.step_id)
+        except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**_reopen_edited(path), "draft": draft}
+
+
+class WorkflowReductionAdoptRequest(BaseModel):
+    model_id: str
+    #: The reduction whose kept parameters become the study's params_for_id.
+    step_id: str
+
+
+@app.post("/api/workflow/reduction/adopt")
+def workflow_reduction_adopt(req: WorkflowReductionAdoptRequest) -> dict:
+    """Make the parameters a reduction of the open workflow keeps the study's params_for_id
+    (``workflow_layout.reduction_kept``), stored as an upload is: what a calibration taking it
+    fits shows in the study and its run needs one. Returns the upload's shape."""
+    import workflow_layout  # noqa: PLC0415
+
+    record = _get_model(req.model_id)
+    path = _editable_workflow()
+    try:
+        doc = workflow_layout.reduction_kept(path, req.step_id)
+    except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    data = (json.dumps(doc, indent=1) + "\n").encode()
+    try:
+        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids)
+    except ParamsForIdError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    record.params_path = _save_params_file(record, data)
+    return {"params": [e.as_dict() for e in entries],
+            "filename": f"{req.step_id}_params_for_id.json"}
+
+
 @app.post("/api/workflow/combine")
 def workflow_combine(req: WorkflowCombineRequest) -> dict:
     """Make a Choose a parameter set by cost action box a combine step of the steps drawn
@@ -6451,7 +6568,7 @@ def workflow_run(req: WorkflowRunRequest) -> dict:
                             + " Then open the workflow again.")
     job_id = _workflow_http(workflow.start, from_step=req.from_step or None,
                             only=req.only or None, to_step=req.to_step or None,
-                            num_cores=req.num_cores,
+                            stale_only=req.stale_only, num_cores=req.num_cores,
                             python=calibration.python,
                             write_calibrated=req.write_calibrated)
     return {"job_id": job_id}
@@ -6633,6 +6750,8 @@ def sensitivity_defaults() -> dict:
 @app.post("/api/sensitivity/run")
 def sensitivity_run(req: SensitivityRequest) -> dict:
     config = _sensitivity_config(req, study=True)
+    if _configuring(req.settings):
+        return _configured(config, "sensitivity analysis")
     try:
         job_id = sensitivity.start(config)
     except RuntimeError as exc:
@@ -6670,6 +6789,7 @@ def _sensitivity_config(req: SensitivityRequest, study: bool = False) -> dict:
         req.settings.get("method") == "local"
         and not req.settings.get("run_calibration_first", False)
         and req.settings.get("nominal") == "best_fit"
+        and not _configuring(req.settings)
     ):
         if calibration.busy:
             raise HTTPException(
@@ -6726,7 +6846,7 @@ def _sensitivity_config(req: SensitivityRequest, study: bool = False) -> dict:
         **_emulator_run_config(req.model_id, req.settings),
     }
     if study:
-        if sensitivity.busy:
+        if sensitivity.busy and not _configuring(req.settings):
             raise HTTPException(status_code=409, detail="a sensitivity job is already running")
         config.setdefault("log_preamble", _study_sensitivity(record, req, config, configured))
     return config
@@ -7074,9 +7194,12 @@ def emulator_train(req: EmulatorTrainRequest) -> dict:
         "workflow_target": req.settings.get("workflow_target"),
         "seed": _analysis_seed,
     }
-    if emulator.busy:
+    configuring = _configuring(req.settings)
+    if emulator.busy and not configuring:
         raise HTTPException(status_code=409, detail="an emulator training job is already running")
     config.setdefault("log_preamble", _study_emulation(record, config, configured))
+    if configuring:
+        return _configured(config, "emulator training")
     try:
         job_id = emulator.start(config)
     except RuntimeError as exc:
@@ -7299,7 +7422,8 @@ def param_reduction_run(req: ParamReductionRequest) -> dict:
     settings = dict(req.settings)
     options = dict(settings.get("param_reduction_options") or {})
     source = settings.pop("source", "existing")
-    if param_reduction_jobs.busy:
+    configuring = _configuring(settings)
+    if param_reduction_jobs.busy and not configuring:
         raise HTTPException(status_code=409, detail="a parameter reduction is already running")
     if source == "sobol_first":
         # The Sensitivity tab's runner and config, with Sobol and the reduction on: a Sobol
@@ -7350,6 +7474,8 @@ def param_reduction_run(req: ParamReductionRequest) -> dict:
             record, config, configured, options, sobol_first=False)
     else:
         raise HTTPException(status_code=422, detail=f"unknown source {source!r}")
+    if configuring:
+        return _configured(config, "parameter reduction")
     try:
         job_id = param_reduction_jobs.start(config)
     except RuntimeError as exc:
@@ -7482,7 +7608,8 @@ def uq_run(req: UQRequest) -> dict:
 
     # Reuse mode (default): need a completed calibration's best fit to start from.
     best_params = None
-    if not req.settings.get("run_calibration_first", False):
+    configuring = _configuring(req.settings)
+    if not req.settings.get("run_calibration_first", False) and not configuring:
         if calibration.busy:
             raise HTTPException(
                 status_code=409,
@@ -7530,9 +7657,11 @@ def uq_run(req: UQRequest) -> dict:
         # Emulator tab's tick box is on (CA #333).
         **_emulator_run_config(req.model_id, req.settings),
     }
-    if uq.busy:
+    if uq.busy and not configuring:
         raise HTTPException(status_code=409, detail="a UQ job is already running")
     config.setdefault("log_preamble", _study_uq(record, config, configured))
+    if configuring:
+        return _configured(config, "uncertainty analysis")
     try:
         job_id = uq.start(config)
     except RuntimeError as exc:

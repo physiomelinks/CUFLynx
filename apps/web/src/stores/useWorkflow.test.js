@@ -385,7 +385,7 @@ describe('useWorkflow', () => {
     getWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow({ intervalMs: 10 })
     await wf.run({ fromStep: 'fit_a', numCores: 2 })
-    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: 'fit_a', only: '', toStep: '',
+    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: 'fit_a', only: '', toStep: '', staleOnly: false,
                                                numCores: 2, writeCalibrated: false })
     expect(wf.running.value).toBe(true)
     expect(wf.currentStep.value).toBe('fit_a')
@@ -408,7 +408,7 @@ describe('useWorkflow', () => {
     getWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow({ intervalMs: 10 })
     await wf.run({ toStep: 'rest' })
-    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: '', only: '', toStep: 'rest',
+    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: '', only: '', toStep: 'rest', staleOnly: false,
                                                numCores: 1, writeCalibrated: false })
   })
 

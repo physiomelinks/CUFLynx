@@ -156,7 +156,7 @@ describe('WorkflowStepPrep', () => {
 })
 
 describe('WorkflowDraftChoice', () => {
-  it("offers the tabs that make steps, a simulation, and choosing parameters (waiting for CA)", async () => {
+  it('offers the tabs that make steps and a simulation', async () => {
     const c = mount(WorkflowDraftChoice, { props: { draft: { id: 'new-1', model: KIR },
       panels: ['calibration', 'uq', 'nope'], modelWords: 'i_K1 · krapivinsky1998' }, global: { stubs } })
     expect(c.text()).toContain('What should new-1 do?')
@@ -164,7 +164,7 @@ describe('WorkflowDraftChoice', () => {
     await c.find('[data-testid="workflow-draft-choice-uq"]').trigger('click')
     await c.find('[data-testid="workflow-draft-choice-simulation"]').trigger('click')
     expect(c.emitted('choose')).toEqual([[{ panel: 'uq' }], [{ simulation: true }]])
-    expect(c.find('.dc-item.hand').attributes('disabled')).toBeDefined()
+    expect(c.find('.dc-item.hand').exists()).toBe(false)
   })
 })
 

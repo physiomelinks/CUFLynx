@@ -1736,3 +1736,28 @@ def test_a_failure_before_any_step_of_a_run_up_to_a_step_is_put_on_its_first_ste
     _install_runner(tmp_path, BEFORE_ANY_STEP_RUNNER)
     status = _wait(client, client.post("/api/workflow/run", json={"to_step": "rest"}).json()["job_id"])
     assert status["step_errors"] == {"fit_a": "cannot resolve the library"}
+
+
+def test_run_whats_left_asks_ca_for_the_steps_not_run(client, opened, tmp_path, monkeypatch):
+    """Run what's left: the whole workflow but the steps already run and current (CA's
+    stale_only), so steps set up without running run with what they take from."""
+    _install_runner(tmp_path, FAKE_RUNNER)
+    status = _wait(client, client.post("/api/workflow/run",
+                                       json={"stale_only": True}).json()["job_id"])
+    assert status["state"] == "done", status
+    seen = json.loads(Path(opened["output_dir"], "seen_config.json").read_text())
+    assert seen["stale_only"] is True and not seen["only"] and not seen["from_step"]
+    assert client.post("/api/workflow/run",
+                       json={"stale_only": True, "only": "rest"}).status_code == 422
+
+    import workflow_runner
+
+    calls = []
+    monkeypatch.setattr(workflow_runner, "ensure_ca_path", lambda: None)
+    monkeypatch.setattr(workflow_runner, "ca_from",
+                        lambda *names: (lambda source, **kw: calls.append(kw) or {}))
+    workflow_runner.run({"workflow": "w.json", "output_dir": str(tmp_path), "stale_only": True})
+    assert calls[-1]["stale_only"] is True
+    workflow_runner.run({"workflow": "w.json", "output_dir": str(tmp_path)})
+    assert "stale_only" not in calls[-1]
+

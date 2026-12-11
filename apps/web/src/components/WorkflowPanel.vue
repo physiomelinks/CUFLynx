@@ -8,7 +8,7 @@
  * values are named in the target, the run itself and the run directory. This
  * panel only shows what the server reports from CA.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { KIND_WORDS, SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { errorMessage, exportWorkflow } from '../lib/api'
 import Button from 'primevue/button'
@@ -21,6 +21,9 @@ const props = defineProps({
   described: { type: Object, default: () => ({ loaded: false }) },
   tabs: { type: Array, default: () => [] },
   selected: { type: String, default: null },
+  // the step picked on the chart (a click on its box): the run menu's step runs are its,
+  // else the selected step's
+  picked: { type: String, default: null },
   view: { type: Object, default: null },
   states: { type: Object, default: () => ({}) },
   jobState: { type: String, default: 'idle' },
@@ -73,6 +76,14 @@ const browseFile = ref(false)
 const browseRun = ref(false)
 const showLog = ref(false)
 const fileInput = ref(null)
+// the path box, Browse and Open: hidden until the picker's "Open file…"
+const openFileShown = ref(false)
+const pathInput = ref(null)
+async function revealOpenFile() {
+  openFileShown.value = true
+  await nextTick()
+  pathInput.value?.$el?.focus?.()
+}
 // The last export: {filename, download_url, member_count}, or {error}.
 const exported = ref(null)
 const exporting = ref(false)
@@ -102,7 +113,7 @@ const running = computed(() => props.jobState === 'running')
 const workflow = computed(() => props.described?.workflow ?? {})
 const steps = computed(() => props.tabs.filter((t) => t.kind === 'step'))
 const selectedStep = computed(() =>
-  steps.value.find((t) => t.id === props.selected) ?? null,
+  steps.value.find((t) => t.id === (props.picked ?? props.selected)) ?? null,
 )
 const canRun = computed(
   () => loaded.value && !props.described?.plan_error && !running.value && !props.busy
@@ -160,7 +171,9 @@ const STATE_WORDS = {
 
 function openPath(p) {
   const value = (p ?? path.value).trim()
-  if (value) emit('open', { path: value })
+  if (!value) return
+  emit('open', { path: value })
+  openFileShown.value = false
 }
 
 function onFile(event) {
@@ -185,8 +198,34 @@ function onInputFile(event) {
   pickFor.value = null
 }
 
+// The boxes on the chart not yet set up (drafts): a run of the whole workflow skips them, so
+// Run workflow and Run what's left say so first.
+const unsetBoxes = computed(() => (props.described?.layout?.drafts ?? []).map((d) => d.id))
+// the run waiting for "Run anyway", while the boxes not set up are named
+const pendingRun = ref(null)
+
+// the Run workflow split button's menu; a click outside it closes it
+const runMenu = ref(false)
+const runSplit = ref(null)
+function onOutside(event) {
+  if (runMenu.value && !runSplit.value?.contains(event.target)) runMenu.value = false
+}
+onMounted(() => document.addEventListener('pointerdown', onOutside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
+function runFromMenu(which) {
+  runMenu.value = false
+  run(which)
+}
+
 function run(which = {}) {
-  emit('run', { ...which, numCores: numCores.value || 1, writeCalibrated: writeCalibrated.value })
+  const whole = !which.fromStep && !which.only && !which.toStep
+  if (whole && unsetBoxes.value.length && !which.anyway) {
+    pendingRun.value = which
+    return
+  }
+  pendingRun.value = null
+  const { anyway, ...asked } = which
+  emit('run', { ...asked, numCores: numCores.value || 1, writeCalibrated: writeCalibrated.value })
 }
 
 function fmt(value) {
@@ -209,16 +248,139 @@ const progressText = computed(() => {
 <template>
   <div class="workflow-panel" data-testid="workflow-panel">
     <div class="wf-open-bar" data-testid="workflow-open-bar">
-      <slot name="header" />
-      <div class="wf-row wf-open-controls">
+      <!-- the host's picker, which also offers New workflow, Open file, Upload and History:
+           the file controls are not a row of their own -->
+      <slot
+        name="header"
+        :open-file="revealOpenFile"
+        :upload="() => fileInput?.click()"
+        :history="() => (browseRun = true)"
+      />
+      <Button
+        :icon="showDetails ? 'pi pi-eye-slash' : 'pi pi-info-circle'"
+        size="small"
+        text
+        :title="showDetails ? 'Hide the explanatory text and paths' : 'Show what a workflow is, where its runs go and its file'"
+        :aria-pressed="showDetails"
+        data-testid="workflow-details-toggle"
+        @click="showDetails = !showDetails"
+      />
+      <!-- in the picker's row: the host's tools (the Workflow view's New step), then the run's -->
+      <div v-if="loaded" class="wf-toolbar" data-testid="workflow-toolbar">
+        <slot name="toolbar" />
+        <div class="wf-run-group">
+          <!-- one split button: Run workflow, and in its menu how it runs (cores, writing the
+               calibrated values) and the partial runs -->
+          <div ref="runSplit" class="wf-split">
+            <Button
+              label="Run workflow"
+              icon="pi pi-play"
+              size="small"
+              class="wf-split-main"
+              :disabled="!canRun || coresInvalid"
+              :title="coresInvalid ? 'No mpiexec for the selected interpreter: set Cores to 1 in the menu beside this' : ''"
+              data-testid="workflow-run"
+              @click="run()"
+            />
+            <Button
+              icon="pi pi-chevron-down"
+              size="small"
+              class="wf-split-more"
+              aria-label="More ways to run"
+              title="Cores, writing the calibrated values, and runs of part of the workflow"
+              aria-haspopup="menu"
+              :aria-expanded="runMenu"
+              data-testid="workflow-run-more"
+              @click="runMenu = !runMenu"
+            />
+            <div v-if="runMenu" class="wf-run-menu" data-testid="workflow-run-menu">
+              <div class="wf-run">
+                <label class="wf-label" for="wf-cores">Cores</label>
+                <InputNumber
+                  v-model="numCores"
+                  input-id="wf-cores"
+                  :min="1"
+                  :max="256"
+                  size="small"
+                  :invalid="coresInvalid"
+                  :title="coresInvalid ? 'No mpiexec for the selected interpreter: run on one core' : ''"
+                />
+              </div>
+              <label class="wf-check" :title="calibratedTitle">
+                <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
+                Write calibrated values
+              </label>
+              <div class="wf-menu-sep" role="separator" />
+              <Button
+                label="Run what's left"
+                icon="pi pi-forward"
+                size="small"
+                text
+                class="wf-menu-item"
+                :disabled="!canRun || coresInvalid"
+                title="The steps not run yet, or whose inputs changed since; the rest keep their results"
+                data-testid="workflow-run-left"
+                @click="runFromMenu({ staleOnly: true })"
+              />
+              <template v-if="selectedStep">
+                <div class="wf-menu-head" data-testid="workflow-run-menu-step">{{ selectedStep.id }}</div>
+                <Button
+                  label="Run from here"
+                  :title="`Run ${selectedStep.id} and every step after it`"
+                  size="small"
+                  text
+                  class="wf-menu-item"
+                  :disabled="!canRun || coresInvalid"
+                  data-testid="workflow-run-from"
+                  @click="runFromMenu({ fromStep: selectedStep.id })"
+                />
+                <Button
+                  label="Run up to here"
+                  :title="`Every step ${selectedStep.id} takes from, then ${selectedStep.id}`"
+                  size="small"
+                  text
+                  class="wf-menu-item"
+                  :disabled="!canRun || coresInvalid"
+                  data-testid="workflow-run-to"
+                  @click="runFromMenu({ toStep: selectedStep.id })"
+                />
+                <Button
+                  label="Run only this"
+                  :title="`Run ${selectedStep.id} alone, from the results it takes`"
+                  size="small"
+                  text
+                  class="wf-menu-item"
+                  :disabled="!canRun || coresInvalid"
+                  data-testid="workflow-run-only"
+                  @click="runFromMenu({ only: selectedStep.id })"
+                />
+              </template>
+            </div>
+          </div>
+          <Button
+            label="Export .omex"
+            icon="pi pi-download"
+            size="small"
+            text
+            :loading="exporting"
+            :disabled="running || !!described?.plan_error"
+            title="The workflow and every file it needs to run again (no results), as one archive"
+            data-testid="workflow-export"
+            @click="exportArchive()"
+          />
+        </div>
+      </div>
+      <div v-if="openFileShown" class="wf-row wf-open-controls" data-testid="workflow-open-file">
         <InputText
           id="wf-path"
+          ref="pathInput"
           v-model="path"
           size="small"
           class="wf-grow"
-          placeholder="Open a workflow file: /path/to/calibration_workflow.json"
+          placeholder="/path/to/calibration_workflow.json"
           data-testid="workflow-path"
           @keyup.enter="openPath()"
+          @keyup.esc="openFileShown = false"
         />
         <Button
           icon="pi pi-folder-open"
@@ -230,45 +392,29 @@ const progressText = computed(() => {
         <Button
           label="Open"
           size="small"
+          outlined
           :disabled="!path.trim() || busy || running"
           data-testid="workflow-open"
           @click="openPath()"
         />
         <Button
-          icon="pi pi-upload"
+          icon="pi pi-times"
           size="small"
           text
-          title="Upload a workflow file"
-          :disabled="running"
-          @click="fileInput?.click()"
-        />
-        <input
-          ref="fileInput"
-          type="file"
-          accept=".json,application/json"
-          hidden
-          data-testid="workflow-upload"
-          @change="onFile"
-        />
-        <Button
-          icon="pi pi-history"
-          size="small"
-          text
-          title="Reopen a workflow run: a directory a workflow ran into holds the workflow and every step's results"
-          :disabled="running"
-          data-testid="workflow-reopen-run"
-          @click="browseRun = true"
-        />
-        <Button
-          :icon="showDetails ? 'pi pi-eye-slash' : 'pi pi-info-circle'"
-          size="small"
-          text
-          :title="showDetails ? 'Hide the explanatory text and paths' : 'Show what a workflow is, where its runs go and its file'"
-          :aria-pressed="showDetails"
-          data-testid="workflow-details-toggle"
-          @click="showDetails = !showDetails"
+          title="Hide the file box"
+          aria-label="Hide the file box"
+          data-testid="workflow-open-file-close"
+          @click="openFileShown = false"
         />
       </div>
+      <input
+        ref="fileInput"
+        type="file"
+        accept=".json,application/json"
+        hidden
+        data-testid="workflow-upload"
+        @change="onFile"
+      />
     </div>
     <template v-if="!loaded">
       <p v-if="showDetails" class="wf-intro" data-testid="workflow-intro">
@@ -328,6 +474,7 @@ const progressText = computed(() => {
           icon="pi pi-stop-circle"
           size="small"
           severity="danger"
+          outlined
           data-testid="workflow-cancel"
           @click="emit('cancel')"
         />
@@ -419,77 +566,20 @@ const progressText = computed(() => {
         {{ jobError }}
       </Message>
 
-      <!-- one row: the host's tools (the Workflow view's New step), then the run's -->
-      <div class="wf-toolbar" data-testid="workflow-toolbar">
-        <slot name="toolbar" />
-        <div class="wf-run">
-          <label class="wf-label" for="wf-cores">Cores</label>
-          <InputNumber
-            v-model="numCores"
-            input-id="wf-cores"
-            :min="1"
-            :max="256"
-            size="small"
-            :invalid="coresInvalid"
-            :title="coresInvalid ? 'No mpiexec for the selected interpreter: run on one core' : ''"
-          />
+      <Message
+        v-if="pendingRun"
+        severity="warn"
+        :closable="false"
+        data-testid="workflow-unset-boxes"
+      >
+        {{ unsetBoxes.join(', ') }} {{ unsetBoxes.length === 1 ? 'is' : 'are' }} not set up yet,
+        so the run skips {{ unsetBoxes.length === 1 ? 'it' : 'them' }}. Click a box to set it up.
+        <div class="wf-row">
+          <Button label="Run anyway" size="small" outlined data-testid="workflow-run-anyway"
+                  @click="run({ ...pendingRun, anyway: true })" />
+          <Button label="Cancel" size="small" text @click="pendingRun = null" />
         </div>
-        <label class="wf-check" :title="calibratedTitle">
-          <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
-          Write calibrated values
-        </label>
-        <div class="wf-row wf-buttons">
-          <Button
-            label="Run workflow"
-            icon="pi pi-play"
-            size="small"
-            :disabled="!canRun || coresInvalid"
-            data-testid="workflow-run"
-            @click="run()"
-          />
-          <Button
-            v-if="selectedStep"
-            label="Run from here"
-            size="small"
-            outlined
-            :disabled="!canRun || coresInvalid"
-            :title="`Run ${selectedStep.id} and every step after it`"
-            data-testid="workflow-run-from"
-            @click="run({ fromStep: selectedStep.id })"
-          />
-          <Button
-            v-if="selectedStep"
-            label="Run up to here"
-            size="small"
-            outlined
-            :disabled="!canRun || coresInvalid"
-            :title="`Every step ${selectedStep.id} takes from, then ${selectedStep.id}`"
-            data-testid="workflow-run-to"
-            @click="run({ toStep: selectedStep.id })"
-          />
-          <Button
-            v-if="selectedStep"
-            label="Run only this"
-            size="small"
-            outlined
-            :disabled="!canRun || coresInvalid"
-            :title="`Run ${selectedStep.id} alone, from the results it takes`"
-            data-testid="workflow-run-only"
-            @click="run({ only: selectedStep.id })"
-          />
-          <Button
-            label="Export .omex"
-            icon="pi pi-download"
-            size="small"
-            text
-            :loading="exporting"
-            :disabled="running || !!described?.plan_error"
-            title="The workflow and every file it needs to run again (no results), as one archive"
-            data-testid="workflow-export"
-            @click="exportArchive()"
-          />
-        </div>
-      </div>
+      </Message>
 
       <slot
         name="steps"
@@ -724,11 +814,10 @@ const progressText = computed(() => {
   align-items: center;
   gap: 0.5rem;
   padding-bottom: 0.4rem;
-  margin-bottom: 0.4rem;
   border-bottom: 1px solid var(--p-content-border-color, #444);
 }
 .wf-open-controls {
-  flex: 1;
+  flex: 1 0 100%;
   min-width: 18rem;
 }
 .wf-steps {
@@ -788,21 +877,73 @@ const progressText = computed(() => {
   gap: 0.4rem;
 }
 .wf-toolbar {
+  flex: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem 1rem;
-  margin: 0.3rem 0 0.4rem;
+  margin: 0;
 }
 .wf-toolbar .wf-check {
   margin: 0;
 }
-/* the run buttons wrap one by one with the rest of the row, not as one block */
-.wf-toolbar .wf-buttons {
-  display: contents;
+/* Run workflow and Export, at the right end */
+.wf-run-group {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
 }
-.wf-toolbar :deep(.p-inputnumber-input) {
+.wf-split {
+  position: relative;
+  display: inline-flex;
+}
+.wf-split .wf-split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.wf-split .wf-split-more {
+  width: auto;
+  padding-left: 0.45rem;
+  padding-right: 0.45rem;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px solid color-mix(in srgb, var(--p-primary-contrast-color, #fff) 35%, transparent);
+}
+.wf-run-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 13rem;
+  padding: 0.5rem;
+  border: 1px solid var(--p-content-border-color, #444);
+  border-radius: 6px;
+  background: var(--p-content-background, #1e1e1e);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 25%);
+  white-space: nowrap;
+}
+.wf-run-menu :deep(.p-inputnumber-input) {
   width: 4rem;
+}
+.wf-run-menu .wf-check {
+  margin: 0;
+}
+.wf-run-menu .wf-menu-item {
+  justify-content: flex-start;
+}
+.wf-menu-sep {
+  border-top: 1px solid var(--p-content-border-color, #444);
+  margin: 0.1rem 0;
+}
+.wf-menu-head {
+  margin-top: 0.2rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  opacity: 0.7;
 }
 .wf-running {
   position: sticky;

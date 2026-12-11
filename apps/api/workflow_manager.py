@@ -1069,11 +1069,14 @@ class WorkflowManager:
 
     def start(self, from_step: str | None = None, only: str | None = None,
               num_cores: int = 1, python: str | None = None,
-              write_calibrated: bool = False, to_step: str | None = None) -> str:
+              write_calibrated: bool = False, to_step: str | None = None,
+              stale_only: bool = False) -> str:
         """Run the open workflow: all of it, ``from_step`` and every step after it, ``only``
-        that step, or ``to_step`` and every step it takes from (each alone, in CA's order)."""
-        if len([s for s in (from_step, only, to_step) if s]) > 1:
-            raise WorkflowError("give one of from_step, only and to_step")
+        that step, or ``to_step`` and every step it takes from (each alone, in CA's order).
+        ``stale_only``: all of it but the steps already run and still current (Run what's
+        left)."""
+        if len([s for s in (from_step, only, to_step, stale_only) if s]) > 1:
+            raise WorkflowError("give one of from_step, only, to_step and stale_only")
         with self._lock:
             if not self.loaded:
                 raise WorkflowError("no workflow is open")
@@ -1094,6 +1097,7 @@ class WorkflowManager:
                 "workflow": self.path, "output_dir": self.output_dir, "run_steps": run_steps,
                 "module_library_dirs": self.module_library_dirs,
                 "from_step": from_step or None, "only": only or None,
+                "stale_only": bool(stale_only),
                 "num_cores": num_cores, "python": python,
                 "write_calibrated": bool(write_calibrated),
             }

@@ -4,7 +4,8 @@ name: Release desktop app
 # macOS -- packs it as the download (scripts/package.py --archive) and attaches that to a
 # GitHub Release. PyInstaller cannot cross-compile, so each artifact is built on its own
 # runner. `asset` is the download's file name; `binary` is the executable the smoke test
-# runs, inside dist/.
+# runs, inside dist/. On macOS `dmg` is a second download, a disk image to drag CUFLynx.app
+# from into Applications (not signed: #71).
 #
 # Push a tag to publish:  git tag v0.1.0 && git push origin v0.1.0
 # Or run manually (workflow_dispatch) to get artifacts without cutting a release.
@@ -64,9 +65,11 @@ jobs:
           # Fall 2027, after which Intel Macs must build from source).
           - os: macos-latest
             asset: CUFLynx-macos-arm64.zip
+            dmg: CUFLynx-macos-arm64.dmg
             binary: dist/CUFLynx.app/Contents/MacOS/CUFLynx
           - os: macos-15-intel
             asset: CUFLynx-macos-x86_64.zip
+            dmg: CUFLynx-macos-x86_64.dmg
             binary: dist/CUFLynx.app/Contents/MacOS/CUFLynx
           - os: windows-latest
             asset: CUFLynx-windows-x86_64.zip
@@ -440,7 +443,41 @@ jobs:
       - name: Move the download out of dist/
         shell: bash
         timeout-minutes: 3
-        run: mv "dist/${{ matrix.asset }}" "${{ matrix.asset }}"
+        run: |
+          mv "dist/${{ matrix.asset }}" "${{ matrix.asset }}"
+          if [ -n "${{ matrix.dmg }}" ]; then mv "dist/${{ matrix.dmg }}" "${{ matrix.dmg }}"; fi
+
+      # The disk image (macOS) must open on the app it was made from, beside the link to
+      # Applications the user drags it onto, with the bundle's ad-hoc signature intact.
+      - name: Check the disk image
+        if: matrix.dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          hdiutil attach -readonly -nobrowse -mountpoint dmg "${{ matrix.dmg }}"
+          trap 'hdiutil detach dmg' EXIT
+          ls -la dmg
+          [ "$(readlink dmg/Applications)" = /Applications ]
+          python - <<'PY'
+          import filecmp, os
+          def tree(root):
+              entries = {}
+              for folder, dirs, files in os.walk(root):
+                  for name in dirs + files:
+                      path = os.path.join(folder, name)
+                      entries[os.path.relpath(path, root)] = (
+                          ("link", os.readlink(path)) if os.path.islink(path)
+                          else ("dir",) if os.path.isdir(path)
+                          else ("file", os.stat(path).st_mode & 0o111))
+              return entries
+          image, built = tree("dmg/CUFLynx.app"), tree("dist/CUFLynx.app")
+          assert image == built, sorted(set(image.items()) ^ set(built.items()))[:10]
+          differ = [p for p, kind in image.items() if kind[0] == "file" and not filecmp.cmp(
+              os.path.join("dmg/CUFLynx.app", p), os.path.join("dist/CUFLynx.app", p), shallow=False)]
+          assert not differ, differ[:10]
+          print(f"CUFLynx.app in the image: {len(image)} entries, identical to dist/")
+          PY
+          codesign --verify --deep dmg/CUFLynx.app
 
       # A GitHub release asset is capped at 2 GiB, and the upload is the LAST step of the
       # whole pipeline -- so without this the first thing that tells you the bundle is too
@@ -453,20 +490,27 @@ jobs:
           python - <<'PY'
           import os
           import sys
-          asset = os.environ["ASSET"]
-          size = os.path.getsize(asset)
           limit = 2 * 1024 ** 3
-          print(f"{asset}: {size / 1024 ** 3:.2f} GiB")
-          if size > limit:
-              sys.exit(f"{asset} is {size / 1024 ** 3:.2f} GiB; GitHub refuses release assets over 2 GiB.")
+          for asset in filter(None, (os.environ["ASSET"], os.environ["DMG"])):
+              size = os.path.getsize(asset)
+              print(f"{asset}: {size / 1024 ** 3:.2f} GiB")
+              if size > limit:
+                  sys.exit(f"{asset} is {size / 1024 ** 3:.2f} GiB; GitHub refuses release assets over 2 GiB.")
           PY
         env:
           ASSET: ${{ matrix.asset }}
+          DMG: ${{ matrix.dmg }}
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.dmg
+        with:
+          name: ${{ matrix.dmg }}
+          path: ${{ matrix.dmg }}
 
   # End-to-end test of the ANALYSIS tier (sensitivity + calibration) in the built
   # binary. The build-job smoke test covers live simulation; analysis is different
@@ -583,7 +627,8 @@ jobs:
           body: |
             Download the file for your OS and unpack it: the app is a folder (on macOS,
             `CUFLynx.app`). Start CUFLynx from inside it; the README's "Run it" says how
-            on each OS.
+            on each OS. On macOS the `.dmg` is the same app: open it and drag
+            `CUFLynx.app` onto Applications.
 
             | Download | For |
             |---|---|
@@ -591,6 +636,8 @@ jobs:
             | `CUFLynx-linux-x86_64-full.tar.gz` | Linux, **plus surrogate emulators and the pyMC UQ backend**. Larger, because those pull in torch. Take this one only if you want the Emulator tab or pyMC sampling without installing your own Python. |
             | `CUFLynx-macos-arm64.zip` | macOS, Apple silicon |
             | `CUFLynx-macos-x86_64.zip` | macOS, Intel |
+            | `CUFLynx-macos-arm64.dmg` | macOS, Apple silicon, as a disk image |
+            | `CUFLynx-macos-x86_64.dmg` | macOS, Intel, as a disk image |
             | `CUFLynx-windows-x86_64.zip` | Windows |
 
             The modelling engine (`libcuflynx`) is bundled, so there is nothing to

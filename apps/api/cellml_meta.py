@@ -44,6 +44,10 @@ class CellMLModel:
     units: dict[str, str] = field(default_factory=dict)
     # component name -> its ``id`` attribute (None when it has none)
     component_ids: dict[str, str | None] = field(default_factory=dict)
+    # alias qname -> the qname of the variable it is connected to that defines the value
+    # (an ODE state, a computed variable, or one with an initial_value). An alias is not
+    # in ``all_names``, which lists each connected set of variables once.
+    aliases: dict[str, str] = field(default_factory=dict)
 
     @property
     def variable_count(self) -> int:
@@ -65,6 +69,7 @@ class CellMLModel:
             "initial_values": self.initial_values,
             "units": self.units,
             "variable_count": self.variable_count,
+            "aliases": self.aliases,
         }
 
 
@@ -138,6 +143,8 @@ def parse_cellml(data: bytes | str) -> CellMLModel:
         raise CellMLParseError("no CellML <component> elements found")
 
     model = CellMLModel(name=root.get("name", "unnamed_model"))
+    names: list[str] = []
+    defining: set[str] = set()
 
     for comp in _iter_components(root):
         comp_name = comp.get("name")
@@ -153,7 +160,7 @@ def parse_cellml(data: bytes | str) -> CellMLModel:
             if not var_name:
                 continue
             qname = f"{comp_name}/{var_name}"
-            model.all_names.append(qname)
+            names.append(qname)
 
             units = var.get("units")
             if units:
@@ -173,10 +180,59 @@ def parse_cellml(data: bytes | str) -> CellMLModel:
                 model.params.append(qname)
             elif var_name in computed:
                 model.algebraic.append(qname)
-            # else: bound time variable or interface-only var — listed in
-            # all_names but uncategorised.
+            else:
+                # bound time variable or interface-only var (an alias): uncategorised.
+                continue
+            defining.add(qname)
 
+    model.all_names, model.aliases = _resolve_aliases(names, defining, _connected_pairs(root))
     return model
+
+
+def _connected_pairs(root: ET.Element):
+    """Yield the ``(component/variable, component/variable)`` pairs of every
+    ``<map_variables>``: CellML 1.x names the components in ``<map_components>``,
+    CellML 2.0 on the ``<connection>`` itself."""
+    for conn in root.iter():
+        if _strip_ns(conn.tag) != "connection":
+            continue
+        comps = conn
+        for child in conn:
+            if _strip_ns(child.tag) == "map_components":
+                comps = child
+        c1, c2 = comps.get("component_1"), comps.get("component_2")
+        if not (c1 and c2):
+            continue
+        for child in conn:
+            if _strip_ns(child.tag) == "map_variables":
+                v1, v2 = child.get("variable_1"), child.get("variable_2")
+                if v1 and v2:
+                    yield f"{c1}/{v1}", f"{c2}/{v2}"
+
+
+def _resolve_aliases(names: list[str], defining: set[str], pairs) -> tuple[list[str], dict[str, str]]:
+    """Group *names* into connected sets and keep one name for each, in document order:
+    its first defining member, else its first member (the time variable has none).
+    Returns that list and ``{alias: kept name}`` for the other members."""
+    parent = {n: n for n in names}
+
+    def find(n: str) -> str:
+        while parent[n] != n:
+            parent[n] = parent[parent[n]]
+            n = parent[n]
+        return n
+
+    for a, b in pairs:
+        if a in parent and b in parent:
+            parent[find(a)] = find(b)
+    kept: dict[str, str] = {}
+    for n in names:
+        if n in defining:
+            kept.setdefault(find(n), n)
+    for n in names:
+        kept.setdefault(find(n), n)
+    keep = set(kept.values())
+    return [n for n in names if n in keep], {n: kept[find(n)] for n in names if n not in keep}
 
 
 _CELLML_EXT = re.compile(r"\.(cellml|xml)$", re.IGNORECASE)

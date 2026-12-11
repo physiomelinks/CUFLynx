@@ -5,7 +5,7 @@ Agent reference, linked from `CLAUDE.md`. Read the section you need.
 
 **Current shipping model:** one folder per OS, built by `python scripts/package.py`
 → `dist/CUFLynx/CUFLynx[.exe]` (`dist/CUFLynx.app` on macOS), downloaded as one
-archive (`--archive`: `.tar.gz` on Linux, `.zip` on Windows and macOS), published by
+archive (`--archive`: `.tar.gz` on Linux, `.zip` on Windows and macOS, plus a drag-to-Applications `.dmg` on macOS), published by
 `.github/workflows/release.yml` on a `v*` tag. **Not onefile**: a onefile build
 unpacks the whole bundle (2.1 GB for the full one) into a temp folder on every
 launch and every MPI rank, which was most of a 13.6 s start (T-0315). The spec also
