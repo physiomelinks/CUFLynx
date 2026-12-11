@@ -109,7 +109,7 @@ async function startEdit(r) {
     }
   }
   form.value = {
-    how: r.calibrated_by?.length ? 'calibrate' : pythonOf.value ? 'python'
+    how: pythonOf.value ? 'python' : r.calibrated_by?.length ? 'calibrate'
       : keepsOnly(r) ? 'set_by_hand' : (r.origin ?? ''),
     value: r.value ?? '', dataReference: r.data_reference ?? '', reason: r.reason ?? '',
     constant: '', step: props.calibrations.at(-1) ?? '', ...bounds(r.value),

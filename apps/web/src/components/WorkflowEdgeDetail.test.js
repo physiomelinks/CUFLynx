@@ -186,7 +186,7 @@ describe('WorkflowEdgeDetail', () => {
       { name: 'm/cellml', value: 2, units: '', note: '', origin: 'derived', data_reference: '', reason: '',
         calibrated_by: [], derivation: 'scale' },
       { name: 'm/py', value: 3, units: '', note: '', origin: 'derived', data_reference: '', reason: '',
-        calibrated_by: [], derivation: 'py_d' },
+        calibrated_by: ['fit'], derivation: 'py_d' },
       { name: 'derivation_py_d/frac', value: 0.02, units: '', note: '', origin: 'set_by_hand',
         data_reference: '', reason: 'typical', calibrated_by: [], derivation: '', constant_of: 'py_d' }] }
     const PY = { name: 'py_d', outputs: { y: 'm/py' }, inputs: { x: { parameter: 'm/free' } },
@@ -217,7 +217,8 @@ describe('WorkflowEdgeDetail', () => {
     expect(options()).toEqual(['set_by_hand', 'calibrate'])
     await edit('derivation_py_d/frac')
     expect(options()).not.toContain('python')
-    // a value its own Python derivation sets opens on it, filled in, and can remove it
+    // a value its own Python derivation sets opens on it (calibrated in a step too), filled in,
+    // and can remove it
     await edit('m/py')
     expect(options()).toEqual(['set_by_hand', 'python', 'calibrate'])
     expect(d.find('[data-testid="workflow-origin-kind"]').element.value).toBe('python')
