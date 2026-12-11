@@ -123,7 +123,7 @@ async function drop() {
     </div>
 
     <p class="pd-label">Inputs</p>
-    <table class="pd-table">
+    <table class="pd-table"><tbody>
       <tr v-for="(i, n) in form.inputs" :key="`in-${n}`">
         <td><input v-model="i.symbol" class="pd-sym" placeholder="symbol" :data-testid="`python-derivation-input-symbol-${n}`" /></td>
         <td>
@@ -140,11 +140,11 @@ async function drop() {
         </td>
         <td><Button type="button" size="small" text icon="pi pi-times" aria-label="Remove input" @click="form.inputs.splice(n, 1)" /></td>
       </tr>
-    </table>
+    </tbody></table>
     <Button type="button" size="small" text icon="pi pi-plus" label="Input" data-testid="python-derivation-add-input" @click="addInput" />
 
     <p class="pd-label">Fixed constants <span class="pd-hint">(such as a ratio of 0.02: each can then vary)</span></p>
-    <table class="pd-table">
+    <table class="pd-table"><tbody>
       <tr v-for="(c, n) in form.constants" :key="`c-${n}`">
         <td><input v-model="c.name" class="pd-sym" placeholder="symbol" :data-testid="`python-derivation-constant-name-${n}`" /></td>
         <td><input v-model="c.value" type="number" step="any" class="pd-num" placeholder="value" :data-testid="`python-derivation-constant-value-${n}`" /></td>
@@ -160,7 +160,7 @@ async function drop() {
         </td>
         <td><Button type="button" size="small" text icon="pi pi-times" aria-label="Remove constant" @click="form.constants.splice(n, 1)" /></td>
       </tr>
-    </table>
+    </tbody></table>
     <Button type="button" size="small" text icon="pi pi-plus" label="Fixed constant" data-testid="python-derivation-add-constant" @click="addConstant" />
 
     <label class="pd-label pd-block">Function
