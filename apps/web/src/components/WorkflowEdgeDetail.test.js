@@ -147,6 +147,38 @@ describe('WorkflowEdgeDetail', () => {
     expect(d.findAll('[data-testid="workflow-origin-kind"] option').length).toBeGreaterThan(2)
   })
 
+  it("names a derivation's own parameters; an obs_data input is kept only by hand or calibrated (Q-0379)", async () => {
+    const DATA = { id: 'derived', title: 'Values from data', mark: 'derived', values: [
+      { name: 'derivation_e_a/MAP', value: null, units: 'mmHg', note: 'constant of derivation e_a',
+        origin: 'measured', data_reference: 'obs_data input_item MAP', reason: '', calibrated_by: [],
+        derivation: '', constant_of: 'e_a' },
+      { name: 'derivation_e_a/frac', value: 0.02, units: '', note: 'constant of derivation e_a',
+        origin: 'measured', data_reference: 'Smith 2001', reason: '', calibrated_by: [],
+        derivation: '', constant_of: 'e_a' }] }
+    const saveOrigin = vi.fn().mockResolvedValue('')
+    const d = mountIt({ origin: DATA, boxes: [DATA], originKinds: KINDS, saveOrigin,
+      calibrateValue: vi.fn() })
+    // a fixed constant is ticked with the rest; an obs_data input is kept one at a time
+    expect(d.find('[data-testid="workflow-origin-tick-derivation_e_a/MAP"]').exists()).toBe(false)
+    expect(d.find('[data-testid="workflow-origin-tick-derivation_e_a/frac"]').exists()).toBe(true)
+    await d.find('[data-testid="workflow-origin-edit-derivation_e_a/MAP"]').trigger('click')
+    const hint = d.find('[data-testid="workflow-origin-constant-of"]').text()
+    expect(hint).toContain('e_a')
+    expect(hint).toContain("obs_data gives its value")
+    const options = d.findAll('[data-testid="workflow-origin-kind"] option').map((o) => o.element.value)
+    expect(options).toEqual(['set_by_hand', 'calibrate'])
+    await d.find('[data-testid="workflow-origin-value"]').setValue('93')
+    await d.find('[data-testid="workflow-origin-reason"]').setValue('a typical MAP')
+    await d.find('[data-testid="workflow-origin-form"]').trigger('submit')
+    await flushPromises()
+    expect(saveOrigin).toHaveBeenCalledWith({ name: 'derivation_e_a/MAP', origin: 'set_by_hand',
+      dataReference: '', reason: 'a typical MAP', value: 93 })
+    // a fixed constant keeps every way of being set, and names its derivation
+    await d.find('[data-testid="workflow-origin-edit-derivation_e_a/frac"]').trigger('click')
+    expect(d.find('[data-testid="workflow-origin-constant-of"]').text()).not.toContain('obs_data')
+    expect(d.findAll('[data-testid="workflow-origin-kind"] option').length).toBeGreaterThan(2)
+  })
+
   it("offers Faraday's constant as one, with its CODATA value and reference (#517)", async () => {
     const saveOrigin = vi.fn().mockResolvedValue('')
     const box = { ...UNRECORDED, values: [
