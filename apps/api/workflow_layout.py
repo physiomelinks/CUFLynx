@@ -52,9 +52,10 @@ def layout_path(workflow_path: str) -> str:
 
 
 def read(workflow_path: str) -> dict:
-    """The layout of a workflow: ``{positions, drafts, links, columns}`` (empty when there is
-    none)."""
-    out = {"positions": {}, "drafts": [], "links": [], "columns": {}}
+    """The layout of a workflow: ``{positions, drafts, links, columns, models}`` (empty when
+    there is none). ``models``: the model a step with none of its own was made on (a reduction
+    chosen by hand, from its model box), by step id, for a calibration made from it."""
+    out = {"positions": {}, "drafts": [], "links": [], "columns": {}, "models": {}}
     try:
         with open(layout_path(workflow_path), encoding="utf-8") as handle:
             raw = json.load(handle)
@@ -62,7 +63,7 @@ def read(workflow_path: str) -> dict:
         return out
     if isinstance(raw, dict):
         for key, kind in (("positions", dict), ("drafts", list), ("links", list),
-                          ("columns", dict)):
+                          ("columns", dict), ("models", dict)):
             if isinstance(raw.get(key), kind):
                 out[key] = raw[key]
     return out
@@ -246,8 +247,9 @@ def apply_pending(workflow_path: str) -> None:
 def rename(workflow_path: str, old: str, new: str) -> None:
     """A step renamed: its position and its pending arrows follow it."""
     layout = read(workflow_path)
-    if old in layout["positions"]:
-        layout["positions"][new] = layout["positions"].pop(old)
+    for key in ("positions", "models"):
+        if old in layout[key]:
+            layout[key][new] = layout[key].pop(old)
     for link in layout["links"]:
         for end in ("source", "target"):
             if link[end] == old:
@@ -276,6 +278,7 @@ def forget(workflow_path: str, step_ids) -> None:
     gone = set(step_ids)
     for step_id in gone:
         layout["positions"].pop(step_id, None)
+        layout["models"].pop(step_id, None)
     layout["links"] = [k for k in layout["links"] if not ({k["source"], k["target"]} & gone)]
     write(workflow_path, layout)
 
@@ -814,9 +817,32 @@ def make_manual_reduction(workflow_path: str, draft: str | None, params_for_id: 
         "id": draft, "kind": "reduction", "params_for_id": _relative(kept, base),
         "settings": {"param_reduction_options": options}})
     _write_checked(workflow_path, raw)
+    model = next((d.get("model") for d in layout["drafts"] if d.get("id") == draft), None)
+    if model:
+        layout["models"][draft] = model
     layout["drafts"] = [d for d in layout["drafts"] if d.get("id") != draft]
     write(workflow_path, layout)
     apply_pending(workflow_path)
+    return draft
+
+
+def calibrate_reduction(workflow_path: str, step_id: str) -> str:
+    """Calibrate the parameters the reduction ``step_id`` keeps: a model box right of it, on
+    the model it was chosen on (the target's when none is recorded), taking it with
+    ``params_for_id_from`` -- the arrow waits until a calibration run makes the box a step.
+    Returns the box's id."""
+    raw = study_workflow.read_raw(workflow_path)
+    step = next((x for x in raw.get("steps") or [] if x.get("id") == step_id), None)
+    if step is None or step.get("kind") != "reduction":
+        raise StudyWorkflowError(f"{step_id!r} is not a step that chooses parameters")
+    layout = read(workflow_path)
+    model = layout["models"].get(step_id) or raw.get("target")
+    if not model:
+        raise StudyWorkflowError("the workflow has no model to calibrate")
+    at = layout["positions"].get(step_id) or {}
+    draft = add_draft(workflow_path, int(at.get("col", 0)) + 1, float(at.get("row", 0)),
+                      model=model)
+    set_link(workflow_path, step_id, draft, "params_for_id_from")
     return draft
 
 
@@ -827,6 +853,26 @@ def _params_doc(path: str) -> dict:
         doc = json.load(handle)
     if not isinstance(doc, dict) or not isinstance(doc.get("params"), list):
         raise StudyWorkflowError(f"{path} is not a params_for_id (version 1, with params)")
+    return doc
+
+
+def reduction_kept(workflow_path: str, step_id: str) -> dict:
+    """The params_for_id of the parameters the reduction ``step_id`` keeps: its own file's
+    entries that it names (a reduction chosen by hand), else the whole file (a reduction that
+    ranks them keeps what its run finds). What a calibration taking it fits, for the study to
+    show and run with."""
+    raw = study_workflow.read_raw(workflow_path)
+    step = next((x for x in raw.get("steps") or [] if x.get("id") == step_id), None)
+    if step is None or step.get("kind") != "reduction":
+        raise StudyWorkflowError(f"{step_id!r} is not a step that chooses parameters")
+    path = step_params_for_id(workflow_path, step_id)
+    doc = copy.deepcopy(_params_doc(path))
+    kept = ((step.get("settings") or {}).get("param_reduction_options") or {}).get("parameters")
+    if kept:
+        labels = [c["name"] for c in reduction_candidates(path)]
+        if len(labels) != len(doc["params"]):
+            raise StudyWorkflowError(f"cannot match {path}'s entries to their names")
+        doc["params"] = [p for p, label in zip(doc["params"], labels) if label in kept]
     return doc
 
 
@@ -949,6 +995,10 @@ def _with_link(raw: dict, source: str, target: str, key: str, options: dict | No
             step.pop(old_key)
     if key in SINGLE_KEYS:
         step[key] = source
+        if key == "params_for_id_from":
+            # CA takes the parameters from the reduction instead of a file of the step's own,
+            # never both; a panel's run gave the step the study's whole params_for_id
+            step.pop("params_for_id", None)
     else:
         if key == "priors_from" and (options or {}).get("objective") == "likelihood":
             # asked for with the arrow: a calibration uses a prior only when it optimises

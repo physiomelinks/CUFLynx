@@ -19,9 +19,12 @@ import {
   setWorkflowValues,
   setWorkflowValueOrigin,
   calibrateWorkflowValue,
+  removeWorkflowPythonDerivation,
+  setWorkflowPythonDerivation,
   combineWorkflowSteps,
   makeWorkflowFigure,
   chooseWorkflowParameters,
+  calibrateWorkflowReduction,
   addWorkflowDraft,
   buildWorkflowTabs,
   deleteWorkflowDraft,
@@ -495,12 +498,13 @@ export function useWorkflow(options = {}) {
     jobError.value = ''
   }
 
-  async function run({ fromStep = '', only = '', toStep = '', numCores = 1,
+  async function run({ fromStep = '', only = '', toStep = '', staleOnly = false, numCores = 1,
     writeCalibrated = false } = {}) {
     resetJob()
     jobState.value = 'running'
     try {
-      const { job_id } = await runWorkflow({ fromStep, only, toStep, numCores, writeCalibrated })
+      const { job_id } = await runWorkflow({ fromStep, only, toStep, staleOnly, numCores,
+        writeCalibrated })
       jobId = job_id
       await poll()
     } catch (e) {
@@ -737,9 +741,26 @@ export function useWorkflow(options = {}) {
   const setValueOrigin = (form) => layoutEdit(() => setWorkflowValueOrigin(form))
   // a value of the target sent to be calibrated, from its origin box (#517)
   const calibrateValue = (form) => layoutEdit(() => calibrateWorkflowValue(form))
+  // a value of the target set by a Python derivation the user writes (Q-0337)
+  const setPythonDerivation = (form) => layoutEdit(() => setWorkflowPythonDerivation(form))
+  const removePythonDerivation = (name) => layoutEdit(() => removeWorkflowPythonDerivation(name))
   const combine = (form) => layoutEdit(() => combineWorkflowSteps(form))
   const makeFigure = (form) => layoutEdit(() => makeWorkflowFigure(form))
   const chooseParameters = (form) => layoutEdit(() => chooseWorkflowParameters(form))
+  /**
+   * An orange box's Calibrate these: a model box right of the reduction `stepId`, taking the
+   * parameters it keeps. Returns {draft, model}, or {why} when refused.
+   */
+  async function calibrateReduction(stepId) {
+    try {
+      const d = await calibrateWorkflowReduction(stepId)
+      described.value = d
+      const box = (d.layout?.drafts ?? []).find((x) => x.id === d.draft)
+      return { draft: d.draft, model: box?.model ?? null }
+    } catch (e) {
+      return { why: errorMessage(e) }
+    }
+  }
 
   async function moveStep(stepId, index) {
     const d = await guarded(() => moveWorkflowStep(stepId, index))
@@ -779,9 +800,12 @@ export function useWorkflow(options = {}) {
     setValues,
     setValueOrigin,
     calibrateValue,
+    setPythonDerivation,
+    removePythonDerivation,
     combine,
     makeFigure,
     chooseParameters,
+    calibrateReduction,
     described,
     loaded,
     tabs,

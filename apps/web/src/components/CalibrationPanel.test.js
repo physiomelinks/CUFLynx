@@ -608,4 +608,14 @@ describe('CalibrationPanel: a workflow step clicked in the Workflow view', () =>
       param_id_method: 'sp_minimize', max_iterations: 7, start_from: 'current',
     })
   })
+
+  it('says what it fits when its step takes the parameters an orange box chose', async () => {
+    const mk = (fits) => mount(CalibrationPanel, { props: { fits }, global: { stubs } })
+    expect(mk(null).find('[data-testid="cal-fits"]').exists()).toBe(false)
+    const chosen = mk({ from: 'new-1', parameters: ['instance_parameters/K__OC'] })
+    expect(chosen.find('[data-testid="cal-fits"]').text())
+      .toBe('Fits only K__OC, the parameters chosen in new-1.')
+    expect(mk({ from: 'reduce-1', parameters: null }).find('[data-testid="cal-fits"]').text())
+      .toBe('Fits the parameters reduce-1 keeps.')
+  })
 })

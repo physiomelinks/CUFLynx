@@ -5,8 +5,9 @@
  * On the plain study it is one quiet button at the right end, "Workflows", to the chart where
  * one is opened or started: someone not using workflows need not think about them. In the
  * workflows the left is a breadcrumb -- "Workflows", or "Workflow: name" (plain at the chart,
- * a link back to it inside a step), then "› calib-1" and its Details inside a step -- and what
- * the next run does, "[Editing] sglt1", or that it adds a step or starts a workflow. The way
+ * a link back to it inside a step), then "› calib-1" and its Details inside a step. It does not
+ * name the step the next run changes: the highlighted box on the chart already does, and inside
+ * a step a second name would contradict the crumb. The way
  * out is the same button as the way in, at the right end and the same size: "Exit workflows",
  * which also closes a loaded workflow (the column is always in a loaded workflow, so only
  * this leaves it).
@@ -19,7 +20,7 @@
  * not change shape from state to state. Keep the
  * chip and the breadcrumb out of the plain study for the same reason.
  */
-const props = defineProps({
+defineProps({
   name: { type: String, default: '' },
   // Whether a workflow is loaded: then the column is always in it (`level` never null).
   loaded: { type: Boolean, default: false },
@@ -27,21 +28,12 @@ const props = defineProps({
   level: { type: String, default: null },
   // The step the view is inside (its plots, progress and analysis), or null: at the chart.
   step: { type: String, default: null },
-  // What the next run from the open panel is (lib/workflowTarget modeSummary):
-  // {mode: 'new_workflow' | 'new_step' | 'edit', step, text}.
-  summary: { type: Object, default: null },
 })
 // enter: with no workflow loaded, to the chart (open or start one); leave: from there back
 // to the study; back: from inside a step to the chart; details: the step's details
 // (WorkflowStepDetail); close: close the loaded workflow
 const emit = defineEmits(['enter', 'leave', 'back', 'details', 'close'])
 
-// the chip says what the next run does; the step it changes follows it: "[Editing] sglt1"
-function chip(summary) {
-  if (!summary) return ''
-  if (summary.mode === 'edit') return 'Editing'
-  return summary.mode === 'new_step' ? 'New step' : 'New workflow'
-}
 </script>
 
 <template>
@@ -72,19 +64,6 @@ function chip(summary) {
         >
           <i class="pi pi-info-circle" /> Details
         </button>
-      </template>
-      <template v-if="props.summary">
-        <span
-          class="wf-mode"
-          :title="props.summary.text"
-          data-testid="workflow-mode"
-          :data-mode="props.summary.mode"
-        >{{ chip(props.summary) }}</span>
-        <strong
-          v-if="props.summary.step && props.summary.mode !== 'new_workflow'"
-          class="wf-step"
-          data-testid="workflow-mode-step"
-        >{{ props.summary.step }}</strong>
       </template>
     </div>
     <button
@@ -181,13 +160,6 @@ function chip(summary) {
 }
 .wf-crumb-sep {
   opacity: 0.6;
-}
-.wf-mode {
-  padding: 0.1rem 0.5rem;
-  border-radius: 999px;
-  font-weight: 600;
-  white-space: nowrap;
-  background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 28%, transparent);
 }
 .wf-model {
   opacity: 0.8;

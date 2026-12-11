@@ -2,11 +2,9 @@ import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
 import WorkflowBar from './WorkflowBar.vue'
 
-const NEW_WORKFLOW = { mode: 'new_workflow', step: null, text: 'Settings for a new workflow' }
-
 describe('WorkflowBar', () => {
   it('on the plain study, is one button at the right end: "Workflows", nothing else', async () => {
-    const bar = mount(WorkflowBar, { props: { summary: NEW_WORKFLOW } })
+    const bar = mount(WorkflowBar)
     const entry = bar.find('[data-testid="workflow-enter"]')
     expect(entry.text()).toBe('Workflows')
     expect(entry.find('i.pi-sitemap').exists()).toBe(true)
@@ -60,17 +58,13 @@ describe('WorkflowBar', () => {
     expect(bar.emitted('leave')).toBeUndefined()
   })
 
-  it('reads "[Editing] sglt1": the chip, then the step it changes, after the breadcrumb', () => {
-    const bar = mount(WorkflowBar, { props: {
-      name: 'enterocyte', loaded: true, level: 'chart',
-      summary: { mode: 'edit', step: 'sglt1', text: 'Changing step sglt1 of enterocyte' },
-    } })
-    expect(bar.find('[data-testid="workflow-mode"]').text()).toBe('Editing')
-    expect(bar.find('[data-testid="workflow-mode-step"]').text()).toBe('sglt1')
-    // at the left the root, the chip and its step; at the right Exit workflows: no model
-    // name, no step tabs
+  it('names no step to edit: the highlighted box on the chart does that', () => {
+    const bar = mount(WorkflowBar, { props: { name: 'enterocyte', loaded: true, level: 'chart' } })
+    expect(bar.find('[data-testid="workflow-mode"]').exists()).toBe(false)
+    expect(bar.find('[data-testid="workflow-mode-step"]').exists()).toBe(false)
+    // at the left only the root; at the right Exit workflows
     expect(bar.element.children).toHaveLength(2)
-    expect(bar.find('.wf-nav').element.children).toHaveLength(3)
+    expect(bar.find('.wf-nav').element.children).toHaveLength(1)
     expect(bar.find('[data-testid="workflow-toggle"]').text()).toBe('Workflow: enterocyte')
   })
 
@@ -86,16 +80,5 @@ describe('WorkflowBar', () => {
     await bar.find('[data-testid="workflow-step-details"]').trigger('click')
     expect(bar.emitted('details')).toHaveLength(1)
     expect(bar.element.lastElementChild).toBe(bar.find('[data-testid="workflow-exit"]').element)
-  })
-
-  it('says when the next run adds a step or starts a workflow', () => {
-    for (const [mode, words] of [['new_step', 'New step'], ['new_workflow', 'New workflow']]) {
-      const bar = mount(WorkflowBar, { props: { level: 'chart', summary: { mode, step: null, text: '' } } })
-      expect(bar.find('[data-testid="workflow-mode"]').attributes('data-mode')).toBe(mode)
-      expect(bar.find('[data-testid="workflow-mode"]').text()).toBe(words)
-    }
-    // a new step put on the chart is named: "[New step] new-1"
-    const bar = mount(WorkflowBar, { props: { level: 'chart', summary: { mode: 'new_step', step: 'new-1', text: '' } } })
-    expect(bar.find('[data-testid="workflow-mode-step"]').text()).toBe('new-1')
   })
 })

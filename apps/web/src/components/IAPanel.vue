@@ -1,13 +1,8 @@
 <script setup>
-import { ref, reactive, computed, watch } from 'vue'
-import Select from 'primevue/select'
-import InputNumber from 'primevue/inputnumber'
-import InputText from 'primevue/inputtext'
-import Checkbox from 'primevue/checkbox'
-import RadioButton from 'primevue/radiobutton'
+import { ref, computed } from 'vue'
 import Button from 'primevue/button'
-import SettingsSections from './SettingsSections.vue'
-import { differs } from '../lib/advancedSettings'
+import IASettingsForm from './IASettingsForm.vue'
+import ReductionSettingsForm from './ReductionSettingsForm.vue'
 import { fmtSigFigs } from '../lib/format'
 
 /**
@@ -50,131 +45,31 @@ const emit = defineEmits([
   'cancel-ia',
 ])
 
-// ---- shared option-form helpers ---------------------------------------------
-function optionLabel(name) {
-  const s = String(name).replace(/_/g, ' ')
-  return s.charAt(0).toUpperCase() + s.slice(1)
-}
-
-/** Seed each descriptor's default, keeping any value the user already chose. */
-function seed(values, descriptors) {
-  for (const o of descriptors) {
-    if (values[o.name] === undefined) values[o.name] = o.default ?? null
-  }
-}
-
-/** Only what has a value: CA fills in the rest from its own defaults. */
-function collect(values, descriptors) {
-  const out = {}
-  for (const o of descriptors) {
-    const v = values[o.name]
-    if (v !== null && v !== undefined && v !== '') out[o.name] = v
-  }
-  return out
-}
-
-// Forms render bool, enum, str, int and float options; a dict option (CA's
-// profile-likelihood optimiser_options) has no field and is left to CA's default.
-const renderable = (o) => ['bool', 'enum', 'str', 'int', 'float'].includes(o.type)
-
-// ---- parameter reduction -----------------------------------------------------
-const reductionDescriptors = computed(() => props.defaults.param_reduction?.options ?? [])
-const reductionAvailable = computed(() => reductionDescriptors.value.length > 0)
-const methodDescriptor = computed(() =>
-  reductionDescriptors.value.find((o) => o.name === 'method'),
-)
-// CA's reduction methods, but "manual" (CA #686): parameters chosen by hand are picked in
-// the Workflow view (a model box's Choose parameters, from the study's params_for_id), and
-// this form has no field for its list of names.
-const reductionMethods = computed(() =>
-  (methodDescriptor.value?.choices ?? []).filter((m) => m !== 'manual'),
-)
-const reductionValues = reactive({})
-watch(reductionDescriptors, (d) => seed(reductionValues, d), { immediate: true })
-
-const source = ref('existing') // 'existing' | 'sobol_first'
-const SOBOL_RUN_OPTION = 'sensitivity_dir'
-// Not form fields: the Sobol run is chosen with its own picker (a run of this study, not a
-// typed path), and the reduction's output_dir is left to CA, which writes it under that
-// Sobol run, inside the working dir: a path box here could send it anywhere.
-const NOT_FIELDS = [SOBOL_RUN_OPTION, 'output_dir']
-
-/** The options the chosen method reads, plus the ones every method reads. */
-const reductionOptions = computed(() =>
-  reductionDescriptors.value
-    .filter((o) => o !== methodDescriptor.value && renderable(o))
-    .filter((o) => !o.methods || o.methods.includes(reductionValues.method))
-    .filter((o) => !NOT_FIELDS.includes(o.name)),
-)
-
-const sobolRunChoices = computed(() =>
-  props.sobolRuns.map((r) => ({
-    value: r.dir,
-    label: `${r.dir} (n=${r.num_samples ?? '?'}${r.has_samples ? '' : ', indices only'})`,
-  })),
-)
-
+// ---- parameter reduction (ReductionSettingsForm) -------------------------------
+const reductionForm = ref(null)
+const reductionAvailable = computed(() => (props.defaults.param_reduction?.options ?? []).length > 0)
 const reductionRunning = computed(() => props.reductionState === 'running')
 const canReduce = computed(
-  () =>
-    props.canRun &&
-    reductionAvailable.value &&
-    !reductionRunning.value &&
-    (source.value === 'sobol_first' || !!reductionValues[SOBOL_RUN_OPTION]),
+  () => props.canRun && reductionAvailable.value && !reductionRunning.value
+    && !!reductionForm.value?.ready,
 )
 
 function onRunReduction() {
   if (!canReduce.value) return
-  const options = {
-    ...(methodDescriptor.value ? { method: reductionValues.method } : {}),
-    ...collect(reductionValues, reductionOptions.value),
-    // the run picked (run-first reads the Sobol run it has just made)
-    ...(source.value === 'existing' && reductionValues[SOBOL_RUN_OPTION]
-      ? { [SOBOL_RUN_OPTION]: reductionValues[SOBOL_RUN_OPTION] } : {}),
-  }
-  emit('run-reduction', { source: source.value, param_reduction_options: options })
+  emit('run-reduction', reductionForm.value.buildSettings())
 }
-
 
 function fmt(v, digits = 3) {
   return typeof v === 'number' && Number.isFinite(v) ? fmtSigFigs(v, digits) : '—'
 }
 
-// ---- identifiability analysis ------------------------------------------------
-const iaDescriptors = computed(() => (props.defaults.ia_options ?? []).filter(renderable))
-const iaValues = reactive({})
-watch(iaDescriptors, (d) => seed(iaValues, d), { immediate: true })
-
-// When each IA option is read, as {option: [values]}. A descriptor's own `when`
-// or `methods` wins; CA's ia_options state these only in their descriptions, so
-// this table restates them for the options CA marks with neither.
-const IA_APPLIES = {
-  gradient_source: { method: ['Laplace'] },
-  sub_method: { method: ['Laplace'], gradient_source: ['FD'] },
-  num_points: { method: ['profile_likelihood'] },
-  range_factor: { method: ['profile_likelihood'] },
-  optimiser_options: { method: ['profile_likelihood'] },
-}
-function applies(o, values) {
-  const when = o.when ?? (o.methods ? { method: o.methods } : IA_APPLIES[o.name])
-  if (!when) return true
-  return Object.entries(when).every(
-    ([key, allowed]) => values[key] == null || allowed.includes(values[key]),
-  )
-}
-/** The IA options the current choices read: shown, and the only ones sent. */
-const iaShown = computed(() => iaDescriptors.value.filter((o) => applies(o, iaValues)))
-const runCalibrationFirst = ref(false)
+// ---- identifiability analysis (IASettingsForm) ---------------------------------
+const iaForm = ref(null)
 const iaRunning = computed(() => props.iaState === 'running')
 
 function onRunIA() {
   if (!props.canRun || iaRunning.value) return
-  emit('run-ia', {
-    // The UQ runner's method that runs CA's IdentifiabilityAnalysis.
-    method: 'laplace',
-    run_calibration_first: runCalibrationFirst.value,
-    ia_options: collect(iaValues, iaShown.value),
-  })
+  emit('run-ia', iaForm.value.buildSettings())
 }
 
 /**
@@ -182,13 +77,8 @@ function onRunIA() {
  * an identifiability or reduction step is clicked in the Workflow view.
  */
 function applySettings(values) {
-  Object.assign(iaValues, values?.ia_options ?? {})
-  Object.assign(reductionValues, values?.param_reduction_options ?? {})
-  // a reduction step reduces its Sobol step's run, which the picker then shows
-  if (values?.param_reduction_options?.[SOBOL_RUN_OPTION]) source.value = 'existing'
-  if (typeof values?.run_calibration_first === 'boolean') {
-    runCalibrationFirst.value = values.run_calibration_first
-  }
+  iaForm.value?.applySettings(values)
+  reductionForm.value?.applySettings(values)
 }
 defineExpose({ applySettings })
 
@@ -211,74 +101,12 @@ function ciBound(profile, side) {
       This circulatory_autogen has no parameter reduction.
     </p>
     <div v-else class="cal-form" data-testid="pr-settings">
-      <div class="field checkbox">
-        <RadioButton v-model="source" value="existing" input-id="pr-source-existing"
-                     data-testid="pr-source-existing" />
-        <label for="pr-source-existing">Reduce an existing Sobol run</label>
-      </div>
-      <div class="field checkbox">
-        <RadioButton v-model="source" value="sobol_first" input-id="pr-source-sobol"
-                     data-testid="pr-source-sobol" />
-        <label for="pr-source-sobol"
-               title="Runs a Sobol analysis with the Sensitivity tab's settings, then reduces it">
-          Run a Sobol analysis first
-        </label>
-      </div>
-      <label v-if="source === 'existing'" class="field">
-        <span>Sobol run</span>
-        <span class="field-input">
-          <Select
-            v-model="reductionValues[SOBOL_RUN_OPTION]"
-            :options="sobolRunChoices"
-            option-label="label"
-            option-value="value"
-            placeholder="choose a run"
-            size="small"
-            data-testid="pr-sobol-run"
-          />
-          <Button icon="pi pi-refresh" size="small" text title="Look for Sobol runs again"
-                  data-testid="pr-refresh-runs" @click="emit('refresh-runs')" />
-        </span>
-      </label>
-      <label v-if="methodDescriptor" class="field">
-        <span :title="methodDescriptor.description">Method</span>
-        <Select
-          v-model="reductionValues.method"
-          :options="reductionMethods"
-          size="small"
-          data-testid="pr-opt-method"
-        />
-      </label>
-      <!-- Standard, then Advanced (lib/advancedSettings.json, "reduction"). -->
-      <SettingsSections tab="reduction" :items="reductionOptions" :changed="(o) => differs(reductionValues[o.name], o.default)">
-        <template #default="{ item: opt }">
-            <label v-if="opt.type === 'bool'" class="field checkbox">
-              <Checkbox v-model="reductionValues[opt.name]" :binary="true"
-                        :input-id="'pr-opt-' + opt.name" :data-testid="'pr-opt-' + opt.name" />
-              <span :title="opt.description">{{ optionLabel(opt.name) }}</span>
-            </label>
-            <label v-else-if="opt.type === 'enum'" class="field">
-              <span :title="opt.description">{{ optionLabel(opt.name) }}</span>
-              <Select v-model="reductionValues[opt.name]" :options="opt.choices ?? []" size="small"
-                      :data-testid="'pr-opt-' + opt.name" />
-            </label>
-            <label v-else-if="opt.type === 'str'" class="field">
-              <span :title="opt.description">{{ optionLabel(opt.name) }}</span>
-              <InputText v-model="reductionValues[opt.name]" size="small"
-                         :data-testid="'pr-opt-' + opt.name" />
-            </label>
-            <label v-else class="field">
-              <span :title="opt.description">{{ optionLabel(opt.name) }}</span>
-              <InputNumber
-                v-model="reductionValues[opt.name]"
-                :min-fraction-digits="opt.type === 'float' ? 1 : undefined"
-                :max-fraction-digits="opt.type === 'float' ? 10 : undefined"
-                size="small"
-                :data-testid="'pr-opt-' + opt.name"
-              />
-            </label>
-        </template>
-      </SettingsSections>
+      <ReductionSettingsForm
+        ref="reductionForm"
+        :defaults="defaults"
+        :sobol-runs="sobolRuns"
+        @refresh-runs="emit('refresh-runs')"
+      />
       <div class="cal-actions">
         <Button label="Reduce" icon="pi pi-play" size="small" data-testid="pr-run"
                 :disabled="!canReduce" @click="onRunReduction" />
@@ -300,42 +128,7 @@ function ciBound(profile, side) {
     <!-- ---------------- Identifiability analysis ---------------- -->
     <h3 class="section-title">Identifiability analysis</h3>
     <div class="cal-form" data-testid="ia-settings">
-      <!-- Standard, then Advanced (lib/advancedSettings.json, "identifiability"). -->
-      <SettingsSections tab="identifiability" :items="iaShown" :changed="(o) => differs(iaValues[o.name], o.default)">
-        <template #default="{ item: opt }">
-            <label v-if="opt.type === 'bool'" class="field checkbox">
-              <Checkbox v-model="iaValues[opt.name]" :binary="true"
-                        :input-id="'ia-opt-' + opt.name" :data-testid="'ia-opt-' + opt.name" />
-              <span :title="opt.description">{{ optionLabel(opt.name) }}</span>
-            </label>
-            <label v-else-if="opt.type === 'enum'" class="field">
-              <span :title="opt.description">{{ optionLabel(opt.name) }}</span>
-              <Select v-model="iaValues[opt.name]" :options="opt.choices ?? []" size="small"
-                      :data-testid="'ia-opt-' + opt.name" />
-            </label>
-            <label v-else-if="opt.type === 'str'" class="field">
-              <span :title="opt.description">{{ optionLabel(opt.name) }}</span>
-              <InputText v-model="iaValues[opt.name]" size="small"
-                         :data-testid="'ia-opt-' + opt.name" />
-            </label>
-            <label v-else class="field">
-              <span :title="opt.description">{{ optionLabel(opt.name) }}</span>
-              <InputNumber
-                v-model="iaValues[opt.name]"
-                :min-fraction-digits="opt.type === 'float' ? 1 : undefined"
-                :max-fraction-digits="opt.type === 'float' ? 10 : undefined"
-                size="small"
-                :data-testid="'ia-opt-' + opt.name"
-              />
-            </label>
-        </template>
-      </SettingsSections>
-      <label class="field checkbox">
-        <Checkbox v-model="runCalibrationFirst" :binary="true" input-id="ia-fresh-calib" />
-        <span title="Otherwise the analysis is about the latest completed calibration's best fit">
-          Run a fresh calibration first
-        </span>
-      </label>
+      <IASettingsForm ref="iaForm" :defaults="defaults" />
       <div class="cal-actions">
         <Button label="Run" icon="pi pi-play" size="small" data-testid="ia-run"
                 :disabled="!canRun || iaRunning" @click="onRunIA" />
@@ -419,22 +212,6 @@ function ciBound(profile, side) {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
-}
-.field {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  font-size: 0.8rem;
-}
-.field.checkbox {
-  justify-content: flex-start;
-}
-.field-input {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  min-width: 0;
 }
 .cal-actions {
   display: flex;

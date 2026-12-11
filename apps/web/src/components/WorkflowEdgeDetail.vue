@@ -12,6 +12,7 @@ import Dialog from 'primevue/dialog'
 import { errorMessage, getWorkflowEdge } from '../lib/api'
 import { fmtSci } from '../lib/format'
 import WorkflowEdgeBody from './WorkflowEdgeBody.vue'
+import PythonDerivationForm from './PythonDerivationForm.vue'
 import { CONSTANTS, recognise, reference, unrecordedConstants } from '../lib/physicalConstants'
 
 const props = defineProps({
@@ -33,6 +34,9 @@ const props = defineProps({
   calibrateValue: { type: Function, default: null },
   // The workflow's calibration steps, by id, a value can be added to.
   calibrations: { type: Array, default: () => [] },
+  // {read(name), save({output, derivation}), remove(name)} for a value set by a Python
+  // derivation (Q-0337; PythonDerivationForm), null when it cannot be written
+  pythonDerivations: { type: Object, default: null },
 })
 // step: a step id named in "calibrated in", to open that step; edit-step: the set step a
 // value is set in, to open its form (#517); open-origin: a box id
@@ -48,6 +52,8 @@ const HOW = [
   { id: 'constant', label: 'A physical constant (CODATA)', fields: ['constant', 'value', 'reference'],
     origin: 'measured' },
   { id: 'derived', label: 'Derived from data', fields: ['reference'] },
+  { id: 'python', label: 'Derived by a Python function you write (CellML is the default)',
+    fields: ['python'] },
   { id: 'calibrate', label: 'Calibrate it: between bounds, in a calibration step', fields: ['calibrate'] },
   { id: 'inherited', label: 'Inherited from the model', fields: [] },
   { id: '', label: 'Not recorded', fields: [] },
@@ -59,7 +65,14 @@ const KEEPS = ['set_by_hand', 'calibrate']
 // gives it, unless it is set by hand or calibrated.
 const obsInput = (r) => !!r?.constant_of && (r.value === null || r.value === undefined)
 const keepsOnly = (r) => !!r?.derivation || obsInput(r)
+// the target's own Python derivation the edited value's derivation is, else null (CellML, a
+// module library's, or none): only that one, or a value no derivation sets, can take one
+const pythonOf = ref(null)
 const hows = computed(() => HOW.filter((h) => {
+  if (h.id === 'python') {
+    return !!props.pythonDerivations && !editingRow.value?.constant_of
+      && (!editingRow.value?.derivation || !!pythonOf.value)
+  }
   if (keepsOnly(editingRow.value) && !KEEPS.includes(h.id)) return false
   if (h.id === 'calibrate') return !!props.calibrateValue
   return h.id === '' || props.originKinds.includes(h.origin ?? h.id)
@@ -85,10 +98,19 @@ function bounds(v) {
   return { min: Number(Math.min(a, b).toPrecision(4)), max: Number(Math.max(a, b).toPrecision(4)) }
 }
 
-function startEdit(r) {
+async function startEdit(r) {
   editing.value = r.name
+  pythonOf.value = null
+  if (r.derivation && props.pythonDerivations) {
+    try {
+      pythonOf.value = await props.pythonDerivations.read(r.derivation)
+    } catch {
+      pythonOf.value = null
+    }
+  }
   form.value = {
-    how: r.calibrated_by?.length ? 'calibrate' : keepsOnly(r) ? 'set_by_hand' : (r.origin ?? ''),
+    how: pythonOf.value ? 'python' : r.calibrated_by?.length ? 'calibrate'
+      : keepsOnly(r) ? 'set_by_hand' : (r.origin ?? ''),
     value: r.value ?? '', dataReference: r.data_reference ?? '', reason: r.reason ?? '',
     constant: '', step: props.calibrations.at(-1) ?? '', ...bounds(r.value),
   }
@@ -449,11 +471,21 @@ function splitName(qname) {
                     A new calibration step fits the study's obs_data, on the target's model.
                   </p>
                 </template>
-                <span class="ed-form-buttons">
+                <span v-if="form.how !== 'python'" class="ed-form-buttons">
                   <Button type="submit" size="small" label="Save" :disabled="saving" data-testid="workflow-origin-save" />
                   <Button type="button" size="small" text severity="secondary" label="Cancel" @click="editing = null" />
                 </span>
               </form>
+              <PythonDerivationForm
+                v-if="form.how === 'python' && pythonDerivations"
+                :row="r"
+                :existing="pythonOf"
+                :parameters="(boxes ?? []).flatMap((b) => b.values ?? []).filter((v) => !v.constant_of).map((v) => v.name)"
+                :save="pythonDerivations.save"
+                :remove="pythonDerivations.remove"
+                @done="saved = editing; editing = null"
+                @cancel="editing = null"
+              />
               <p v-if="saveError" class="ed-error" data-testid="workflow-origin-error">{{ saveError }}</p>
             </td>
           </tr>

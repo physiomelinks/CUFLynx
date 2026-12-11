@@ -133,6 +133,8 @@ def run(config: dict) -> dict:
         config["workflow"],
         from_step=config.get("from_step") or None,
         only=config.get("only") or None,
+        # Run what's left: the steps not run, or whose inputs changed since
+        **({"stale_only": True} if config.get("stale_only") else {}),
         **common,
         **extra,
     )

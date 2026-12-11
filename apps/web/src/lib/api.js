@@ -1045,6 +1045,32 @@ export async function setWorkflowValueOrigin({ name, origin = '', dataReference 
 }
 
 /**
+ * The target's own Python derivation `name`, for its form ({name, symbol?, inputs, outputs,
+ * fixed_constants, function, source, comment}); null for a CellML or a module library's one.
+ */
+export async function getWorkflowPythonDerivation(name) {
+  const { data } = await axios.get(url('/api/workflow/python_derivation'), { params: { name } })
+  return data.derivation
+}
+
+/**
+ * Set the target's value `output` by a Python derivation the user writes (Q-0337: CellML
+ * derivations stay the default): `derivation` is {name, symbol, source, function, inputs:
+ * {symbol: {parameter|input_item|data_item: name}}, fixed_constants: [{name, value, units,
+ * origin, reason, data_reference}], comment}. Returns the workflow described again.
+ */
+export async function setWorkflowPythonDerivation({ output, derivation }) {
+  const { data } = await axios.post(url('/api/workflow/python_derivation'), { output, derivation })
+  return data
+}
+
+/** Remove the target's own Python derivation `name`. Returns the workflow described again. */
+export async function removeWorkflowPythonDerivation(name) {
+  const { data } = await axios.post(url('/api/workflow/python_derivation/remove'), { name })
+  return data
+}
+
+/**
  * Calibrate a value of the target between `min` and `max` (#517): added to the calibration
  * step `step`'s params_for_id, or, with no step, a new calibration step on the study's
  * (`modelId`) obs_data. Returns the workflow described again.
@@ -1115,6 +1141,21 @@ export async function chooseWorkflowParameters({ draft = null, stepId = null, mo
   reason }) {
   const { data } = await axios.post(url('/api/workflow/choose_parameters'),
     { draft: draft || null, step_id: stepId || null, model_id: modelId, parameters, reason })
+  return data
+}
+
+/** An orange box's Calibrate these: a model box right of the reduction `stepId`, taking the
+ * parameters it keeps; `draft` in the response is its id. */
+export async function calibrateWorkflowReduction(stepId) {
+  const { data } = await axios.post(url('/api/workflow/calibrate_reduction'), { step_id: stepId })
+  return data
+}
+
+/** Make the parameters the reduction `stepId` keeps the study's params_for_id (an upload's
+ * shape back). */
+export async function adoptWorkflowReduction(modelId, stepId) {
+  const { data } = await axios.post(url('/api/workflow/reduction/adopt'),
+    { model_id: modelId, step_id: stepId })
   return data
 }
 
@@ -1252,10 +1293,13 @@ export async function runWorkflow({
   fromStep = '',
   only = '',
   toStep = '',
+  // Run what's left: the steps not run, or whose inputs changed since
+  staleOnly = false,
   numCores = 1,
   writeCalibrated = false,
 } = {}) {
   const { data } = await axios.post(url('/api/workflow/run'), {
+    stale_only: staleOnly,
     from_step: fromStep,
     only,
     to_step: toStep,
