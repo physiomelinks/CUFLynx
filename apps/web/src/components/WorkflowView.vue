@@ -93,6 +93,10 @@ const props = defineProps({
   draftPanels: { type: Array, default: () => [] },
   // The step the next run of the open panel changes (modeSummary), or null.
   editing: { type: String, default: null },
+  // the open left tab's name ("Calibration"): its chip on the step it changes
+  runTab: { type: String, default: null },
+  // whether that tab's Run makes a new step no box stands for yet (a dashed placeholder)
+  nextRunNew: { type: Boolean, default: false },
   // A delete waiting for a confirmation ({step, deleted, rewired, dropped}), or null.
   pendingDelete: { type: Object, default: null },
   busy: { type: Boolean, default: false },
@@ -119,6 +123,7 @@ const emit = defineEmits([
   // New workflow put off: the open workflow is shown again
   'cancel-new-workflow',
   'new-step',
+  'new-step-instead',
   'select-step',
   // an analysis step's settings, in the Configure dialog (App)
   'configure-step',
@@ -401,6 +406,43 @@ const options = computed(() => {
   return listed
 })
 
+// What the picker offers below the workflows: start one, or open one from elsewhere. Picking
+// one does it and leaves the picker on the open workflow.
+const FILE_ACTIONS = [
+  { value: 'action:new', label: 'New workflow…', icon: 'pi pi-plus', testid: 'workflow-new', first: true, action: true },
+]
+// the Open ▾ menu beside the picker: a workflow from elsewhere; `act` names the panel's own
+const OPEN_ACTIONS = [
+  { act: 'openFile', label: 'Open file…', icon: 'pi pi-folder-open', testid: 'workflow-open-path' },
+  { act: 'upload', label: 'Upload…', icon: 'pi pi-upload', testid: 'workflow-upload-pick' },
+  { act: 'history', label: 'Reopen a run…', icon: 'pi pi-history', testid: 'workflow-reopen-run' },
+]
+const openMenu = ref(false)
+const openWrap = ref(null)
+function onOpenOutside(event) {
+  if (openMenu.value && !openWrap.value?.contains(event.target)) openMenu.value = false
+}
+onMounted(() => document.addEventListener('pointerdown', onOpenOutside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onOpenOutside))
+function onOpenAction(file, act) {
+  openMenu.value = false
+  file[act]()
+}
+// bumped after an action, so the picker shows the open workflow again rather than the action
+const pickKey = ref(0)
+// the colour key's categories the chart draws (WorkflowDiagram's `key`)
+const keyCategories = ref([])
+/** A pick in the picker: open that workflow, or start a new one. */
+function onPick(value) {
+  if (!value || value === props.openPath) return
+  if (!value.startsWith('action:')) {
+    emit('open-workflow', value)
+    return
+  }
+  pickKey.value++
+  if (value === 'action:new') emit('new-workflow')
+}
+
 const doomed = computed(() => props.pendingDelete?.deleted ?? [])
 const deleting = computed(() => deleteLines(props.pendingDelete))
 
@@ -412,8 +454,8 @@ const picked = ref(null)
 
 // The step picked on the chart (a click on its box), and where it can be looked at: an
 // analysis a left-hand tab runs has its Output plots, Progress and Analysis (each opening the
-// step on that tab); every step has its details. Shown in a bar above the chart, so the boxes
-// keep their room.
+// step on that tab); every step has its details. Shown only while a step is picked, in the
+// chart's own row above it, so it takes no room.
 const VIEWS = [
   { tab: 'plots', label: 'Output plots', icon: 'pi pi-chart-line' },
   { tab: 'progress', label: 'Progress', icon: 'pi pi-history' },
@@ -421,8 +463,7 @@ const VIEWS = [
 ]
 const ANALYSIS_KINDS = ['calibration', 'sensitivity', 'uq', 'emulation', 'identifiability']
 const pickedStep = computed(() => stepById(picked.value))
-// whether the picked step has plots of its own (an analysis): the bar keeps every button, so
-// it never changes shape, and disables those a step has not
+// whether the picked step has plots of its own (an analysis): a step without shows only Details
 const pickedHasViews = computed(() =>
   !!pickedStep.value && ANALYSIS_KINDS.includes(pickedStep.value.kind ?? 'calibration'))
 async function onCopy(id) {
@@ -453,33 +494,61 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       :busy="busy"
       :run-blocked="blank || empty"
       :blank="blank"
+      :picked="pickedStep?.id ?? null"
       @edit-input="(p) => emit('edit-input', p)"
       @pick-input="(p) => emit('pick-input', p)"
     >
-      <template #header>
-        <div class="wv-pick">
-          <Select
-            v-if="options.length"
-            :model-value="openPath"
-            :options="options"
-            option-label="label"
-            option-value="value"
-            size="small"
-            placeholder="Workflows in the working dir"
-            :disabled="busy || running"
-            data-testid="workflow-pick"
-            @update:model-value="(p) => p && p !== openPath && emit('open-workflow', p)"
-          />
+      <template #header="file">
+        <Select
+          :key="pickKey"
+          :model-value="openPath"
+          :options="[...options, ...FILE_ACTIONS]"
+          option-label="label"
+          option-value="value"
+          size="small"
+          scroll-height="24rem"
+          class="wv-pick"
+          placeholder="Open or start a workflow"
+          :disabled="busy || running"
+          data-testid="workflow-pick"
+          @update:model-value="onPick"
+        >
+          <template #option="{ option }">
+            <span
+              :class="{ 'wv-pick-action': option.action, 'wv-pick-first': option.first }"
+              :data-testid="option.testid"
+            >
+              <i v-if="option.icon" :class="option.icon" aria-hidden="true" />
+              {{ option.label }}
+            </span>
+          </template>
+        </Select>
+        <div ref="openWrap" class="wv-open">
           <Button
-            label="New workflow"
-            icon="pi pi-plus"
+            label="Open"
+            icon="pi pi-folder-open"
             size="small"
-            :outlined="target.mode !== 'new_workflow'"
+            text
+            aria-haspopup="menu"
+            :aria-expanded="openMenu"
             :disabled="running"
-            title="The next run from a panel starts a new workflow of this model"
-            data-testid="workflow-new"
-            @click="emit('new-workflow')"
-          />
+            title="Open a workflow file, upload one, or reopen a run"
+            data-testid="workflow-open-menu"
+            @click="openMenu = !openMenu"
+          ><i class="pi pi-folder-open" aria-hidden="true" /> Open <i class="pi pi-chevron-down wv-caret" aria-hidden="true" /></Button>
+          <div v-if="openMenu" class="wv-open-menu" role="menu">
+            <Button
+              v-for="a in OPEN_ACTIONS"
+              :key="a.act"
+              :label="a.label"
+              :icon="a.icon"
+              size="small"
+              text
+              role="menuitem"
+              :data-testid="a.testid"
+              @click="onOpenAction(file, a.act)"
+            />
+          </div>
         </div>
       </template>
       <template #toolbar>
@@ -488,7 +557,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             label="New step"
             icon="pi pi-plus"
             size="small"
-            :outlined="target.mode !== 'new_step'"
+            outlined
             :disabled="running"
             title="Click: choose a model box or an action box to drag onto the chart. Drag this button: a plain new step (after the target: a simulation)."
             draggable="true"
@@ -497,16 +566,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             @dragstart="onNewStepDragStart"
             @click="prepOpen = !prepOpen"
           />
-          <span
+          <!-- the chart's dashed box shows where the next run lands; this only says it -->
+          <i
             v-if="!blank && target.mode === 'new_step'"
-            class="wv-hint"
+            class="pi pi-hourglass wv-hint-icon"
+            :title="target.draft ? `Waiting: whatever you run next becomes ${target.draft}.`
+              : 'Waiting: whatever you run next is added as a new step.'"
             data-testid="workflow-waiting"
-          >
-            <template v-if="target.draft">
-              Waiting: whatever you run next becomes <strong>{{ target.draft }}</strong>.
-            </template>
-            <template v-else>Waiting: whatever you run next is added as a new step.</template>
-          </span>
+          />
           <i
             v-else-if="!blank"
             class="pi pi-info-circle wv-hint-icon"
@@ -516,32 +583,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
       </template>
       <template #steps="run">
-        <!-- always there, one height: picking a step fills it in rather than pushing the
-             chart down -->
-        <div v-if="!blank" class="wv-picked" data-testid="workflow-picked-bar">
-          <!-- the picked box is marked on the chart, with its state: the bar only acts on it -->
-          <span v-if="!pickedStep" class="wv-picked-hint">Pick a step on the chart to look at it</span>
-          <Button
-            v-for="v in VIEWS"
-            :key="v.tab"
-            :label="v.label"
-            :icon="v.icon"
-            size="small"
-            text
-            :disabled="!pickedHasViews"
-            :data-testid="`workflow-picked-${v.tab}`"
-            @click="emit('open-step', pickedStep.id, v.tab)"
-          />
-          <Button
-            label="Details"
-            icon="pi pi-info-circle"
-            size="small"
-            text
-            :disabled="!pickedStep"
-            data-testid="workflow-picked-details"
-            @click="inspected = pickedStep.id"
-          />
-        </div>
         <Message
           v-if="blank"
           severity="info"
@@ -589,6 +630,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               :label="deleting.also.length ? 'Delete them' : 'Delete'"
               size="small"
               severity="danger"
+              outlined
               data-testid="workflow-confirm-delete-yes"
               @click="emit('confirm-delete')"
             />
@@ -633,6 +675,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               label="Add simulation"
               size="small"
               :disabled="!studyHasObs || busy || running"
+              outlined
               data-testid="workflow-simulation-add"
               @click="addSimulation"
             />
@@ -653,6 +696,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               label="Choose parameters"
               size="small"
               :disabled="!studyHasParams || busy || running"
+              outlined
               data-testid="workflow-reduction-choose"
               @click="choosingParams = reductionDraft"
             />
@@ -680,6 +724,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :active="clickedEdge"
           :origins="blank ? null : origins"
           :editing="blank ? null : editing"
+          :run-tab="runTab"
+          :next-run-new="blank || nextRunNew"
           :doomed="blank ? [] : doomed"
           :layout="blank ? null : layout"
           :busy="busy || running"
@@ -712,7 +758,36 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @edge="(e) => (clickedEdge = e)"
           @figure="(id) => (clickedFigure = figures.find((f) => f.id === id) ?? null)"
           @origin="onOrigin"
-        />
+          @new-step-instead="emit('new-step-instead')"
+          @key="(ks) => (keyCategories = ks)"
+        >
+          <!-- only for a picked step, in the row above the chart (it takes no room of its own):
+               the picked box is marked on the chart, with its state, so this only acts on it -->
+          <template #bar>
+            <div v-if="pickedStep && !blank" class="wv-picked" data-testid="workflow-picked-bar">
+              <template v-if="pickedHasViews">
+                <Button
+                  v-for="v in VIEWS"
+                  :key="v.tab"
+                  :label="v.label"
+                  :icon="v.icon"
+                  size="small"
+                  text
+                  :data-testid="`workflow-picked-${v.tab}`"
+                  @click="emit('open-step', pickedStep.id, v.tab)"
+                />
+              </template>
+              <Button
+                label="Details"
+                icon="pi pi-info-circle"
+                size="small"
+                text
+                data-testid="workflow-picked-details"
+                @click="inspected = pickedStep.id"
+              />
+            </div>
+          </template>
+        </WorkflowDiagram>
         <WorkflowEdgeDetail
           :edge="clickedEdge"
           :figure="clickedFigure"
@@ -821,28 +896,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         />
       </template>
     </WorkflowPanel>
-    <WorkflowKey v-if="$attrs.described?.loaded || blank" />
+    <WorkflowKey v-if="$attrs.described?.loaded && !blank" :present="keyCategories" />
   </div>
 </template>
 
 <style scoped>
 .wv-picked {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  /* one row, one height, whatever is picked */
+  gap: 0.1rem;
+  max-width: 100%;
   flex-wrap: nowrap;
   overflow: hidden;
   white-space: nowrap;
-  padding: 0.15rem 0.5rem;
-  margin-bottom: 0.3rem;
+  padding: 0 0.2rem;
   border: 1px solid var(--p-content-border-color, #555);
   border-radius: 6px;
-}
-.wv-picked-hint {
-  opacity: 0.65;
-  font-size: 0.85em;
-  margin-right: auto;
 }
 .workflow-view {
   padding: 0.5rem 0.75rem 0;
@@ -857,9 +926,43 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   flex-shrink: 0;
 }
 .wv-pick {
+  min-width: 14rem;
+  max-width: 24rem;
+}
+.wv-open {
+  position: relative;
+}
+.wv-caret {
+  font-size: 0.65rem;
+}
+.wv-open-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
   display: flex;
-  gap: 0.4rem;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 11rem;
+  padding: 0.3rem;
+  border: 1px solid var(--p-content-border-color, #444);
+  border-radius: 6px;
+  background: var(--p-content-background, #1e1e1e);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 25%);
+  white-space: nowrap;
+}
+.wv-open-menu :deep(.p-button) {
+  justify-content: flex-start;
+}
+/* the picker's actions, below the workflows */
+.wv-pick-action {
+  display: inline-flex;
   align-items: center;
+  gap: 0.45rem;
+}
+.wv-pick-action i {
+  font-size: 0.8rem;
+  opacity: 0.75;
 }
 .wv-new-steps {
   display: flex;

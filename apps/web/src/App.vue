@@ -666,6 +666,10 @@ const workflowStates = computed(() =>
 
 // What the next run from the open panel will be, for the Workflow bar's highlight: a new
 // workflow, a new step, or which step it changes (a panel that makes no steps: calibration).
+// the left tabs' names, for the Workflow chart's chip on the step the open tab's Run changes
+// (a tab that runs nothing of its own runs as Calibration, as workflowSummary does)
+const WORKFLOW_TAB_NAMES = { calibration: 'Calibration', sensitivity: 'Sensitivity', uq: 'UQ',
+  emulator: 'Surrogate', ia: 'Identifiability' }
 const workflowSummary = computed(() =>
   modeSummary(wf.target.value, PANEL_KINDS[leftTab.value] ?? 'calibration', wf.described.value),
 )
@@ -4162,7 +4166,6 @@ watch(() => obs.obsData.value, scheduleRun)
           :loaded="wf.loaded.value"
           :level="workflowLevel"
           :step="workflowLevel === 'step' ? workflowStep : null"
-          :summary="workflowSummary"
           @enter="workflowOpen = true"
           @leave="workflowOpen = false"
           @back="workflowLevel = 'chart'"
@@ -4212,6 +4215,8 @@ watch(() => obs.obsData.value, scheduleRun)
           :study-obs-data="loadedObsFilename ?? ''"
           :parameters-offered="model.variables.value.params ?? []"
           :editing="workflowSummary.mode !== 'new_workflow' ? workflowSummary.step : null"
+          :run-tab="WORKFLOW_TAB_NAMES[leftTab] ?? 'Calibration'"
+          :next-run-new="workflowSummary.mode === 'new_workflow' || (workflowSummary.mode === 'new_step' && !workflowSummary.step)"
           :pending-delete="wf.pendingDelete.value"
           :busy="wf.busy.value"
           :running="wf.running.value"
@@ -4236,6 +4241,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @new-workflow="wf.newWorkflow()"
           @cancel-new-workflow="wf.useDefault()"
           @new-step="onNewWorkflowStep"
+          @new-step-instead="wf.newStep(PANEL_KINDS[leftTab] ?? 'calibration')"
           @draft-action="onWorkflowDraftAction"
           @configure-step="onConfigureStep"
           @simulation-made="onSimulationMade"

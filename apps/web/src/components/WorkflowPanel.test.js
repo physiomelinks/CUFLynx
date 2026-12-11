@@ -48,6 +48,13 @@ const described = {
 }
 
 const mountPanel = (props) => mount(WorkflowPanel, { props, global: { stubs } })
+// the Run workflow split button's menu: cores, write calibrated values and the partial runs
+const runMenu = (panel) => panel.find('[data-testid="workflow-run-more"]').trigger('click')
+/** Open the run menu and click one of its runs (which closes it). */
+async function runVia(panel, id) {
+  await runMenu(panel)
+  await panel.find(`[data-testid="${id}"]`).trigger('click')
+}
 
 describe('WorkflowPanel', () => {
   it('shows each step\'s kind and sources, and opens no tab for a reduction', async () => {
@@ -98,11 +105,20 @@ describe('WorkflowPanel', () => {
   })
 
   it('opens a workflow by path, and says when no library is set', async () => {
-    const panel = mountPanel({ described: { loaded: false }, moduleLibraryDirs: [] })
+    const panel = mount(WorkflowPanel, {
+      props: { described: { loaded: false }, moduleLibraryDirs: [] },
+      global: { stubs },
+      // the host's picker, whose "Open file…" reveals the path box
+      slots: { header: '<template #header="file"><button data-testid="reveal" @click="file.openFile()" /></template>' },
+    })
     expect(panel.find('[data-testid="workflow-open-settings"]').exists()).toBe(true)
+    expect(panel.find('[data-testid="workflow-path"]').exists()).toBe(false)
+    await panel.find('[data-testid="reveal"]').trigger('click')
     await panel.find('[data-testid="workflow-path"]').setValue(' /w/calibration_workflow.json ')
     await panel.find('[data-testid="workflow-open"]').trigger('click')
     expect(panel.emitted('open')).toEqual([[{ path: '/w/calibration_workflow.json' }]])
+    // opening hides the box again
+    expect(panel.find('[data-testid="workflow-path"]').exists()).toBe(false)
   })
 
   it('offers the workflow an imported archive carried', async () => {
@@ -120,8 +136,10 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-close"]').exists()).toBe(false)
   })
 
-  it("the selected step's runs say what they run without naming it again", () => {
+  it("the selected step's runs say what they run without naming it again", async () => {
     const panel = mountPanel({ described, tabs, selected: 'rest' })
+    expect(panel.find('[data-testid="workflow-run-from"]').exists()).toBe(false)
+    await runMenu(panel)
     expect(panel.find('[data-testid="workflow-run-from"]').text()).toBe('Run from here')
     expect(panel.find('[data-testid="workflow-run-to"]').text()).toBe('Run up to here')
     expect(panel.find('[data-testid="workflow-run-only"]').text()).toBe('Run only this')
@@ -140,9 +158,10 @@ describe('WorkflowPanel', () => {
   it('runs all, from the selected step, up to it, or only it', async () => {
     const panel = mountPanel({ described, tabs, selected: 'rest' })
     await panel.find('[data-testid="workflow-run"]').trigger('click')
-    await panel.find('[data-testid="workflow-run-from"]').trigger('click')
-    await panel.find('[data-testid="workflow-run-to"]').trigger('click')
-    await panel.find('[data-testid="workflow-run-only"]').trigger('click')
+    await runVia(panel, 'workflow-run-from')
+    expect(panel.find('[data-testid="workflow-run-menu"]').exists()).toBe(false)
+    await runVia(panel, 'workflow-run-to')
+    await runVia(panel, 'workflow-run-only')
     expect(panel.emitted('run').map(([w]) => w)).toEqual([
       { numCores: 1, writeCalibrated: false },
       { fromStep: 'rest', numCores: 1, writeCalibrated: false },
@@ -151,9 +170,31 @@ describe('WorkflowPanel', () => {
     ])
   })
 
+  it('is a split button: Run workflow, and a menu that closes on a click outside it', async () => {
+    const panel = mount(WorkflowPanel, { props: { described, tabs }, global: { stubs }, attachTo: document.body })
+    expect(panel.find('[data-testid="workflow-run-menu"]').exists()).toBe(false)
+    await runMenu(panel)
+    const menu = panel.find('[data-testid="workflow-run-menu"]')
+    expect(menu.text()).toContain('Cores')
+    expect(menu.text()).toContain('Write calibrated values')
+    expect(menu.find('[data-testid="workflow-run-left"]').exists()).toBe(true)
+    // with no step selected, no runs of a step
+    expect(menu.find('[data-testid="workflow-run-from"]').exists()).toBe(false)
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await panel.vm.$nextTick()
+    expect(panel.find('[data-testid="workflow-run-menu"]').exists()).toBe(false)
+    panel.unmount()
+  })
+
+  it('offers the runs of the step picked on the chart, before the selected one', async () => {
+    const panel = mountPanel({ described, tabs, selected: 'rest', picked: 'fit_a' })
+    await runVia(panel, 'workflow-run-only')
+    expect(panel.emitted('run')).toEqual([[{ only: 'fit_a', numCores: 1, writeCalibrated: false }]])
+  })
+
   it("runs what's left: the steps not run, or whose inputs changed", async () => {
     const panel = mountPanel({ described, tabs })
-    await panel.find('[data-testid="workflow-run-left"]').trigger('click')
+    await runVia(panel, 'workflow-run-left')
     expect(panel.emitted('run')).toEqual([[{ staleOnly: true, numCores: 1, writeCalibrated: false }]])
   })
 
@@ -168,12 +209,13 @@ describe('WorkflowPanel', () => {
     expect(panel.emitted('run')).toEqual([[{ numCores: 1, writeCalibrated: false }]])
     expect(panel.find('[data-testid="workflow-unset-boxes"]').exists()).toBe(false)
     // a run of one step and what it takes from says nothing of the other boxes
-    await panel.find('[data-testid="workflow-run-only"]').trigger('click')
+    await runVia(panel, 'workflow-run-only')
     expect(panel.emitted('run')[1]).toEqual([{ only: 'rest', numCores: 1, writeCalibrated: false }])
   })
 
   it('runs nothing of the open workflow while a new one is blank (#479)', async () => {
     const panel = mountPanel({ described, tabs, selected: 'rest', runBlocked: true })
+    await runMenu(panel)
     for (const id of ['workflow-run', 'workflow-run-from', 'workflow-run-only']) {
       expect(panel.find(`[data-testid="${id}"]`).attributes('disabled')).toBeDefined()
     }
@@ -184,6 +226,7 @@ describe('WorkflowPanel', () => {
   it('writes the calibrated values beside an external target unless told not to', async () => {
     const external = { ...described, plan: { target: { external_model_path: '/w/heat1d_model.py' } } }
     const panel = mountPanel({ described: external, tabs })
+    await runMenu(panel)
     const box = panel.find('[data-testid="workflow-write-calibrated"]')
     expect(box.element.checked).toBe(true)
     await panel.find('[data-testid="workflow-run"]').trigger('click')
@@ -192,12 +235,15 @@ describe('WorkflowPanel', () => {
     expect(panel.emitted('run').map(([w]) => w.writeCalibrated)).toEqual([true, false])
   })
 
-  it('writes the calibrated values beside a CellML target, not a library or array one', () => {
-    const box = (target) => mountPanel({ described: { ...described, plan: { target } }, tabs })
-      .find('[data-testid="workflow-write-calibrated"]').element.checked
-    expect(box({ cellml_model_path: '/w/inputs/model/s/lv.cellml' })).toBe(true)
-    expect(box({ module_array_path: '/w/chain_module_config.json' })).toBe(false)
-    expect(box({ module_type: 'heart', parameterisation: 'default' })).toBe(false)
+  it('writes the calibrated values beside a CellML target, not a library or array one', async () => {
+    const box = async (target) => {
+      const panel = mountPanel({ described: { ...described, plan: { target } }, tabs })
+      await runMenu(panel)
+      return panel.find('[data-testid="workflow-write-calibrated"]').element.checked
+    }
+    expect(await box({ cellml_model_path: '/w/inputs/model/s/lv.cellml' })).toBe(true)
+    expect(await box({ module_array_path: '/w/chain_module_config.json' })).toBe(false)
+    expect(await box({ module_type: 'heart', parameterisation: 'default' })).toBe(false)
   })
 
   it("links the run's provenance diagram and its graph, without drawing the diagram", () => {

@@ -200,9 +200,11 @@ describe('WorkflowDiagram', () => {
     // another box clicked moves the outline
     await c.find('[data-testid="workflow-node-sobol-1"]').trigger('click')
     expect(node.classes()).not.toContain('picked')
-    // the help (WorkflowKey) and the tooltips say so
-    const help = fs.readFileSync('src/components/WorkflowKey.vue', 'utf8').replace(/\s+/g, ' ')
-    expect(help).toContain('click a step to select it')
+    // the help behind "?" and the tooltips say so
+    expect(c.find('[data-testid="workflow-help"]').exists()).toBe(false)
+    await c.find('[data-testid="workflow-help-toggle"]').trigger('click')
+    const help = c.find('[data-testid="workflow-help"]').text().replace(/\s+/g, ' ')
+    expect(help).toContain('Click a step to select it')
     expect(help).not.toContain('change its settings ·')
     expect(node.attributes('title')).toContain('Click: select it. Double-click: open it')
   })
@@ -392,11 +394,16 @@ describe('WorkflowDiagram', () => {
 
   it('shows new steps and the arrows waiting for them dashed; double-click edits an arrow', async () => {
     const c = chart({ layout: { positions: {}, drafts: [{ id: 'new-1' }],
-      links: [{ source: 'calibration-1', target: 'new-1', key: 'fixed_from' }] }, editing: 'new-1' })
+      links: [{ source: 'calibration-1', target: 'new-1', key: 'fixed_from' }] }, editing: 'new-1',
+      runTab: 'Sensitivity' })
     const draft = c.find('[data-testid="workflow-node-new-1"]')
     expect(draft.classes()).toContain('draft')
     expect(draft.text()).toContain('run a panel to make it')
-    expect(draft.text()).toContain('next run')
+    // the new step the open tab's run makes is that box: no second placeholder
+    const label = c.find('[data-testid="workflow-next-run-label"]')
+    expect(label.text()).toBe('+')
+    expect(label.attributes('title')).toBe('Running from the Sensitivity tab makes this new step.')
+    expect(c.find('[data-testid="workflow-node-__next_run__"]').exists()).toBe(false)
     expect(c.findAll('.wf-edge.pending')).toHaveLength(1)
     await draft.trigger('click')
     expect(c.emitted('select-draft')).toEqual([['new-1']])
@@ -432,6 +439,17 @@ describe('WorkflowDiagram', () => {
   it('leaves the colour key to the bottom of the window (WorkflowKey), not the chart', () => {
     const c = chart()
     expect(c.find('.wf-key').exists()).toBe(false)
+  })
+
+  it('tells the key which categories it draws, failed among them', async () => {
+    const c = chart()
+    const last = () => c.emitted('key').at(-1)[0]
+    expect(last()).toContain('cal')
+    expect(last()).toContain('inherited')
+    expect(last()).not.toContain('failed')
+    expect(last()).not.toContain('surrogate')
+    await c.setProps({ states: { 'calibration-1': 'failed' } })
+    expect(last()).toContain('failed')
   })
 
   it('clicking the target opens it', async () => {
@@ -984,6 +1002,40 @@ describe('WorkflowDiagram', () => {
     expect(c.find('[data-testid="workflow-edge-origin:to_calibrate-calibration-1"]').exists()).toBe(true)
   })
 
+  it("names the open tab on the step its Run changes; the chip's menu makes a new step or opens settings", async () => {
+    const c = mount(WorkflowDiagram, {
+      props: { steps, editing: 'calibration-1', runTab: 'Calibration' }, attachTo: document.body })
+    const chip = c.find('[data-testid="workflow-tab-chip-calibration-1"]')
+    expect(chip.text()).toBe('✎')
+    expect(chip.attributes('title'))
+      .toBe('Running from the Calibration tab updates this step and reruns what follows it.')
+    expect(c.text()).not.toContain('next run')
+    expect(c.emitted('key').at(-1)[0]).toContain('tab')
+    await chip.trigger('click')
+    // the click opens the menu; it does not pick the box
+    expect(c.emitted('pick')).toBeUndefined()
+    expect(c.find('[data-testid="workflow-menu-new-step-instead"]').text()).toContain('Make a new step instead')
+    await c.find('[data-testid="workflow-menu-new-step-instead"]').trigger('click')
+    expect(c.emitted('new-step-instead')).toHaveLength(1)
+    await c.find('[data-testid="workflow-tab-chip-calibration-1"]').trigger('click')
+    await c.find('[data-testid="workflow-menu-open-settings"]').trigger('click')
+    expect(c.emitted('select')).toEqual([['calibration-1']])
+    c.unmount()
+  })
+
+  it("draws a dashed placeholder where the open tab's Run puts a new step", async () => {
+    const c = chart({ runTab: 'Sensitivity', nextRunNew: true })
+    const box = c.find('[data-testid="workflow-node-__next_run__"]')
+    expect(box.classes()).toContain('draft')
+    expect(c.find('[data-testid="workflow-next-run-label"]').text()).toBe('+')
+    expect(box.text()).toBe('New step')
+    expect(c.emitted('key').at(-1)[0]).toContain('next')
+    expect(c.find('[data-testid="workflow-port-__next_run__"]').exists()).toBe(false)
+    await box.trigger('click')
+    expect(c.emitted('select-draft')).toBeUndefined()
+    expect(c.find('[data-testid="workflow-tab-chip-calibration-1"]').exists()).toBe(false)
+  })
+
   it('marks the step the next run changes and the steps a delete would take', () => {
     const c = chart({ editing: 'calibration-1', doomed: ['calibration-1', 'mcmc-1'] })
     expect(c.find('[data-testid="workflow-node-calibration-1"]').classes()).toContain('editing')
@@ -1019,7 +1071,7 @@ describe('WorkflowDiagram', () => {
     expect(src).toMatch(/\.wf-box\.tocal \.wf-tag \{ color: var\(--inherited\); \}/)
     const key = fs.readFileSync('src/components/WorkflowKey.vue', 'utf8')
     expect(key).toMatch(/\.wf-key \.tocal::before \{ border-color: var\(--inherited\); \}/)
-    expect(key).toContain('<span class="k tocal">to be calibrated</span>')
+    expect(key).toContain("['tocal', 'to be calibrated']")
   })
 
   it('labels every column: inputs, model, each stage by its kinds, target, outputs', () => {

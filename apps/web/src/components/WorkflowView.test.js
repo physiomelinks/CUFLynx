@@ -181,8 +181,11 @@ describe('WorkflowView: New workflow (#479)', () => {
     expect(chart().props('steps')).toEqual(STEPS)
     expect(v.find('[data-testid="workflow-new-blank"]').exists()).toBe(false)
 
-    await v.find('[data-testid="workflow-new"]').trigger('click')
+    // "New workflow…" is one of the picker's actions
+    v.findComponent({ name: 'Select' }).vm.$emit('update:modelValue', 'action:new')
+    await v.vm.$nextTick()
     expect(v.emitted('new-workflow')).toEqual([[]])
+    expect(v.emitted('open-workflow')).toBeUndefined()
     // the store sets the target; the view follows it
     await v.setProps({ target: { mode: 'new_workflow' } })
     expect(chart().props()).toMatchObject({ steps: [], layout: null, figures: [], origins: null,
@@ -607,14 +610,17 @@ describe('WorkflowView: Calibrate these', () => {
 describe('WorkflowView: the picked step\'s views', () => {
   it("a box picked on the chart offers its Output plots, Progress, Analysis and details", async () => {
     const steps = [{ id: 'calibration-3' }, { id: 'hand', kind: 'set', set: [] }]
-    const v = view({ steps, states: { 'calibration-3': 'running' } })
-    // there before anything is picked, its buttons off: picking fills it in
-    expect(v.find('[data-testid="workflow-picked-bar"]').text()).toContain('Pick a step')
-    expect(v.find('[data-testid="workflow-picked-progress"]').attributes('disabled')).toBeDefined()
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps, states: { 'calibration-3': 'running' } },
+      // the chart's row above it carries the view's tools for the picked step
+      global: { stubs: { ...stubs, WorkflowDiagram: { name: 'WorkflowDiagram', template: '<div><slot name="bar" /></div>' } } },
+    })
+    // nothing until a step is picked
+    expect(v.find('[data-testid="workflow-picked-bar"]').exists()).toBe(false)
     v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('pick', 'calibration-3')
     await flushPromises()
     // the bar acts on the picked box, which the chart marks: it does not name it again
-    expect(v.find('[data-testid="workflow-picked-bar"]').text()).not.toContain('Pick a step')
+    expect(v.find('[data-testid="workflow-picked-bar"]').text()).not.toContain('calibration-3')
     await v.find('[data-testid="workflow-picked-progress"]').trigger('click')
     await v.find('[data-testid="workflow-picked-analysis"]').trigger('click')
     expect(v.emitted('open-step')).toEqual([['calibration-3', 'progress'], ['calibration-3', 'analysis']])
@@ -623,7 +629,44 @@ describe('WorkflowView: the picked step\'s views', () => {
     // a set step has no plots of its own: only its details
     v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('pick', 'hand')
     await flushPromises()
-    expect(v.find('[data-testid="workflow-picked-progress"]').attributes('disabled')).toBeDefined()
-    expect(v.find('[data-testid="workflow-picked-details"]').attributes('disabled')).toBeUndefined()
+    expect(v.find('[data-testid="workflow-picked-progress"]').exists()).toBe(false)
+    expect(v.find('[data-testid="workflow-picked-details"]').exists()).toBe(true)
+  })
+})
+
+describe('WorkflowView: the workflow picker and Open', () => {
+  it('opens a picked workflow or starts one; Open ▾ opens one from elsewhere', async () => {
+    const file = { openFile: vi.fn(), upload: vi.fn(), history: vi.fn() }
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, openPath: '/w/a.json',
+        workflows: [{ path: '/w/a.json', name: 'a', steps: [] }, { path: '/w/b.json', name: 'b', steps: [] }] },
+      global: { stubs: { ...stubs, WorkflowPanel: {
+        setup: () => ({ file }),
+        template: '<div><slot name="header" v-bind="file" /></div>',
+      } } },
+      attachTo: document.body,
+    })
+    const pick = () => v.findComponent({ name: 'Select' })
+    expect((pick().props('options') ?? pick().vm.$attrs.options).map((o) => o.value)).toEqual([
+      '/w/a.json', '/w/b.json', 'action:new'])
+    pick().vm.$emit('update:modelValue', '/w/b.json')
+    pick().vm.$emit('update:modelValue', '/w/a.json')
+    expect(v.emitted('open-workflow')).toEqual([['/w/b.json']])
+    for (const id of ['workflow-open-path', 'workflow-upload-pick', 'workflow-reopen-run']) {
+      expect(v.find(`[data-testid="${id}"]`).exists()).toBe(false)
+      await v.find('[data-testid="workflow-open-menu"]').trigger('click')
+      await v.find(`[data-testid="${id}"]`).trigger('click')
+      // each closes the menu
+      expect(v.find(`[data-testid="${id}"]`).exists()).toBe(false)
+    }
+    expect(file.openFile).toHaveBeenCalledTimes(1)
+    expect(file.upload).toHaveBeenCalledTimes(1)
+    expect(file.history).toHaveBeenCalledTimes(1)
+    // a click elsewhere closes it too
+    await v.find('[data-testid="workflow-open-menu"]').trigger('click')
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await v.vm.$nextTick()
+    expect(v.find('[data-testid="workflow-open-path"]').exists()).toBe(false)
+    v.unmount()
   })
 })
