@@ -121,6 +121,32 @@ describe('WorkflowEdgeDetail', () => {
     expect(calibrateValue).toHaveBeenCalledWith({ name: 'm/delta', min: 0.02, max: 2, step: null })
   })
 
+  it('keeps a derived value only by setting it by hand or calibrating it (Q-0358)', async () => {
+    const DERIVED = { id: 'derived', title: 'Values from data', mark: 'derived', values: [
+      { name: 'heart/E_ratio', value: 0.8, units: '', note: 'from derivation lv_e', origin: 'derived',
+        data_reference: '', reason: '', calibrated_by: [], derivation: 'lv_e' },
+      { name: 'm/k', value: 2, units: '', note: '', origin: 'derived', data_reference: 'k.csv',
+        reason: '', calibrated_by: [], derivation: '' }] }
+    const saveOrigin = vi.fn().mockResolvedValue('')
+    const d = mountIt({ origin: DERIVED, boxes: [DERIVED], originKinds: KINDS, saveOrigin,
+      calibrateValue: vi.fn() })
+    // only values no derivation sets are ticked for several at once
+    expect(d.find('[data-testid="workflow-origin-tick-heart/E_ratio"]').exists()).toBe(false)
+    expect(d.find('[data-testid="workflow-origin-tick-m/k"]').exists()).toBe(true)
+    await d.find('[data-testid="workflow-origin-edit-heart/E_ratio"]').trigger('click')
+    expect(d.find('[data-testid="workflow-origin-derived"]').text()).toContain('lv_e')
+    const options = d.findAll('[data-testid="workflow-origin-kind"] option').map((o) => o.element.value)
+    expect(options).toEqual(['set_by_hand', 'calibrate'])
+    await d.find('[data-testid="workflow-origin-reason"]').setValue('a measured ratio')
+    await d.find('[data-testid="workflow-origin-form"]').trigger('submit')
+    await flushPromises()
+    expect(saveOrigin).toHaveBeenCalledWith({ name: 'heart/E_ratio', origin: 'set_by_hand',
+      dataReference: '', reason: 'a measured ratio', value: null })
+    // a value from data that no derivation sets keeps every way of being set
+    await d.find('[data-testid="workflow-origin-edit-m/k"]').trigger('click')
+    expect(d.findAll('[data-testid="workflow-origin-kind"] option').length).toBeGreaterThan(2)
+  })
+
   it("offers Faraday's constant as one, with its CODATA value and reference (#517)", async () => {
     const saveOrigin = vi.fn().mockResolvedValue('')
     const box = { ...UNRECORDED, values: [
