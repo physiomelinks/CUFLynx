@@ -11,14 +11,16 @@
  * changed from its details);
  * drag it to move it (to another row, or further right: never left of what it takes from,
  * so every arrow still points right); drag from the handle on its right edge onto another
- * box to draw an arrow (`connect`), and double-click an arrow to change what it passes
- * (`edit-edge`); the bin deletes it. New steps not yet run (`drafts`) are dashed boxes,
+ * box to draw an arrow (`connect`); click an arrow to select it, double-click it to change
+ * what it passes (`edit-edge`), and right-click it or press Delete on it selected to remove it
+ * (`remove-edge`: everything it passes, after a confirmation); the bin deletes a box. New steps not yet run (`drafts`) are dashed boxes,
  * and arrows to or from them dashed until a run makes them steps. The step the next run
  * changes or makes is outlined, and the steps a delete would take with it (`doomed`) are
  * marked until it is confirmed or cancelled. A right-click opens a menu: on a step, its
  * settings, a run of it alone or from it (`run-only`, `run-from`), inspect, copy, rename,
  * delete;
- * on a new step, configure or delete; on empty space, a new step there, as a drop makes.
+ * on a new step, configure or delete; on an arrow drawn between steps, edit or remove it; on
+ * empty space, a new step there, as a drop makes.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
@@ -74,7 +76,9 @@ const props = defineProps({
 const emit = defineEmits(['select', 'open', 'pick', 'key', 'new-step-instead', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
   'name-column', 'shift-columns',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
-  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction'])
+  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction',
+  // an arrow's Remove (its menu, or Delete on it selected): {source, target, keys}
+  'remove-edge'])
 
 const W = 250
 const H = 78
@@ -716,9 +720,11 @@ const edges = computed(() =>
   }),
 )
 
-// The arrow lit: the one under the pointer, else the one whose detail is open (`active`).
+// The arrow lit: the one under the pointer, else the one whose detail is open (`active`);
+// the arrow selected (a click on one drawn between steps) stays lit.
 const hovered = ref(null)
 function isLit(e) {
+  if (isSelected(e)) return true
   if (hovered.value) return hovered.value === e.id
   const a = props.active
   return !!a && a.source === e.from && a.target === e.to && a.key === e.key
@@ -741,17 +747,63 @@ function editable(e) {
   return DRAWN.includes(e.key) && (e.kind === 'step' || e.kind === 'pending')
 }
 
+// The arrow drawn between steps last clicked ({from, to}), lit: Delete removes it. Picking
+// a box or the chart's empty space lets it go.
+const selectedArrow = ref(null)
+function isSelected(e) {
+  const a = selectedArrow.value
+  return !!a && !e.folded && editable(e) && a.from === e.from && a.to === e.to
+}
+/** What the arrow from -> to passes that was drawn on the chart: its keys, pending or not. */
+function arrowKeys(from, to) {
+  const keys = links.value.filter((e) => e.from === from && e.to === to && !e.folded && editable(e))
+    .map((e) => e.key)
+  return [...new Set(keys)]
+}
+// an arrow taken away (removed, or a step at an end deleted) is no longer selected
+watch(links, () => {
+  const a = selectedArrow.value
+  if (a && !arrowKeys(a.from, a.to).length) selectedArrow.value = null
+})
+
+function editEdge(e) {
+  emit('edit-edge', { source: e.from, target: e.to, key: e.key, pending: e.kind === 'pending' })
+}
+/** Remove the arrow from -> to: everything drawn along it, once confirmed (the host asks). */
+function removeArrow(from, to) {
+  const keys = arrowKeys(from, to)
+  if (!keys.length || props.busy) return
+  emit('remove-edge', { source: from, target: to, keys })
+}
+
 function onEdgeClick(e) {
   // an arrow to or from a folded column stands for several: show the steps to choose one
   if (e.folded) return
-  if (editable(e)) emit('edit-edge', { source: e.from, target: e.to, key: e.key, pending: e.kind === 'pending' })
-  else if (e.kind === 'origin') emit('origin', e.from.replace(/^origin:/, ''))
+  if (editable(e)) {
+    selectedArrow.value = { from: e.from, to: e.to }
+    return
+  }
+  selectedArrow.value = null
+  if (e.kind === 'origin') emit('origin', e.from.replace(/^origin:/, ''))
   else emit('edge', { source: e.from, target: e.to, key: e.key, files: e.files ?? null })
 }
 
 function onEdgeDblclick(e) {
-  onEdgeClick(e)
+  if (!e.folded && editable(e)) editEdge(e)
+  else onEdgeClick(e)
 }
+
+/** Delete or Backspace on the selected arrow removes it (not while typing, nor in a dialog). */
+function onArrowKey(event) {
+  if (!selectedArrow.value || menu.value || (event.key !== 'Delete' && event.key !== 'Backspace')) return
+  const el = event.target
+  if (el?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el?.tagName)
+      || el?.closest?.('[role="dialog"]')) return
+  event.preventDefault()
+  removeArrow(selectedArrow.value.from, selectedArrow.value.to)
+}
+onMounted(() => window.addEventListener('keydown', onArrowKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onArrowKey))
 
 // -- moving a box: drag it; it goes to the column and row it is dropped in ---------------
 const chart = ref(null)
@@ -957,6 +1009,7 @@ function onBoxClick(step) {
     return
   }
   if (step.placeholder) return
+  selectedArrow.value = null
   if (step.draft) {
     openBox(step)
   } else {
@@ -1058,6 +1111,7 @@ const panning = ref(null) // {x, y, left, top, id} while the chart is held
 
 function onPanStart(event) {
   if (event.button !== 0 || event.target.closest('.wf-node, .wf-hit, .wf-figure, .wf-origin, .wf-port, .wf-summary, .wf-fold')) return
+  selectedArrow.value = null
   const el = pan.value
   panning.value = { x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop,
                     id: event.pointerId }
@@ -1204,7 +1258,19 @@ function menuItems(event) {
         act: () => emit('delete', step.id) },
     ]
   }
-  // another box or an arrow has its own clicks; empty space adds a step where a drop would
+  // an arrow drawn between steps: change it, or remove it (it is selected, so it is lit)
+  const hit = event.target.closest?.('.wf-hit')
+  const edge = hit ? edges.value.find((e) => e.id === hit.getAttribute('data-edge')) : null
+  if (edge) {
+    if (edge.folded || !editable(edge)) return []
+    selectedArrow.value = { from: edge.from, to: edge.to }
+    return [
+      { id: 'edit-arrow', label: 'Edit…', icon: 'pi pi-pencil', act: () => editEdge(edge) },
+      { id: 'remove-arrow', label: 'Remove', icon: 'pi pi-trash', danger: true, disabled: props.busy,
+        title: 'Stop passing everything along this arrow', act: () => removeArrow(edge.from, edge.to) },
+    ]
+  }
+  // another box has its own clicks; empty space adds a step where a drop would
   if (event.target.closest?.('.wf-box, .wf-hit, .wf-port')) return []
   const p = chartPoint(event)
   const zone = zoneAt(p.x, p.y)
@@ -1303,7 +1369,7 @@ onBeforeUnmount(closeMenu)
           <li>Drag the chart to move along it; Ctrl/⌘ + scroll or the buttons zoom.</li>
           <li>Click a step to select it; double-click to open it and see its results (Details there changes its settings).</li>
           <li>Drag a step to move it; drag from its right-hand handle onto another to draw an arrow.</li>
-          <li>Double-click an arrow to change what it passes; the bin deletes it.</li>
+          <li>Click an arrow to select it, double-click it to change what it passes; right-click it, or press Delete on it selected, to remove it.</li>
           <li>Right-click a step to run, copy, rename or delete it, or empty space in a column to add a step.</li>
           <li>Double-click a stage's name to rename it.</li>
         </ul>
@@ -1409,13 +1475,14 @@ onBeforeUnmount(closeMenu)
             :d="e.d"
             class="wf-hit"
             :data-testid="`workflow-edge-${e.from}-${e.to}`"
+            :data-edge="e.id"
             @mouseenter="hovered = e.id"
             @mouseleave="hovered = null"
             @click.stop="onEdgeClick(e)"
             @dblclick.stop="onEdgeDblclick(e)"
           >
             <title v-if="e.folded">{{ e.from }} → {{ e.to }}: arrows to or from a folded stage. Click its box to show them.</title>
-            <title v-else>{{ e.from }} → {{ e.to }}: {{ LONG_WORDS[e.key] ?? e.key }}.{{ e.kind === 'pending' ? ' Waiting for the new step to run.' : ' Click to see what passes.' }}{{ DRAWN.includes(e.key) && (e.kind === 'step' || e.kind === 'pending') ? ' Double-click to change it.' : '' }}</title>
+            <title v-else>{{ e.from }} → {{ e.to }}: {{ LONG_WORDS[e.key] ?? e.key }}.{{ e.kind === 'pending' ? ' Waiting for the new step to run.' : '' }}{{ editable(e) ? ' Click to select it, double-click to change it; right-click or Delete removes it.' : (e.kind === 'pending' ? '' : ' Click to see what passes.') }}</title>
           </path>
         </g>
       </svg>

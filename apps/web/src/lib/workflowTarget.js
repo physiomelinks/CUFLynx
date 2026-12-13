@@ -13,6 +13,13 @@
  * So a second calibration is never made by accident: it has to be asked for.
  */
 
+/** What an arrow drawn on the chart passes, by its key, in the words of its dialog and its
+ * Remove's confirmation. */
+export const LINK_LABELS = { fixed_from: 'fixed values', priors_from: 'a prior',
+  start_from: 'a start point', result_from: 'the point it is analysed at',
+  emulator_from: 'its emulator', sensitivity_from: 'its sensitivity indices',
+  params_for_id_from: 'the parameters it chose', combine_from: 'a parameter set to choose from' }
+
 /** CA's step kind each left tab's panel makes, by the tab's id. */
 export const PANEL_KINDS = {
   calibration: 'calibration',

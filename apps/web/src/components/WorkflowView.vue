@@ -11,7 +11,8 @@
  * to move it,
  * delete it. "New step" puts a new box on the chart, to place and draw arrows to; the next
  * run, of whatever kind, makes it a step of that kind. Arrows are drawn from a box's handle
- * and changed by double-clicking them (WorkflowLinkEditor). Right-clicking a step runs it
+ * and changed by double-clicking them (WorkflowLinkEditor); an arrow's Remove (its right-click
+ * menu, or Delete on it selected) stops all it passes once confirmed. Right-clicking a step runs it
  * (alone or from it, through the panel's own run), changes its settings, inspects, renames (in
  * its details window)
  * or deletes it; right-clicking empty space in a column adds a step there.
@@ -37,7 +38,7 @@ import WorkflowSweepForm from './WorkflowSweepForm.vue'
 import WorkflowChooseParamsForm from './WorkflowChooseParamsForm.vue'
 import { deleteLines, revertWords } from '../lib/workflowDelete.js'
 import WorkflowDraftChoice from './WorkflowDraftChoice.vue'
-import { modelShort } from '../lib/workflowTarget'
+import { LINK_LABELS, modelShort } from '../lib/workflowTarget'
 import { stepValueNotes } from '../lib/workflowOverwrites'
 
 defineOptions({ inheritAttrs: false })
@@ -214,6 +215,28 @@ function onEditEdge({ source, target }) {
 }
 async function onEdit(action, ...args) {
   editError.value = props.editor ? await props.editor[action](...args) : 'editing is not available'
+}
+
+// An arrow's Remove waiting for a confirmation ({source, target, keys}), and whether it is
+// being carried out.
+const removingArrow = ref(null)
+const unlinking = ref(false)
+const removingWords = computed(() => (removingArrow.value?.keys ?? [])
+  .map((k) => LINK_LABELS[k] ?? k).join(', '))
+/** Remove the confirmed arrow: each thing it passes in turn (pending ones too), through the
+ * arrow dialog's own Stop passing this; the first refusal stops it and is shown. */
+async function confirmUnlink() {
+  const a = removingArrow.value
+  if (!a) return
+  unlinking.value = true
+  let why = props.editor ? '' : 'editing is not available'
+  for (const key of a.keys) {
+    if (why) break
+    why = await props.editor.unlink({ source: a.source, target: a.target, key })
+  }
+  unlinking.value = false
+  removingArrow.value = null
+  editError.value = why
 }
 
 // The step prep box (New step), the model box whose choice is open, and the Set values by
@@ -644,6 +667,36 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           </div>
         </Message>
         <Message
+          v-if="removingArrow"
+          severity="warn"
+          :closable="false"
+          data-testid="workflow-confirm-unlink"
+        >
+          Remove the arrow <strong>{{ removingArrow.source }} → {{ removingArrow.target }}</strong>?
+          {{ removingArrow.target }} stops taking
+          <span data-testid="workflow-unlink-keys">{{ removingWords }}</span> from
+          {{ removingArrow.source }}.
+          <div class="wv-confirm">
+            <Button
+              label="Remove"
+              size="small"
+              severity="danger"
+              outlined
+              :disabled="busy || running || unlinking"
+              data-testid="workflow-confirm-unlink-yes"
+              @click="confirmUnlink"
+            />
+            <Button
+              label="Cancel"
+              size="small"
+              text
+              :disabled="unlinking"
+              data-testid="workflow-confirm-unlink-no"
+              @click="removingArrow = null"
+            />
+          </div>
+        </Message>
+        <Message
           v-if="editError"
           severity="error"
           closable
@@ -744,6 +797,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @place="({ node, col, row }) => onEdit('place', node, col, row)"
           @connect="onConnect"
           @edit-edge="onEditEdge"
+          @remove-edge="(a) => (removingArrow = a)"
           @select-draft="onSelectDraft"
           @refused="(why) => (editError = why)"
           @notice="(what) => (editNotice = what)"

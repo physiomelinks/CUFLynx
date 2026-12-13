@@ -3,8 +3,9 @@
  * An arrow of the workflow chart: everything the target step takes from the source, each as
  * a card (WorkflowArrowKey) showing what passes now (read from the run) with its options and
  * a way to stop passing it, and "Pass more": the other things CA lets the target take from
- * the source, added from a menu. Opened by clicking or double-clicking an arrow, and when an
- * arrow drawn from a box's handle is dropped on another box (nothing passed yet).
+ * the source, added from a menu. Opened by double-clicking an arrow (or its right-click
+ * menu's Edit…), and when an arrow drawn from a box's handle is dropped on another box
+ * (nothing passed yet).
  *
  * What an arrow can be comes from CA (describe's link_kinds), and CA checks every change:
  * its reason for refusing is shown here, and nothing changes.
@@ -12,7 +13,7 @@
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { computed, ref, watch } from 'vue'
-import { linkChoices, linkEntry, referencesOf } from '../lib/workflowTarget'
+import { LINK_LABELS, linkChoices, linkEntry, referencesOf } from '../lib/workflowTarget'
 import WorkflowArrowKey from './WorkflowArrowKey.vue'
 
 const props = defineProps({
@@ -38,9 +39,7 @@ const emit = defineEmits(['close'])
 
 const DRAWN = ['fixed_from', 'priors_from', 'start_from', 'result_from', 'emulator_from',
   'sensitivity_from', 'params_for_id_from']
-const LABELS = { fixed_from: 'fixed values', priors_from: 'a prior', start_from: 'a start point',
-  result_from: 'the point it is analysed at', emulator_from: 'its emulator',
-  sensitivity_from: 'its sensitivity indices', params_for_id_from: 'the parameters it chose' }
+const LABELS = LINK_LABELS
 
 const byId = computed(() => Object.fromEntries(props.steps.map((s) => [s.id, s])))
 const source = computed(() => byId.value[props.arrow?.source] ?? null)
