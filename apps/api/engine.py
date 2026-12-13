@@ -1035,8 +1035,12 @@ class SimulationEngine:
             "in_box": bool(in_box),
         }
 
-    def reset(self) -> None:
+    def reset(self, forget_ca: bool = True) -> None:
         """Drop all cached helpers/runners (used between tests).
+
+        ``forget_ca`` False keeps the imported CA modules: a solver or seed change
+        needs new helpers, not a new CA, and purging CA under requests that are
+        importing it can leave the process with a mix of two checkouts (#583).
 
         Stops the worker too: its caches are the same caches, and it holds an
         imported copy of CA that a reset is usually trying to be rid of.
@@ -1056,7 +1060,8 @@ class SimulationEngine:
         Anything a caller keeps a reference to across a CA-dir change is its own to
         discard.
         """
-        ca_imports.reset_cache()
+        if forget_ca:
+            ca_imports.reset_cache()
         with self._lock:
             self._helpers.clear()
             self._runners.clear()
