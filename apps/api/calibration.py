@@ -51,9 +51,19 @@ def study_popen_kwargs(config: dict) -> dict:
     return {"cwd": step["run_dir"]}
 
 
-def _warn_no_mpiexec(num_cores: int) -> None:
+def _warn_no_mpiexec(num_cores: int, python: str | None = None) -> None:
     """Warn (to the server log) that a requested parallel run fell back to a
-    single core because ``mpiexec`` is not installed."""
+    single core because no ``mpiexec`` matching ``python``'s mpi4py was found."""
+    mismatch = _launch_mismatch.get(python or "")
+    if mismatch:
+        print(
+            f"warning: num_cores={num_cores} requested but {mismatch}; running on a "
+            "single core instead. Install a launcher of the same MPI, or put it first "
+            "on PATH, to enable parallel runs.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
     print(
         f"warning: num_cores={num_cores} requested but 'mpiexec' was not found "
         "on PATH; running on a single core instead. Install an MPI runtime "
@@ -85,26 +95,109 @@ def resolve_mpiexec(python: str | None) -> str | None:
     raises TypeError and the caller's num_cores>1 request dies as an HTTP 500,
     which is exactly what the mpiexec-missing fallback exists to prevent.
 
+    The launcher must also be of the same MPI as ``python``'s mpi4py. When the
+    runtime's family is known, the launchers are tried in order -- the
+    interpreter's bindirs, the directory of the ``mpicc`` mpi4py was built with,
+    then every ``mpiexec`` / ``mpirun`` on PATH -- and the first of that family
+    is taken. A launcher of another MPI is never returned: an MPICH ``mpiexec``
+    starting an Open MPI mpi4py starts N singletons, each running the whole
+    analysis on its own and racing the others on its output dir. Then this
+    returns None and :func:`_warn_no_mpiexec` names the mismatch.
+
     Returns the launcher path, or None when none can be found.
     """
+    return _choose_mpiexec(python)[0]
+
+
+#: ``{python: why no launcher was taken}`` of the last resolution that found only
+#: launchers of another MPI, for :func:`_warn_no_mpiexec`.
+_launch_mismatch: dict[str, str] = {}
+
+#: ``{(probe, arg): result}``: each family probe is a subprocess, and a run would
+#: otherwise pay several each time. Cleared by :func:`reset_python_cache`.
+_mpi_probes: dict = {}
+
+
+def _probed(probe, arg: str):
+    """``probe(arg)``, once per process (until :func:`reset_python_cache`)."""
+    key = (probe, arg)
+    if key not in _mpi_probes:
+        _mpi_probes[key] = probe(arg)
+    return _mpi_probes[key]
+
+
+def _choose_mpiexec(python: str | None) -> tuple[str | None, str | None]:
+    """``(launcher, nearest)``: the launcher :func:`resolve_mpiexec` returns, and
+    the first one it looked at (for the picker to name when none matched)."""
     if not python:
         # Packaged app, no external interpreter: the ranks are the bundle itself,
         # loading the bundle's MPICH. Prefer the MPICH Hydra launcher bundled
         # beside the app so launcher and runtime are the same MPI by construction;
         # a PATH mpiexec from a different MPI (e.g. system Open MPI) would abort
         # every rank at MPI_Init with "unsupported PMI version PMIx".
-        return bundled_mpiexec() or shutil.which("mpiexec")
+        found = bundled_mpiexec() or shutil.which("mpiexec")
+        return found, found
     # `python` may be a bare command name; resolve it to a real path first so
     # that its directory is meaningful.
     exe = python if os.sep in python else (shutil.which(python) or python)
-    for bindir in _interpreter_bindirs(exe):
+    own = _launchers_in(_interpreter_bindirs(exe))
+    _launch_mismatch.pop(python, None)
+    runtime = _probed(_runtime_family, python)
+    if not runtime:
+        # mpi4py will not say which MPI it is: the launcher beside it, else PATH's
+        found = own[0] if own else shutil.which("mpiexec")
+        return found, found
+    seen: list[tuple[str, str]] = []
+    for launcher in _launcher_candidates(python, own):
+        family = _probed(_launcher_family, launcher)
+        if family == runtime:
+            return launcher, launcher
+        seen.append((launcher, family or "unrecognised"))
+    # one in the interpreter's own environment that will not say what it is: the old rule
+    unread = next((launcher for launcher in own if not _probed(_launcher_family, launcher)),
+                  None)
+    if unread:
+        return unread, unread
+    if not seen:
+        return None, None
+    found = ", ".join(f"{path} ({family})" for path, family in seen)
+    _launch_mismatch[python] = (f"mpi4py in {python} uses {runtime} and no {runtime} "
+                                f"launcher was found (found {found})")
+    return None, seen[0][0]
+
+
+def _launchers_in(dirs) -> list[str]:
+    """Every ``mpiexec`` / ``mpirun`` in ``dirs``, in order."""
+    found: list[str] = []
+    for bindir in dirs:
         for name in ("mpiexec", "mpirun"):
             # shutil.which(path=...) confines the search to that one dir and
             # still handles Windows extensions + the exec bit.
-            found = shutil.which(name, path=str(bindir))
-            if found:
-                return found
-    return shutil.which("mpiexec")
+            hit = shutil.which(name, path=str(bindir))
+            if hit and hit not in found:
+                found.append(hit)
+    return found
+
+
+def _launcher_candidates(python: str, own: list[str]):
+    """The launchers that may match ``python``'s mpi4py, nearest first: its own
+    bindirs, beside the ``mpicc`` mpi4py was built with, then PATH's (all of them,
+    its first ``mpiexec`` first)."""
+    seen: set[str] = set()
+
+    def fresh(paths):
+        for path in paths:
+            if path and path not in seen:
+                seen.add(path)
+                yield path
+
+    yield from fresh(own)
+    compiler_dir = _probed(_mpi4py_compiler_dir, python)
+    if compiler_dir:
+        yield from fresh(_launchers_in([compiler_dir]))
+    yield from fresh([shutil.which("mpiexec")])
+    yield from fresh(_launchers_in(p for p in os.environ.get("PATH", os.defpath).split(os.pathsep)
+                                   if p))
 
 
 def _interpreter_bindirs(exe: str) -> list[Path]:
@@ -367,6 +460,24 @@ def _runtime_family(path: str) -> str:
     return _mpi_family(out.stdout) if out.returncode == 0 else ""
 
 
+def _mpi4py_compiler_dir(path: str) -> str:
+    """The directory of the ``mpicc`` ``path``'s mpi4py was built with, or "" (a
+    wheel records none). Its launcher is of the same MPI. Probed as
+    :func:`_runtime_family` is, for the same reason."""
+    try:
+        out = subprocess.run(
+            [path, "-c", "import mpi4py;print(mpi4py.get_config().get('mpicc', ''))"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env=subprocess_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    mpicc = out.stdout.strip().split()[0] if out.returncode == 0 and out.stdout.strip() else ""
+    return os.path.dirname(mpicc) if os.path.isabs(mpicc) else ""
+
+
 def _interpreter_mpi(path: str, has_mpi4py: bool = True) -> tuple[bool, str | None]:
     """Whether picking ``path`` actually enables multi-core runs, plus the
     launcher :func:`resolve_mpiexec` would use for it.
@@ -391,12 +502,13 @@ def _interpreter_mpi(path: str, has_mpi4py: bool = True) -> tuple[bool, str | No
     if not has_mpi4py:
         # No mpi4py, no multi-core, whatever launchers are lying around.
         return False, resolve_mpiexec(path)
-    launcher = resolve_mpiexec(path)
+    launcher, nearest = _choose_mpiexec(path)
     if not launcher:
-        return False, None
+        # only launchers of another MPI: named, so the picker can say which it found
+        return False, nearest
 
-    runtime = _runtime_family(path)
-    launcher_family = _launcher_family(launcher)
+    runtime = _probed(_runtime_family, path)
+    launcher_family = _probed(_launcher_family, launcher)
     if runtime and launcher_family:
         return runtime == launcher_family, launcher
 
@@ -482,6 +594,7 @@ def reset_python_cache() -> None:
     """
     global _python_cache
     _python_cache = None
+    _mpi_probes.clear()
 
 
 def list_python_interpreters(refresh: bool = False) -> list[dict]:
@@ -489,6 +602,7 @@ def list_python_interpreters(refresh: bool = False) -> list[dict]:
     global _python_cache
     if _python_cache is not None and not refresh:
         return _python_cache
+    _mpi_probes.clear()  # a refresh asks again which MPI each launcher and mpi4py is
     result = []
     seen: set[str] = set()
     # The interpreter the user actually chose comes first and is always probed,
@@ -636,7 +750,7 @@ class CalibrationManager:
         if num_cores > 1:
             mpiexec = resolve_mpiexec(python)
             if mpiexec is None:
-                _warn_no_mpiexec(num_cores)
+                _warn_no_mpiexec(num_cores, python)
                 return base
             return [mpiexec, "-n", str(num_cores), *base]
         return base

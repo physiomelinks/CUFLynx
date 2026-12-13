@@ -120,7 +120,7 @@ class UQManager:
         if num_cores > 1:
             mpiexec = resolve_mpiexec(python)
             if mpiexec is None:
-                _warn_no_mpiexec(num_cores)
+                _warn_no_mpiexec(num_cores, python)
                 return base
             return [mpiexec, "-n", str(num_cores), *base]
         return base
