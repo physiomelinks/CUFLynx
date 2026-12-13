@@ -21,7 +21,8 @@ const props = defineProps({
   // The clicked external figure ({id, description, command, reads, writes}), or null.
   figure: { type: Object, default: null },
   // The clicked box of values by origin ({id, title, mark, values: [{name, value, units, note,
-  // calibrated_by, estimated_by, origin, data_reference, reason}]}).
+  // calibrated_by, estimated_by, origin, data_reference, reason, set_in, used_by, in_target,
+  // replaced_by: [{step, how}], use}]}).
   origin: { type: Object, default: null },
   // Every box of values by origin, to say where an edited value has gone.
   boxes: { type: Array, default: () => [] },
@@ -38,8 +39,8 @@ const props = defineProps({
   // derivation (Q-0337; PythonDerivationForm), null when it cannot be written
   pythonDerivations: { type: Object, default: null },
 })
-// step: a step id named in "calibrated, estimated or set in", to open that step; edit-step: the set step a
-// value is set in, to open its form (#517); open-origin: a box id
+// step: a step id named under "used in" or "set in, then replaced by", to open that step; edit-step: a set
+// step a value is set or reset in, to open its form (#517); open-origin: a box id
 const emit = defineEmits(['close', 'step', 'edit-step', 'open-origin'])
 
 
@@ -156,6 +157,8 @@ async function save() {
 // -- several values at once (#517): tick them, then one way for all of them --------------
 const ticked = ref([])
 const editable = (r) => !(r.set_in ?? []).length
+// the set steps that reset a value another source gives
+const resets = (r) => (r.replaced_by ?? []).filter((x) => x.how === 'reset').map((x) => x.step)
 // a derived value, or an obs_data input, is kept one at a time, from its own form
 const tickable = computed(() => (props.origin?.values ?? [])
   .filter((r) => editable(r) && !keepsOnly(r)).map((r) => r.name))
@@ -281,7 +284,9 @@ function splitName(qname) {
     <template v-if="origin">
       <p class="ed-hint">
         Each value's origin and its reason or data reference come from the model's parameters
-        files; a step named under "calibrated, estimated or set in" fits it.
+        files. "Used in" names the steps whose model uses a value (one the final model does not
+        keep is marked "replaced in the final model"); "set in, then replaced by" the set step
+        that gives it and the steps that replace it by calibration, estimation or a reset.
         <template v-if="originKinds.length">Edit sets a value by hand, records where it is from,
           or sends it to be calibrated; the value then moves to its box.</template>
       </p>
@@ -354,7 +359,7 @@ function splitName(qname) {
               @change="tickAll($event.target.checked)"
             />
           </th>
-          <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>calibrated, estimated or set in</th>
+          <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>used in</th><th>set in, then replaced by</th>
           <th v-if="originKinds.length" />
         </tr>
         <template v-for="r in origin.values" :key="r.name">
@@ -373,7 +378,33 @@ function splitName(qname) {
             </td>
             <td class="ed-num-cell">{{ fmtSci(r.value) }}</td><td class="ed-units">{{ r.units }}</td>
             <td class="ed-hint ed-why">{{ r.note }}</td>
-            <td class="ed-steps">
+            <td class="ed-steps" :title="r.use || null">
+              <a
+                v-for="s in r.used_by ?? []"
+                :key="`use-${s}`"
+                href="#"
+                class="ed-step"
+                title="Its model uses this value"
+                :data-testid="`workflow-origin-used-in-${s}`"
+                @click.prevent="emit('step', s)"
+              >{{ s }}</a>
+              <span
+                v-if="r.in_target === false"
+                class="ed-hint ed-replaced"
+                :data-testid="`workflow-origin-not-kept-${r.name}`"
+              >replaced in the final model</span>
+            </td>
+            <td class="ed-steps" :title="r.use || null">
+              <a
+                v-for="s in r.set_in ?? []"
+                :key="`set-${s}`"
+                href="#"
+                class="ed-step"
+                title="Set by hand in this step: open its form to change it"
+                :data-testid="`workflow-origin-set-in-${s}`"
+                @click.prevent="emit('edit-step', s)"
+              >{{ s }}</a>
+              <span v-if="r.calibrated_by?.length" class="ed-how">calibrated</span>
               <a
                 v-for="s in r.calibrated_by ?? []"
                 :key="s"
@@ -382,6 +413,7 @@ function splitName(qname) {
                 :data-testid="`workflow-origin-step-${s}`"
                 @click.prevent="emit('step', s)"
               >{{ s }}</a>
+              <span v-if="r.estimated_by?.length" class="ed-how">estimated</span>
               <a
                 v-for="s in r.estimated_by ?? []"
                 :key="`est-${s}`"
@@ -391,13 +423,14 @@ function splitName(qname) {
                 :data-testid="`workflow-origin-estimated-in-${s}`"
                 @click.prevent="emit('step', s)"
               >{{ s }}</a>
+              <span v-if="resets(r).length" class="ed-how">reset</span>
               <a
-                v-for="s in r.set_in ?? []"
-                :key="`set-${s}`"
+                v-for="s in resets(r)"
+                :key="`reset-${s}`"
                 href="#"
                 class="ed-step"
-                title="Set by hand in this step: open its form to change it"
-                :data-testid="`workflow-origin-set-in-${s}`"
+                title="Reset by hand in this set step: open its form"
+                :data-testid="`workflow-origin-reset-in-${s}`"
                 @click.prevent="emit('edit-step', s)"
               >{{ s }}</a>
             </td>
@@ -591,7 +624,10 @@ function splitName(qname) {
 }
 .ed-steps .ed-step { white-space: nowrap; color: var(--p-primary-color, #10b981); }
 .ed-action { text-align: right; white-space: nowrap; }
-.ed-step + .ed-step { margin-left: 0.5em; }
+.ed-step + .ed-step, .ed-step + .ed-how, .ed-step + .ed-replaced { margin-left: 0.5em; }
+.ed-how { font-size: 0.82em; color: var(--p-text-muted-color, #888); margin-right: 0.3em; }
+.ed-how:not(:first-child) { margin-left: 0.6em; }
+.ed-replaced { font-size: 0.85em; white-space: nowrap; }
 .ed-moved {
   margin: 0.3rem 0;
   font-size: 0.88em;

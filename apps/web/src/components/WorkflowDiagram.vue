@@ -1443,8 +1443,9 @@ onBeforeUnmount(closeMenu)
         :class="ORIGIN_CLASS[ob.origin.mark] ?? 'analysis'"
         :style="{ left: `${ob.x}px`, top: `${ob.y}px`, width: `${W}px`, height: `${H}px` }"
         :title="ob.origin.values.map((v) => `${v.name} = ${v.value}${v.note ? `: ${v.note}` : ''}${
-          v.calibrated_by?.length ? ` (calibrated in ${v.calibrated_by.join(', ')})` : ''}${
-          v.estimated_by?.length ? ` (estimated in ${v.estimated_by.join(', ')})` : ''}`).join('\n')"
+          v.use ? ` (${v.use})` : `${
+            v.calibrated_by?.length ? ` (calibrated in ${v.calibrated_by.join(', ')})` : ''}${
+            v.estimated_by?.length ? ` (estimated in ${v.estimated_by.join(', ')})` : ''}`}`).join('\n')"
         :data-testid="`workflow-origin-${ob.origin.mark}`"
         @click="emit('origin', ob.origin.id)"
       >

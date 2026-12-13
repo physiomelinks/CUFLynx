@@ -181,6 +181,34 @@ def test_a_value_a_uq_step_estimates_goes_to_that_step():
     assert boxes["unrecorded"]["values"][0]["estimated_by"] == []
 
 
+def test_each_value_says_which_steps_use_it_and_which_replace_it():
+    """R-0395: a value names the steps that use it and those that replace it by calibration,
+    estimation or a reset; one the final model does not keep is "used in ... but replaced". A
+    plan without ``used_by`` (an older libcuflynx) says only what replaces it."""
+    plan = {"target_values": [
+        _value("m/hand", "set_by_hand", ["fit"], used_by=["fit", "uq"], in_target=True,
+               estimated_by=["uq"], set_by=["reset"]),
+        _value("C/x", "measured", used_by=["c-alone"], in_target=False),
+        _value("m/fixed", None, set_by=["room"], used_by=["fit"], in_target=True),
+        _value("m/old", None, ["fit"]),
+    ]}
+    steps = [{"id": "room", "kind": "set", "set": [{"parameter": "m/fixed", "value": 2.0}]}]
+    rows = {v["name"]: v for b in we.parameter_origins(plan, steps)["boxes"] for v in b["values"]}
+    hand = rows["m/hand"]
+    assert hand["used_by"] == ["fit", "uq"] and hand["in_target"] is True
+    assert hand["replaced_by"] == [{"step": "fit", "how": "calibration"},
+                                   {"step": "uq", "how": "estimation"},
+                                   {"step": "reset", "how": "reset"}]
+    assert hand["use"] == ("used in fit, uq; replaced by calibration in fit, estimation in uq, "
+                           "reset in reset")
+    assert rows["C/x"]["use"] == "used in c-alone but replaced in the final model"
+    # the set step that gives the value is where it is set, not a reset of it
+    assert (rows["m/fixed"]["set_in"], rows["m/fixed"]["replaced_by"]) == (["room"], [])
+    assert rows["m/fixed"]["use"] == "set in room; used in fit"
+    assert (rows["m/old"]["used_by"], rows["m/old"]["in_target"]) == (None, None)
+    assert rows["m/old"]["use"] == "replaced by calibration in fit"
+
+
 def test_a_library_value_is_boxed_by_its_parameterisations_origin_and_names_it():
     """Q-0063: a module array's values from its module library are boxed like the target's own,
     by the origin their parameterisation records, and the note says which parameterisation."""

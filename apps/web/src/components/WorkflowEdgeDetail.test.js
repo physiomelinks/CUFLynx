@@ -55,7 +55,7 @@ describe('WorkflowEdgeDetail', () => {
       { name: 'm/K', value: 1, units: 'mM', note: 'smith2001', calibrated_by: ['fit-a', 'fit-b'] },
       { name: 'm/V', value: 2, units: 'mM', note: 'smith2001', calibrated_by: [] }] } })
     const rows = d.find('[data-testid="workflow-origin-values"]')
-    expect(rows.text()).toContain('calibrated, estimated or set in')
+    expect(rows.text()).toContain('set in, then replaced by')
     await d.find('[data-testid="workflow-origin-step-fit-b"]').trigger('click')
     expect(d.emitted('step')).toEqual([['fit-b']])
   })
@@ -68,6 +68,29 @@ describe('WorkflowEdgeDetail', () => {
     expect(d.find('[data-testid="workflow-origin-estimated-in-ox1"]').exists()).toBe(true)
     await link.trigger('click')
     expect(d.emitted('step')).toEqual([['cpvt']])
+  })
+
+  it('names the steps that use a value and those that replace it (R-0395)', async () => {
+    const d = mountIt({ origin: { title: 'Values from literature', mark: 'measured', values: [
+      { name: 'm/K', value: 1, units: 'mM', note: '', calibrated_by: ['fit'], estimated_by: ['uq'],
+        used_by: ['fit', 'uq'], in_target: true, set_in: [],
+        replaced_by: [{ step: 'fit', how: 'calibration' }, { step: 'uq', how: 'estimation' },
+          { step: 'hand', how: 'reset' }],
+        use: 'used in fit, uq; replaced by calibration in fit, estimation in uq, reset in hand' },
+      { name: 'C/x', value: 0.5, units: '', note: '', calibrated_by: [], used_by: ['c-alone'],
+        in_target: false, replaced_by: [], use: 'used in c-alone but replaced in the final model' }] } })
+    const rows = d.find('[data-testid="workflow-origin-values"]')
+    expect(rows.text()).toContain('used in')
+    expect(rows.text()).toContain('calibrated')
+    expect(rows.text()).toContain('estimated')
+    expect(d.find('[data-testid="workflow-origin-not-kept-C/x"]').text()).toBe('replaced in the final model')
+    expect(d.find('[data-testid="workflow-origin-not-kept-m/K"]').exists()).toBe(false)
+    const cell = d.find('[data-testid="workflow-origin-used-in-c-alone"]').element.closest('td')
+    expect(cell.getAttribute('title')).toBe('used in c-alone but replaced in the final model')
+    await d.find('[data-testid="workflow-origin-used-in-uq"]').trigger('click')
+    expect(d.emitted('step')).toEqual([['uq']])
+    await d.find('[data-testid="workflow-origin-reset-in-hand"]').trigger('click')
+    expect(d.emitted('edit-step')).toEqual([['hand']])
   })
 
   const KINDS = ['measured', 'inherited', 'set_by_hand', 'derived', 'calibrated']
