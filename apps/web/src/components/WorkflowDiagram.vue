@@ -1137,13 +1137,12 @@ function zoomTo(next, cx, cy) {
   // once the sizer has its new size: zooming in, the old one would clamp the scroll
   nextTick(scroll)
 }
-/** Fit: the whole chart in view and centred, never drawn larger than life, and never zoomed
-    in while all of it is already in view. */
+/** Fit: the whole chart in view and centred, as large as the pane allows (within the zoom's
+    limits), so a small chart is zoomed in to fill the pane. */
 function fit() {
   const el = pan.value
   if (!el?.clientWidth || !el?.clientHeight) return // not laid out (hidden, or jsdom)
-  const whole = Math.min(1, el.clientWidth / width.value, el.clientHeight / height.value)
-  scale.value = clampScale(Math.min(scale.value, whole))
+  scale.value = clampScale(Math.min(el.clientWidth / width.value, el.clientHeight / height.value))
   const home = () => {
     el.scrollLeft = 0
     el.scrollTop = 0

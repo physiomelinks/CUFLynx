@@ -296,7 +296,7 @@ describe('WorkflowDiagram', () => {
       return el
     }
 
-    it('Fit shows the whole chart in the pane, and never enlarges a small one', async () => {
+    it('Fit shows the whole chart in the pane, as large as the pane allows', async () => {
       const c = chart()
       const style = c.find('[data-testid="workflow-chart"]').attributes('style')
       const [w, h] = [px(style, 'width'), px(style, 'height')]
@@ -311,14 +311,17 @@ describe('WorkflowDiagram', () => {
       sized(c, w * 3, h / 4)
       await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
       expect(scaleOf(c)).toBeCloseTo(0.3)
-      sized(c, w * 3, h * 3)
+      // a pane larger than the chart: Fit zooms in to fill it, whatever the zoom was
+      sized(c, w * 1.5, h * 3)
       await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
-      expect(scaleOf(c)).toBeCloseTo(0.3) // all of it is in view already: Fit does not zoom in
-      // zoomed in past life size, Fit comes back to it and no further
-      await c.find('[data-testid="workflow-zoom-reset"]').trigger('click')
-      await c.find('[data-testid="workflow-zoom-in"]').trigger('click')
+      expect(scaleOf(c)).toBeCloseTo(1.5)
+      await c.find('[data-testid="workflow-zoom-out"]').trigger('click')
       await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
-      expect(scaleOf(c)).toBe(1)
+      expect(scaleOf(c)).toBeCloseTo(1.5)
+      // and no further than the zoom's limit
+      sized(c, w * 5, h * 5)
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      expect(scaleOf(c)).toBe(2)
     })
 
     it('zooming keeps the point under the pointer still, from a chart centred in the pane', async () => {
@@ -331,6 +334,9 @@ describe('WorkflowDiagram', () => {
           deltaY: -Math.log(factor) / 0.002, clientX: x, clientY: y }))
         await c.vm.$nextTick()
       }
+      // let the fit on opening settle, then start from actual size
+      await c.vm.$nextTick()
+      await c.find('[data-testid="workflow-zoom-reset"]').trigger('click')
       await pinch(0.4, 0, 0)
       expect(scaleOf(c)).toBeCloseTo(0.4)
       // drawn at 0.4 the chart is smaller than the pane, so it is centred and not scrolled
