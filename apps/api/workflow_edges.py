@@ -168,12 +168,33 @@ def _set_by_steps(steps) -> dict:
     return out
 
 
+def _use(set_in, used_by, in_target, replaced_by) -> str:
+    """Where a value is set, used and replaced, in words: ``set in hand; used in fit, uq;
+    replaced by calibration in fit, estimation in uq``; ``used in c-alone but replaced in the
+    final model`` for a value the target's model does not keep (a port connection supplies it
+    there). '' where nothing is known."""
+    parts = [f"set in {', '.join(set_in)}"] if set_in else []
+    if used_by:
+        parts.append(f"used in {', '.join(used_by)}"
+                     + (" but replaced in the final model" if in_target is False else ""))
+    elif used_by is not None:
+        parts.append("used in no step" + (", and not in the final model"
+                                          if in_target is False else ""))
+    hows = {}
+    for r in replaced_by:
+        hows.setdefault(r["how"], []).append(r["step"])
+    if hows:
+        parts.append("replaced by " + ", ".join(f"{how} in {', '.join(steps)}"
+                                                 for how, steps in hows.items()))
+    return "; ".join(parts)
+
+
 def parameter_origins(plan: dict | None, steps: list | None = None) -> dict | None:
     """Every value of the target in a box by where it comes from, before any step runs, from
     CA's plan (``plan_workflow``'s ``target_values``, a module array's library values included,
     each by the origin its parameterisation records): ``{"boxes": [{id, title, mark, values:
     [{name, value, units, note, calibrated_by, estimated_by, origin, data_reference, reason,
-    source, set_in, derivation, constant_of}], to}],
+    source, set_in, used_by, in_target, replaced_by, use, derivation, constant_of}], to}],
     "model_counts": {}, "editable"}``, the shape of ``value_origins``; ``editable``: the target
     has a parameters file to record each value's origin in, or is a CellML model, which is
     given one at its first edit (``set_value_origin``). ``derivation``: the derivation
@@ -183,8 +204,12 @@ def parameter_origins(plan: dict | None, steps: list | None = None) -> dict | No
     can vary and be calibrated, and the derivation's outputs follow it; one with no value is an
     obs_data input (each step's obs_data gives it), in "Values from data". ``to`` is the chart's model box, whose parameters hold the values, or
     for "to be calibrated" the steps that calibrate or estimate them (``estimated_by``: the uq
-    steps, a libcuflynx before it has none). None when the plan has no
-    ``target_values`` (a libcuflynx before it)."""
+    steps, a libcuflynx before it has none). ``used_by``: the steps whose model uses the value,
+    ``in_target``: whether the target's model keeps it (CA's; None where it is not known, or a
+    libcuflynx before them); ``replaced_by``: ``[{step, how}]``, the steps that replace the
+    value by ``calibration``, ``estimation`` or a ``reset`` (a set step other than ``set_in``);
+    ``use`` says both in words (:func:`_use`). None when the plan has no ``target_values`` (a
+    libcuflynx before it)."""
     values = (plan or {}).get("target_values")
     if values is None:
         return None
@@ -224,12 +249,19 @@ def parameter_origins(plan: dict | None, steps: list | None = None) -> dict | No
             # as libcuflynx's calibrated parameters file writes it
             note = f"from {source}" + (f": {note}" if note else "")
         row = _row(v.get("name"), v.get("value"), v.get("units"), note)
+        set_in = [hand["step"]] if hand else []
+        replaced_by = ([{"step": s, "how": "calibration"} for s in v.get("calibrated_by") or []]
+                       + [{"step": s, "how": "estimation"} for s in v.get("estimated_by") or []]
+                       + [{"step": s, "how": "reset"} for s in v.get("set_by") or []
+                          if s not in set_in])
         by_box.setdefault(box, []).append(dict(
             row, calibrated_by=list(v.get("calibrated_by") or []),
             estimated_by=list(v.get("estimated_by") or []), origin=origin,
             data_reference=v.get("data_reference") or "", reason=v.get("reason") or "",
-            source=source, set_in=[hand["step"]] if hand else [], derivation=derivation,
-            constant_of=constant_of))
+            source=source, set_in=set_in, used_by=v.get("used_by"),
+            in_target=v.get("in_target"), replaced_by=replaced_by,
+            use=_use(set_in, v.get("used_by"), v.get("in_target"), replaced_by),
+            derivation=derivation, constant_of=constant_of))
     boxes = []
     for box_id, title, mark in ORIGIN_BOXES:
         rows = by_box.get(box_id)

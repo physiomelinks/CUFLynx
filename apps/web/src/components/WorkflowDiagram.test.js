@@ -992,6 +992,12 @@ describe('WorkflowDiagram', () => {
     expect(lit.text()).toContain('cited · 2 values · 1 calibrated · 1 estimated')
     expect(lit.attributes('title')).toContain('m/K = 1: smith2001 (calibrated in calibration-1)')
     expect(lit.attributes('title')).toContain('m/V = 2: smith2001 (estimated in uq-1)')
+    const used = chart({ origins: { model_counts: {}, boxes: [
+      { id: 'measured', title: 'Values from literature', mark: 'measured', to: ['model'], values: [
+        { name: 'C/x', value: 1, units: '', note: '', calibrated_by: [],
+          use: 'used in c-alone but replaced in the final model' }] }] } })
+    expect(used.find('[data-testid="workflow-origin-measured"]').attributes('title'))
+      .toBe('C/x = 1 (used in c-alone but replaced in the final model)')
     const toCal = c.find('[data-testid="workflow-origin-to_calibrate"]')
     expect(toCal.classes()).toContain('tocal')
     expect(toCal.text()).toContain('a step fits them · 1 value')
