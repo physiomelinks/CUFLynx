@@ -55,7 +55,7 @@ describe('WorkflowEdgeDetail', () => {
       { name: 'm/K', value: 1, units: 'mM', note: 'smith2001', calibrated_by: ['fit-a', 'fit-b'] },
       { name: 'm/V', value: 2, units: 'mM', note: 'smith2001', calibrated_by: [] }] } })
     const rows = d.find('[data-testid="workflow-origin-values"]')
-    expect(rows.text()).toContain('set in, then replaced by')
+    expect(rows.text()).toContain('used in, then replaced by')
     await d.find('[data-testid="workflow-origin-step-fit-b"]').trigger('click')
     expect(d.emitted('step')).toEqual([['fit-b']])
   })

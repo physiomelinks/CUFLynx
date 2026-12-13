@@ -158,6 +158,7 @@ async function save() {
 const ticked = ref([])
 const editable = (r) => !(r.set_in ?? []).length
 // the set steps that reset a value another source gives
+const replacers = (r) => (r.calibrated_by?.length ?? 0) + (r.estimated_by?.length ?? 0) + resets(r).length
 const resets = (r) => (r.replaced_by ?? []).filter((x) => x.how === 'reset').map((x) => x.step)
 // a derived value, or an obs_data input, is kept one at a time, from its own form
 const tickable = computed(() => (props.origin?.values ?? [])
@@ -284,9 +285,9 @@ function splitName(qname) {
     <template v-if="origin">
       <p class="ed-hint">
         Each value's origin and its reason or data reference come from the model's parameters
-        files. "Used in" names the steps whose model uses a value (one the final model does not
-        keep is marked "replaced in the final model"); "set in, then replaced by" the set step
-        that gives it and the steps that replace it by calibration, estimation or a reset.
+        files. "Used in, then replaced by" names the steps whose model uses a value (one the
+        final model does not keep is marked "replaced in the final model"), the set step that
+        gives it, and the steps that replace it by calibration, estimation or a reset.
         <template v-if="originKinds.length">Edit sets a value by hand, records where it is from,
           or sends it to be calibrated; the value then moves to its box.</template>
       </p>
@@ -359,7 +360,7 @@ function splitName(qname) {
               @change="tickAll($event.target.checked)"
             />
           </th>
-          <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>used in</th><th>set in, then replaced by</th>
+          <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>used in, then replaced by</th>
           <th v-if="originKinds.length" />
         </tr>
         <template v-for="r in origin.values" :key="r.name">
@@ -379,6 +380,8 @@ function splitName(qname) {
             <td class="ed-num-cell">{{ fmtSci(r.value) }}</td><td class="ed-units">{{ r.units }}</td>
             <td class="ed-hint ed-why">{{ r.note }}</td>
             <td class="ed-steps" :title="r.use || null">
+              <div v-if="r.used_by?.length || r.in_target === false" class="ed-line">
+              <span v-if="r.used_by?.length" class="ed-steplabel">used in</span>
               <a
                 v-for="s in r.used_by ?? []"
                 :key="`use-${s}`"
@@ -393,8 +396,9 @@ function splitName(qname) {
                 class="ed-hint ed-replaced"
                 :data-testid="`workflow-origin-not-kept-${r.name}`"
               >replaced in the final model</span>
-            </td>
-            <td class="ed-steps" :title="r.use || null">
+              </div>
+              <div v-if="(r.set_in ?? []).length || replacers(r)" class="ed-line">
+              <span v-if="r.set_in?.length" class="ed-steplabel">set in</span>
               <a
                 v-for="s in r.set_in ?? []"
                 :key="`set-${s}`"
@@ -404,7 +408,7 @@ function splitName(qname) {
                 :data-testid="`workflow-origin-set-in-${s}`"
                 @click.prevent="emit('edit-step', s)"
               >{{ s }}</a>
-              <span v-if="r.calibrated_by?.length" class="ed-how">calibrated</span>
+              <span v-if="r.calibrated_by?.length" class="ed-steplabel">calibrated</span>
               <a
                 v-for="s in r.calibrated_by ?? []"
                 :key="s"
@@ -413,7 +417,7 @@ function splitName(qname) {
                 :data-testid="`workflow-origin-step-${s}`"
                 @click.prevent="emit('step', s)"
               >{{ s }}</a>
-              <span v-if="r.estimated_by?.length" class="ed-how">estimated</span>
+              <span v-if="r.estimated_by?.length" class="ed-steplabel">estimated</span>
               <a
                 v-for="s in r.estimated_by ?? []"
                 :key="`est-${s}`"
@@ -423,7 +427,7 @@ function splitName(qname) {
                 :data-testid="`workflow-origin-estimated-in-${s}`"
                 @click.prevent="emit('step', s)"
               >{{ s }}</a>
-              <span v-if="resets(r).length" class="ed-how">reset</span>
+              <span v-if="resets(r).length" class="ed-steplabel">reset</span>
               <a
                 v-for="s in resets(r)"
                 :key="`reset-${s}`"
@@ -433,6 +437,7 @@ function splitName(qname) {
                 :data-testid="`workflow-origin-reset-in-${s}`"
                 @click.prevent="emit('edit-step', s)"
               >{{ s }}</a>
+              </div>
             </td>
             <td v-if="originKinds.length" class="ed-action">
               <Button
@@ -624,9 +629,9 @@ function splitName(qname) {
 }
 .ed-steps .ed-step { white-space: nowrap; color: var(--p-primary-color, #10b981); }
 .ed-action { text-align: right; white-space: nowrap; }
-.ed-step + .ed-step, .ed-step + .ed-how, .ed-step + .ed-replaced { margin-left: 0.5em; }
-.ed-how { font-size: 0.82em; color: var(--p-text-muted-color, #888); margin-right: 0.3em; }
-.ed-how:not(:first-child) { margin-left: 0.6em; }
+.ed-step + .ed-step, .ed-step + .ed-replaced { margin-left: 0.5em; }
+.ed-steplabel { white-space: nowrap; font-size: 0.82em; color: var(--p-text-muted-color, #888); margin-right: 0.3em; }
+.ed-steplabel:not(:first-child) { margin-left: 0.6em; }
 .ed-replaced { font-size: 0.85em; white-space: nowrap; }
 .ed-moved {
   margin: 0.3rem 0;
