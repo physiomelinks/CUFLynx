@@ -55,9 +55,19 @@ describe('WorkflowEdgeDetail', () => {
       { name: 'm/K', value: 1, units: 'mM', note: 'smith2001', calibrated_by: ['fit-a', 'fit-b'] },
       { name: 'm/V', value: 2, units: 'mM', note: 'smith2001', calibrated_by: [] }] } })
     const rows = d.find('[data-testid="workflow-origin-values"]')
-    expect(rows.text()).toContain('calibrated or set in')
+    expect(rows.text()).toContain('calibrated, estimated or set in')
     await d.find('[data-testid="workflow-origin-step-fit-b"]').trigger('click')
     expect(d.emitted('step')).toEqual([['fit-b']])
+  })
+
+  it('names the uq step that estimates a value, and opens it', async () => {
+    const d = mountIt({ origin: { title: 'Values to be calibrated', mark: 'to_calibrate', values: [
+      { name: 'm/C', value: 2, units: 'pF', note: '', calibrated_by: [], estimated_by: ['ox1', 'cpvt'] }] } })
+    const link = d.find('[data-testid="workflow-origin-estimated-in-cpvt"]')
+    expect(link.text()).toBe('cpvt')
+    expect(d.find('[data-testid="workflow-origin-estimated-in-ox1"]').exists()).toBe(true)
+    await link.trigger('click')
+    expect(d.emitted('step')).toEqual([['cpvt']])
   })
 
   const KINDS = ['measured', 'inherited', 'set_by_hand', 'derived', 'calibrated']

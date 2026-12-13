@@ -21,7 +21,7 @@ const props = defineProps({
   // The clicked external figure ({id, description, command, reads, writes}), or null.
   figure: { type: Object, default: null },
   // The clicked box of values by origin ({id, title, mark, values: [{name, value, units, note,
-  // calibrated_by, origin, data_reference, reason}]}).
+  // calibrated_by, estimated_by, origin, data_reference, reason}]}).
   origin: { type: Object, default: null },
   // Every box of values by origin, to say where an edited value has gone.
   boxes: { type: Array, default: () => [] },
@@ -38,7 +38,7 @@ const props = defineProps({
   // derivation (Q-0337; PythonDerivationForm), null when it cannot be written
   pythonDerivations: { type: Object, default: null },
 })
-// step: a step id named in "calibrated in", to open that step; edit-step: the set step a
+// step: a step id named in "calibrated, estimated or set in", to open that step; edit-step: the set step a
 // value is set in, to open its form (#517); open-origin: a box id
 const emit = defineEmits(['close', 'step', 'edit-step', 'open-origin'])
 
@@ -281,7 +281,7 @@ function splitName(qname) {
     <template v-if="origin">
       <p class="ed-hint">
         Each value's origin and its reason or data reference come from the model's parameters
-        files; a step named under "calibrated in" fits it.
+        files; a step named under "calibrated, estimated or set in" fits it.
         <template v-if="originKinds.length">Edit sets a value by hand, records where it is from,
           or sends it to be calibrated; the value then moves to its box.</template>
       </p>
@@ -354,7 +354,7 @@ function splitName(qname) {
               @change="tickAll($event.target.checked)"
             />
           </th>
-          <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>calibrated or set in</th>
+          <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>calibrated, estimated or set in</th>
           <th v-if="originKinds.length" />
         </tr>
         <template v-for="r in origin.values" :key="r.name">
@@ -380,6 +380,15 @@ function splitName(qname) {
                 href="#"
                 class="ed-step"
                 :data-testid="`workflow-origin-step-${s}`"
+                @click.prevent="emit('step', s)"
+              >{{ s }}</a>
+              <a
+                v-for="s in r.estimated_by ?? []"
+                :key="`est-${s}`"
+                href="#"
+                class="ed-step"
+                title="Estimated in this uq step"
+                :data-testid="`workflow-origin-estimated-in-${s}`"
                 @click.prevent="emit('step', s)"
               >{{ s }}</a>
               <a
