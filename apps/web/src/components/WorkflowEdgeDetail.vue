@@ -630,7 +630,7 @@ function splitName(qname) {
 .ed-steps .ed-step { white-space: nowrap; color: var(--p-primary-color, #10b981); }
 .ed-action { text-align: right; white-space: nowrap; }
 .ed-step + .ed-step, .ed-step + .ed-how, .ed-step + .ed-replaced { margin-left: 0.5em; }
-.ed-how { font-size: 0.82em; color: var(--p-text-muted-color, #888); margin-right: 0.3em; }
+.ed-how { white-space: nowrap; font-size: 0.82em; color: var(--p-text-muted-color, #888); margin-right: 0.3em; }
 .ed-how:not(:first-child) { margin-left: 0.6em; }
 .ed-replaced { font-size: 0.85em; white-space: nowrap; }
 .ed-moved {
