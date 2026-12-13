@@ -21,6 +21,14 @@ describe('StatusBar', () => {
     expect(mountBar({ status: 'ok', lastRunMs: 42 }).text()).toContain('Done')
   })
 
+  it('says what is loading in place of Ready or the last run\'s Done (#585)', () => {
+    const idle = mountBar({ status: 'idle', activity: 'Opening enterocyte…' })
+    expect(idle.find('[data-testid="status-activity"]').text()).toBe('Opening enterocyte…')
+    expect(idle.text()).not.toContain('Ready')
+    expect(mountBar({ status: 'ok', lastRunMs: 4, activity: 'Opening enterocyte…' }).text())
+      .not.toContain('Done')
+  })
+
   it('does not say Ready while a run is in flight', () => {
     expect(mountBar({ status: 'running', startedAt: Date.now() }).text()).not.toContain('Ready')
   })

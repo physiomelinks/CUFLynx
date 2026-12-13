@@ -670,3 +670,18 @@ describe('WorkflowView: the workflow picker and Open', () => {
     v.unmount()
   })
 })
+
+describe('WorkflowView: what it is waiting on (#585)', () => {
+  it('says it over the chart, and dims the chart a workflow opening replaces', () => {
+    const quiet = view({})
+    expect(quiet.find('[data-testid="workflow-activity"]').exists()).toBe(false)
+
+    const loading = view({ activity: 'Loading the target: building its model…' })
+    expect(loading.find('[data-testid="workflow-activity"]').text())
+      .toBe('Loading the target: building its model…')
+    expect(loading.find('workflow-diagram-stub').classes()).not.toContain('wv-dimmed')
+
+    const opening = view({ activity: 'Opening enterocyte…', opening: true })
+    expect(opening.find('workflow-diagram-stub').classes()).toContain('wv-dimmed')
+  })
+})
