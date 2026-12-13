@@ -634,6 +634,20 @@ describe('WorkflowView: the picked step\'s views', () => {
   })
 })
 
+describe('WorkflowView: the colour key', () => {
+  it("sits in the chart's corner overlay, not in a strip below it", async () => {
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps: [{ id: 'calibration-3' }], described: { loaded: true } },
+      global: { stubs: { ...stubs, WorkflowDiagram: { name: 'WorkflowDiagram',
+        template: '<div data-testid="chart"><slot name="overlay" /></div>' } } },
+    })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('key', ['cal'])
+    await flushPromises()
+    expect(v.find('[data-testid="chart"] [data-testid="workflow-key"]').exists()).toBe(true)
+    expect(v.findAll('[data-testid="workflow-key"]')).toHaveLength(1)
+  })
+})
+
 describe('WorkflowView: the workflow picker and Open', () => {
   it('opens a picked workflow or starts one; Open ▾ opens one from elsewhere', async () => {
     const file = { openFile: vi.fn(), upload: vi.fn(), history: vi.fn() }

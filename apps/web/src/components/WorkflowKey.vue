@@ -1,8 +1,9 @@
 <script setup>
 /**
- * The Workflow view's colour key, at the bottom of the window: below the chart when it is
- * short, kept in sight at the bottom when the view scrolls. It names only the categories the
- * chart draws (WorkflowDiagram's `key` event); how to use the chart is behind its "?".
+ * The Workflow view's colour key, a small card in the chart's bottom-left corner
+ * (WorkflowDiagram's `overlay` slot), so it covers no strip of the chart. It names only the
+ * categories the chart draws (WorkflowDiagram's `key` event); how to use the chart is behind
+ * its "?".
  */
 import { computed } from 'vue'
 
@@ -48,20 +49,18 @@ const shown = computed(() => CATEGORIES.filter(([k]) => props.present.includes(k
   --inherited: #8b949c;
   --measured: #2f9e5b;
   --derived: #2a9d9f;
-  position: sticky;
-  bottom: 0;
-  margin-top: auto;
-  padding: 0.35rem 0 0.4rem;
-  border-top: 1px solid var(--p-content-border-color, #444);
-  background: var(--p-content-background, #1e1e1e);
-  z-index: 5;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid var(--p-content-border-color, #444);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--p-content-background, #1e1e1e) 85%, transparent);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 15%);
 }
 .wf-key {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem 1rem;
+  gap: 0.2rem 0.8rem;
   margin-top: 0;
-  font-size: 0.75rem;
+  font-size: 0.7rem;
 }
 .wf-key .k::before {
   content: '';
