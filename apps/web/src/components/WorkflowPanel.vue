@@ -1018,6 +1018,8 @@ const progressText = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
+  /* the template drops the space between the button and the file name after it */
+  margin-right: 0.35rem;
 }
 .wf-view-toggle:focus-visible {
   outline: 2px solid var(--p-primary-color, #10b981);
