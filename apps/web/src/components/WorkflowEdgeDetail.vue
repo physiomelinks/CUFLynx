@@ -381,7 +381,7 @@ function splitName(qname) {
             <td class="ed-hint ed-why">{{ r.note }}</td>
             <td class="ed-steps" :title="r.use || null">
               <div v-if="r.used_by?.length || r.in_target === false" class="ed-line">
-              <span v-if="r.used_by?.length" class="ed-how">used in</span>
+              <span v-if="r.used_by?.length" class="ed-steplabel">used in</span>
               <a
                 v-for="s in r.used_by ?? []"
                 :key="`use-${s}`"
@@ -398,7 +398,7 @@ function splitName(qname) {
               >replaced in the final model</span>
               </div>
               <div v-if="(r.set_in ?? []).length || replacers(r)" class="ed-line">
-              <span v-if="r.set_in?.length" class="ed-how">set in</span>
+              <span v-if="r.set_in?.length" class="ed-steplabel">set in</span>
               <a
                 v-for="s in r.set_in ?? []"
                 :key="`set-${s}`"
@@ -408,7 +408,7 @@ function splitName(qname) {
                 :data-testid="`workflow-origin-set-in-${s}`"
                 @click.prevent="emit('edit-step', s)"
               >{{ s }}</a>
-              <span v-if="r.calibrated_by?.length" class="ed-how">calibrated</span>
+              <span v-if="r.calibrated_by?.length" class="ed-steplabel">calibrated</span>
               <a
                 v-for="s in r.calibrated_by ?? []"
                 :key="s"
@@ -417,7 +417,7 @@ function splitName(qname) {
                 :data-testid="`workflow-origin-step-${s}`"
                 @click.prevent="emit('step', s)"
               >{{ s }}</a>
-              <span v-if="r.estimated_by?.length" class="ed-how">estimated</span>
+              <span v-if="r.estimated_by?.length" class="ed-steplabel">estimated</span>
               <a
                 v-for="s in r.estimated_by ?? []"
                 :key="`est-${s}`"
@@ -427,7 +427,7 @@ function splitName(qname) {
                 :data-testid="`workflow-origin-estimated-in-${s}`"
                 @click.prevent="emit('step', s)"
               >{{ s }}</a>
-              <span v-if="resets(r).length" class="ed-how">reset</span>
+              <span v-if="resets(r).length" class="ed-steplabel">reset</span>
               <a
                 v-for="s in resets(r)"
                 :key="`reset-${s}`"
@@ -629,9 +629,9 @@ function splitName(qname) {
 }
 .ed-steps .ed-step { white-space: nowrap; color: var(--p-primary-color, #10b981); }
 .ed-action { text-align: right; white-space: nowrap; }
-.ed-step + .ed-step, .ed-step + .ed-how, .ed-step + .ed-replaced { margin-left: 0.5em; }
-.ed-how { white-space: nowrap; font-size: 0.82em; color: var(--p-text-muted-color, #888); margin-right: 0.3em; }
-.ed-how:not(:first-child) { margin-left: 0.6em; }
+.ed-step + .ed-step, .ed-step + .ed-replaced { margin-left: 0.5em; }
+.ed-steplabel { white-space: nowrap; font-size: 0.82em; color: var(--p-text-muted-color, #888); margin-right: 0.3em; }
+.ed-steplabel:not(:first-child) { margin-left: 0.6em; }
 .ed-replaced { font-size: 0.85em; white-space: nowrap; }
 .ed-moved {
   margin: 0.3rem 0;
