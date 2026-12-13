@@ -455,7 +455,14 @@ export function useWorkflow(options = {}) {
   /** The working dir changed: show its study workflow, not another folder's. */
   async function followWorkingDir(dir) {
     const before = described.value?.path ?? null
-    const d = await guarded(() => postWorkingDir(dir))
+    // the server opens the folder's workflow, which takes as long as any open
+    opening.value = "the working dir's workflow"
+    let d
+    try {
+      d = await guarded(() => postWorkingDir(dir))
+    } finally {
+      opening.value = ''
+    }
     if (!d) return
     if ((d.path ?? null) !== before) {
       selected.value = null

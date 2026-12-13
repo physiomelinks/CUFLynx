@@ -343,6 +343,17 @@ describe('useWorkflow', () => {
     expect(wf.opening.value).toBe('')
   })
 
+  it("says the working dir's workflow is opening while the server opens it", async () => {
+    let answer
+    followWorkingDir.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const wf = useWorkflow()
+    const following = wf.followWorkingDir('/w')
+    expect(wf.opening.value).toBe("the working dir's workflow")
+    answer(DESCRIBED)
+    await following
+    expect(wf.opening.value).toBe('')
+  })
+
   it('opens a workflow and reports CA\'s refusal verbatim', async () => {
     loadWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow()
