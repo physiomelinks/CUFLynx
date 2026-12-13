@@ -161,6 +161,26 @@ def test_every_value_of_the_target_is_in_one_box_by_its_origin():
     assert boxes["to_calibrate"]["to"] == ["fit-b", "fit-a"]
 
 
+def test_a_value_a_uq_step_estimates_goes_to_that_step():
+    """Q-0404: a uq step's parameters are estimated by it (libcuflynx's ``estimated_by``): one
+    with no origin is "to be calibrated", with an edge to the uq step as to a calibration step;
+    a recorded origin keeps its box. A plan without ``estimated_by`` (an older libcuflynx) is
+    read as before."""
+    plan = {"target_values": [
+        _value("m/free", None, estimated_by=["ox1", "cpvt"]),
+        _value("m/both", None, ["fit"], estimated_by=["ox1"]),
+        _value("m/lit", "measured", estimated_by=["ox1"]),
+        _value("m/none"),
+    ]}
+    boxes = {b["id"]: b for b in we.parameter_origins(plan)["boxes"]}
+    assert [v["name"] for v in boxes["to_calibrate"]["values"]] == ["m/free", "m/both"]
+    assert boxes["to_calibrate"]["to"] == ["ox1", "cpvt", "fit"]
+    assert boxes["to_calibrate"]["values"][0]["estimated_by"] == ["ox1", "cpvt"]
+    assert boxes["measured"]["values"][0]["estimated_by"] == ["ox1"]
+    assert boxes["measured"]["to"] == ["model"]
+    assert boxes["unrecorded"]["values"][0]["estimated_by"] == []
+
+
 def test_a_library_value_is_boxed_by_its_parameterisations_origin_and_names_it():
     """Q-0063: a module array's values from its module library are boxed like the target's own,
     by the origin their parameterisation records, and the note says which parameterisation."""
