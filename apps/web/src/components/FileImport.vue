@@ -1400,6 +1400,7 @@ async function onParamsDrop(event) {
   flex-direction: column;
   gap: 0.5rem;
   padding: 0.75rem;
+  container-type: inline-size;
 }
 /* what a new workflow step still needs: pulsing until it is given */
 .attention {
@@ -1478,6 +1479,23 @@ async function onParamsDrop(event) {
 }
 .import-rows .needs-obs {
   grid-column: 1 / -1;
+}
+/* A long file name breaks rather than spilling under the buttons. */
+.dropzone {
+  overflow-wrap: anywhere;
+}
+/* A narrow panel: the buttons drop their labels (their tooltips stay), and a
+   loaded zone drops its hint, so the zones have room for their file names. */
+@container (max-width: 280px) {
+  .params-edit-btn :deep(.p-button-label) {
+    display: none;
+  }
+  .params-edit-btn {
+    padding-inline: 0.5rem;
+  }
+  .dropzone.compact small {
+    display: none;
+  }
 }
 /* Match the Edit button to the dropzone's color scheme: dashed border,
    transparent fill, inherited text, primary-color border on hover. */
