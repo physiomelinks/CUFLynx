@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import WorkflowLinkEditor from './WorkflowLinkEditor.vue'
-import { linkChoices, linkEntry } from '../lib/workflowTarget'
+import { linkChoices, linkEntry, priorRefused } from '../lib/workflowTarget'
 
 vi.mock('../lib/api', () => ({
   getWorkflowEdge: vi.fn().mockResolvedValue({
@@ -33,6 +33,7 @@ const steps = [
   { id: 'fit_b', fixed_from: ['fit_a'],
     priors_from: [{ step: 'mcmc-1', kind: 'normal', parameters: ['m/a'] }] },
   { id: 'new-1', draft: true },
+  { id: 'fit_s', store_distribution: true },
 ]
 const details = { fit_a: { calibrates: [{ model_name: 'm/a' }, { model_name: 'm/b' }] },
                   'mcmc-1': { calibrates: [{ model_name: 'm/a' }, { model_name: 'm/b' }] } }
@@ -48,11 +49,24 @@ function editor(arrow, extra = {}) {
 describe('linkChoices / linkEntry', () => {
   it('offers what CA lets the source give and the target take; a new step takes anything', () => {
     const byId = Object.fromEntries(steps.map((s) => [s.id, s]))
-    expect(linkChoices(LINK_KINDS, byId.fit_a, byId.fit_b))
+    expect(linkChoices(LINK_KINDS, byId.fit_s, byId.fit_b))
       .toEqual(['fixed_from', 'priors_from', 'start_from'])
     expect(linkChoices(LINK_KINDS, byId['mcmc-1'], byId.fit_b)).toEqual(['priors_from'])
-    expect(linkChoices(LINK_KINDS, byId.fit_a, byId['new-1']))
+    expect(linkChoices(LINK_KINDS, byId.fit_s, byId['new-1']))
       .toEqual(['fixed_from', 'priors_from', 'start_from', 'result_from'])
+  })
+
+  it('offers no prior from a calibration that stores no distribution', () => {
+    const byId = Object.fromEntries(steps.map((s) => [s.id, s]))
+    expect(linkChoices(LINK_KINDS, byId.fit_a, byId.fit_b)).toEqual(['fixed_from', 'start_from'])
+    expect(linkChoices(LINK_KINDS, byId.fit_a, byId['new-1']))
+      .toEqual(['fixed_from', 'start_from', 'result_from'])
+    expect(priorRefused(LINK_KINDS, byId.fit_a, byId.fit_b)).toBe(true)
+    // a uq step or a calibration that stores its distribution gives one
+    expect(priorRefused(LINK_KINDS, byId['mcmc-1'], byId.fit_b)).toBe(false)
+    expect(priorRefused(LINK_KINDS, byId.fit_s, byId.fit_b)).toBe(false)
+    // nothing refused when the target takes no prior anyway
+    expect(priorRefused(LINK_KINDS, byId.fit_a, byId['mcmc-1'])).toBe(false)
   })
 
   it("reads an arrow's options from its target step", () => {
@@ -77,8 +91,10 @@ describe('WorkflowLinkEditor', () => {
     expect(fixed.find('[data-testid="workflow-link-fixed-all"]').exists()).toBe(true)
     // pass more: what fit_b can still take from fit_a
     const menu = e.find('[data-testid="workflow-link-more-select"]')
-    expect(menu.findAll('option').map((o) => o.element.value).slice(1))
-      .toEqual(['priors_from', 'start_from'])
+    expect(menu.findAll('option').map((o) => o.element.value).slice(1)).toEqual(['start_from'])
+    // and why it offers no prior
+    expect(e.find('[data-testid="workflow-link-no-prior"]').text())
+      .toContain('fit_a stores no distribution')
     await menu.setValue('start_from')
     await e.find('[data-testid="workflow-link-add"]').trigger('click')
     await flushPromises()
@@ -98,6 +114,19 @@ describe('WorkflowLinkEditor', () => {
     await flushPromises()
     expect(save.mock.calls[0][0]).toMatchObject({ key: 'priors_from',
       options: { inflate: 3, objective: 'likelihood' } })
+  })
+
+  it('a new arrow from a point-only calibration is not made a prior', () => {
+    const e = editor({ source: 'fit_a', target: 'new-1' }, {
+      linkKinds: { priors_from: LINK_KINDS.priors_from } })
+    const menu = e.find('[data-testid="workflow-link-more-select"]')
+    expect(menu.findAll('option')).toHaveLength(1)
+    expect(e.find('[data-testid="workflow-link-add"]').exists()).toBe(false)
+    expect(e.find('[data-testid="workflow-arrow-key-priors_from"]').exists()).toBe(false)
+    expect(e.find('[data-testid="workflow-link-no-prior"]').text()).toContain('A start point')
+    // from a uq step no hint
+    expect(editor({ source: 'mcmc-1', target: 'new-1' }).find('[data-testid="workflow-link-no-prior"]')
+      .exists()).toBe(false)
   })
 
   it("changes a prior's options and stops passing something", async () => {
@@ -123,7 +152,7 @@ describe('WorkflowLinkEditor', () => {
 
   it("shows CA's reason when it refuses", async () => {
     const save = vi.fn().mockResolvedValue('step "fit_b" takes priors, but ...')
-    const e = editor({ source: 'fit_a', target: 'fit_b' }, { save })
+    const e = editor({ source: 'fit_s', target: 'fit_b' }, { save })
     await e.find('[data-testid="workflow-link-more-select"]').setValue('priors_from')
     await e.find('[data-testid="workflow-link-add"]').trigger('click')
     await flushPromises()

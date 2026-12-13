@@ -358,9 +358,26 @@ const ACTION_KINDS = ['set', 'combine', 'figure']
  * What an arrow from `source` to `target` can pass, by CA's rules (describe's link_kinds:
  * {key: {sources, users}}): the keys whose sources include the source's kind and whose users
  * include the target's. An action box is the kind of step it makes; any other new step (a
- * draft) has no kind yet, so any key a panel run's step can take.
+ * draft) has no kind yet, so any key a panel run's step can take. A prior comes only from a
+ * uq step or a calibration with `store_distribution`, as CA requires.
  */
 export function linkChoices(linkKinds, source, target) {
+  return kindChoices(linkKinds, source, target)
+    .filter((key) => key !== 'priors_from' || !storesPointOnly(source))
+}
+
+/** Whether linkChoices leaves out `priors_from` only because the source is a calibration
+ * that stores no distribution, so the dialog can say why. */
+export function priorRefused(linkKinds, source, target) {
+  return storesPointOnly(source) && kindChoices(linkKinds, source, target).includes('priors_from')
+}
+
+/** Whether `step` is a calibration keeping only its best fit (no `store_distribution`). */
+function storesPointOnly(step) {
+  return !!step && !step.draft && kindOf(step) === 'calibration' && !step.store_distribution
+}
+
+function kindChoices(linkKinds, source, target) {
   const kind = (s) => (s?.draft ? (s.action ?? null) : s ? kindOf(s) : null)
   const actionOnly = (k) => k.users.length && k.users.every((u) => ACTION_KINDS.includes(u))
   return Object.entries(linkKinds ?? {})

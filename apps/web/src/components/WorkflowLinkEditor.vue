@@ -12,7 +12,7 @@
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { computed, ref, watch } from 'vue'
-import { linkChoices, linkEntry, referencesOf } from '../lib/workflowTarget'
+import { linkChoices, linkEntry, priorRefused, referencesOf } from '../lib/workflowTarget'
 import WorkflowArrowKey from './WorkflowArrowKey.vue'
 
 const props = defineProps({
@@ -67,6 +67,9 @@ const passed = computed(() => {
 })
 const more = computed(() => (props.arrow ? linkChoices(props.linkKinds, source.value, target.value) : [])
   .filter((k) => !passed.value.some((p) => p.name === k)))
+// a calibration that keeps only its best fit gives no prior (CA refuses one)
+const noPrior = computed(() => !!props.arrow && !passed.value.some((p) => p.name === 'priors_from')
+  && priorRefused(props.linkKinds, source.value, target.value))
 const pending = computed(() => !!(source.value?.draft || target.value?.draft))
 // the source's parameters as CA names them in a fixed_from or priors_from entry (its model
 // names), and each one's name as the run reports its value (component/parameter)
@@ -158,6 +161,10 @@ async function addKey() {
             <option v-for="k in more" :key="k" :value="k">{{ LABELS[k] ?? k }} ({{ k }})</option>
           </select>
         </label>
+        <p v-if="noPrior" class="le-hint" data-testid="workflow-link-no-prior">
+          No prior is offered: {{ arrow.source }} stores no distribution, only a point.
+          “A start point” passes its fit as the starting values instead.
+        </p>
         <WorkflowArrowKey
           v-if="adding"
           ref="addCard"
