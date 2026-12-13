@@ -5680,6 +5680,24 @@ def workflow_step_settings(req: WorkflowStepSettingsRequest) -> dict:
     return _reopen_edited(path)
 
 
+class WorkflowDescriptionRequest(BaseModel):
+    #: The workflow's description; empty removes it.
+    description: str = ""
+
+
+@app.post("/api/workflow/description")
+def workflow_description(req: WorkflowDescriptionRequest) -> dict:
+    """Set the open workflow's description (its file's ``description``; empty removes it),
+    checked by CA (``study_workflow.set_description``)."""
+    path = _editable_workflow()
+    with study_workflow.lock():
+        try:
+            study_workflow.set_description(path, req.description)
+        except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _reopen_edited(path)
+
+
 class WorkflowLinkRequest(BaseModel):
     #: The step (or draft) the arrow leaves, and the one it points at.
     source: str

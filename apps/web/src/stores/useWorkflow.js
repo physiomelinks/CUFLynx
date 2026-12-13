@@ -14,6 +14,7 @@ import {
   placeWorkflowNode,
   placeWorkflowNodes,
   nameWorkflowColumn,
+  setWorkflowDescription,
   shiftWorkflowColumnNames,
   makeWorkflowSweep,
   setWorkflowValues,
@@ -734,6 +735,8 @@ export function useWorkflow(options = {}) {
   const place = (node, col, row) => layoutEdit(() => placeWorkflowNode(node, col, row))
   const placeMany = (positions) => layoutEdit(() => placeWorkflowNodes(positions))
   const nameColumn = (col, name) => layoutEdit(() => nameWorkflowColumn(col, name))
+  // the workflow's description (its file's `description`; '' removes it)
+  const setDescription = (text) => layoutEdit(() => setWorkflowDescription(text))
   const shiftColumnNames = (fromCol) => layoutEdit(() => shiftWorkflowColumnNames(fromCol))
   const makeSweep = (form) => layoutEdit(() => makeWorkflowSweep(form))
   const setValues = (form) => layoutEdit(() => setWorkflowValues(form))
@@ -795,6 +798,7 @@ export function useWorkflow(options = {}) {
     place,
     placeMany,
     nameColumn,
+    setDescription,
     shiftColumnNames,
     makeSweep,
     setValues,

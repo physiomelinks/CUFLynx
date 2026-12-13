@@ -495,6 +495,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       :run-blocked="blank || empty"
       :blank="blank"
       :picked="pickedStep?.id ?? null"
+      :save-description="editor?.setDescription ?? null"
       @edit-input="(p) => emit('edit-input', p)"
       @pick-input="(p) => emit('pick-input', p)"
     >
