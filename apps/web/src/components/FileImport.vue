@@ -131,12 +131,12 @@ const sourceExt = computed(() => {
   return ''
 })
 
-// The box beside the CellML dropzone: "Create" (no model yet) opens the Start
+// The box beside the CellML dropzone: "New" (no model yet) opens the Start
 // dialog to pick an example or link to PhLynx; with a model loaded it either
 // opens the user's own source file in their editor or opens PhLynx, per
 // `sourceExt`.
 const startEditLabel = computed(() => {
-  if (!props.modelId) return 'Create'
+  if (!props.modelId) return 'New'
   return sourceExt.value ? 'Edit source' : 'Edit'
 })
 const startEditTitle = computed(() => {
@@ -920,6 +920,7 @@ async function onParamsDrop(event) {
       params_for_id replace these when it arrives.
     </p>
 
+    <div class="import-rows">
     <div class="params-row">
       <label
         class="dropzone"
@@ -997,7 +998,7 @@ async function onParamsDrop(event) {
         label="Edit"
         icon="pi pi-pencil"
         size="small"
-        class="params-edit-btn"
+        class="params-edit-btn span-two"
         data-testid="obs-edit"
         :class="{ attention: needsObsData && !obsLoaded }"
         title="Edit obs_data items, save a new dated JSON"
@@ -1030,12 +1031,13 @@ async function onParamsDrop(event) {
         label="Edit"
         icon="pi pi-pencil"
         size="small"
-        class="params-edit-btn"
+        class="params-edit-btn span-two"
         data-testid="params-edit"
         title="Edit included parameters and ranges, save a new dated JSON"
         :disabled="!modelId"
         @click="editParamsOpen = true"
       />
+    </div>
     </div>
 
     <Message
@@ -1419,7 +1421,7 @@ async function onParamsDrop(event) {
   font-size: 0.85em;
   color: var(--p-primary-color, #10b981);
 }
-.is-loading .params-row {
+.is-loading .params-row > * {
   opacity: 0.45;
 }
 .dropzone {
@@ -1440,11 +1442,9 @@ async function onParamsDrop(event) {
   background: color-mix(in srgb, var(--p-primary-color, #5b9bd5) 12%, transparent);
 }
 /* Loaded: the zone has said what it needed to say, so it shrinks to one line
-   naming the file (#137). The Edit button beside it keeps its own size -- the
-   shrunken box is the improvement, and stretching the button to fill the row
-   just made it a different odd shape. */
+   naming the file (#137). It keeps its grid column's width, so the rows stay
+   aligned (#579). */
 .dropzone.compact {
-  flex: 0 1 auto;
   padding: 0.35rem 0.6rem;
   text-align: left;
   display: flex;
@@ -1462,13 +1462,22 @@ async function onParamsDrop(event) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.params-row {
-  display: flex;
-  align-items: stretch;
+/* The three rows share one grid, so their dropzones and buttons line up (#579):
+   the CellML row's folder and New/Edit buttons take a column each, and the
+   other rows' Edit button spans both. */
+.import-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 0.5rem;
 }
-.params-row .dropzone {
-  flex: 1;
+.params-row {
+  display: contents;
+}
+.params-row .span-two {
+  grid-column: span 2;
+}
+.import-rows .needs-obs {
+  grid-column: 1 / -1;
 }
 /* Match the Edit button to the dropzone's color scheme: dashed border,
    transparent fill, inherited text, primary-color border on hover. */
