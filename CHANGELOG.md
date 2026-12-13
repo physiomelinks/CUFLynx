@@ -2,9 +2,10 @@
 
 ## 0.8.0 (unreleased)
 
-Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
+Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 
 ### Breaking changes
+- libcuflynx 0.8.1 or later is required. Every calibrated model, and every model sent to PhLynx, is written by libcuflynx's writer; CUFLynx's own copy is gone. (#307)
 - Only libcuflynx's current forms are read: `ParamID`/`MCMC`, `run_UQ` with `uq_options`, `do_uq`, and JSON `params_for_id`. The old names, the `mcmc_options` and `cellml_only` keys and the `bdf_tape`/`bdf_kernel` entries are gone. (#387)
 - An obs_data without `protocol_info`, or a bare list, is refused with libcuflynx's error; `cuflynx-upgrade obs-data` converts an old file. (#387)
 - An uploaded params_for_id CSV is converted to JSON on the way in. (#387)
