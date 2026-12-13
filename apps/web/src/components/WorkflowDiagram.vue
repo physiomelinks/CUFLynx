@@ -608,11 +608,15 @@ const ORIGIN_CLASS = { set_by_hand: 'hand', measured: 'measured', derived: 'deri
 const ORIGIN_WORDS = { set_by_hand: 'set by hand', measured: 'cited', derived: 'from data',
   calibrated: 'calibrated before', to_calibrate: 'a step fits them', inherited: 'from the model',
   unclassified: 'not recorded' }
-/** A box's tag: its origin, how many values, and how many of them a step calibrates. */
+/** A box's tag: its origin, how many values, and how many of them a step calibrates or a uq
+ * step estimates. */
 function originTag(origin) {
   const n = origin.values.length
-  const fitted = origin.mark === 'to_calibrate' ? 0 : origin.values.filter((v) => v.calibrated_by?.length).length
-  return `${ORIGIN_WORDS[origin.mark] ?? origin.mark} · ${n} value${n === 1 ? '' : 's'}${fitted ? ` · ${fitted} calibrated` : ''}`
+  const count = (key) => (origin.mark === 'to_calibrate' ? 0 : origin.values.filter((v) => v[key]?.length).length)
+  const fitted = count('calibrated_by')
+  const estimated = count('estimated_by')
+  return `${ORIGIN_WORDS[origin.mark] ?? origin.mark} · ${n} value${n === 1 ? '' : 's'}${
+    fitted ? ` · ${fitted} calibrated` : ''}${estimated ? ` · ${estimated} estimated` : ''}`
 }
 const modelCounts = computed(() =>
   Object.entries(props.origins?.model_counts ?? {}).map(([mark, n]) => `${n} ${mark.replace(/_/g, ' ')}`).join(' · '),
@@ -1439,7 +1443,8 @@ onBeforeUnmount(closeMenu)
         :class="ORIGIN_CLASS[ob.origin.mark] ?? 'analysis'"
         :style="{ left: `${ob.x}px`, top: `${ob.y}px`, width: `${W}px`, height: `${H}px` }"
         :title="ob.origin.values.map((v) => `${v.name} = ${v.value}${v.note ? `: ${v.note}` : ''}${
-          v.calibrated_by?.length ? ` (calibrated in ${v.calibrated_by.join(', ')})` : ''}`).join('\n')"
+          v.calibrated_by?.length ? ` (calibrated in ${v.calibrated_by.join(', ')})` : ''}${
+          v.estimated_by?.length ? ` (estimated in ${v.estimated_by.join(', ')})` : ''}`).join('\n')"
         :data-testid="`workflow-origin-${ob.origin.mark}`"
         @click="emit('origin', ob.origin.id)"
       >
