@@ -605,15 +605,31 @@ class WorkflowManager:
         states = saved.get("step_states") or {}
         errors = saved.get("step_errors") or {}
         warns = saved.get("step_warnings") or {}
+        failed_at = saved.get("failed_at") or {}
         for step, row in rows.items():
             if not isinstance(row, dict):
                 continue
-            if step in states and row.get("status") != "done":
+            if step in states and (row.get("status") != "done" or self._failed_run_wrote(
+                    output_dir, step, failed_at.get(step))):
                 row["status"] = states[step]
             if step in errors:
                 row["error"] = errors[step]
             if step in warns:
                 row["warning"] = warns[step]
+
+    @staticmethod
+    def _failed_run_wrote(output_dir: str | None, step: str, since: float | None) -> bool:
+        """Whether the result CA has for ``step`` is the run's that failed it (started at
+        ``since``) rather than an earlier run's: one copy of the runner can finish a step
+        the run failed, as several singletons racing on it do. Then it is not done."""
+        if not output_dir or since is None:
+            return False
+        try:
+            written = os.path.getmtime(
+                os.path.join(output_dir, step, ca_run_history.STEP_RESULT_FILE))
+        except OSError:
+            return False
+        return written >= since - 1
 
     def view(self, view: str, work_dir: str) -> dict:
         """The model, obs_data and params_for_id one tab shows (CA's workflow_model)."""
@@ -1252,8 +1268,29 @@ class WorkflowManager:
                         failure = next((ln[len(FAIL_MARKER):].strip() for ln in reversed(job.lines)
                                         if ln.startswith(FAIL_MARKER)), "")
                         job.error = failure or f"workflow runner exited with code {code}"
-                    self._attribute_failure(job)
+                    self._fail_steps(job)
             self._save_step_status(job)
+
+    @staticmethod
+    def _fail_steps(job: WorkflowJob) -> None:
+        """The steps of a run that failed: each a ``step_failed`` named, or that started
+        more often than it ended, is failed though a ``step_finished`` also came. Only
+        rank 0 reports a step, so in a sound run they pair up; several copies of the
+        runner each reporting it (an mpiexec of another MPI than mpi4py's starts N
+        singletons) is a run where one copy finishing the step says nothing of the rest.
+        Then :meth:`_attribute_failure` for a failure no step event names."""
+        started: dict[str, int] = {}
+        for event in job.events:
+            step = event.get("step")
+            if event.get("event") == "step_started":
+                started[step] = started.get(step, 0) + 1
+            elif event.get("event") in ("step_finished", "step_failed"):
+                started[step] = started.get(step, 0) - 1
+        for step, unended in started.items():
+            if step in job.step_errors or (unended > 0 and job.step_states.get(step) == "done"):
+                job.step_states[step] = "failed"
+                job.step_errors.setdefault(step, job.error or "failed")
+        WorkflowManager._attribute_failure(job)
 
     @staticmethod
     def _attribute_failure(job: WorkflowJob) -> None:
@@ -1299,8 +1336,13 @@ class WorkflowManager:
         states = dict(saved.get("step_states") or {})
         errors = dict(saved.get("step_errors") or {})
         warns = dict(saved.get("step_warnings") or {})
+        failed_at = dict(saved.get("failed_at") or {})
         new_warnings = self.step_warnings(job)
         for step, state in job.step_states.items():
+            if state == "failed":
+                failed_at[step] = job.started_at
+            elif state in ("cancelled", "done"):
+                failed_at.pop(step, None)
             if state in ("failed", "cancelled"):
                 states[step] = state
                 if step in job.step_errors:
@@ -1321,7 +1363,7 @@ class WorkflowManager:
             if states or errors or warns:
                 with open(path, "w") as fh:
                     json.dump({"step_states": states, "step_errors": errors,
-                               "step_warnings": warns,
+                               "step_warnings": warns, "failed_at": failed_at,
                                "finished": time.strftime("%Y-%m-%dT%H:%M:%S")}, fh, indent=2)
             elif os.path.exists(path):
                 os.remove(path)
@@ -1375,6 +1417,35 @@ class WorkflowManager:
                 if job.proc and job.proc.poll() is None:
                     _stop(job.proc)
         return True
+
+
+def record_study_step(step: dict | None, lines: list[str], code: int,
+                      started_at: float) -> None:
+    """A panel's run of a study-workflow step (``study_step``), kept in the run directory's
+    :data:`STEP_STATUS_FILE` as a Workflow-tab run of it is: failed when the runner failed
+    (not a teardown after it finished), else the entry dropped. Never raises: the panel's
+    own result stands whatever happens here."""
+    if not step:
+        return
+    try:
+        from workflow_runner import DONE_MARKER, EVENT_MARKER, FAIL_MARKER  # noqa: PLC0415
+
+        job = WorkflowJob("panel", step["run_dir"])
+        job.first_step, job.started_at = step["step"], started_at
+        for line in lines:
+            if line.startswith(EVENT_MARKER):
+                try:
+                    WorkflowManager._apply_event(job, json.loads(line[len(EVENT_MARKER):]))
+                except ValueError:
+                    pass
+        if code != 0 and not finished_before_exiting(lines, DONE_MARKER, FAIL_MARKER):
+            job.error = job.error or next(
+                (ln[len(FAIL_MARKER):].strip() for ln in reversed(lines)
+                 if ln.startswith(FAIL_MARKER)), "") or f"runner exited with code {code}"
+            WorkflowManager._fail_steps(job)
+        workflow._save_step_status(job)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _stop(proc: subprocess.Popen) -> None:

@@ -824,6 +824,12 @@ class CalibrationManager:
             # runner. It also means an exception in `_finalize` no longer leaks the temp
             # dir, since the cleanup has already happened.
             clear_run_config(job.config_path)
+            if job.state != "cancelled":
+                # before the terminal state, which is when the Workflow view re-reads
+                import workflow_manager  # noqa: PLC0415
+
+                workflow_manager.record_study_step(job.study_step, job.lines, code,
+                                                   job.started_at)
             self._finalize(job, code)
             if job.state == "cancelled":
                 self._stopped_errors(job)
