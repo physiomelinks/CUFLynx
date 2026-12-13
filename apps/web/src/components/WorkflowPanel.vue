@@ -141,6 +141,27 @@ watch(showDetails, (on) => {
     // no storage (a private window): the choice lasts this page only
   }
 })
+// The open tab's values under the chart (Target or Step …): a long list on a big workflow,
+// so it folds away from its header, and the choice is remembered in this browser.
+const VIEW_OPEN_KEY = 'cuflynx-workflow-view-open'
+function storedViewOpen() {
+  try {
+    return localStorage.getItem(VIEW_OPEN_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+const viewOpen = ref(storedViewOpen())
+watch(viewOpen, (on) => {
+  try {
+    localStorage.setItem(VIEW_OPEN_KEY, on ? '1' : '0')
+  } catch {
+    // no storage (a private window): the choice lasts this page only
+  }
+})
+const viewValueCount = computed(
+  () => (props.view?.fixed?.length ?? 0) + (props.view?.calibrated?.length ?? 0),
+)
 const coresInvalid = computed(() => numCores.value > 1 && !props.mpiexecAvailable)
 
 // The target as CA reads it, and whether it is an external Python model.
@@ -685,9 +706,23 @@ const progressText = computed(() => {
 
       <div v-if="view" class="wf-view" data-testid="workflow-view">
         <h4>
-          {{ view.kind === 'target' ? 'Target' : `Step ${view.view}` }}
+          <button
+            type="button"
+            class="wf-view-toggle"
+            :aria-expanded="viewOpen"
+            :title="viewOpen ? 'Hide these values' : 'Show these values'"
+            data-testid="workflow-view-toggle"
+            @click="viewOpen = !viewOpen"
+          >
+            <i :class="viewOpen ? 'pi pi-chevron-down' : 'pi pi-chevron-right'" aria-hidden="true" />
+            {{ view.kind === 'target' ? 'Target' : `Step ${view.view}` }}
+          </button>
           <span class="wf-hint">{{ modelLabel(view.model, true) }}</span>
+          <span v-if="viewValueCount" class="wf-hint" data-testid="workflow-view-count">
+            · {{ viewValueCount }} {{ viewValueCount === 1 ? 'value' : 'values' }}
+          </span>
         </h4>
+        <div v-show="viewOpen" data-testid="workflow-view-body">
         <Message
           v-if="view.waiting_for?.length"
           severity="info"
@@ -724,6 +759,7 @@ const progressText = computed(() => {
           The supermodule has no calibration of its own in this workflow: it is shown
           with every step's values.
         </p>
+        </div>
       </div>
     </template>
 
@@ -975,6 +1011,20 @@ const progressText = computed(() => {
 .wf-view h4,
 .wf-view h5 {
   margin: 0.4rem 0 0.2rem;
+}
+.wf-view-toggle {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.wf-view-toggle:focus-visible {
+  outline: 2px solid var(--p-primary-color, #10b981);
+  outline-offset: 2px;
+}
+.wf-view-toggle .pi {
+  font-size: 0.7em;
 }
 .wf-table {
   font-size: 0.78rem;
