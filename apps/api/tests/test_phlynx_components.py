@@ -12,7 +12,7 @@ import pytest
 
 import omex_export
 import phlynx_components
-from calibrated_cellml import calibrated_cellml
+from calibrated_cellml import substitute_values
 from cellml_meta import parse_cellml
 from params_for_id import parse_params_for_id
 
@@ -85,7 +85,7 @@ def test_without_ids_the_name_still_decides():
 
 
 def test_a_calibrated_value_is_written_into_phlynx_s_component():
-    text, report = calibrated_cellml(WITHOUT_C, {"aortic_root/C": 5.0})
+    text, report = substitute_values(WITHOUT_C, {"aortic_root/C": 5.0})
     assert report["resolved"] == {"aortic_root/C": "instance_parameters_1/C_aortic_root"}
     meta = parse_cellml(text)
     assert meta.initial_values["instance_parameters_1/C_aortic_root"] == 5.0

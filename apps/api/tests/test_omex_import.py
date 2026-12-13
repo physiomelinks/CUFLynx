@@ -827,7 +827,7 @@ def test_an_archive_in_the_old_vocabulary_gets_cas_refusal(client, requires_ca):
     assert resp.status_code == 200, resp.text
     error = resp.json()["obs_data"]["error"]
     # CA's own complaint, unparaphrased, so it matches what a run would say.
-    assert "'variable'" in error and "unexpected" in error
+    assert "variable" in error and "cuflynx-upgrade obs-data" in error
 
 
 def test_an_mmt_archive_whose_protocol_filled_the_slot_is_not_told_it_has_none(
