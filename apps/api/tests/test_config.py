@@ -415,3 +415,63 @@ def test_the_interpreter_is_applied_before_the_format_is_validated(client, monke
     if "aadc_python" in resp.json().get("solvers_by_format", {}):
         assert resp.status_code == 200, resp.text
         assert resp.json()["generated_model_format"] == "aadc_python"
+
+
+# ---------------------------------------------------------------------------
+# Regression #583: a config POST must not forget CA unless the CA dir changes.
+#
+# Forgetting CA purges every CA module from sys.modules. A request importing CA on
+# another thread meanwhile could resolve libcuflynx from a different checkout (the
+# venv's editable install), leaving the server on a mix of two CAs: workflows then
+# failed to open with KeyError / ImportError until a restart.
+# ---------------------------------------------------------------------------
+def _count_ca_resets(monkeypatch):
+    import ca_imports
+
+    calls = []
+    real = ca_imports.reset_cache
+    monkeypatch.setattr(ca_imports, "reset_cache",
+                        lambda *a, **k: (calls.append(k), real(*a, **k))[1])
+    return calls
+
+
+def test_a_refused_config_post_changes_nothing(client, tmp_path, monkeypatch):
+    before = os.environ.get("CIRCULATORY_AUTOGEN_SRC")
+    other = tmp_path / "other_ca"
+    (other / "src").mkdir(parents=True)
+    resets = _count_ca_resets(monkeypatch)
+
+    r = client.post("/api/config", json={"ca_dir": str(other), "python_path": "/no/such/python"})
+
+    assert r.status_code == 422
+    assert os.environ.get("CIRCULATORY_AUTOGEN_SRC") == before
+    assert resets == []
+
+
+def test_the_same_ca_dir_again_forgets_nothing(client, tmp_path, monkeypatch):
+    ca = tmp_path / "circulatory_autogen"
+    (ca / "src").mkdir(parents=True)
+    client.post("/api/config", json={"ca_dir": str(ca)})
+    resets = _count_ca_resets(monkeypatch)
+
+    client.post("/api/config", json={"ca_dir": str(ca)})
+
+    assert resets == []
+
+
+def test_a_solver_only_post_forgets_no_ca(client, monkeypatch):
+    resets = _count_ca_resets(monkeypatch)
+
+    client.post("/api/config", json={"seed": 7})
+
+    assert resets == []
+
+
+def test_a_new_ca_dir_is_on_the_path_before_ca_is_forgotten(client, tmp_path, monkeypatch):
+    ca = tmp_path / "new_ca"
+    (ca / "src").mkdir(parents=True)
+    resets = _count_ca_resets(monkeypatch)
+
+    client.post("/api/config", json={"ca_dir": str(ca)})
+
+    assert resets == [{"repoint": True}]

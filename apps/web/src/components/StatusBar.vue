@@ -22,6 +22,9 @@ const props = defineProps({
   // What the last action loaded (a reopened working dir's summary). Not shown on an
   // error, whose message already says it.
   info: { type: String, default: '' },
+  // What the app is loading when no simulation runs ("Opening enterocyte…", #585): said here
+  // in place of "Ready", which is untrue while it lasts.
+  activity: { type: String, default: '' },
 })
 const emit = defineEmits(['cancel'])
 
@@ -68,6 +71,9 @@ const slow = computed(() => props.status === 'running' && elapsedMs.value >= SLO
     />
     <span v-if="status === 'running' && cancelNote" class="idle" data-testid="status-cancel-note">
       {{ cancelNote }}
+    </span>
+    <span v-else-if="activity" class="activity" data-testid="status-activity">
+      <i class="pi pi-spin pi-spinner" aria-hidden="true" /> {{ activity }}
     </span>
     <span v-else-if="status === 'ok'" class="ok">
       Done<span v-if="lastRunMs != null"> in {{ Math.round(lastRunMs) }} ms</span>
@@ -135,5 +141,10 @@ const slow = computed(() => props.status === 'running' && elapsedMs.value >= SLO
 }
 .idle {
   opacity: 0.6;
+}
+.activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
 }
 </style>

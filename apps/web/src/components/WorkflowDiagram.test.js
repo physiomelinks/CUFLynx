@@ -982,15 +982,22 @@ describe('WorkflowDiagram', () => {
     const c = chart({ origins: { model_counts: {}, boxes: [
       { id: 'measured', title: 'Values from literature', mark: 'measured', to: ['model'], values: [
         { name: 'm/K', value: 1, units: 'mM', note: 'smith2001', calibrated_by: ['calibration-1'] },
-        { name: 'm/V', value: 2, units: 'mM', note: 'smith2001', calibrated_by: [] }] },
+        { name: 'm/V', value: 2, units: 'mM', note: 'smith2001', calibrated_by: [], estimated_by: ['uq-1'] }] },
       { id: 'to_calibrate', title: 'Values to be calibrated', mark: 'to_calibrate',
         to: ['calibration-1'], values: [{ name: 'm/k', value: 3, units: '', note: '', calibrated_by: ['calibration-1'] }] },
       { id: 'unrecorded', title: 'Origin not recorded', mark: 'unclassified', to: ['model'],
         values: [{ name: 'm/x', value: 4, units: '', note: '', calibrated_by: [] }] },
     ] } })
     const lit = c.find('[data-testid="workflow-origin-measured"]')
-    expect(lit.text()).toContain('cited · 2 values · 1 calibrated')
+    expect(lit.text()).toContain('cited · 2 values · 1 calibrated · 1 estimated')
     expect(lit.attributes('title')).toContain('m/K = 1: smith2001 (calibrated in calibration-1)')
+    expect(lit.attributes('title')).toContain('m/V = 2: smith2001 (estimated in uq-1)')
+    const used = chart({ origins: { model_counts: {}, boxes: [
+      { id: 'measured', title: 'Values from literature', mark: 'measured', to: ['model'], values: [
+        { name: 'C/x', value: 1, units: '', note: '', calibrated_by: [],
+          use: 'used in c-alone but replaced in the final model' }] }] } })
+    expect(used.find('[data-testid="workflow-origin-measured"]').attributes('title'))
+      .toBe('C/x = 1 (used in c-alone but replaced in the final model)')
     const toCal = c.find('[data-testid="workflow-origin-to_calibrate"]')
     expect(toCal.classes()).toContain('tocal')
     expect(toCal.text()).toContain('a step fits them · 1 value')

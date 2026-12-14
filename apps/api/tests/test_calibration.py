@@ -1147,6 +1147,116 @@ def test_no_launcher_at_all_is_not_mpi(tmp_path, monkeypatch):
     assert calibration_mod._interpreter_mpi(python) == (False, None)
 
 
+# ---------------------------------------------------------------------------
+# The launcher a run uses is of the MPI the interpreter's mpi4py is bound to
+# ---------------------------------------------------------------------------
+_MPICH_BIN = "/conda/envs/fenicsx/bin"
+_OPENMPI_BIN = "/opt/homebrew/bin"
+
+
+def _path_launchers(monkeypatch, families: dict[str, str]):
+    """PATH holds ``families``' dirs in order, each with an ``mpiexec`` of that
+    family; the interpreter's own env has none and mpi4py records no mpicc."""
+    monkeypatch.setenv("PATH", os.pathsep.join(families))
+    launchers = {os.path.join(d, "mpiexec"): fam for d, fam in families.items()}
+    first = next(iter(launchers))
+
+    def which(name, *a, path=None, **k):
+        if name != "mpiexec":
+            return None
+        if path is None:
+            return first
+        hit = os.path.join(path, "mpiexec")
+        return hit if hit in launchers else None
+
+    monkeypatch.setattr(calibration_mod.shutil, "which", which)
+    monkeypatch.setattr(calibration_mod, "_launcher_family", lambda l: launchers.get(l, ""))
+    monkeypatch.setattr(calibration_mod, "_mpi4py_compiler_dir", lambda _p: "")
+
+
+def test_the_launcher_skips_a_path_mpich_for_an_open_mpi_mpi4py(tmp_path, monkeypatch):
+    """The bug: a conda env's MPICH first on PATH, Homebrew's Open MPI after it, an
+    Open MPI mpi4py. MPICH's mpiexec started six singletons, each running the whole
+    calibration step and racing the others on its output dir."""
+    python = _fake_env(tmp_path, "venv", with_mpiexec=False)
+    _path_launchers(monkeypatch, {_MPICH_BIN: "mpich", _OPENMPI_BIN: "openmpi"})
+    monkeypatch.setattr(calibration_mod, "_runtime_family", lambda _p: "openmpi")
+
+    assert calibration_mod.resolve_mpiexec(python) == os.path.join(_OPENMPI_BIN, "mpiexec")
+    cmd = calibration_mod.calibration.build_command({"num_cores": 6, "python": python},
+                                                    "/tmp/cfg.json")
+    assert cmd[:3] == [os.path.join(_OPENMPI_BIN, "mpiexec"), "-n", "6"]
+
+
+def test_the_launcher_beside_mpi4pys_compiler_comes_before_path(tmp_path, monkeypatch):
+    python = _fake_env(tmp_path, "venv", with_mpiexec=False)
+    _path_launchers(monkeypatch, {_MPICH_BIN: "mpich", _OPENMPI_BIN: "openmpi"})
+    monkeypatch.setattr(calibration_mod, "_runtime_family", lambda _p: "openmpi")
+    monkeypatch.setattr(calibration_mod, "_mpi4py_compiler_dir", lambda _p: _OPENMPI_BIN)
+    calls = []
+    family = calibration_mod._launcher_family
+    monkeypatch.setattr(calibration_mod, "_launcher_family",
+                        lambda l: calls.append(l) or family(l))
+
+    assert calibration_mod.resolve_mpiexec(python) == os.path.join(_OPENMPI_BIN, "mpiexec")
+    assert calls == [os.path.join(_OPENMPI_BIN, "mpiexec")], "PATH's MPICH was not asked"
+
+
+def test_no_launcher_of_the_runtimes_mpi_runs_on_one_core_and_says_why(
+    tmp_path, monkeypatch, capsys
+):
+    """Launching the mismatched one is never the answer: one core, with a warning
+    that names the mismatch."""
+    python = _fake_env(tmp_path, "venv", with_mpiexec=False)
+    _path_launchers(monkeypatch, {_MPICH_BIN: "mpich"})
+    monkeypatch.setattr(calibration_mod, "_runtime_family", lambda _p: "openmpi")
+
+    assert calibration_mod.resolve_mpiexec(python) is None
+    import importlib
+
+    for module_name, attr in (("calibration", "calibration"), ("sensitivity", "sensitivity"),
+                              ("uq", "uq"), ("emulator", "emulator"),
+                              ("workflow_manager", "workflow")):
+        manager = getattr(importlib.import_module(module_name), attr)
+        cmd = manager.build_command({"num_cores": 6, "python": python}, "/tmp/cfg.json")
+        assert cmd[0] == python, f"{module_name} launched {cmd[0]}"
+        err = capsys.readouterr().err
+        assert "uses openmpi and no openmpi launcher" in err
+        assert os.path.join(_MPICH_BIN, "mpiexec") + " (mpich)" in err
+    # the picker names what it found, without a tick
+    assert calibration_mod._interpreter_mpi(python) == (False, os.path.join(_MPICH_BIN, "mpiexec"))
+
+
+def test_the_packaged_app_still_takes_the_bundled_launcher(tmp_path, monkeypatch):
+    """No external interpreter: the bundle's MPICH launcher, unprobed."""
+    meipass = tmp_path / "_MEIPASS"
+    launcher = meipass / "mpi" / "bin" / f"mpiexec.hydra{_EXE}"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\n")
+    launcher.chmod(0o755)
+    _path_launchers(monkeypatch, {_OPENMPI_BIN: "openmpi"})
+
+    def unasked(_p):
+        raise AssertionError("the packaged app's launcher is not probed")
+
+    monkeypatch.setattr(calibration_mod, "_runtime_family", unasked)
+    import runtime_paths as rp
+    monkeypatch.setattr(rp.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(rp.sys, "_MEIPASS", str(meipass), raising=False)
+    assert calibration_mod.resolve_mpiexec(None) == str(launcher)
+
+
+def test_the_family_probes_run_once(tmp_path, monkeypatch):
+    python = _fake_env(tmp_path, "venv", with_mpiexec=False)
+    _path_launchers(monkeypatch, {_MPICH_BIN: "mpich", _OPENMPI_BIN: "openmpi"})
+    calls = []
+    monkeypatch.setattr(calibration_mod, "_runtime_family",
+                        lambda p: calls.append(p) or "openmpi")
+    for _ in range(3):
+        calibration_mod.resolve_mpiexec(python)
+    assert calls == [python]
+
+
 @pytest.mark.parametrize(
     "banner,family",
     [

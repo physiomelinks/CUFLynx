@@ -400,6 +400,9 @@ def reset_app_state():
     _reset_backend_solver()
     calibration_mod.calibration.reset()
     calibration_mod.calibration.runner_path = calibration_mod.RUNNER_PATH
+    # which MPI each launcher and mpi4py is, as a test stubbed it, is no later test's
+    calibration_mod._mpi_probes.clear()
+    calibration_mod._launch_mismatch.clear()
     # sensitivity was the one manager not restored here, so a unit test's fake
     # runner (test_sensitivity_run._install_runner) leaked into every later
     # test: the "real Myokit" integration run spawned the leftover fake and

@@ -54,6 +54,23 @@ describe('WorkflowView: New step', () => {
   })
 })
 
+describe("WorkflowView: the bar's buttons on a narrow bar", () => {
+  it('keep a name when they show only their icons', () => {
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, described: { workflow: { target: 'm.cellml', steps: [] } } },
+      global: { stubs: { ...stubs, Button: { ...ButtonStub,
+        template: '<button v-bind="$attrs"><slot>{{ label }}</slot></button>' } } },
+    })
+    for (const [id, name] of [['workflow-open-menu', 'Open'], ['workflow-new-step', 'New step']]) {
+      const b = v.find(`[data-testid="${id}"]`)
+      expect(b.attributes('aria-label')).toBe(name)
+      expect(b.attributes('title')).toBeTruthy()
+    }
+    // Open's own label is a span the bar's container query can hide
+    expect(v.find('[data-testid="workflow-open-menu"] .wv-label').text()).toBe('Open')
+  })
+})
+
 describe('WorkflowView: a simulation waiting for its obs_data', () => {
   it('says what varies, and adds the simulation once the study has an obs_data', async () => {
     const makeSweep = vi.fn().mockResolvedValue('')
@@ -668,5 +685,20 @@ describe('WorkflowView: the workflow picker and Open', () => {
     await v.vm.$nextTick()
     expect(v.find('[data-testid="workflow-open-path"]').exists()).toBe(false)
     v.unmount()
+  })
+})
+
+describe('WorkflowView: what it is waiting on (#585)', () => {
+  it('says it over the chart, and dims the chart a workflow opening replaces', () => {
+    const quiet = view({})
+    expect(quiet.find('[data-testid="workflow-activity"]').exists()).toBe(false)
+
+    const loading = view({ activity: 'Loading the target: building its model…' })
+    expect(loading.find('[data-testid="workflow-activity"]').text())
+      .toBe('Loading the target: building its model…')
+    expect(loading.find('workflow-diagram-stub').classes()).not.toContain('wv-dimmed')
+
+    const opening = view({ activity: 'Opening enterocyte…', opening: true })
+    expect(opening.find('workflow-diagram-stub').classes()).toContain('wv-dimmed')
   })
 })

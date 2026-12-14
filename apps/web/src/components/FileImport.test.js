@@ -531,18 +531,18 @@ describe('FileImport', () => {
     expect(wrapper.find('[data-testid="edit-obs-dialog"]').exists()).toBe(true)
   })
 
-  // Issue #91: the box beside the CellML dropzone reads "Create" until a model
+  // Issue #91: the box beside the CellML dropzone reads "New" until a model
   // is loaded, then "Edit".
-  it('shows Create with no model and Edit with a model', async () => {
+  it('shows New with no model and Edit with a model', async () => {
     const wrapper = mount(FileImport, { global: { stubs } }) // no modelId
     const btn = wrapper.find('[data-testid="start-edit"]')
     expect(btn.exists()).toBe(true)
-    expect(btn.text()).toBe('Create')
+    expect(btn.text()).toBe('New')
     await wrapper.setProps({ modelId: 'abc' })
     expect(wrapper.find('[data-testid="start-edit"]').text()).toBe('Edit')
   })
 
-  it('Create opens the dialog, and picking the example loads the whole study', async () => {
+  it('New opens the dialog, and picking the example loads the whole study', async () => {
     // The example ships as a COMBINE archive, so one click brings the model,
     // its obs_data and its params_for_id (#180).
     const file = new File(['PK'], '3compartment.omex', { type: 'application/zip' })
