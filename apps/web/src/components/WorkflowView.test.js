@@ -702,6 +702,58 @@ describe('WorkflowView: the workflow picker and Open', () => {
   })
 })
 
+describe("WorkflowView: an arrow's Remove", () => {
+  const diagramStub = { emits: ['remove-edge'], template: '<div data-testid="diagram" />' }
+  const mountView = (props) => mount(WorkflowView, {
+    props: { target: { mode: 'default' }, ...props },
+    global: { stubs: { ...stubs, WorkflowDiagram: diagramStub } },
+  })
+
+  it('asks first, listing what the arrow passes, then stops each through the editor', async () => {
+    const unlink = vi.fn().mockResolvedValue('')
+    const v = mountView({ editor: { unlink } })
+    v.findComponent(diagramStub).vm.$emit('remove-edge',
+      { source: 'calibration-1', target: 'mcmc-1', keys: ['priors_from', 'start_from'] })
+    await flushPromises()
+    const ask = v.find('[data-testid="workflow-confirm-unlink"]')
+    expect(ask.text()).toContain('calibration-1 → mcmc-1')
+    expect(v.find('[data-testid="workflow-unlink-keys"]').text()).toBe('a prior, a start point')
+    expect(unlink).not.toHaveBeenCalled()
+    await v.find('[data-testid="workflow-confirm-unlink-yes"]').trigger('click')
+    await flushPromises()
+    expect(unlink.mock.calls).toEqual([
+      [{ source: 'calibration-1', target: 'mcmc-1', key: 'priors_from' }],
+      [{ source: 'calibration-1', target: 'mcmc-1', key: 'start_from' }],
+    ])
+    expect(v.find('[data-testid="workflow-confirm-unlink"]').exists()).toBe(false)
+    expect(v.find('[data-testid="workflow-edit-error"]').exists()).toBe(false)
+  })
+
+  it('removes nothing when cancelled, and stops at a refusal, showing why', async () => {
+    const unlink = vi.fn().mockResolvedValue('mcmc-1 needs a start point')
+    const v = mountView({ editor: { unlink } })
+    const arrow = { source: 'a', target: 'b', keys: ['start_from', 'fixed_from'] }
+    v.findComponent(diagramStub).vm.$emit('remove-edge', arrow)
+    await flushPromises()
+    await v.find('[data-testid="workflow-confirm-unlink-no"]').trigger('click')
+    expect(v.find('[data-testid="workflow-confirm-unlink"]').exists()).toBe(false)
+    expect(unlink).not.toHaveBeenCalled()
+    v.findComponent(diagramStub).vm.$emit('remove-edge', arrow)
+    await flushPromises()
+    await v.find('[data-testid="workflow-confirm-unlink-yes"]').trigger('click')
+    await flushPromises()
+    expect(unlink).toHaveBeenCalledTimes(1)
+    expect(v.find('[data-testid="workflow-edit-error"]').text()).toContain('needs a start point')
+  })
+
+  it('cannot remove while busy', async () => {
+    const v = mountView({ editor: { unlink: vi.fn() }, busy: true })
+    v.findComponent(diagramStub).vm.$emit('remove-edge', { source: 'a', target: 'b', keys: ['start_from'] })
+    await flushPromises()
+    expect(v.find('[data-testid="workflow-confirm-unlink-yes"]').attributes('disabled')).toBeDefined()
+  })
+})
+
 describe('WorkflowView: what it is waiting on (#585)', () => {
   it('says it over the chart, and dims the chart a workflow opening replaces', () => {
     const quiet = view({})

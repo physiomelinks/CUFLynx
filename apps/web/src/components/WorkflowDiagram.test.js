@@ -645,12 +645,13 @@ describe('WorkflowDiagram', () => {
     pan.element.setPointerCapture = () => { throw new Error('should not pan') }
     const hit = c.find('[data-testid="workflow-edge-calibration-1-mcmc-1"]')
     await hit.trigger('pointerdown', { button: 0, pointerId: 1 })
-    // an arrow between steps: a click or a double-click opens the arrow dialog (what passes,
-    // change it, pass more)
+    // an arrow between steps: a click selects it (lit); a double-click opens the arrow
+    // dialog (what passes, change it, pass more)
     await hit.trigger('click')
+    expect(c.emitted('edit-edge')).toBeUndefined()
+    expect(c.find('.wf-edge.lit').exists()).toBe(true)
     await hit.trigger('dblclick')
     expect(c.emitted('edit-edge')).toEqual([
-      [{ source: 'calibration-1', target: 'mcmc-1', key: 'result_from', pending: false }],
       [{ source: 'calibration-1', target: 'mcmc-1', key: 'result_from', pending: false }],
     ])
     // one from the model shows what passes, with nothing to change
@@ -1588,6 +1589,80 @@ describe('WorkflowDiagram: the right-click menu', () => {
     const c = chart({ canRename: false })
     await c.find('[data-testid="workflow-node-sobol-1"]').trigger('contextmenu')
     expect(labels(c)).not.toContain('Rename')
+    c.unmount()
+  })
+
+  it('on an arrow drawn between steps: Edit… opens its dialog, Remove asks to remove all it passes', async () => {
+    const both = [...steps, { id: 'uq-2', kind: 'uq', result_from: 'calibration-1', fixed_from: ['calibration-1'] }]
+    const c = chart({ steps: both, layout: { drafts: [{ id: 'new-1' }],
+      links: [{ source: 'calibration-1', target: 'new-1', key: 'priors_from' }] } })
+    const hit = c.find('[data-testid="workflow-edge-calibration-1-uq-2"]')
+    await hit.trigger('contextmenu')
+    expect(labels(c)).toEqual(['Edit…', 'Remove'])
+    expect(c.find('[data-testid="workflow-menu-remove-arrow"]').classes()).toContain('danger')
+    // the arrow right-clicked is lit, as a selected one is
+    expect(c.findAll('.wf-edge.lit').length).toBeGreaterThan(0)
+    await c.find('[data-testid="workflow-menu-edit-arrow"]').trigger('click')
+    expect(c.emitted('edit-edge')).toEqual([
+      [{ source: 'calibration-1', target: 'uq-2', key: expect.any(String), pending: false }],
+    ])
+    await hit.trigger('contextmenu')
+    await c.find('[data-testid="workflow-menu-remove-arrow"]').trigger('click')
+    // every key along the arrow, for the host to confirm
+    const [[removed]] = c.emitted('remove-edge')
+    expect(removed.source).toBe('calibration-1')
+    expect(removed.target).toBe('uq-2')
+    expect([...removed.keys].sort()).toEqual(['fixed_from', 'result_from'])
+    // an arrow waiting for a new step is removed the same way
+    await c.find('[data-testid="workflow-edge-calibration-1-new-1"]').trigger('contextmenu')
+    await c.find('[data-testid="workflow-menu-remove-arrow"]').trigger('click')
+    expect(c.emitted('remove-edge')[1]).toEqual([{ source: 'calibration-1', target: 'new-1', keys: ['priors_from'] }])
+    c.unmount()
+  })
+
+  it('offers no menu on arrows that are not drawn links, and no Remove while busy', async () => {
+    const c = chart()
+    for (const id of ['model-sliders-1', 'calibration-1-target']) {
+      await c.find(`[data-testid="workflow-edge-${id}"]`).trigger('contextmenu')
+      expect(c.find('[data-testid="workflow-context-menu"]').exists(), id).toBe(false)
+    }
+    c.unmount()
+    const busy = chart({ busy: true })
+    await busy.find('[data-testid="workflow-edge-calibration-1-mcmc-1"]').trigger('contextmenu')
+    expect(busy.find('[data-testid="workflow-menu-remove-arrow"]').attributes('disabled')).toBeDefined()
+    await busy.find('[data-testid="workflow-menu-remove-arrow"]').trigger('click')
+    expect(busy.emitted('remove-edge')).toBeUndefined()
+    busy.unmount()
+  })
+
+  it('Delete or Backspace removes the selected arrow; a click on a box lets it go', async () => {
+    const c = chart()
+    const key = (k, target = document.body) => target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }))
+    // nothing selected: nothing happens
+    key('Delete')
+    expect(c.emitted('remove-edge')).toBeUndefined()
+    await c.find('[data-testid="workflow-edge-calibration-1-mcmc-1"]').trigger('click')
+    key('Delete')
+    key('Backspace')
+    expect(c.emitted('remove-edge')).toEqual([
+      [{ source: 'calibration-1', target: 'mcmc-1', keys: ['result_from'] }],
+      [{ source: 'calibration-1', target: 'mcmc-1', keys: ['result_from'] }],
+    ])
+    // not while typing
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    key('Backspace', input)
+    input.remove()
+    expect(c.emitted('remove-edge')).toHaveLength(2)
+    // a step clicked: no arrow is selected
+    await c.find('[data-testid="workflow-node-sobol-1"]').trigger('click')
+    key('Delete')
+    expect(c.emitted('remove-edge')).toHaveLength(2)
+    // an arrow that is not a drawn link is never selected
+    await c.find('[data-testid="workflow-edge-model-sliders-1"]').trigger('click')
+    key('Delete')
+    expect(c.emitted('remove-edge')).toHaveLength(2)
     c.unmount()
   })
 
