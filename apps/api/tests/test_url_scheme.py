@@ -195,6 +195,20 @@ def test_a_failed_registration_is_a_note_and_retried_next_launch(url_scheme, tmp
     assert not stamp.exists()
 
 
+@pytest.mark.parametrize("folder", [
+    Path.home() / ".cache/claude-tmp/ca450/archive/cache/CUFLynx",  # the test build that took the links
+    Path(__import__("tempfile").gettempdir()) / "review-build/CUFLynx",
+])
+def test_a_build_in_a_temporary_folder_leaves_the_links_alone(url_scheme, tmp_path, monkeypatch, folder):
+    monkeypatch.delenv(url_scheme.OPT_OUT_ENV, raising=False)
+    stamp = tmp_path / "url_scheme.json"
+    calls = []
+    note = url_scheme.register_if_needed([str(folder / "CUFLynx")], calls.append, stamp)
+    assert note.startswith("note: not registering cuflynx:// links")
+    assert "--register-url-scheme" in note
+    assert calls == [] and not stamp.exists()
+
+
 def test_registration_can_be_switched_off(url_scheme, tmp_path, monkeypatch):
     monkeypatch.setenv(url_scheme.OPT_OUT_ENV, "1")
 

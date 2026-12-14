@@ -143,7 +143,9 @@ where truncation bites in the low thousands of characters. What is load-bearing:
   page. A stale file (nothing answering, or a different token) means start anew.
 - **Every platform runs `<exe> --open-url <link>`.** The release is a folder
   per OS (a .app on macOS) with no installer, so the app registers itself per user on a
-  frozen launch (`register_if_needed`, redone when the executable moves): a
+  frozen launch (`register_if_needed`, redone when the executable moves; skipped for
+  an executable under a temp or cache folder, so a test or review build never takes
+  the links from the installed app): a
   `.desktop` + `xdg-mime` on Linux, `HKCU\Software\Classes\cuflynx` on Windows,
   and on macOS an AppleScript applet in `~/Applications` whose Info.plist declares
   `CFBundleURLTypes` -- LaunchServices only routes schemes to bundles, and sends the

@@ -138,7 +138,8 @@ the archive (or reads the study manifest) and asks before loading it, naming whe
 it came from. Run
 `CUFLynx --register-url-scheme` to register by hand (from source:
 `python apps/desktop/app.py --register-url-scheme`), and set
-`CUFLYNX_NO_URL_SCHEME=1` to stop the automatic registration.
+`CUFLYNX_NO_URL_SCHEME=1` to stop the automatic registration. A CUFLynx started
+from a temporary or cache folder is not registered automatically.
 
 For the tutorial click 'Tutorial at the top right of the CUFLynx page.
 For more info, see **[Using CUFLynx](tutorials/docs/misc.md)** — solver backends, Myokit `.mmt`
