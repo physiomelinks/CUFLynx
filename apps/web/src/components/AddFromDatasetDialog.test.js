@@ -9,6 +9,7 @@ vi.mock('../lib/api', () => ({
   cancelObsExtract: vi.fn(),
   saveObsExtractConfig: vi.fn(),
   loadObsExtractConfig: vi.fn(),
+  previewObsExtract: vi.fn(),
   listDir: vi.fn(async () => ({ path: '/', parent: null, entries: [] })),
   makeDir: vi.fn(),
 }))
@@ -19,6 +20,7 @@ import {
   startObsExtract,
   getObsExtractStatus,
   saveObsExtractConfig,
+  previewObsExtract,
 } from '../lib/api'
 import AddFromDatasetDialog from './AddFromDatasetDialog.vue'
 
@@ -261,5 +263,101 @@ describe('AddFromDatasetDialog', () => {
     await wrapper.find('[data-testid="obsx-scan"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="obsx-error"]').text()).toContain('not a directory')
+  })
+
+  async function savedConfig(wrapper) {
+    saveObsExtractConfig.mockResolvedValue({ path: '/out/c.json' })
+    await wrapper.find('[data-testid="obsx-save-config"]').trigger('click')
+    await flushPromises()
+    return saveObsExtractConfig.mock.calls.at(-1)[0]
+  }
+
+  async function openGroup() {
+    const wrapper = await scanned()
+    await wrapper.find('[data-testid="obsx-group-used"]').setValue(true)
+    await wrapper.find('.obsx-group-name').trigger('click')
+    return wrapper
+  }
+
+  it('writes a data modifier into the config, and removes it again', async () => {
+    const wrapper = await scanned()
+    await wrapper.find('[data-testid="obsx-modifier-add"]').trigger('click')
+    await wrapper.find('[data-testid="obsx-modifier-name"]').setValue('liquid_junction_potential')
+    await wrapper.find('[data-testid="obsx-modifier-expr"]').setValue('X - 16.9')
+    expect((await savedConfig(wrapper)).data_modifiers).toEqual([
+      { name: 'liquid_junction_potential', target: 'voltage', modifier: 'X - 16.9' },
+    ])
+    await wrapper.find('[data-testid="obsx-modifier"] button').trigger('click')
+    expect((await savedConfig(wrapper)).data_modifiers).toEqual([])
+  })
+
+  it('writes a group\'s plot window, empty meaning the whole trace', async () => {
+    const wrapper = await openGroup()
+    await wrapper.find('[data-testid="obsx-time-start"]').setValue('0.005')
+    await wrapper.find('[data-testid="obsx-time-end"]').setValue('0.04')
+    let group = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90']
+    expect(group.plot_time_window).toEqual({ time_start: 0.005, time_end: 0.04 })
+    await wrapper.find('[data-testid="obsx-time-end"]').setValue('')
+    group = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90']
+    expect(group.plot_time_window).toEqual({ time_start: 0.005, time_end: null })
+  })
+
+  it('previews a recording with the unsaved config, and a second click hides it', async () => {
+    previewObsExtract.mockResolvedValue({
+      png: 'AAAA', window: { detected: true, t_start: 0.01, t_stop: 0.5 },
+      ranges: [], notes: ['applied liquid_junction_potential'],
+    })
+    const wrapper = await openGroup()
+    const preview = () => wrapper.find('[data-testid="obsx-dataset-row"] [data-testid="obsx-preview"]')
+    await preview().trigger('click')
+    await flushPromises()
+    expect(previewObsExtract).toHaveBeenCalledWith(
+      expect.objectContaining({ source: expect.objectContaining({ root: '/data/Wistar' }) }),
+      '4AP_a.1.Kv-90.1.wcp',
+    )
+    expect(wrapper.find('[data-testid="obsx-preview-img"]').attributes('src'))
+      .toBe('data:image/png;base64,AAAA')
+    expect(wrapper.find('[data-testid="obsx-preview-panel"]').text())
+      .toContain('applied liquid_junction_potential')
+    await preview().trigger('click')
+    expect(wrapper.find('[data-testid="obsx-preview-panel"]').exists()).toBe(false)
+  })
+
+  it('shows why a preview failed', async () => {
+    previewObsExtract.mockRejectedValue({ response: { data: { detail: 'no such recording' } } })
+    const wrapper = await openGroup()
+    await wrapper.find('[data-testid="obsx-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="obsx-preview-panel"]').text()).toContain('no such recording')
+  })
+
+  it('offers the recorded sweep as a series feature, weighted 0', async () => {
+    const wrapper = await openGroup()
+    await wrapper.find('[data-testid="obsx-feature-add"]').trigger('click')
+    const op = wrapper.find('[data-testid="obsx-feature-op"]')
+    expect(op.findAll('option').map((o) => o.text())[0]).toBe('series')
+    await op.setValue('series')
+    let [feature] = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90'].features
+    expect(feature).toMatchObject({ operation: 'series', weight: 0 })
+    await op.setValue('max_in_range')
+    ;[feature] = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90'].features
+    expect(feature).toMatchObject({ operation: 'max_in_range', weight: 1 })
+  })
+
+  it('offers the names a variable is connected under for binding', async () => {
+    const wrapper = await mounted({
+      modelVariables: {
+        all_names: ['parameters/set_V_soma', 'soma_module/V_sensed'],
+        params: ['parameters/set_V_soma'],
+        aliases: { 'soma/set_V': 'parameters/set_V_soma', 'soma/V_sensed': 'soma_module/V_sensed' },
+      },
+    })
+    await wrapper.find('[data-testid="obsx-root"]').setValue('/data/Wistar')
+    await wrapper.find('[data-testid="obsx-scan"]').trigger('click')
+    await flushPromises()
+    const options = (role) => wrapper.find(`[data-testid="obsx-binding-${role}"]`)
+      .findAll('option').map((o) => o.text())
+    expect(options('clamp_mode_param')).toEqual(['parameters/set_V_soma', 'soma/set_V'])
+    expect(options('measured_voltage_variable')).toContain('soma/V_sensed')
   })
 })

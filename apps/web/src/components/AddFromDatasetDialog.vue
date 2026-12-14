@@ -54,8 +54,15 @@ const BINDING_ROLES = [
   ['measured_current_variable', 'Measured current', 'variables'],
 ]
 
-const allNames = computed(() => props.modelVariables?.all_names ?? [])
-const paramNames = computed(() => props.modelVariables?.params ?? [])
+// A binding may use any name of a variable, so the connected names CA reads
+// (`SN_soma_membrane/set_V` for `parameters/set_V_SN_soma_membrane`) are offered too.
+function withAliases(names) {
+  const aliases = props.modelVariables?.aliases ?? {}
+  const own = new Set(names)
+  return [...names, ...Object.keys(aliases).filter((a) => own.has(aliases[a]))]
+}
+const allNames = computed(() => withAliases(props.modelVariables?.all_names ?? []))
+const paramNames = computed(() => withAliases(props.modelVariables?.params ?? []))
 
 const groups = computed(() => Object.entries(config.value?.subprotocols ?? {}))
 const datasets = computed(() => config.value?.datasets ?? [])
@@ -101,6 +108,10 @@ const canExtract = computed(
  * whole `mean_in_range_*` family -- all of which take the fractions and
  * therefore silently receive the defaults.
  */
+// `series` is the recorded sweep itself (the build's SERIES_FEATURE), not an
+// operation function, so it is offered ahead of them.
+const featureOperations = computed(() => ['series', ...(opts.value.operations ?? [])])
+
 function takesRange(operation) {
   const schema = opts.value.operation_kwargs_schema?.[operation] ?? []
   const names = schema.map((k) => k.name ?? k)
@@ -263,6 +274,13 @@ function addFeature(key) {
     std: { mode: 'fraction', value: 0.1 }, weight: 1.0,
     cost_type: '', cost_kwargs: {}, plot_type: 'horizontal', name_suffix: '',
   })
+}
+
+// A recorded sweep is there to be plotted against the simulation: weight 0, as
+// the build documents, so one trace does not swamp a cost made of scalars.
+function setOperation(feature, operation) {
+  feature.operation = operation
+  feature.weight = operation === 'series' ? 0 : 1
 }
 
 function addModifier() {
@@ -526,9 +544,9 @@ function onBrowsed(path) {
                  data-testid="obsx-feature">
               <SearchableSelect
                 :model-value="feature.operation"
-                :options="opts.operations ?? []"
+                :options="featureOperations"
                 :data-testid="'obsx-feature-op'"
-                @update:model-value="feature.operation = $event"
+                @update:model-value="setOperation(feature, $event)"
               />
               <template v-if="takesRange(feature.operation)">
                 <input

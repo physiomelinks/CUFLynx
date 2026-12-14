@@ -551,7 +551,7 @@ def _held_out_series_item(feature, measured_variable, t, x, window, experiment,
     scale = float(np.max(np.abs(x_win))) if x_win.size else 1.0
     return {
         "data_item_name": name,
-        "trace_name_for_plotting": f"{case} sw{sweep_index}",
+        "trace_name_for_plotting": _trace_label(case, sweep_index),
         "item_name_for_plotting": name,
         "data_type": "series",
         "operands": [measured_variable],
@@ -563,6 +563,12 @@ def _held_out_series_item(feature, measured_variable, t, x, window, experiment,
         "subexperiment_idx": int(subexperiment),
         "data_reference": data_reference,
     }
+
+
+def _trace_label(case: str, sweep_index: int) -> str:
+    """The recording and sweep as CA can label a plot: its LaTeX labels take one
+    underscore at most, and a file name like ``4AP_200926_005.wcp`` has more."""
+    return f"{case.replace('_', '-')} sw{sweep_index}"
 
 
 def _series_item(feature, measured_variable, t, x, window, experiment,
@@ -596,7 +602,7 @@ def _series_item(feature, measured_variable, t, x, window, experiment,
                         sweep_index, names_used)
     return {
         "data_item_name": name,
-        "trace_name_for_plotting": f"{case} sw{sweep_index}",
+        "trace_name_for_plotting": _trace_label(case, sweep_index),
         "item_name_for_plotting": name,
         "data_type": "series",
         "operands": ["time", measured_variable],
@@ -618,7 +624,7 @@ def _data_item(feature, plan, value, experiment, subexperiment, case, sweep_inde
     name = _unique_name(feature, plan, case, sweep_index, names_used)
     item = {
         "data_item_name": name,
-        "trace_name_for_plotting": f"{case} sw{sweep_index}",
+        "trace_name_for_plotting": _trace_label(case, sweep_index),
         "item_name_for_plotting": name,
         "data_type": "constant",
         "operation": plan.operation,

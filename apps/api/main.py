@@ -3361,7 +3361,7 @@ def obs_extract_scan(req: ObsExtractScanRequest) -> dict:
         found["suggested_binding"] = obs_extract.suggested_binding({
             "params": meta.params, "odes": meta.odes, "algebraic": meta.algebraic,
             "all_names": meta.all_names, "aliases": meta.aliases, "units": meta.units,
-        }).to_dict()
+        }).to_config()
     return found
 
 

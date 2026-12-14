@@ -137,7 +137,7 @@ def new_config(name: str = "extraction", root: str = "", *,
                    "suffixes": list(SUPPORTED_SUFFIXES), "exclude": []},
         "data_modifiers": [],
         "preprocess": copy.deepcopy(DEFAULT_PREPROCESS),
-        "model_binding": _binding_to_config(binding),
+        "model_binding": binding.to_config(),
         "channel_map": {},
         "subprotocols": {},
         "datasets": [],
@@ -146,21 +146,6 @@ def new_config(name: str = "extraction", root: str = "", *,
         "outputs": {"obs_data_filename": f"{name}_obs_data.json",
                     "series_subdir": "series_data",
                     "docs_subdir": f"{name}_docs"},
-    }
-
-
-def _binding_to_config(binding: ModelBinding) -> dict:
-    return {
-        "clamp_mode_param": {"qname": binding.clamp_mode_param,
-                             "voltage_value": binding.clamp_voltage_value,
-                             "current_value": binding.clamp_current_value},
-        "voltage_command_param": binding.voltage_command_param,
-        "current_command_param": binding.current_command_param,
-        "measured_voltage_variable": binding.measured_voltage_variable,
-        "measured_current_variable": binding.measured_current_variable,
-        "current_command_scale": binding.current_command_scale,
-        "voltage_command_scale": binding.voltage_command_scale,
-        "units": dict(binding.units or {}),
     }
 
 
