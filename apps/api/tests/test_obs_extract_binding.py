@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from obs_extract import ModelBinding, ObsExtractError, suggest, suggested_binding
+from obs_extract import config as obs_config
 from obs_extract.binding import ROLES, validate
 
 pytestmark = pytest.mark.unit
@@ -181,3 +182,58 @@ def test_a_missing_clamp_switch_is_a_warning_not_an_error():
 def test_validate_passes_a_complete_binding_silently():
     binding = suggested_binding(SN_VARIABLES)
     assert validate(binding, SN_VARIABLES, stimulus_kinds={"current", "voltage"}) == []
+
+
+#: SN_Argus2026 flattened by CA: parameters move to a `parameters` component under
+#: suffixed names, and the names CA reads (`SN_soma_membrane/set_V`) are aliases.
+FLAT_SN_VARIABLES = {
+    "params": ["parameters/set_V_SN_soma_membrane", "parameters/V_set_SN_soma_membrane",
+               "parameters/I_in_SN_soma_membrane"],
+    "odes": ["SN_soma_membrane_module/V"],
+    "algebraic": ["SN_soma_membrane_module/V_sensed", "SN_soma_membrane_module/I_tot",
+                  "SN_soma_membrane_module/I_tot_pA"],
+    "aliases": {
+        "SN_soma_membrane_module/set_V": "parameters/set_V_SN_soma_membrane",
+        "SN_soma_membrane/set_V": "parameters/set_V_SN_soma_membrane",
+        "SN_soma_membrane/V_set": "parameters/V_set_SN_soma_membrane",
+        "SN_soma_membrane/I_in": "parameters/I_in_SN_soma_membrane",
+        "SN_soma_membrane/V_sensed": "SN_soma_membrane_module/V_sensed",
+        "SN_soma_membrane/I_tot_pA": "SN_soma_membrane_module/I_tot_pA",
+    },
+    "units": {"SN_soma_membrane_module/I_tot": "nanoA",
+              "SN_soma_membrane_module/I_tot_pA": "picoA",
+              "SN_soma_membrane_module/V_sensed": "milliV"},
+}
+
+
+def test_a_flattened_model_is_bound_by_the_names_ca_reads():
+    binding = suggested_binding(FLAT_SN_VARIABLES)
+    assert binding.clamp_mode_param == "SN_soma_membrane/set_V"
+    assert binding.voltage_command_param == "SN_soma_membrane/V_set"
+    assert binding.current_command_param == "SN_soma_membrane/I_in"
+    assert binding.measured_voltage_variable == "SN_soma_membrane/V_sensed"
+    assert binding.measured_current_variable == "SN_soma_membrane/I_tot_pA"
+    assert validate(binding, FLAT_SN_VARIABLES, stimulus_kinds=("voltage", "current")) == []
+
+
+def test_the_measured_current_prefers_the_recorded_units():
+    ranked = suggest(FLAT_SN_VARIABLES)["measured_current_variable"]
+    assert [c["units"] for c in ranked] == ["picoA", "nanoA"]
+
+
+def test_to_config_round_trips_through_from_dict():
+    binding = suggested_binding(SN_VARIABLES)
+    binding.clamp_voltage_value, binding.clamp_current_value = 2.0, -1.0
+    config = binding.to_config()
+    assert config["clamp_mode_param"] == {"qname": "soma_SN/set_V",
+                                          "voltage_value": 2.0, "current_value": -1.0}
+    assert ModelBinding.from_dict(config) == binding
+
+
+def test_a_suggested_binding_merged_into_a_new_config_saves():
+    # The dialog spreads the scan's suggested_binding over its new config's binding.
+    cfg = obs_config.new_config("wistar", "/data")
+    cfg["model_binding"] = {**cfg["model_binding"],
+                            **suggested_binding(FLAT_SN_VARIABLES).to_config()}
+    obs_config.validate(cfg)
+    assert cfg["model_binding"]["clamp_mode_param"]["qname"] == "SN_soma_membrane/set_V"

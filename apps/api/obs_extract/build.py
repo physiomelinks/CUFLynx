@@ -273,32 +273,20 @@ def _extract_dataset(doc, config, dataset, group, features, recording, binding,
             continue
 
         try:
-            signals, notes = apply_modifiers(signals, roles, modifiers)
+            signals, window, notes, median_n = prepare_sweep(
+                t, signals, roles, modifiers, group, prep, stimulus, command_name)
         except ObsExtractError as exc:
             outcome.skip(case, f"sweep {sweep_index}: {exc}", sweep=sweep_index)
             continue
         for note in notes:
             if "not applied" in note:
                 outcome.warnings.append(f"{case}: {note}")
-
-        median_s = group.get("command_median_s")
-        if median_s and stimulus == "voltage" and len(t) > 1:
-            # After the modifiers (the transient is in the corrected command
-            # too) and before window detection and smoothing, so neither sees it.
+        if median_n and not median_noted:
+            median_noted = True
             rate = 1.0 / float(np.median(np.diff(t)))
-            n = median_window_samples(float(median_s), rate)
-            signals = dict(signals)
-            signals[command_name] = running_median(signals[command_name], n)
-            if not median_noted:
-                median_noted = True
-                outcome.notes.append(
-                    f"{case}: voltage command median-filtered over {n} samples "
-                    f"({float(median_s) * 1e3:g} ms at {rate:.0f} Hz)")
-
-        window = detect_stim_window(
-            t, signals[command_name], stimulus,
-            current_threshold=(prep["stim_detect"] or {}).get("current_threshold", 10.0),
-            voltage_threshold=(prep["stim_detect"] or {}).get("voltage_threshold", 5.0))
+            outcome.notes.append(
+                f"{case}: voltage command median-filtered over {median_n} samples "
+                f"({float(group['command_median_s']) * 1e3:g} ms at {rate:.0f} Hz)")
         if not window.detected:
             outcome.warnings.append(
                 f"{case} sweep {sweep_index}: no stimulus was detected, so the "
@@ -322,6 +310,31 @@ def _extract_dataset(doc, config, dataset, group, features, recording, binding,
         else:
             log(f"[info] {case} sweep {sweep_index}: no feature produced a value")
     return used_any
+
+
+def prepare_sweep(t, signals, roles, modifiers, group, prep, stimulus, command_name):
+    """One sweep as extraction sees it: ``(signals, window, notes, median_n)``.
+
+    Applies the data modifiers, then the group's command median filter (after the
+    modifiers, since the transient is in the corrected command too, and before
+    window detection, so the window does not see it), then detects the stimulus
+    window. ``median_n`` is the filter's width in samples, or None. Shared by the
+    build and the dialog's preview, so a preview shows what will be measured.
+    Raises :class:`ObsExtractError` when a modifier cannot be applied.
+    """
+    signals, notes = apply_modifiers(signals, roles, modifiers)
+    median_n = None
+    median_s = group.get("command_median_s")
+    if median_s and stimulus == "voltage" and len(t) > 1:
+        rate = 1.0 / float(np.median(np.diff(t)))
+        median_n = median_window_samples(float(median_s), rate)
+        signals = dict(signals)
+        signals[command_name] = running_median(signals[command_name], median_n)
+    window = detect_stim_window(
+        t, signals[command_name], stimulus,
+        current_threshold=(prep["stim_detect"] or {}).get("current_threshold", 10.0),
+        voltage_threshold=(prep["stim_detect"] or {}).get("voltage_threshold", 5.0))
+    return signals, window, notes, median_n
 
 
 def _append_experiment(doc, config, dataset, group, timeline, binding, stimulus,
@@ -538,7 +551,7 @@ def _held_out_series_item(feature, measured_variable, t, x, window, experiment,
     scale = float(np.max(np.abs(x_win))) if x_win.size else 1.0
     return {
         "data_item_name": name,
-        "trace_name_for_plotting": f"{case} sw{sweep_index}",
+        "trace_name_for_plotting": _trace_label(case, sweep_index),
         "item_name_for_plotting": name,
         "data_type": "series",
         "operands": [measured_variable],
@@ -550,6 +563,12 @@ def _held_out_series_item(feature, measured_variable, t, x, window, experiment,
         "subexperiment_idx": int(subexperiment),
         "data_reference": data_reference,
     }
+
+
+def _trace_label(case: str, sweep_index: int) -> str:
+    """The recording and sweep as CA can label a plot: its LaTeX labels take one
+    underscore at most, and a file name like ``4AP_200926_005.wcp`` has more."""
+    return f"{case.replace('_', '-')} sw{sweep_index}"
 
 
 def _series_item(feature, measured_variable, t, x, window, experiment,
@@ -583,7 +602,7 @@ def _series_item(feature, measured_variable, t, x, window, experiment,
                         sweep_index, names_used)
     return {
         "data_item_name": name,
-        "trace_name_for_plotting": f"{case} sw{sweep_index}",
+        "trace_name_for_plotting": _trace_label(case, sweep_index),
         "item_name_for_plotting": name,
         "data_type": "series",
         "operands": ["time", measured_variable],
@@ -605,7 +624,7 @@ def _data_item(feature, plan, value, experiment, subexperiment, case, sweep_inde
     name = _unique_name(feature, plan, case, sweep_index, names_used)
     item = {
         "data_item_name": name,
-        "trace_name_for_plotting": f"{case} sw{sweep_index}",
+        "trace_name_for_plotting": _trace_label(case, sweep_index),
         "item_name_for_plotting": name,
         "data_type": "constant",
         "operation": plan.operation,
