@@ -566,6 +566,17 @@ export async function saveObsExtractConfig(config, { workingDir = '', filename }
   return data
 }
 
+// One recording drawn as the config would extract it: { png (base64), window,
+// ranges, sweeps, notes }. The whole config is sent so the picture reflects
+// unsaved edits (modifiers, ranges, time window, sweep limit).
+export async function previewObsExtract(config, caseName) {
+  const { data } = await axios.post(url('/api/obs_extract/preview'), {
+    config,
+    case_name: caseName,
+  })
+  return data
+}
+
 export async function startObsExtract(config, { workingDir = '', modelId = '' } = {}) {
   const { data } = await axios.post(url('/api/obs_extract/run'), {
     config,
