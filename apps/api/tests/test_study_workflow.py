@@ -193,6 +193,19 @@ def test_a_calibration_from_the_sliders_is_a_set_step_and_a_calibration(
     assert status["best_params"][f"{LV}/alpha"] == 1.0
 
 
+def test_a_panel_run_of_a_step_is_recorded_for_the_workflow_view(
+        client, fake_runs, tmp_path, monkeypatch):
+    """So a step the run failed shows failed there (workflow_manager.record_study_step)."""
+    import workflow_manager
+
+    seen = []
+    monkeypatch.setattr(workflow_manager, "record_study_step",
+                        lambda step, lines, code, started_at: seen.append((step, code)))
+    status = _calibrate(client, _setup(client), tmp_path / "w")
+    assert status["state"] == "done"
+    assert [(step["step"], code) for step, code in seen] == [("calibration-1", 0)]
+
+
 def test_starting_from_the_best_fit_names_the_calibration_step(client, fake_runs, tmp_path):
     work = tmp_path / "w"
     model_id = _setup(client)
