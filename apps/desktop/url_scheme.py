@@ -21,7 +21,10 @@ a running CUFLynx or starts one (``apps/desktop/app.py``, ``open_link``):
 
 Registration is recorded in ``<config dir>/url_scheme.json`` with the command it
 points at, so it is redone only when the executable has moved. Set
-``CUFLYNX_NO_URL_SCHEME=1`` to skip the automatic registration.
+``CUFLYNX_NO_URL_SCHEME=1`` to skip the automatic registration. A build run from
+a temporary or cache folder (a test or review build, which is deleted later) is
+not registered automatically, so it never takes the links from the installed
+CUFLynx; ``--register-url-scheme`` registers it anyway.
 """
 
 from __future__ import annotations
@@ -187,6 +190,20 @@ def register(command: list[str] | None = None, platform: str | None = None) -> s
     raise RuntimeError(f"no {SCHEME}:// registration for platform {platform!r}")
 
 
+def _temporary_roots() -> list[Path]:
+    """Folders whose contents are disposable: the temp dirs and the user's cache."""
+    home = Path.home()
+    cache = os.environ.get("XDG_CACHE_HOME") or home / ".cache"
+    roots = [tempfile.gettempdir(), "/tmp", "/var/tmp", cache, home / "Library" / "Caches"]
+    return [Path(r).resolve() for r in roots]
+
+
+def runs_from_temporary_folder(executable: str) -> bool:
+    """True when ``executable`` lies under a temp or cache folder."""
+    path = Path(executable).resolve()
+    return any(path.is_relative_to(root) for root in _temporary_roots())
+
+
 def _stamp_path() -> Path:
     import settings_store  # noqa: PLC0415 - honours CUFLYNX_CONFIG_DIR at call time
 
@@ -203,6 +220,9 @@ def register_if_needed(command: list[str] | None = None, registrar=register,
     if os.environ.get(OPT_OUT_ENV) == "1":
         return None
     command = command or launch_command()
+    if runs_from_temporary_folder(command[0]):
+        return (f"note: not registering {SCHEME}:// links for a CUFLynx in a temporary folder "
+                f"({command[0]}); run it with --register-url-scheme to register it anyway.")
     stamp = stamp or _stamp_path()
     wanted = {"platform": sys.platform, "command": command}
     try:
