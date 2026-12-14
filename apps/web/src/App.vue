@@ -288,9 +288,14 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
     const opened = study?.opened
       ? `. Opened ${study.name || 'the study'}${study.calibrated ? ' (calibrated model)' : ''}`
       : ''
-    const studyFailed = study?.error ? `. Could not open the study: ${study.error}` : ''
+    const studyFailed = study?.error
+      ? `. Could not open ${study.opened ? 'part of ' : ''}the study: ${study.error}`
+      : ''
+    // what opening it changed (the solver settings it carries): said, not reported as a failure
+    const studyNotes = study?.notes?.length ? `. ${study.notes.join(' ').replace(/\.$/, '')}` : ''
     const workflowPart = workflowNote ? `. ${workflowNote}` : ''
-    loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + studyFailed
+    loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + studyNotes
+      + studyFailed
       + workflowPart
     if (!found.found.length) sim.setError(loadedOutputsSummary.value)
   } catch (e) {
@@ -333,15 +338,12 @@ async function openLoadedStudy(dir, found) {
     // A part that would not parse is the same failure a dropped archive has,
     // and is reported the same way rather than leaving a tab quietly empty.
     const parts = [opened.obs_data, opened.params_for_id].filter((part) => part?.error)
-    const trouble = [
-      ...parts.map((part) => `${part.filename}: ${part.error}`),
-      ...(opened.warnings ?? []),
-    ]
     return {
       opened: true,
       name: opened.name,
       calibrated: !!opened.model_is_calibrated,
-      error: trouble.length ? trouble.join('; ') : '',
+      error: parts.map((part) => `${part.filename}: ${part.error}`).join('; '),
+      notes: opened.warnings ?? [],
     }
   } catch (e) {
     return { opened: false, error: errorMessage(e) }
