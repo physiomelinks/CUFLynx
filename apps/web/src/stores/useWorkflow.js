@@ -575,6 +575,27 @@ export function useWorkflow(options = {}) {
     }
   }
 
+  /**
+   * Follow the run the server reports as going, when it is not the one this view follows
+   * (#612): a reload mid-run, or a run started from another tab or client. A run this view
+   * is starting (running, no job id yet) is left to run().
+   *
+   * @param {Object|null} job - The described workflow's `job` ({job_id, state, step_states,
+   *   current_step}).
+   * @returns {void}
+   */
+  function followRunning(job) {
+    if (job?.state !== 'running' || job.job_id === jobId) return
+    if (jobState.value === 'running' && !jobId) return
+    resetJob()
+    jobId = job.job_id
+    jobState.value = 'running'
+    jobStates.value = job.step_states ?? {}
+    currentStep.value = job.current_step ?? null
+    poll()
+  }
+  watch(() => described.value?.job, followRunning)
+
   // The background build of the tabs (GET /api/workflow/warm-up), polled while it builds.
   // Paused: the rest would take longer than the server builds unasked (buildTabs).
   const warmUp = ref(null)
