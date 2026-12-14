@@ -3985,10 +3985,11 @@ def _adopt_solver_settings(solver_info, source: str = "this study") -> tuple[lis
         except (TypeError, ValueError):
             new_dt = None
         if new_dt and new_dt > 0 and new_dt != engine.dt:
+            effect = ("At the finer step simulations will be slower." if new_dt < engine.dt
+                      else "At the coarser step the output grid misses the fast parts of a trace.")
             notes.append(
                 f"Solver dt set to {new_dt:g} s (was {engine.dt:g} s), as {source} "
-                f"specifies. At the coarser step the output grid misses the fast parts of a "
-                f"trace; simulations will be slower."
+                f"specifies. {effect}"
             )
             engine.dt = new_dt
             changed = True

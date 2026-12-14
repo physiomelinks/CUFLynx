@@ -3642,6 +3642,38 @@ describe('App.vue reopening a working dir', () => {
     expect(wrapper.vm.loadedOutputsSummary).toContain('calibrated model')
   })
 
+  it('says the solver settings a study brought as a note, not as a failure to open it', async () => {
+    loadWorkingDir.mockResolvedValue(FOUND())
+    openStudyFromOutputs.mockResolvedValue({
+      ...OPENED,
+      warnings: ['Solver options taken from this study: MaximumStep=0.0005.'],
+    })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.workingDir = '/out'
+    await wrapper.vm.loadOutputsFromDirectory()
+    await flushPromises()
+    const summary = wrapper.vm.loadedOutputsSummary
+    expect(summary).toContain('Opened Model')
+    expect(summary).toContain('. Solver options taken from this study: MaximumStep=0.0005')
+    expect(summary).not.toContain('Could not open')
+  })
+
+  it('says which part of an opened study could not be read', async () => {
+    loadWorkingDir.mockResolvedValue(FOUND())
+    openStudyFromOutputs.mockResolvedValue({
+      ...OPENED,
+      params_for_id: { filename: 'p.csv', error: 'no rows' },
+    })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.workingDir = '/out'
+    await wrapper.vm.loadOutputsFromDirectory()
+    await flushPromises()
+    expect(wrapper.vm.loadedOutputsSummary).toContain(
+      'Opened Model (calibrated model). Could not open part of the study: p.csv: no rows')
+  })
+
   it('shows what the reload loaded in the status bar, until another model is loaded', async () => {
     const wrapper = await load()
     const bar = () => wrapper.findComponent({ name: 'StatusBar' })
