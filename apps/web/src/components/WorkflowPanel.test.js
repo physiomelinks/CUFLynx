@@ -387,6 +387,30 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-calibrated"]').text()).toContain('q_mod_C')
     expect(panel.text()).toContain('Inputs changed since fit_a ran')
   })
+
+  it("folds the open tab's values away from its header, and remembers that", async () => {
+    const view = {
+      view: 'target', kind: 'target', model: { module_type: 'chain', version: 'v1' },
+      fixed: [], waiting_for: [], stale: [],
+      calibrated: [
+        { model_name: 'p_mod_A', value: 2, from_step: 'fit_a' },
+        { model_name: 'q_mod_C', value: 3, from_step: 'rest' },
+      ],
+    }
+    const panel = mountPanel({ described, tabs, view })
+    const hidden = (w) => (w.find('[data-testid="workflow-view-body"]').attributes('style') ?? '').includes('display: none')
+    expect(panel.find('[data-testid="workflow-view-count"]').text()).toBe('· 2 values')
+    expect(hidden(panel)).toBe(false)
+
+    await panel.find('[data-testid="workflow-view-toggle"]').trigger('click')
+    expect(hidden(panel)).toBe(true)
+    expect(localStorage.getItem('cuflynx-workflow-view-open')).toBe('0')
+
+    // a new panel (a reload) keeps it folded
+    const again = mountPanel({ described, tabs, view })
+    expect(hidden(again)).toBe(true)
+    expect(again.find('[data-testid="workflow-view-toggle"]').attributes('aria-expanded')).toBe('false')
+  })
 })
 
 describe('WorkflowPanel: selection steps', () => {
