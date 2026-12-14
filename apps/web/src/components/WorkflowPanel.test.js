@@ -136,6 +136,24 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-close"]').exists()).toBe(false)
   })
 
+  it('keeps its bar to one row whose buttons still name themselves when they show only icons', () => {
+    const panel = mountPanel({ described, tabs })
+    const row = panel.find('[data-testid="workflow-open-bar"] > .wf-bar-row')
+    for (const id of ['workflow-details-toggle', 'workflow-toolbar', 'workflow-run', 'workflow-export']) {
+      expect(row.find(`[data-testid="${id}"]`).exists()).toBe(true)
+    }
+    for (const [id, name] of [['workflow-run', 'Run workflow'], ['workflow-export', 'Export .omex']]) {
+      const b = panel.find(`[data-testid="${id}"]`)
+      expect(b.attributes('aria-label')).toBe(name)
+      expect(b.attributes('title')).toContain(name)
+    }
+    expect(panel.find('[data-testid="workflow-details-toggle"]').attributes('aria-label')).toBeTruthy()
+    // the labels drop by a container query on the bar (jsdom cannot evaluate it)
+    const src = fs.readFileSync('src/components/WorkflowPanel.vue', 'utf8')
+    expect(src).toContain('container: wf-bar / inline-size')
+    expect(src).toMatch(/@container wf-bar \(max-width: [\d.]+rem\) \{\s*\.wf-split-main :deep\(\.p-button-label\)/)
+  })
+
   it("the selected step's runs say what they run without naming it again", async () => {
     const panel = mountPanel({ described, tabs, selected: 'rest' })
     expect(panel.find('[data-testid="workflow-run-from"]').exists()).toBe(false)
