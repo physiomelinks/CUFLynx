@@ -126,6 +126,40 @@ const canRun = computed(
 // own message, shown as a warning. What CA refuses is plan_error, which stops the run.
 const problems = computed(() => props.described?.problems ?? [])
 
+// A warning closed for this workflow stays closed in this browser until its words change
+// (a new message is a new warning). Kept as "path\nwarning", the newest last.
+const DISMISSED_KEY = 'cuflynx-workflow-dismissed'
+const DISMISSED_KEPT = 100
+function storedDismissed() {
+  try {
+    const list = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? '[]')
+    return Array.isArray(list) ? list : []
+  } catch {
+    return []
+  }
+}
+const dismissed = ref(storedDismissed())
+const dismissKey = (problem) => `${props.described?.path ?? ''}\n${problem}`
+const shownProblems = computed(() =>
+  problems.value.filter((p) => !dismissed.value.includes(dismissKey(p))),
+)
+function dismissProblem(problem) {
+  dismissed.value = [...dismissed.value, dismissKey(problem)].slice(-DISMISSED_KEPT)
+  try {
+    localStorage.setItem(DISMISSED_KEY, JSON.stringify(dismissed.value))
+  } catch {
+    // no storage (a private window): closed for this page only
+  }
+}
+// a long warning shows its first lines until asked for the rest
+const LONG_PROBLEM = 240
+const expandedProblems = ref(new Set())
+function toggleProblem(problem) {
+  const next = new Set(expandedProblems.value)
+  if (!next.delete(problem)) next.add(problem)
+  expandedProblems.value = next
+}
+
 // The explanatory text at the top (what a workflow is, where runs go, the file's path): hidden
 // unless asked for, and remembered in this browser. Warnings and errors are always shown.
 const DETAILS_KEY = 'cuflynx-workflow-details'
@@ -619,13 +653,24 @@ const progressText = computed(() => {
         Run directory: <code>{{ described.output_dir }}</code>
       </p>
       <Message
-        v-for="problem in problems"
+        v-for="problem in shownProblems"
         :key="problem"
         severity="warn"
-        :closable="false"
+        closable
         data-testid="workflow-problem"
+        @close="dismissProblem(problem)"
       >
-        {{ problem }}
+        <span
+          class="wf-problem"
+          :class="{ clamped: problem.length > LONG_PROBLEM && !expandedProblems.has(problem) }"
+        >{{ problem }}</span>
+        <button
+          v-if="problem.length > LONG_PROBLEM"
+          type="button"
+          class="wf-problem-more"
+          data-testid="workflow-problem-more"
+          @click="toggleProblem(problem)"
+        >{{ expandedProblems.has(problem) ? 'less' : 'more' }}</button>
       </Message>
 
       <Message
@@ -902,6 +947,22 @@ const progressText = computed(() => {
   font-family: var(--p-font-family-mono, monospace);
   font-size: 0.78rem;
   white-space: pre-wrap;
+}
+.wf-problem.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.wf-problem-more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
 }
 .wf-intro,
 .wf-hint {

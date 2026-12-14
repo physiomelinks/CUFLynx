@@ -304,6 +304,33 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-run"]').attributes('disabled')).toBeUndefined()
   })
 
+  it("lets a warning be closed, and keeps it closed for that workflow until its words change", async () => {
+    const problem = 'calibration workflow "study": steps that take from one another use different values'
+    const props = { described: { ...described, path: '/w/a.json', problems: [problem] }, tabs }
+    const panel = mountPanel(props)
+    await panel.findComponent('[data-testid="workflow-problem"]').vm.$emit('close')
+    expect(panel.find('[data-testid="workflow-problem"]').exists()).toBe(false)
+    // remembered in this browser: a fresh mount of the same workflow keeps it closed
+    expect(mountPanel(props).find('[data-testid="workflow-problem"]').exists()).toBe(false)
+    // another workflow, or a changed warning, is shown again
+    const other = { described: { ...described, path: '/w/b.json', problems: [problem] }, tabs }
+    expect(mountPanel(other).find('[data-testid="workflow-problem"]').exists()).toBe(true)
+    const changed = { described: { ...props.described, problems: [`${problem} of 3 parameter(s)`] }, tabs }
+    expect(mountPanel(changed).find('[data-testid="workflow-problem"]').exists()).toBe(true)
+  })
+
+  it('shows a long warning clamped, with more and less', async () => {
+    const problem = `calibration workflow "study": ${'"m/a" 1 in "s1", 2 in "s2"; '.repeat(20)}`
+    const panel = mountPanel({ described: { ...described, problems: [problem] }, tabs })
+    expect(panel.find('.wf-problem').classes()).toContain('clamped')
+    await panel.find('[data-testid="workflow-problem-more"]').trigger('click')
+    expect(panel.find('.wf-problem').classes()).not.toContain('clamped')
+    expect(panel.find('[data-testid="workflow-problem-more"]').text()).toBe('less')
+    // a short one has no toggle
+    const short = mountPanel({ described: { ...described, problems: ['short'] }, tabs })
+    expect(short.find('[data-testid="workflow-problem-more"]').exists()).toBe(false)
+  })
+
   it('shows progress and lets a run be cancelled', async () => {
     const panel = mountPanel({ described, tabs, jobState: 'running', currentStep: 'rest' })
     expect(panel.find('[data-testid="workflow-progress"]').text()).toContain('Running rest (2 of 2)')
