@@ -296,7 +296,7 @@ describe('WorkflowDiagram', () => {
       return el
     }
 
-    it('Fit shows the whole chart in the pane, and never enlarges a small one', async () => {
+    it('Fit shows the whole chart in the pane, as large as the pane allows', async () => {
       const c = chart()
       const style = c.find('[data-testid="workflow-chart"]').attributes('style')
       const [w, h] = [px(style, 'width'), px(style, 'height')]
@@ -304,12 +304,49 @@ describe('WorkflowDiagram', () => {
       await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
       expect(scaleOf(c)).toBeCloseTo(0.5)
       expect(c.find('[data-testid="workflow-zoom-reset"]').text()).toBe('50%')
-      // the scrolled area is the drawn size, so the scroll bars cover exactly the chart
+      // the scrolled area is the drawn size, so the pane scrolls over exactly the chart
       const sizer = c.find('.wf-sizer').attributes('style')
       expect(px(sizer, 'width')).toBeCloseTo(w / 2)
-      sized(c, w * 3, h * 3)
+      // the height counts too: a tall chart fits to the pane's height, not its width
+      sized(c, w * 3, h / 4)
       await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
-      expect(scaleOf(c)).toBe(1)
+      expect(scaleOf(c)).toBeCloseTo(0.3)
+      // a pane larger than the chart: Fit zooms in to fill it, whatever the zoom was
+      sized(c, w * 1.5, h * 3)
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      expect(scaleOf(c)).toBeCloseTo(1.5)
+      await c.find('[data-testid="workflow-zoom-out"]').trigger('click')
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      expect(scaleOf(c)).toBeCloseTo(1.5)
+      // and no further than the zoom's limit
+      sized(c, w * 5, h * 5)
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      expect(scaleOf(c)).toBe(2)
+    })
+
+    it('zooming keeps the point under the pointer still, from a chart centred in the pane', async () => {
+      const c = chart()
+      const style = c.find('[data-testid="workflow-chart"]').attributes('style')
+      const [w, h] = [px(style, 'width'), px(style, 'height')]
+      const el = sized(c, w / 2, h / 2)
+      const pinch = async (factor, x, y) => {
+        el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true,
+          deltaY: -Math.log(factor) / 0.002, clientX: x, clientY: y }))
+        await c.vm.$nextTick()
+      }
+      // let the fit on opening settle, then start from actual size
+      await c.vm.$nextTick()
+      await c.find('[data-testid="workflow-zoom-reset"]').trigger('click')
+      await pinch(0.4, 0, 0)
+      expect(scaleOf(c)).toBeCloseTo(0.4)
+      // drawn at 0.4 the chart is smaller than the pane, so it is centred and not scrolled
+      el.scrollLeft = 0
+      el.scrollTop = 0
+      // 0.3 of the pane in is 0.25 of it into the chart, (0.3 - 0.05) / 0.4 = 0.625 of the chart
+      await pinch(2, 0.3 * w, 0.3 * h)
+      expect(scaleOf(c)).toBeCloseTo(0.8)
+      expect(el.scrollLeft).toBeCloseTo(0.625 * w * 0.8 - 0.3 * w)
+      expect(el.scrollTop).toBeCloseTo(0.625 * h * 0.8 - 0.3 * h)
     })
 
     it('the buttons zoom in, out and back to actual size, within limits', async () => {
@@ -322,7 +359,7 @@ describe('WorkflowDiagram', () => {
       expect(scaleOf(c)).toBe(0.3)
     })
 
-    it('Ctrl/⌘ + wheel zooms; a plain wheel scrolls as before', async () => {
+    it('Ctrl/⌘ + wheel zooms; a plain wheel or trackpad pans the chart, both ways', async () => {
       const c = chart()
       const el = c.find('[data-testid="workflow-pan"]').element
       const wheel = async (init) => {
@@ -331,8 +368,16 @@ describe('WorkflowDiagram', () => {
         await c.vm.$nextTick()
         return e
       }
-      expect((await wheel({ deltaY: -100 })).defaultPrevented).toBe(false)
+      el.scrollLeft = 200
+      el.scrollTop = 200
+      // the chart's, not the page's: jsdom has no layout, so the scroll takes what it is set to
+      expect((await wheel({ deltaX: 30, deltaY: -100 })).defaultPrevented).toBe(true)
       expect(scaleOf(c)).toBe(1)
+      expect([el.scrollLeft, el.scrollTop]).toEqual([230, 100])
+      await wheel({ deltaY: 50, shiftKey: true }) // a mouse wheel with Shift goes sideways
+      expect([el.scrollLeft, el.scrollTop]).toEqual([280, 100])
+      await wheel({ deltaY: 2, deltaMode: 1 }) // lines, as Firefox gives for a mouse wheel
+      expect(el.scrollTop).toBe(132)
       expect((await wheel({ deltaY: -100, ctrlKey: true })).defaultPrevented).toBe(true)
       expect(scaleOf(c)).toBeGreaterThan(1)
       await wheel({ deltaY: 400, metaKey: true })
@@ -436,9 +481,15 @@ describe('WorkflowDiagram', () => {
     expect(pan.element.scrollLeft).toBe(0)
   })
 
-  it('leaves the colour key to the bottom of the window (WorkflowKey), not the chart', () => {
-    const c = chart()
-    expect(c.find('.wf-key').exists()).toBe(false)
+  it('draws no colour key itself; the host\'s (WorkflowKey) goes in a corner overlay beside the pane', () => {
+    expect(chart().find('.wf-overlay').exists()).toBe(false)
+    const c = mount(WorkflowDiagram, { props: { steps },
+      slots: { overlay: '<div data-testid="the-key">key</div>' } })
+    const overlay = c.find('.wf-overlay')
+    expect(overlay.find('[data-testid="the-key"]').exists()).toBe(true)
+    // not in the scrolled pane, so it neither pans nor starts a pan
+    expect(c.find('[data-testid="workflow-pan"]').find('[data-testid="the-key"]').exists()).toBe(false)
+    expect(overlay.element.parentElement).toBe(c.find('[data-testid="workflow-pan"]').element.parentElement)
   })
 
   it('tells the key which categories it draws, failed among them', async () => {
