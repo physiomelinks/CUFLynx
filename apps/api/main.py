@@ -906,6 +906,10 @@ def _check_config_request(req: ConfigRequest) -> None:
             raise HTTPException(
                 status_code=422, detail=f"seed must be an integer, got {req.seed!r}"
             ) from None
+    # Where "Edit" sends a study: only http(s). The value becomes the `href` of an
+    # anchor the app renders in its own page (#340), and `href="javascript:..."`
+    # executes on click, so accepting one would turn a settings field into script
+    # execution. Keep this check.
     if req.phlynx_url is not None:
         candidate = req.phlynx_url.strip().rstrip("/")
         if candidate and not candidate.startswith(("http://", "https://")):
@@ -957,18 +961,9 @@ def set_config(req: ConfigRequest) -> dict:
     # Interpreter for analysis runs. Shared by all three job managers.
     #   None  -> not in this request, leave unchanged
     #   ""    -> reset to the default (bundled when packaged, serving when source)
-    #   path  -> validate + use that external interpreter
+    #   path  -> use that external interpreter (checked by _check_config_request)
     if req.python_path is not None:
-        python_path = req.python_path.strip()
-        if python_path:
-            if not (os.path.isfile(python_path) and os.access(python_path, os.X_OK)):
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"python interpreter not found or not executable: {python_path}",
-                )
-            _set_analysis_python(python_path)
-        else:
-            _set_analysis_python(default_python())
+        _set_analysis_python(req.python_path.strip() or default_python())
 
     # Solver selection is validated *after* the interpreter, because which model
     # formats exist depends on it: aadc_python is only offered when AADC can be
@@ -1018,39 +1013,17 @@ def set_config(req: ConfigRequest) -> dict:
     #   ""    -> clear (no seed, non-deterministic)
     #   int   -> use that seed
     if req.seed is not None:
-        try:
-            seed = _parse_seed(req.seed)
-        except ValueError:
-            raise HTTPException(
-                status_code=422, detail=f"seed must be an integer, got {req.seed!r}"
-            ) from None
         global _analysis_seed
-        _analysis_seed = seed
+        _analysis_seed = _parse_seed(req.seed)
 
-    # Where "Edit" sends a study. Only http(s), and only a bare origin-ish URL.
-    # This value becomes the `href` of an anchor the app renders in its own page
-    # (#340 moved it there from `window.open`), and `href="javascript:..."`
-    # executes on click -- so accepting one here would turn a settings field into
-    # script execution. The reason is if anything stronger than it was; keep the
-    # check exactly as it stands.
+    # Where "Edit" sends a study (http(s) only, checked by _check_config_request).
     if req.phlynx_url is not None:
-        candidate = req.phlynx_url.strip().rstrip("/")
-        if candidate and not candidate.startswith(("http://", "https://")):
-            raise HTTPException(
-                status_code=422,
-                detail=f"phlynx_url must start with http:// or https://, got {req.phlynx_url!r}",
-            )
         global _phlynx_url
-        _phlynx_url = candidate
+        _phlynx_url = req.phlynx_url.strip().rstrip("/")
 
     if req.module_library_dirs is not None:
-        dirs = [d.strip() for d in req.module_library_dirs if d and d.strip()]
-        missing = [d for d in dirs if not os.path.isdir(d)]
-        if missing:
-            raise HTTPException(status_code=422,
-                                detail=f"module library is not a directory: {missing[0]}")
         global _module_library_dirs
-        _module_library_dirs = dirs
+        _module_library_dirs = [d.strip() for d in req.module_library_dirs if d and d.strip()]
 
     os.environ["CUFLYNX_MODEL_TYPE"] = engine.model_type
     os.environ["CUFLYNX_SOLVER"] = engine.solver
