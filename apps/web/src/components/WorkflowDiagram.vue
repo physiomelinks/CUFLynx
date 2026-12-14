@@ -612,11 +612,15 @@ const ORIGIN_CLASS = { set_by_hand: 'hand', measured: 'measured', derived: 'deri
 const ORIGIN_WORDS = { set_by_hand: 'set by hand', measured: 'cited', derived: 'from data',
   calibrated: 'calibrated before', to_calibrate: 'a step fits them', inherited: 'from the model',
   unclassified: 'not recorded' }
-/** A box's tag: its origin, how many values, and how many of them a step calibrates. */
+/** A box's tag: its origin, how many values, and how many of them a step calibrates or a uq
+ * step estimates. */
 function originTag(origin) {
   const n = origin.values.length
-  const fitted = origin.mark === 'to_calibrate' ? 0 : origin.values.filter((v) => v.calibrated_by?.length).length
-  return `${ORIGIN_WORDS[origin.mark] ?? origin.mark} · ${n} value${n === 1 ? '' : 's'}${fitted ? ` · ${fitted} calibrated` : ''}`
+  const count = (key) => (origin.mark === 'to_calibrate' ? 0 : origin.values.filter((v) => v[key]?.length).length)
+  const fitted = count('calibrated_by')
+  const estimated = count('estimated_by')
+  return `${ORIGIN_WORDS[origin.mark] ?? origin.mark} · ${n} value${n === 1 ? '' : 's'}${
+    fitted ? ` · ${fitted} calibrated` : ''}${estimated ? ` · ${estimated} estimated` : ''}`
 }
 const modelCounts = computed(() =>
   Object.entries(props.origins?.model_counts ?? {}).map(([mark, n]) => `${n} ${mark.replace(/_/g, ' ')}`).join(' · '),
@@ -1162,6 +1166,12 @@ const far = computed(() => scale.value < FAR_SCALE)
 function clampScale(s) {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s))
 }
+/** Where the chart drawn at `s` starts in the pane: centred (by .wf-sizer's auto margins)
+    along an axis it is shorter than the pane on, else at 0. */
+function inset(el, s) {
+  return { x: Math.max(0, (el.clientWidth - width.value * s) / 2),
+           y: Math.max(0, (el.clientHeight - height.value * s) / 2) }
+}
 /** Zoom to `next`, keeping the chart point under (cx, cy) -- pan-relative pixels -- in place. */
 function zoomTo(next, cx, cy) {
   const el = pan.value
@@ -1172,29 +1182,49 @@ function zoomTo(next, cx, cy) {
   }
   const x = cx ?? el.clientWidth / 2
   const y = cy ?? el.clientHeight / 2
-  const px = (el.scrollLeft + x) / scale.value
-  const py = (el.scrollTop + y) / scale.value
+  const from = inset(el, scale.value)
+  const px = (el.scrollLeft + x - from.x) / scale.value
+  const py = (el.scrollTop + y - from.y) / scale.value
   scale.value = s
-  el.scrollLeft = px * s - x
-  el.scrollTop = py * s - y
+  const to = inset(el, s)
+  const scroll = () => {
+    el.scrollLeft = px * s + to.x - x
+    el.scrollTop = py * s + to.y - y
+  }
+  scroll()
+  // once the sizer has its new size: zooming in, the old one would clamp the scroll
+  nextTick(scroll)
 }
-/** Fit: the whole chart in view, never drawn larger than life. */
+/** Fit: the whole chart in view and centred, as large as the pane allows (within the zoom's
+    limits), so a small chart is zoomed in to fill the pane. */
 function fit() {
   const el = pan.value
   if (!el?.clientWidth || !el?.clientHeight) return // not laid out (hidden, or jsdom)
-  scale.value = clampScale(Math.min(1, el.clientWidth / width.value, el.clientHeight / height.value))
-  el.scrollLeft = 0
-  el.scrollTop = 0
+  scale.value = clampScale(Math.min(el.clientWidth / width.value, el.clientHeight / height.value))
+  const home = () => {
+    el.scrollLeft = 0
+    el.scrollTop = 0
+  }
+  home()
+  nextTick(home)
 }
 function zoomBy(factor) {
   zoomTo(scale.value * factor)
 }
-/** Ctrl/⌘ + wheel (and a trackpad pinch, which arrives as one) zooms about the pointer. */
+/** Ctrl/⌘ + wheel (and a trackpad pinch, which arrives as one) zooms about the pointer; a
+    plain wheel or two-finger scroll pans the chart, both ways (Shift turns a wheel sideways). */
 function onWheel(event) {
-  if (!event.ctrlKey && !event.metaKey) return
   event.preventDefault()
-  const r = pan.value.getBoundingClientRect()
-  zoomTo(scale.value * Math.exp(-event.deltaY * 0.002), event.clientX - r.left, event.clientY - r.top)
+  const el = pan.value
+  if (event.ctrlKey || event.metaKey) {
+    const r = el.getBoundingClientRect()
+    zoomTo(scale.value * Math.exp(-event.deltaY * 0.002), event.clientX - r.left, event.clientY - r.top)
+    return
+  }
+  const k = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientHeight : 1
+  const [dx, dy] = event.shiftKey && !event.deltaX ? [event.deltaY, 0] : [event.deltaX, event.deltaY]
+  el.scrollLeft += dx * k
+  el.scrollTop += dy * k
 }
 onMounted(() => nextTick(fit))
 watch(
@@ -1366,7 +1396,7 @@ onBeforeUnmount(closeMenu)
       </div>
       <div v-if="helpOpen" ref="helpPanel" class="wf-help-pop" role="note" data-testid="workflow-help">
         <ul>
-          <li>Drag the chart to move along it; Ctrl/⌘ + scroll or the buttons zoom.</li>
+          <li>Drag or scroll the chart to move along it; Ctrl/⌘ + scroll, a pinch or the buttons zoom.</li>
           <li>Click a step to select it; double-click to open it and see its results (Details there changes its settings).</li>
           <li>Drag a step to move it; drag from its right-hand handle onto another to draw an arrow.</li>
           <li>Click an arrow to select it, double-click it to change what it passes; right-click it, or press Delete on it selected, to remove it.</li>
@@ -1375,6 +1405,9 @@ onBeforeUnmount(closeMenu)
         </ul>
       </div>
     </div>
+    <!-- the chart's canvas: it fills the room left, and the host's overlay (the colour key)
+         sits in its corner rather than over a strip of the chart -->
+    <div class="wf-stage">
     <div
       ref="pan"
       class="wf-pan"
@@ -1506,7 +1539,9 @@ onBeforeUnmount(closeMenu)
         :class="ORIGIN_CLASS[ob.origin.mark] ?? 'analysis'"
         :style="{ left: `${ob.x}px`, top: `${ob.y}px`, width: `${W}px`, height: `${H}px` }"
         :title="ob.origin.values.map((v) => `${v.name} = ${v.value}${v.note ? `: ${v.note}` : ''}${
-          v.calibrated_by?.length ? ` (calibrated in ${v.calibrated_by.join(', ')})` : ''}`).join('\n')"
+          v.use ? ` (${v.use})` : `${
+            v.calibrated_by?.length ? ` (calibrated in ${v.calibrated_by.join(', ')})` : ''}${
+            v.estimated_by?.length ? ` (estimated in ${v.estimated_by.join(', ')})` : ''}`}`).join('\n')"
         :data-testid="`workflow-origin-${ob.origin.mark}`"
         @click="emit('origin', ob.origin.id)"
       >
@@ -1773,6 +1808,8 @@ onBeforeUnmount(closeMenu)
     </div>
     </div>
     </div>
+    <div v-if="$slots.overlay" class="wf-overlay"><slot name="overlay" /></div>
+    </div>
     <ul
       v-if="menu"
       ref="menuEl"
@@ -1850,18 +1887,47 @@ onBeforeUnmount(closeMenu)
 .wf-menu button.danger {
   color: var(--p-red-600, #c8372d);
 }
-/* the chart moves by dragging it (and by a trackpad or wheel), with thin scroll bars to say
-   there is more; its height is capped so the key, help and run controls stay in view */
+/* a canvas: the chart takes the room left below the controls (a host in a flex column gives
+   the wrap its height), moves by dragging it or by a wheel or trackpad, and has no scroll
+   bars (still scrollable, so panning, zoom and scrollIntoView keep working) */
+.wf-chart-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.wf-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 16rem;
+}
 .wf-pan {
+  position: absolute;
+  inset: 0;
+  /* a flex box, so the chart's auto margins centre it while it is smaller than the pane */
+  display: flex;
   overflow: auto;
-  max-height: 65vh;
-  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
+.wf-pan::-webkit-scrollbar {
+  display: none;
+}
 .wf-sizer {
   position: relative;
+  flex: none;
+  margin: auto;
+}
+/* the host's overlay (the colour key): a card in the canvas's bottom-left corner */
+.wf-overlay {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 6;
+  max-width: min(34rem, calc(100% - 16px));
 }
 .wf-chart {
   transform-origin: 0 0;

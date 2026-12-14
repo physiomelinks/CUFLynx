@@ -54,6 +54,23 @@ describe('WorkflowView: New step', () => {
   })
 })
 
+describe("WorkflowView: the bar's buttons on a narrow bar", () => {
+  it('keep a name when they show only their icons', () => {
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, described: { workflow: { target: 'm.cellml', steps: [] } } },
+      global: { stubs: { ...stubs, Button: { ...ButtonStub,
+        template: '<button v-bind="$attrs"><slot>{{ label }}</slot></button>' } } },
+    })
+    for (const [id, name] of [['workflow-open-menu', 'Open'], ['workflow-new-step', 'New step']]) {
+      const b = v.find(`[data-testid="${id}"]`)
+      expect(b.attributes('aria-label')).toBe(name)
+      expect(b.attributes('title')).toBeTruthy()
+    }
+    // Open's own label is a span the bar's container query can hide
+    expect(v.find('[data-testid="workflow-open-menu"] .wv-label').text()).toBe('Open')
+  })
+})
+
 describe('WorkflowView: a simulation waiting for its obs_data', () => {
   it('says what varies, and adds the simulation once the study has an obs_data', async () => {
     const makeSweep = vi.fn().mockResolvedValue('')
@@ -634,6 +651,20 @@ describe('WorkflowView: the picked step\'s views', () => {
   })
 })
 
+describe('WorkflowView: the colour key', () => {
+  it("sits in the chart's corner overlay, not in a strip below it", async () => {
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps: [{ id: 'calibration-3' }], described: { loaded: true } },
+      global: { stubs: { ...stubs, WorkflowDiagram: { name: 'WorkflowDiagram',
+        template: '<div data-testid="chart"><slot name="overlay" /></div>' } } },
+    })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('key', ['cal'])
+    await flushPromises()
+    expect(v.find('[data-testid="chart"] [data-testid="workflow-key"]').exists()).toBe(true)
+    expect(v.findAll('[data-testid="workflow-key"]')).toHaveLength(1)
+  })
+})
+
 describe('WorkflowView: the workflow picker and Open', () => {
   it('opens a picked workflow or starts one; Open ▾ opens one from elsewhere', async () => {
     const file = { openFile: vi.fn(), upload: vi.fn(), history: vi.fn() }
@@ -720,5 +751,20 @@ describe("WorkflowView: an arrow's Remove", () => {
     v.findComponent(diagramStub).vm.$emit('remove-edge', { source: 'a', target: 'b', keys: ['start_from'] })
     await flushPromises()
     expect(v.find('[data-testid="workflow-confirm-unlink-yes"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('WorkflowView: what it is waiting on (#585)', () => {
+  it('says it over the chart, and dims the chart a workflow opening replaces', () => {
+    const quiet = view({})
+    expect(quiet.find('[data-testid="workflow-activity"]').exists()).toBe(false)
+
+    const loading = view({ activity: 'Loading the target: building its model…' })
+    expect(loading.find('[data-testid="workflow-activity"]').text())
+      .toBe('Loading the target: building its model…')
+    expect(loading.find('workflow-diagram-stub').classes()).not.toContain('wv-dimmed')
+
+    const opening = view({ activity: 'Opening enterocyte…', opening: true })
+    expect(opening.find('workflow-diagram-stub').classes()).toContain('wv-dimmed')
   })
 })
