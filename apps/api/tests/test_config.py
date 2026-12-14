@@ -2,6 +2,8 @@
 
 import os
 
+import pytest
+
 import engine as engine_mod
 import solver_options as solver_options_mod
 
@@ -446,6 +448,21 @@ def test_a_refused_config_post_changes_nothing(client, tmp_path, monkeypatch):
     assert r.status_code == 422
     assert os.environ.get("CIRCULATORY_AUTOGEN_SRC") == before
     assert resets == []
+
+
+@pytest.mark.parametrize("bad, detail", [
+    ({"python_path": "/no/such/python"}, "python interpreter not found"),
+    ({"seed": "abc"}, "seed must be an integer"),
+    ({"phlynx_url": "javascript:alert(1)"}, "phlynx_url must start with"),
+    ({"module_library_dirs": ["/no/such/library"]}, "module library is not a directory"),
+])
+def test_each_bad_config_value_is_refused_before_anything_is_set(client, bad, detail):
+    before = client.get("/api/config").json()
+    # a valid value beside the bad one is not applied either
+    r = client.post("/api/config", json={"seed": 12345, "phlynx_url": "http://x.test", **bad})
+    assert r.status_code == 422
+    assert detail in r.json()["detail"]
+    assert client.get("/api/config").json() == before
 
 
 def test_the_same_ca_dir_again_forgets_nothing(client, tmp_path, monkeypatch):
