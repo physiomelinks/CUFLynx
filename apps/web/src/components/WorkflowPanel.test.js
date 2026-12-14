@@ -136,6 +136,24 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-close"]').exists()).toBe(false)
   })
 
+  it('keeps its bar to one row whose buttons still name themselves when they show only icons', () => {
+    const panel = mountPanel({ described, tabs })
+    const row = panel.find('[data-testid="workflow-open-bar"] > .wf-bar-row')
+    for (const id of ['workflow-details-toggle', 'workflow-toolbar', 'workflow-run', 'workflow-export']) {
+      expect(row.find(`[data-testid="${id}"]`).exists()).toBe(true)
+    }
+    for (const [id, name] of [['workflow-run', 'Run workflow'], ['workflow-export', 'Export .omex']]) {
+      const b = panel.find(`[data-testid="${id}"]`)
+      expect(b.attributes('aria-label')).toBe(name)
+      expect(b.attributes('title')).toContain(name)
+    }
+    expect(panel.find('[data-testid="workflow-details-toggle"]').attributes('aria-label')).toBeTruthy()
+    // the labels drop by a container query on the bar (jsdom cannot evaluate it)
+    const src = fs.readFileSync('src/components/WorkflowPanel.vue', 'utf8')
+    expect(src).toContain('container: wf-bar / inline-size')
+    expect(src).toMatch(/@container wf-bar \(max-width: [\d.]+rem\) \{\s*\.wf-split-main :deep\(\.p-button-label\)/)
+  })
+
   it("the selected step's runs say what they run without naming it again", async () => {
     const panel = mountPanel({ described, tabs, selected: 'rest' })
     expect(panel.find('[data-testid="workflow-run-from"]').exists()).toBe(false)
@@ -304,6 +322,33 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-run"]').attributes('disabled')).toBeUndefined()
   })
 
+  it("lets a warning be closed, and keeps it closed for that workflow until its words change", async () => {
+    const problem = 'calibration workflow "study": steps that take from one another use different values'
+    const props = { described: { ...described, path: '/w/a.json', problems: [problem] }, tabs }
+    const panel = mountPanel(props)
+    await panel.findComponent('[data-testid="workflow-problem"]').vm.$emit('close')
+    expect(panel.find('[data-testid="workflow-problem"]').exists()).toBe(false)
+    // remembered in this browser: a fresh mount of the same workflow keeps it closed
+    expect(mountPanel(props).find('[data-testid="workflow-problem"]').exists()).toBe(false)
+    // another workflow, or a changed warning, is shown again
+    const other = { described: { ...described, path: '/w/b.json', problems: [problem] }, tabs }
+    expect(mountPanel(other).find('[data-testid="workflow-problem"]').exists()).toBe(true)
+    const changed = { described: { ...props.described, problems: [`${problem} of 3 parameter(s)`] }, tabs }
+    expect(mountPanel(changed).find('[data-testid="workflow-problem"]').exists()).toBe(true)
+  })
+
+  it('shows a long warning clamped, with more and less', async () => {
+    const problem = `calibration workflow "study": ${'"m/a" 1 in "s1", 2 in "s2"; '.repeat(20)}`
+    const panel = mountPanel({ described: { ...described, problems: [problem] }, tabs })
+    expect(panel.find('.wf-problem').classes()).toContain('clamped')
+    await panel.find('[data-testid="workflow-problem-more"]').trigger('click')
+    expect(panel.find('.wf-problem').classes()).not.toContain('clamped')
+    expect(panel.find('[data-testid="workflow-problem-more"]').text()).toBe('less')
+    // a short one has no toggle
+    const short = mountPanel({ described: { ...described, problems: ['short'] }, tabs })
+    expect(short.find('[data-testid="workflow-problem-more"]').exists()).toBe(false)
+  })
+
   it('shows progress and lets a run be cancelled', async () => {
     const panel = mountPanel({ described, tabs, jobState: 'running', currentStep: 'rest' })
     expect(panel.find('[data-testid="workflow-progress"]').text()).toContain('Running rest (2 of 2)')
@@ -434,5 +479,101 @@ describe('WorkflowPanel details toggle', () => {
     expect(w.find('[data-testid="workflow-intro"]').exists()).toBe(false)
     await w.find('[data-testid="workflow-details-toggle"]').trigger('click')
     expect(w.find('[data-testid="workflow-intro"]').exists()).toBe(true)
+  })
+})
+
+describe('WorkflowPanel description', () => {
+  const withTextarea = {
+    ...stubs,
+    Textarea: {
+      props: ['modelValue'],
+      emits: ['update:modelValue'],
+      template: '<textarea v-bind="$attrs" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+    },
+  }
+  const mountDesc = (props) => mount(WorkflowPanel, { props: { described, ...props }, global: { stubs: withTextarea } })
+  const find = (w, id) => w.find(`[data-testid="workflow-description${id}"]`)
+
+  it('is one line, with more and less when it overflows', async () => {
+    // jsdom lays nothing out: make the clamped text taller than its box
+    const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(60)
+    const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(18)
+    try {
+      const w = mountDesc({})
+      await flushPromises()
+      expect(find(w, '').text()).toContain('Description')
+      expect(find(w, '-text').text()).toBe('A, then C')
+      expect(find(w, '-text').classes()).toContain('clamped')
+      await find(w, '-more').trigger('click')
+      expect(find(w, '-text').classes()).not.toContain('clamped')
+      expect(find(w, '-more').text()).toBe('less')
+      await find(w, '-more').trigger('click')
+      expect(find(w, '-text').classes()).toContain('clamped')
+    } finally {
+      height.mockRestore()
+      client.mockRestore()
+    }
+  })
+
+  it('offers no more when it fits, and no pencil unless editable', async () => {
+    const w = mountDesc({})
+    await flushPromises()
+    expect(find(w, '-more').exists()).toBe(false)
+    expect(find(w, '-edit-button').exists()).toBe(false)
+  })
+
+  it('saves an edit, trimmed, and closes the editor', async () => {
+    const save = vi.fn(async () => '')
+    const w = mountDesc({ saveDescription: save })
+    await find(w, '-edit-button').trigger('click')
+    expect(find(w, '-input').element.value).toBe('A, then C')
+    await find(w, '-input').setValue('  A, then B, then C ')
+    await find(w, '-save').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith('A, then B, then C')
+    expect(find(w, '-edit').exists()).toBe(false)
+  })
+
+  it('keeps the editor open with the reason when the save is refused', async () => {
+    const w = mountDesc({ saveDescription: vi.fn(async () => 'a step is running') })
+    await find(w, '-edit-button').trigger('click')
+    await find(w, '-save').trigger('click')
+    await flushPromises()
+    expect(find(w, '-error').text()).toBe('a step is running')
+    expect(find(w, '-input').exists()).toBe(true)
+  })
+
+  it('cancels with Cancel or Esc, saving nothing', async () => {
+    const save = vi.fn(async () => '')
+    const w = mountDesc({ saveDescription: save })
+    await find(w, '-edit-button').trigger('click')
+    await find(w, '-cancel').trigger('click')
+    expect(find(w, '-edit').exists()).toBe(false)
+    await find(w, '-edit-button').trigger('click')
+    await find(w, '-input').trigger('keydown', { key: 'Escape' })
+    expect(find(w, '-edit').exists()).toBe(false)
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('is not editable while a run is going', () => {
+    const w = mountDesc({ saveDescription: vi.fn(), jobState: 'running' })
+    expect(find(w, '-edit-button').attributes('disabled')).toBeDefined()
+    const busy = mountDesc({ saveDescription: vi.fn(), busy: true })
+    expect(find(busy, '-edit-button').attributes('disabled')).toBeDefined()
+  })
+
+  it('offers Add a description only with the details shown', async () => {
+    const none = { ...described, workflow: { workflow_name: 'chain_rest' } }
+    const save = vi.fn(async () => '')
+    localStorage.clear()
+    const w = mountDesc({ described: none, saveDescription: save })
+    expect(find(w, '').exists()).toBe(false)
+    expect(find(w, '-add').exists()).toBe(false)
+    await w.find('[data-testid="workflow-details-toggle"]').trigger('click')
+    await find(w, '-add').trigger('click')
+    await find(w, '-input').setValue('New one')
+    await find(w, '-save').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith('New one')
   })
 })

@@ -211,6 +211,38 @@ def test_renaming_or_deleting_a_step_carries_its_place_and_arrows(client, fake_r
     assert r.json()["layout"]["drafts"] == [] and r.json()["layout"]["links"] == []
 
 
+def test_the_workflows_description_is_set_changed_and_cleared(
+        client, fake_runs, tmp_path, monkeypatch):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    steps = _steps(work)
+
+    r = client.post("/api/workflow/description", json={"description": "  First fit.  "})
+    assert r.status_code == 200, r.text
+    assert _workflow(work)["description"] == "First fit."
+    assert r.json()["workflow"]["description"] == "First fit."
+
+    r = client.post("/api/workflow/description", json={"description": "Fit a, then b."})
+    assert r.status_code == 200, r.text
+    assert _workflow(work)["description"] == "Fit a, then b."
+
+    # empty removes the key; the steps are untouched throughout
+    r = client.post("/api/workflow/description", json={"description": "  "})
+    assert r.status_code == 200, r.text
+    assert "description" not in _workflow(work)
+    assert "description" not in r.json()["workflow"]
+    assert _steps(work) == steps
+
+    # not while a step runs
+    import main  # noqa: PLC0415
+
+    monkeypatch.setattr(main, "_study_running_step", lambda: "calibration-1")
+    r = client.post("/api/workflow/description", json={"description": "late"})
+    assert r.status_code == 409
+    assert "description" not in _workflow(work)
+
+
 def test_a_calibration_steps_settings_are_changed_without_running_it(
         client, fake_runs, tmp_path):
     work = tmp_path / "w"

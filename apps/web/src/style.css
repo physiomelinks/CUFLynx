@@ -31,3 +31,12 @@ h2 {
   margin: 0 0 0.5rem;
   opacity: 0.85;
 }
+
+/* The side panels can be dragged narrow (#582): a control beside its label in
+   a settings form shrinks to fit, rather than running past the panel's edge. */
+.field .p-inputnumber,
+.field .p-inputtext,
+.field .p-select {
+  min-width: 0;
+  flex-shrink: 1;
+}
