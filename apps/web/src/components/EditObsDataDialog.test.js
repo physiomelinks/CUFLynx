@@ -239,6 +239,22 @@ describe('EditObsDataDialog', () => {
     expect(saveButton(wrapper).attributes('disabled')).toBeUndefined()
   })
 
+  it('saves a series whose values are in files, as Add from dataset writes it', async () => {
+    getObsDataDocument.mockResolvedValue({
+      ...STUDY_OBS,
+      data_items: [{
+        data_item_name: 'x_trace', data_type: 'series', operands: ['environment/time', 'm/x'],
+        unit: 'dimensionless', weight: 1, std: 0.5, obs_dt: 0.1,
+        t_path: '/out/series/case_sw0_t.npy', value_path: '/out/series/case_sw0_v.npy',
+        experiment_idx: 0, subexperiment_idx: 0, plot_type: 'series',
+      }],
+    })
+    const wrapper = mountDialog()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="eo-problems"]').exists()).toBe(false)
+    expect(saveButton(wrapper).attributes('disabled')).toBeUndefined()
+  })
+
   it('offers Custom funcs beside the data items', async () => {
     const wrapper = mountDialog()
     await flushPromises()
