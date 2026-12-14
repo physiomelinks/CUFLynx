@@ -49,6 +49,7 @@ from .modifiers import (
     referenced_names,
 )
 from .preprocess import command_trace
+from .preview import preview
 from .windows import StimWindow, detect_stim_window, resolve_range
 from .readers import (
     CURRENT,

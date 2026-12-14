@@ -3287,7 +3287,7 @@ def obs_data_options(refresh: bool = False, output_dir: str = "") -> dict:
 
 
 # --- Add from dataset: build obs_data from raw recordings -------------------
-# Six thin routes over `obs_extract`, which is a package rather than a module so
+# Seven thin routes over `obs_extract`, which is a package rather than a module so
 # it can be lifted into its own repository. Each body parses, delegates and maps
 # ObsExtractError to a 422; keeping them this thin is what keeps the directory
 # movable. There is no APIRouter in this codebase and six endpoints is not the
@@ -3310,6 +3310,11 @@ class ObsExtractConfigRequest(BaseModel):
     config: dict
     output_dir: str = ""
     filename: str = "obs_extraction_config.json"
+
+
+class ObsExtractPreviewRequest(BaseModel):
+    config: dict
+    case_name: str
 
 
 class ObsExtractRunRequest(BaseModel):
@@ -3393,6 +3398,15 @@ def obs_extract_save_config(req: ObsExtractConfigRequest) -> dict:
             path = os.path.join(scratch, name)
             obs_extract.config.save(req.config, path)
             return {"path": str(working_dir.store(directory, "obs_extraction", path))}
+    except obs_extract.ObsExtractError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/obs_extract/preview")
+def obs_extract_preview(req: ObsExtractPreviewRequest) -> dict:
+    """One recording as the config would extract it: a PNG, the window, the ranges."""
+    try:
+        return obs_extract.preview(req.config, req.case_name)
     except obs_extract.ObsExtractError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
