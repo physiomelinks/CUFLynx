@@ -1171,6 +1171,12 @@ export async function nameWorkflowColumn(col, name) {
   return data
 }
 
+/** Set the open workflow's description; '' removes it. Returns the workflow's description. */
+export async function setWorkflowDescription(description) {
+  const { data } = await axios.post(url('/api/workflow/description'), { description })
+  return data
+}
+
 /** A new stage at `fromCol`: the column names from there on move one column on. */
 export async function shiftWorkflowColumnNames(fromCol) {
   const { data } = await axios.post(url('/api/workflow/column/shift'), { from_col: fromCol })

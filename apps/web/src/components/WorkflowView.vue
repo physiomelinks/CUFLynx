@@ -100,6 +100,10 @@ const props = defineProps({
   // A delete waiting for a confirmation ({step, deleted, rewired, dropped}), or null.
   pendingDelete: { type: Object, default: null },
   busy: { type: Boolean, default: false },
+  // What the view is waiting on ("Opening enterocyte…"), shown over the chart (#585), and
+  // whether it is a workflow opening (the chart shown is the one being replaced, so it dims).
+  activity: { type: String, default: '' },
+  opening: { type: Boolean, default: false },
   running: { type: Boolean, default: false },
   // Saves a calibration step's settings from its dialog: async (step, settings) => '' when
   // done, else why not; and what the Calibration panel is given, for that dialog's form.
@@ -495,6 +499,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       :run-blocked="blank || empty"
       :blank="blank"
       :picked="pickedStep?.id ?? null"
+      :save-description="editor?.setDescription ?? null"
       @edit-input="(p) => emit('edit-input', p)"
       @pick-input="(p) => emit('pick-input', p)"
     >
@@ -533,9 +538,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             :aria-expanded="openMenu"
             :disabled="running"
             title="Open a workflow file, upload one, or reopen a run"
+            aria-label="Open"
             data-testid="workflow-open-menu"
             @click="openMenu = !openMenu"
-          ><i class="pi pi-folder-open" aria-hidden="true" /> Open <i class="pi pi-chevron-down wv-caret" aria-hidden="true" /></Button>
+          ><i class="pi pi-folder-open" aria-hidden="true" /> <span class="wv-label">Open</span> <i class="pi pi-chevron-down wv-caret" aria-hidden="true" /></Button>
           <div v-if="openMenu" class="wv-open-menu" role="menu">
             <Button
               v-for="a in OPEN_ACTIONS"
@@ -560,6 +566,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             outlined
             :disabled="running"
             title="Click: choose a model box or an action box to drag onto the chart. Drag this button: a plain new step (after the target: a simulation)."
+            aria-label="New step"
             draggable="true"
             class="wv-new-step"
             data-testid="workflow-new-step"
@@ -712,7 +719,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         >
           {{ editNotice }}
         </Message>
+        <div
+          v-if="activity"
+          class="wv-activity"
+          role="status"
+          aria-live="polite"
+          data-testid="workflow-activity"
+        >
+          <i class="pi pi-spin pi-spinner" aria-hidden="true" /> {{ activity }}
+        </div>
         <WorkflowDiagram
+          :class="{ 'wv-dimmed': opening }"
           :steps="blank ? [] : steps"
           :details="blank ? {} : details"
           :states="blank ? {} : states"
@@ -933,15 +950,50 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .workflow-view > .workflow-panel {
   flex: 1 0 auto;
 }
+/* the picker shrinks first as the bar narrows (WorkflowPanel's wf-bar container), its
+   text ellipsised; the buttons keep their width until they drop their labels */
 .wv-pick {
+  flex: 0 1 auto;
   min-width: 14rem;
   max-width: 24rem;
 }
 .wv-open {
   position: relative;
+  flex-shrink: 0;
+}
+@container wf-bar (max-width: 52rem) {
+  .wv-pick {
+    min-width: 9rem;
+  }
+}
+@container wf-bar (max-width: 48rem) {
+  .wv-label,
+  .wv-new-step :deep(.p-button-label) {
+    display: none;
+  }
+}
+@container wf-bar (max-width: 28rem) {
+  .wv-pick {
+    min-width: 6rem;
+  }
 }
 .wv-caret {
   font-size: 0.65rem;
+}
+.wv-activity {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8rem;
+  border-radius: 4px;
+  color: var(--p-primary-color, #10b981);
+  background: color-mix(in srgb, var(--p-primary-color, #10b981) 10%, transparent);
+}
+.wv-dimmed {
+  opacity: 0.4;
+  pointer-events: none;
+  transition: opacity 0.2s;
 }
 .wv-open-menu {
   position: absolute;
@@ -974,7 +1026,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 }
 .wv-new-steps {
   display: flex;
-  flex-wrap: wrap;
   gap: 0.3rem;
   align-items: center;
 }

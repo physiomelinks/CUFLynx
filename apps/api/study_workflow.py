@@ -1143,6 +1143,24 @@ def set_step_settings(path: str, step_id: str, changes: dict) -> dict:
     return step
 
 
+def set_description(path: str, text: str) -> dict:
+    """Set the workflow's ``description`` in its file; an empty one removes the key. CA
+    checks the workflow before it is written. Returns the new file.
+
+    Raises:
+        StudyWorkflowError: CA refuses the result (the file is unchanged).
+    """
+    raw = copy.deepcopy(read_raw(path))
+    text = (text or "").strip()
+    if text:
+        raw["description"] = text
+    else:
+        raw.pop("description", None)
+    _checked(raw, path)
+    _write_raw(path, raw)
+    return raw
+
+
 #: A step's own data files, which a copy gets copies of (its model is shared).
 _DATA_KEYS = ("obs_data", "params_for_id")
 

@@ -51,6 +51,7 @@ import {
   saveWorkflowStepInput,
 } from '../lib/api'
 import {
+  openingName,
   KIND_WORDS,
   anyRunEnded,
   TARGET_VIEW,
@@ -315,7 +316,44 @@ describe('stepResults', () => {
   })
 })
 
+describe('openingName', () => {
+  it('names a workflow being opened as the user knows it (#585)', () => {
+    const listed = [{ path: '/w/a/x_calibration_workflow.json', name: 'enterocyte' }]
+    expect(openingName({ path: '/w/a/x_calibration_workflow.json' }, listed)).toBe('enterocyte')
+    expect(openingName({ path: '/w/b/kir_calibration_workflow.json' })).toBe('kir')
+    expect(openingName({ path: '/w/study/calibration_workflow.json' })).toBe('study')
+    expect(openingName({ runDir: '/w/workflows/enterocyte/' })).toBe('enterocyte')
+    expect(openingName({ file: { name: 'mine.json' } })).toBe('mine.json')
+  })
+})
+
 describe('useWorkflow', () => {
+  it('says which workflow is opening while it opens, and nothing once it has', async () => {
+    let answer
+    loadWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const wf = useWorkflow()
+    const opened = wf.open({ path: '/w/study/calibration_workflow.json' })
+    expect(wf.opening.value).toBe('study')
+    answer(DESCRIBED)
+    await opened
+    expect(wf.opening.value).toBe('')
+
+    loadWorkflow.mockRejectedValueOnce(new Error('no'))
+    await wf.open({ path: '/bad/calibration_workflow.json' })
+    expect(wf.opening.value).toBe('')
+  })
+
+  it("says the working dir's workflow is opening while the server opens it", async () => {
+    let answer
+    followWorkingDir.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const wf = useWorkflow()
+    const following = wf.followWorkingDir('/w')
+    expect(wf.opening.value).toBe("the working dir's workflow")
+    answer(DESCRIBED)
+    await following
+    expect(wf.opening.value).toBe('')
+  })
+
   it('opens a workflow and reports CA\'s refusal verbatim', async () => {
     loadWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow()

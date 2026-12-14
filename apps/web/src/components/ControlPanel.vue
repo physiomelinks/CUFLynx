@@ -360,7 +360,7 @@ function groupTitle(s) {
 .slider-track {
   position: relative;
   flex: 1 1 auto;
-  min-width: 8rem;
+  min-width: 4rem;
 }
 /* The PrimeVue Slider has no intrinsic width; let it fill the row so it sits
    beside the value input instead of collapsing into a single point. */
@@ -424,9 +424,11 @@ function groupTitle(s) {
   letter-spacing: 0.04em;
   opacity: 0.55;
 }
+/* Shrinks in a narrow panel (#582), down to what still shows a value. */
 .value-input {
-  flex: 0 0 5.5rem;
+  flex: 0 1 5.5rem;
   width: 5.5rem;
+  min-width: 4rem;
 }
 .range-hint {
   font-size: 0.75rem;

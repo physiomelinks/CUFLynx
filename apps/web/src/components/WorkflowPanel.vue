@@ -15,6 +15,7 @@ import Button from 'primevue/button'
 import InputNumber from 'primevue/inputnumber'
 import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
+import Textarea from 'primevue/textarea'
 import FileBrowserDialog from './FileBrowserDialog.vue'
 
 const props = defineProps({
@@ -49,6 +50,8 @@ const props = defineProps({
   mpiexecAvailable: { type: Boolean, default: true },
   // The run's provenance ({svg, graph} URLs), once CA has written it.
   provenance: { type: Object, default: null },
+  // Set the workflow's description (async; '' when done, else why not); null: not editable.
+  saveDescription: { type: Function, default: null },
 })
 const emit = defineEmits([
   'open',
@@ -123,6 +126,40 @@ const canRun = computed(
 // own message, shown as a warning. What CA refuses is plan_error, which stops the run.
 const problems = computed(() => props.described?.problems ?? [])
 
+// A warning closed for this workflow stays closed in this browser until its words change
+// (a new message is a new warning). Kept as "path\nwarning", the newest last.
+const DISMISSED_KEY = 'cuflynx-workflow-dismissed'
+const DISMISSED_KEPT = 100
+function storedDismissed() {
+  try {
+    const list = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? '[]')
+    return Array.isArray(list) ? list : []
+  } catch {
+    return []
+  }
+}
+const dismissed = ref(storedDismissed())
+const dismissKey = (problem) => `${props.described?.path ?? ''}\n${problem}`
+const shownProblems = computed(() =>
+  problems.value.filter((p) => !dismissed.value.includes(dismissKey(p))),
+)
+function dismissProblem(problem) {
+  dismissed.value = [...dismissed.value, dismissKey(problem)].slice(-DISMISSED_KEPT)
+  try {
+    localStorage.setItem(DISMISSED_KEY, JSON.stringify(dismissed.value))
+  } catch {
+    // no storage (a private window): closed for this page only
+  }
+}
+// a long warning shows its first lines until asked for the rest
+const LONG_PROBLEM = 240
+const expandedProblems = ref(new Set())
+function toggleProblem(problem) {
+  const next = new Set(expandedProblems.value)
+  if (!next.delete(problem)) next.add(problem)
+  expandedProblems.value = next
+}
+
 // The explanatory text at the top (what a workflow is, where runs go, the file's path): hidden
 // unless asked for, and remembered in this browser. Warnings and errors are always shown.
 const DETAILS_KEY = 'cuflynx-workflow-details'
@@ -141,6 +178,52 @@ watch(showDetails, (on) => {
     // no storage (a private window): the choice lasts this page only
   }
 })
+// The workflow's description (its file's `description`): one line unless expanded, and
+// edited in place (Save writes the file; an empty one removes the key).
+const description = computed(() => workflow.value.description ?? '')
+const descExpanded = ref(false)
+const descOverflows = ref(false)
+const descText = ref(null)
+function measureDescription() {
+  const el = descText.value
+  descOverflows.value = !!el && el.scrollHeight > el.clientHeight + 1
+}
+let descObserver = null
+watch(descText, (el) => {
+  descObserver?.disconnect()
+  descObserver = null
+  if (el && typeof ResizeObserver !== 'undefined') {
+    descObserver = new ResizeObserver(measureDescription)
+    descObserver.observe(el)
+  }
+  nextTick(measureDescription)
+})
+watch(description, () => nextTick(measureDescription))
+onBeforeUnmount(() => descObserver?.disconnect())
+// the text being edited, or null when not editing
+const descDraft = ref(null)
+const descError = ref('')
+const descSaving = ref(false)
+const canEditDescription = computed(() => !!props.saveDescription && !running.value && !props.busy)
+function editDescription() {
+  descDraft.value = description.value
+  descError.value = ''
+}
+function cancelDescription() {
+  descDraft.value = null
+  descError.value = ''
+}
+async function saveDescriptionDraft() {
+  if (!canEditDescription.value || descSaving.value) return
+  descSaving.value = true
+  try {
+    descError.value = (await props.saveDescription(descDraft.value.trim())) || ''
+  } finally {
+    descSaving.value = false
+  }
+  if (!descError.value) descDraft.value = null
+}
+
 const coresInvalid = computed(() => numCores.value > 1 && !props.mpiexecAvailable)
 
 // The target as CA reads it, and whether it is an external Python model.
@@ -248,126 +331,135 @@ const progressText = computed(() => {
 <template>
   <div class="workflow-panel" data-testid="workflow-panel">
     <div class="wf-open-bar" data-testid="workflow-open-bar">
-      <!-- the host's picker, which also offers New workflow, Open file, Upload and History:
-           the file controls are not a row of their own -->
-      <slot
-        name="header"
-        :open-file="revealOpenFile"
-        :upload="() => fileInput?.click()"
-        :history="() => (browseRun = true)"
-      />
-      <Button
-        :icon="showDetails ? 'pi pi-eye-slash' : 'pi pi-info-circle'"
-        size="small"
-        text
-        :title="showDetails ? 'Hide the explanatory text and paths' : 'Show what a workflow is, where its runs go and its file'"
-        :aria-pressed="showDetails"
-        data-testid="workflow-details-toggle"
-        @click="showDetails = !showDetails"
-      />
-      <!-- in the picker's row: the host's tools (the Workflow view's New step), then the run's -->
-      <div v-if="loaded" class="wf-toolbar" data-testid="workflow-toolbar">
-        <slot name="toolbar" />
-        <div class="wf-run-group">
-          <!-- one split button: Run workflow, and in its menu how it runs (cores, writing the
-               calibrated values) and the partial runs -->
-          <div ref="runSplit" class="wf-split">
-            <Button
-              label="Run workflow"
-              icon="pi pi-play"
-              size="small"
-              class="wf-split-main"
-              :disabled="!canRun || coresInvalid"
-              :title="coresInvalid ? 'No mpiexec for the selected interpreter: set Cores to 1 in the menu beside this' : ''"
-              data-testid="workflow-run"
-              @click="run()"
-            />
-            <Button
-              icon="pi pi-chevron-down"
-              size="small"
-              class="wf-split-more"
-              aria-label="More ways to run"
-              title="Cores, writing the calibrated values, and runs of part of the workflow"
-              aria-haspopup="menu"
-              :aria-expanded="runMenu"
-              data-testid="workflow-run-more"
-              @click="runMenu = !runMenu"
-            />
-            <div v-if="runMenu" class="wf-run-menu" data-testid="workflow-run-menu">
-              <div class="wf-run">
-                <label class="wf-label" for="wf-cores">Cores</label>
-                <InputNumber
-                  v-model="numCores"
-                  input-id="wf-cores"
-                  :min="1"
-                  :max="256"
-                  size="small"
-                  :invalid="coresInvalid"
-                  :title="coresInvalid ? 'No mpiexec for the selected interpreter: run on one core' : ''"
-                />
-              </div>
-              <label class="wf-check" :title="calibratedTitle">
-                <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
-                Write calibrated values
-              </label>
-              <div class="wf-menu-sep" role="separator" />
+      <!-- one row that never wraps: as the bar narrows the picker shrinks, then the buttons
+           drop their labels (the container queries below and in the host) -->
+      <div class="wf-bar-row">
+        <!-- the host's picker, which also offers New workflow, Open file, Upload and History:
+             the file controls are not a row of their own -->
+        <slot
+          name="header"
+          :open-file="revealOpenFile"
+          :upload="() => fileInput?.click()"
+          :history="() => (browseRun = true)"
+        />
+        <Button
+          :icon="showDetails ? 'pi pi-eye-slash' : 'pi pi-info-circle'"
+          size="small"
+          text
+          :title="showDetails ? 'Hide the explanatory text and paths' : 'Show what a workflow is, where its runs go and its file'"
+          :aria-label="showDetails ? 'Hide details' : 'Show details'"
+          :aria-pressed="showDetails"
+          class="wf-details-toggle"
+          data-testid="workflow-details-toggle"
+          @click="showDetails = !showDetails"
+        />
+        <!-- in the picker's row: the host's tools (the Workflow view's New step), then the run's -->
+        <div v-if="loaded" class="wf-toolbar" data-testid="workflow-toolbar">
+          <slot name="toolbar" />
+          <div class="wf-run-group">
+            <!-- one split button: Run workflow, and in its menu how it runs (cores, writing the
+                 calibrated values) and the partial runs -->
+            <div ref="runSplit" class="wf-split">
               <Button
-                label="Run what's left"
-                icon="pi pi-forward"
+                label="Run workflow"
+                icon="pi pi-play"
                 size="small"
-                text
-                class="wf-menu-item"
+                class="wf-split-main"
                 :disabled="!canRun || coresInvalid"
-                title="The steps not run yet, or whose inputs changed since; the rest keep their results"
-                data-testid="workflow-run-left"
-                @click="runFromMenu({ staleOnly: true })"
+                :title="coresInvalid ? 'No mpiexec for the selected interpreter: set Cores to 1 in the menu beside this' : 'Run workflow'"
+                aria-label="Run workflow"
+                data-testid="workflow-run"
+                @click="run()"
               />
-              <template v-if="selectedStep">
-                <div class="wf-menu-head" data-testid="workflow-run-menu-step">{{ selectedStep.id }}</div>
+              <Button
+                icon="pi pi-chevron-down"
+                size="small"
+                class="wf-split-more"
+                aria-label="More ways to run"
+                title="Cores, writing the calibrated values, and runs of part of the workflow"
+                aria-haspopup="menu"
+                :aria-expanded="runMenu"
+                data-testid="workflow-run-more"
+                @click="runMenu = !runMenu"
+              />
+              <div v-if="runMenu" class="wf-run-menu" data-testid="workflow-run-menu">
+                <div class="wf-run">
+                  <label class="wf-label" for="wf-cores">Cores</label>
+                  <InputNumber
+                    v-model="numCores"
+                    input-id="wf-cores"
+                    :min="1"
+                    :max="256"
+                    size="small"
+                    :invalid="coresInvalid"
+                    :title="coresInvalid ? 'No mpiexec for the selected interpreter: run on one core' : ''"
+                  />
+                </div>
+                <label class="wf-check" :title="calibratedTitle">
+                  <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
+                  Write calibrated values
+                </label>
+                <div class="wf-menu-sep" role="separator" />
                 <Button
-                  label="Run from here"
-                  :title="`Run ${selectedStep.id} and every step after it`"
+                  label="Run what's left"
+                  icon="pi pi-forward"
                   size="small"
                   text
                   class="wf-menu-item"
                   :disabled="!canRun || coresInvalid"
-                  data-testid="workflow-run-from"
-                  @click="runFromMenu({ fromStep: selectedStep.id })"
+                  title="The steps not run yet, or whose inputs changed since; the rest keep their results"
+                  data-testid="workflow-run-left"
+                  @click="runFromMenu({ staleOnly: true })"
                 />
-                <Button
-                  label="Run up to here"
-                  :title="`Every step ${selectedStep.id} takes from, then ${selectedStep.id}`"
-                  size="small"
-                  text
-                  class="wf-menu-item"
-                  :disabled="!canRun || coresInvalid"
-                  data-testid="workflow-run-to"
-                  @click="runFromMenu({ toStep: selectedStep.id })"
-                />
-                <Button
-                  label="Run only this"
-                  :title="`Run ${selectedStep.id} alone, from the results it takes`"
-                  size="small"
-                  text
-                  class="wf-menu-item"
-                  :disabled="!canRun || coresInvalid"
-                  data-testid="workflow-run-only"
-                  @click="runFromMenu({ only: selectedStep.id })"
-                />
-              </template>
+                <template v-if="selectedStep">
+                  <div class="wf-menu-head" data-testid="workflow-run-menu-step">{{ selectedStep.id }}</div>
+                  <Button
+                    label="Run from here"
+                    :title="`Run ${selectedStep.id} and every step after it`"
+                    size="small"
+                    text
+                    class="wf-menu-item"
+                    :disabled="!canRun || coresInvalid"
+                    data-testid="workflow-run-from"
+                    @click="runFromMenu({ fromStep: selectedStep.id })"
+                  />
+                  <Button
+                    label="Run up to here"
+                    :title="`Every step ${selectedStep.id} takes from, then ${selectedStep.id}`"
+                    size="small"
+                    text
+                    class="wf-menu-item"
+                    :disabled="!canRun || coresInvalid"
+                    data-testid="workflow-run-to"
+                    @click="runFromMenu({ toStep: selectedStep.id })"
+                  />
+                  <Button
+                    label="Run only this"
+                    :title="`Run ${selectedStep.id} alone, from the results it takes`"
+                    size="small"
+                    text
+                    class="wf-menu-item"
+                    :disabled="!canRun || coresInvalid"
+                    data-testid="workflow-run-only"
+                    @click="runFromMenu({ only: selectedStep.id })"
+                  />
+                </template>
+              </div>
             </div>
+            <Button
+              label="Export .omex"
+              icon="pi pi-download"
+              size="small"
+              text
+              :loading="exporting"
+              :disabled="running || !!described?.plan_error"
+              title="Export .omex: the workflow and every file it needs to run again (no results), as one archive"
+              aria-label="Export .omex"
+              class="wf-export"
+              data-testid="workflow-export"
+              @click="exportArchive()"
+            />
           </div>
-          <Button
-            label="Export .omex"
-            icon="pi pi-download"
-            size="small"
-            text
-            :loading="exporting"
-            :disabled="running || !!described?.plan_error"
-            title="The workflow and every file it needs to run again (no results), as one archive"
-            data-testid="workflow-export"
-            @click="exportArchive()"
-          />
         </div>
       </div>
       <div v-if="openFileShown" class="wf-row wf-open-controls" data-testid="workflow-open-file">
@@ -498,19 +590,96 @@ const progressText = computed(() => {
         (Settings: CA directory or Python) refuses it.
         <div class="wf-plan-error">{{ described.plan_error }}</div>
       </Message>
-      <p v-if="workflow.description" class="wf-hint">{{ workflow.description }}</p>
+      <div v-if="descDraft !== null" class="wf-desc-edit" data-testid="workflow-description-edit">
+        <Textarea
+          v-model="descDraft"
+          auto-resize
+          rows="3"
+          class="wf-grow"
+          aria-label="The workflow's description"
+          placeholder="What this workflow does"
+          data-testid="workflow-description-input"
+          @keydown.esc.stop="cancelDescription"
+        />
+        <div class="wf-row">
+          <Button
+            label="Save"
+            size="small"
+            outlined
+            :loading="descSaving"
+            :disabled="!canEditDescription"
+            data-testid="workflow-description-save"
+            @click="saveDescriptionDraft"
+          />
+          <Button label="Cancel" size="small" text data-testid="workflow-description-cancel" @click="cancelDescription" />
+          <span v-if="descError" class="wf-desc-error" data-testid="workflow-description-error">{{ descError }}</span>
+        </div>
+      </div>
+      <div v-else-if="description" class="wf-desc" data-testid="workflow-description">
+        <span class="wf-desc-label">Description</span>
+        <p
+          ref="descText"
+          class="wf-desc-text"
+          :class="{ clamped: !descExpanded }"
+          :title="descExpanded ? '' : description"
+          data-testid="workflow-description-text"
+        >{{ description }}</p>
+        <button
+          v-if="descOverflows || descExpanded"
+          type="button"
+          class="wf-desc-more"
+          :aria-expanded="descExpanded"
+          data-testid="workflow-description-more"
+          @click="descExpanded = !descExpanded"
+        >{{ descExpanded ? 'less' : 'more' }}</button>
+        <Button
+          v-if="saveDescription"
+          icon="pi pi-pencil"
+          size="small"
+          text
+          class="wf-desc-pencil"
+          aria-label="Edit the description"
+          title="Edit the workflow's description"
+          :disabled="!canEditDescription"
+          data-testid="workflow-description-edit-button"
+          @click="editDescription"
+        />
+      </div>
+      <!-- no description: offered only with the details shown, to keep the view quiet -->
+      <Button
+        v-else-if="showDetails && saveDescription"
+        label="Add a description"
+        icon="pi pi-pencil"
+        size="small"
+        text
+        class="wf-desc-add"
+        :disabled="!canEditDescription"
+        data-testid="workflow-description-add"
+        @click="editDescription"
+      />
       <p v-if="showDetails" class="wf-hint" :title="described.path" data-testid="workflow-paths">
         <code>{{ described.path }}</code><br />
         Run directory: <code>{{ described.output_dir }}</code>
       </p>
       <Message
-        v-for="problem in problems"
+        v-for="problem in shownProblems"
         :key="problem"
         severity="warn"
-        :closable="false"
+        closable
         data-testid="workflow-problem"
+        @close="dismissProblem(problem)"
       >
-        {{ problem }}
+        <span
+          class="wf-problem"
+          :class="{ clamped: problem.length > LONG_PROBLEM && !expandedProblems.has(problem) }"
+        >{{ problem }}</span>
+        <button
+          v-if="problem.length > LONG_PROBLEM"
+          type="button"
+          class="wf-problem-more"
+          data-testid="workflow-problem-more"
+          @click="toggleProblem(problem)"
+        >{{ expandedProblems.has(problem) ? 'less' : 'more' }}</button>
       </Message>
 
       <Message
@@ -788,11 +957,82 @@ const progressText = computed(() => {
   font-size: 0.78rem;
   white-space: pre-wrap;
 }
+.wf-problem.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.wf-problem-more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 .wf-intro,
 .wf-hint {
   margin: 0;
   opacity: 0.75;
   font-size: 0.78rem;
+}
+.wf-desc {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  min-width: 0;
+  font-size: 0.78rem;
+}
+.wf-desc-label {
+  flex: none;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  opacity: 0.55;
+}
+.wf-desc-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  opacity: 0.75;
+  white-space: pre-line;
+}
+.wf-desc-text.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  overflow: hidden;
+}
+.wf-desc-more {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--p-primary-color, #4f8cff);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.wf-desc-pencil {
+  flex: none;
+  align-self: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  padding: 0;
+}
+.wf-desc-add {
+  align-self: flex-start;
+}
+.wf-desc-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.wf-desc-error {
+  color: var(--p-red-500, #e84a5f);
+  font-size: 0.75rem;
 }
 .wf-label {
   font-size: 0.75rem;
@@ -815,6 +1055,23 @@ const progressText = computed(() => {
   gap: 0.5rem;
   padding-bottom: 0.4rem;
   border-bottom: 1px solid var(--p-content-border-color, #444);
+  container: wf-bar / inline-size;
+}
+.wf-bar-row {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  white-space: nowrap;
+}
+/* narrow: the run's buttons show only their icons (the host does the same with its own) */
+@container wf-bar (max-width: 48rem) {
+  .wf-split-main :deep(.p-button-label),
+  .wf-export :deep(.p-button-label) {
+    display: none;
+  }
 }
 .wf-open-controls {
   flex: 1 0 100%;
@@ -876,10 +1133,12 @@ const progressText = computed(() => {
   align-items: center;
   gap: 0.4rem;
 }
+.wf-details-toggle {
+  flex-shrink: 0;
+}
 .wf-toolbar {
-  flex: 1;
+  flex: 1 0 auto;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem 1rem;
   margin: 0;

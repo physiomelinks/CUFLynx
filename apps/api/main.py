@@ -882,6 +882,45 @@ def get_config(output_dir: str = "") -> dict:
     return _config_payload(output_dir)
 
 
+def _check_config_request(req: ConfigRequest) -> None:
+    """Raise the 422 ``set_config`` would, for everything it can check without CA.
+
+    The solver checks depend on the CA and interpreter the request may be choosing,
+    so they stay where they are; these do not, and are checked before anything is set.
+    """
+    if req.ca_dir is not None:
+        d = req.ca_dir.strip()
+        if d and not os.path.isdir(d):
+            raise HTTPException(status_code=422, detail=f"not a directory: {d}")
+    if req.python_path is not None:
+        python_path = req.python_path.strip()
+        if python_path and not (os.path.isfile(python_path) and os.access(python_path, os.X_OK)):
+            raise HTTPException(
+                status_code=422,
+                detail=f"python interpreter not found or not executable: {python_path}",
+            )
+    if req.seed is not None:
+        try:
+            _parse_seed(req.seed)
+        except ValueError:
+            raise HTTPException(
+                status_code=422, detail=f"seed must be an integer, got {req.seed!r}"
+            ) from None
+    if req.phlynx_url is not None:
+        candidate = req.phlynx_url.strip().rstrip("/")
+        if candidate and not candidate.startswith(("http://", "https://")):
+            raise HTTPException(
+                status_code=422,
+                detail=f"phlynx_url must start with http:// or https://, got {req.phlynx_url!r}",
+            )
+    if req.module_library_dirs is not None:
+        missing = [d.strip() for d in req.module_library_dirs
+                   if d and d.strip() and not os.path.isdir(d.strip())]
+        if missing:
+            raise HTTPException(status_code=422,
+                                detail=f"module library is not a directory: {missing[0]}")
+
+
 @app.post("/api/config")
 def set_config(req: ConfigRequest) -> dict:
     """Point the backend at a circulatory_autogen directory at runtime.
@@ -891,20 +930,28 @@ def set_config(req: ConfigRequest) -> dict:
     CA modules after the first simulation, switching mid-session fully re-points
     the live-plot engine only after a restart.
     """
+    # Refuse a bad request before anything changes (#583): a refused request that
+    # had already swapped the CA dir left the server running a mix of two CAs.
+    _check_config_request(req)
+
     # None => not mentioned in this request, so leave the CA dir alone (see
     # ConfigRequest). Only an explicit "" resets it to the default.
+    ca_changed = False
     if req.ca_dir is not None:
         d = req.ca_dir.strip()
-        if d:
-            if not os.path.isdir(d):
-                raise HTTPException(status_code=422, detail=f"not a directory: {d}")
-            os.environ["CIRCULATORY_AUTOGEN_SRC"] = _ca_src_from_dir(d)
+        new_src = _ca_src_from_dir(d) if d else ""
+        # The same directory again changes nothing: forgetting CA under requests
+        # that are importing it is what mixes two checkouts, so only a real switch does.
+        ca_changed = new_src != os.environ.get("CIRCULATORY_AUTOGEN_SRC", "")
+        if new_src:
+            os.environ["CIRCULATORY_AUTOGEN_SRC"] = new_src
         else:
             os.environ.pop("CIRCULATORY_AUTOGEN_SRC", None)
-        # The new directory may use the other module layout (flat vs libcuflynx.,
-        # CA #437), and reset_solver_options() below re-introspects CA before
-        # engine.reset() gets to it.
-        ca_imports.reset_cache()
+        if ca_changed:
+            # The new directory may use the other module layout (flat vs libcuflynx.,
+            # CA #437), and reset_solver_options() below re-introspects CA before
+            # engine.reset() gets to it. Its path goes in before the old modules go.
+            ca_imports.reset_cache(repoint=True)
 
 
     # Interpreter for analysis runs. Shared by all three job managers.
@@ -1009,7 +1056,9 @@ def set_config(req: ConfigRequest) -> dict:
     os.environ["CUFLYNX_SOLVER"] = engine.solver
     os.environ["CUFLYNX_SOLVER_INFO"] = json.dumps(engine.solver_info)
 
-    engine.reset()  # drop cached compiled helpers so the next sim uses the new CA
+    # drop cached compiled helpers so the next sim uses the new settings; CA itself
+    # was forgotten above, and only when it changed
+    engine.reset(forget_ca=False)
     reset_codegen()  # regenerate python/casadi models against the new CA / format
     reset_obs_options()  # obs_data operation/cost options come from the new CA too
 
@@ -3983,7 +4032,7 @@ def _persist_solver_settings() -> None:
     os.environ["CUFLYNX_MODEL_TYPE"] = engine.model_type
     os.environ["CUFLYNX_SOLVER"] = engine.solver
     os.environ["CUFLYNX_SOLVER_INFO"] = json.dumps(engine.solver_info)
-    engine.reset()
+    engine.reset(forget_ca=False)  # new helpers, same CA (#583)
     try:
         payload = _config_payload()
         settings_store.save(
@@ -5675,6 +5724,24 @@ def workflow_step_settings(req: WorkflowStepSettingsRequest) -> dict:
             study_workflow.set_step_settings(path, req.step_id, changes)
         except study_workflow.UnknownStepError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _reopen_edited(path)
+
+
+class WorkflowDescriptionRequest(BaseModel):
+    #: The workflow's description; empty removes it.
+    description: str = ""
+
+
+@app.post("/api/workflow/description")
+def workflow_description(req: WorkflowDescriptionRequest) -> dict:
+    """Set the open workflow's description (its file's ``description``; empty removes it),
+    checked by CA (``study_workflow.set_description``)."""
+    path = _editable_workflow()
+    with study_workflow.lock():
+        try:
+            study_workflow.set_description(path, req.description)
         except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _reopen_edited(path)

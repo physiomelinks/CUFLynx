@@ -1194,6 +1194,102 @@ def test_a_failure_outlives_the_job_until_the_step_runs_again(client, opened, tm
     assert "error" not in rows["fit_a"] and "warning" not in rows["fit_a"]
 
 
+# an mpiexec of another MPI than mpi4py's: three singletons each run the step, each as rank
+# 0; one finishes it, the others fail on the output dir they race for
+SINGLETONS_RUNNER = r"""
+import json, sys
+E = "__WORKFLOW_EVENT__"
+def ev(**k): print(E + json.dumps(k), flush=True)
+for _ in range(3):
+    ev(event="workflow_started", order=["fit_a", "rest"], running=["fit_a"])
+    ev(event="step_started", step="fit_a", kind="calibration")
+ev(event="step_failed", step="fit_a", error="Directory not empty")
+ev(event="step_finished", step="fit_a", best_cost=0.284, duration_s=1.0)
+print("__CALIBRATION_FAILED__ is not a CellML model", flush=True)
+print("__WORKFLOW_FAILED__ is not a CellML model", flush=True)
+sys.exit(1)
+"""
+
+# the step finished and then the MPI teardown failed: still done
+TEARDOWN_RUNNER = r"""
+import json, sys
+E = "__WORKFLOW_EVENT__"
+def ev(**k): print(E + json.dumps(k), flush=True)
+ev(event="workflow_started", order=["fit_a", "rest"], running=["fit_a"])
+ev(event="step_started", step="fit_a", kind="calibration")
+ev(event="step_finished", step="fit_a", best_cost=0.1, duration_s=1.0)
+ev(event="workflow_finished", complete=False)
+print("__WORKFLOW_DONE__", flush=True)
+print("OFI poll failed (default nic=en5)", flush=True)
+sys.exit(15)
+"""
+
+
+def _runner_lines(src: str) -> list[str]:
+    import subprocess
+
+    return subprocess.run([sys.executable, "-c", src], capture_output=True,
+                          text=True).stdout.splitlines()
+
+
+def test_a_step_singletons_both_finished_and_failed_is_failed(client, opened, tmp_path):
+    _install_runner(tmp_path, SINGLETONS_RUNNER)
+    status = _wait(client, client.post("/api/workflow/run", json={"only": "fit_a"}).json()["job_id"])
+    assert status["state"] == "error"
+    assert status["step_states"]["fit_a"] == "failed"
+    assert status["step_errors"]["fit_a"] == "Directory not empty"
+
+
+def test_a_step_started_more_often_than_it_ended_in_a_failed_run_is_failed():
+    """No step_failed at all: two copies started it, one finished, the run failed."""
+    job = workflow_mod.WorkflowJob("j", "/nowhere")
+    WM = workflow_mod.WorkflowManager
+    for event in ("step_started", "step_started", "step_finished"):
+        WM._apply_event(job, {"event": event, "step": "fit_a"})
+    assert job.step_states["fit_a"] == "done"
+    job.error = "runner exited with code 1"
+    WM._fail_steps(job)
+    assert job.step_states["fit_a"] == "failed"
+    assert job.step_errors["fit_a"] == "runner exited with code 1"
+
+
+def test_a_step_finished_before_a_teardown_failure_is_done(client, opened, tmp_path):
+    _install_runner(tmp_path, TEARDOWN_RUNNER)
+    status = _wait(client, client.post("/api/workflow/run", json={"only": "fit_a"}).json()["job_id"])
+    assert status["state"] == "done"
+    assert status["step_states"]["fit_a"] == "done"
+
+
+def test_a_panel_run_the_step_failed_shows_it_failed_though_a_copy_wrote_its_result(
+        client, opened):
+    """The Calibration tab's run of a study step: its box showed a done tick, since one
+    singleton wrote step_result.json, while the tab said ERROR."""
+    out = Path(opened["output_dir"])
+    started = time.time()
+    (out / "fit_a").mkdir(parents=True)
+    (out / "fit_a" / "step_result.json").write_text("{}")
+    step = {"step": "fit_a", "run_dir": str(out), "step_dir": str(out / "fit_a")}
+    workflow_mod.record_study_step(step, _runner_lines(SINGLETONS_RUNNER), 1, started)
+    row = client.get("/api/workflow").json()["status"]["steps"]["fit_a"]
+    assert row["status"] == "failed" and row["error"] == "Directory not empty"
+
+    # a later run of the step that finishes (here before a teardown failure) puts it back
+    workflow_mod.record_study_step(step, _runner_lines(TEARDOWN_RUNNER), 15, time.time())
+    row = client.get("/api/workflow").json()["status"]["steps"]["fit_a"]
+    assert row["status"] == "done" and "error" not in row
+
+
+def test_an_earlier_runs_result_stays_done_beside_a_later_failure(client, opened):
+    """The result CA has is from before the run that failed: done, with the error beside."""
+    out = Path(opened["output_dir"])
+    (out / "fit_a").mkdir(parents=True)
+    (out / "fit_a" / "step_result.json").write_text("{}")
+    step = {"step": "fit_a", "run_dir": str(out), "step_dir": str(out / "fit_a")}
+    workflow_mod.record_study_step(step, _runner_lines(SINGLETONS_RUNNER), 1, time.time() + 60)
+    row = client.get("/api/workflow").json()["status"]["steps"]["fit_a"]
+    assert row["status"] == "done" and row["error"] == "Directory not empty"
+
+
 def test_run_up_to_a_step_runs_it_and_what_it_takes_from(client, opened, tmp_path, monkeypatch):
     import study_workflow
 
