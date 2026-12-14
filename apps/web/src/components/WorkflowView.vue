@@ -100,6 +100,10 @@ const props = defineProps({
   // A delete waiting for a confirmation ({step, deleted, rewired, dropped}), or null.
   pendingDelete: { type: Object, default: null },
   busy: { type: Boolean, default: false },
+  // What the view is waiting on ("Opening enterocyte…"), shown over the chart (#585), and
+  // whether it is a workflow opening (the chart shown is the one being replaced, so it dims).
+  activity: { type: String, default: '' },
+  opening: { type: Boolean, default: false },
   running: { type: Boolean, default: false },
   // Saves a calibration step's settings from its dialog: async (step, settings) => '' when
   // done, else why not; and what the Calibration panel is given, for that dialog's form.
@@ -713,7 +717,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         >
           {{ editNotice }}
         </Message>
+        <div
+          v-if="activity"
+          class="wv-activity"
+          role="status"
+          aria-live="polite"
+          data-testid="workflow-activity"
+        >
+          <i class="pi pi-spin pi-spinner" aria-hidden="true" /> {{ activity }}
+        </div>
         <WorkflowDiagram
+          :class="{ 'wv-dimmed': opening }"
           :steps="blank ? [] : steps"
           :details="blank ? {} : details"
           :states="blank ? {} : states"
@@ -936,6 +950,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 }
 .wv-caret {
   font-size: 0.65rem;
+}
+.wv-activity {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8rem;
+  border-radius: 4px;
+  color: var(--p-primary-color, #10b981);
+  background: color-mix(in srgb, var(--p-primary-color, #10b981) 10%, transparent);
+}
+.wv-dimmed {
+  opacity: 0.4;
+  pointer-events: none;
+  transition: opacity 0.2s;
 }
 .wv-open-menu {
   position: absolute;

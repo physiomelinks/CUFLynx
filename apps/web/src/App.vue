@@ -1230,6 +1230,36 @@ async function onSelectWorkflowTab(tabId, options = {}) {
   return true
 }
 
+// What the Workflow view is waiting on, said over the chart and in the status bar (#585):
+// opening a workflow, then building its target's model, each takes seconds.
+const ACTIVITY_SLOW_MS = 3000
+const workflowActivity = computed(() => {
+  if (wf.opening.value) return `Opening ${wf.opening.value}…`
+  if (!loadingStudy.value) return ''
+  // a click waits for the box the background build is on
+  const behind = wf.warmUp.value?.state === 'building' ? ', after the box being built in the background' : ''
+  return `Loading ${loadingStudy.value}: building its model${behind}…`
+})
+const activityStartedAt = ref(0)
+const activityNow = ref(0)
+let activityTick = null
+watch(
+  () => !!workflowActivity.value,
+  (on) => {
+    clearInterval(activityTick)
+    activityTick = null
+    if (!on) return
+    activityStartedAt.value = activityNow.value = Date.now()
+    activityTick = setInterval(() => (activityNow.value = Date.now()), 1000)
+  },
+)
+onBeforeUnmount(() => clearInterval(activityTick))
+const workflowActivityLabel = computed(() => {
+  if (!workflowActivity.value) return ''
+  const ms = activityNow.value - activityStartedAt.value
+  return ms >= ACTIVITY_SLOW_MS ? `${workflowActivity.value} ${Math.floor(ms / 1000)} s` : workflowActivity.value
+})
+
 async function onOpenWorkflow(source) {
   const opened = await wf.open({ ...source, workingDir: workingDir.value.trim() })
   // Straight to the supermodule: it is what the workflow is about.
@@ -4225,6 +4255,8 @@ watch(() => obs.obsData.value, scheduleRun)
           :next-run-new="workflowSummary.mode === 'new_workflow' || (workflowSummary.mode === 'new_step' && !workflowSummary.step)"
           :pending-delete="wf.pendingDelete.value"
           :busy="wf.busy.value"
+          :activity="workflowActivityLabel"
+          :opening="!!wf.opening.value"
           :running="wf.running.value"
           :described="wf.described.value"
           :tabs="wf.tabs.value"
@@ -4648,6 +4680,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :cancel-note="cancelNote"
           :notice="backendFallbackNotice"
           :info="loadedOutputsSummary"
+          :activity="workflowActivityLabel"
           @cancel="cancelSimulation"
         />
       </section>

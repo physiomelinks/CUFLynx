@@ -314,10 +314,29 @@ export function anyRunEnded(now, before) {
 }
 
 /** Drives the open calibration workflow: load, tabs, run and poll. */
+/**
+ * What a workflow being opened is called: the workflow listed for its path, else its file's
+ * folder (a workflow file is always calibration_workflow.json, or <name>_calibration_workflow.json),
+ * the run directory's name, or the uploaded file's.
+ */
+export function openingName({ path = '', runDir = '', file = null }, listed = []) {
+  const found = path && listed.find((w) => w.path === path)
+  if (found?.name) return found.name
+  if (file?.name) return file.name
+  const parts = (path || runDir).split(/[\\/]/).filter(Boolean)
+  const last = parts.at(-1) ?? ''
+  if (!path) return last || 'the workflow'
+  const stem = last.replace(/_?calibration_workflow\.json$/, '')
+  return stem || parts.at(-2) || 'the workflow'
+}
+
 export function useWorkflow(options = {}) {
   const intervalMs = options.intervalMs ?? 1000
   const described = ref({ loaded: false })
   const busy = ref(false)
+  // The workflow being opened, named for the user ('enterocyte'), or '' (#585): an open takes
+  // seconds, and without a word the app looks frozen.
+  const opening = ref('')
   const error = ref('')
   const selected = ref(null)
   const view = ref(null) // the open tab's workflow_view from the server
@@ -395,9 +414,15 @@ export function useWorkflow(options = {}) {
   }
 
   async function open({ path = '', runDir = '', file = null, workingDir = '' }) {
-    const d = await guarded(() =>
-      file ? uploadWorkflow(file, workingDir) : loadWorkflow({ path, runDir, workingDir }),
-    )
+    opening.value = openingName({ path, runDir, file }, workflows.value)
+    let d
+    try {
+      d = await guarded(() =>
+        file ? uploadWorkflow(file, workingDir) : loadWorkflow({ path, runDir, workingDir }),
+      )
+    } finally {
+      opening.value = ''
+    }
     if (d) {
       described.value = d
       selected.value = null
@@ -431,7 +456,14 @@ export function useWorkflow(options = {}) {
   /** The working dir changed: show its study workflow, not another folder's. */
   async function followWorkingDir(dir) {
     const before = described.value?.path ?? null
-    const d = await guarded(() => postWorkingDir(dir))
+    // the server opens the folder's workflow, which takes as long as any open
+    opening.value = "the working dir's workflow"
+    let d
+    try {
+      d = await guarded(() => postWorkingDir(dir))
+    } finally {
+      opening.value = ''
+    }
     if (!d) return
     if ((d.path ?? null) !== before) {
       selected.value = null
@@ -816,6 +848,7 @@ export function useWorkflow(options = {}) {
     name,
     provenance,
     warmUp,
+    opening,
     buildTabs,
     busy,
     error,
