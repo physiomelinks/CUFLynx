@@ -778,6 +778,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @new-step-instead="emit('new-step-instead')"
           @key="(ks) => (keyCategories = ks)"
         >
+          <!-- the colour key, a card in the chart's corner, covering no strip of it -->
+          <template #overlay>
+            <WorkflowKey v-if="$attrs.described?.loaded && !blank" :present="keyCategories" />
+          </template>
           <!-- only for a picked step, in the row above the chart (it takes no room of its own):
                the picked box is marked on the chart, with its state, so this only acts on it -->
           <template #bar>
@@ -914,7 +918,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         />
       </template>
     </WorkflowPanel>
-    <WorkflowKey v-if="$attrs.described?.loaded && !blank" :present="keyCategories" />
   </div>
 </template>
 
@@ -936,12 +939,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   overflow: auto;
   flex: 1;
   min-height: 0;
-  /* a column, so the key (WorkflowKey) sits at the bottom of the window */
+  /* a column whose panel fills it, so the chart (WorkflowDiagram) takes the room left below
+     the controls and messages and the view itself need not scroll */
   display: flex;
   flex-direction: column;
 }
 .workflow-view > * {
   flex-shrink: 0;
+}
+.workflow-view > .workflow-panel {
+  flex: 1 0 auto;
 }
 /* the picker shrinks first as the bar narrows (WorkflowPanel's wf-bar container), its
    text ellipsised; the buttons keep their width until they drop their labels */
