@@ -13,6 +13,7 @@ import Checkbox from 'primevue/checkbox'
 import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
+import RadioButton from 'primevue/radiobutton'
 import { errorMessage, getExportPlan, prepareExport, revealFile } from '../lib/api.js'
 
 const props = defineProps({
@@ -24,6 +25,15 @@ const emit = defineEmits(['update:visible'])
 const plan = ref(null)
 const kept = ref(new Set())
 const zipPath = ref('')
+const leaveOut = ref('traces')
+
+// What the zip holds: the choices for what it leaves out (libcuflynx's LEAVE_OUT).
+const CONTENTS = [
+  { value: 'nothing', label: 'Every result', note: 'all kept runs, sweep traces included' },
+  { value: 'traces', label: 'Results without sweep traces',
+    note: 'calibrations, figures and step results; sweep and simulate steps read as not run until rerun' },
+  { value: 'results', label: 'Inputs only', note: 'models, data and workflow; the recipient reruns everything' },
+]
 const doomed = ref(null)
 const loading = ref(false)
 const working = ref(false)
@@ -123,7 +133,7 @@ async function prepare() {
   working.value = true
   error.value = ''
   try {
-    done.value = await prepareExport(props.workingDir, keep.value, { zipPath: zipPath.value })
+    done.value = await prepareExport(props.workingDir, keep.value, { zipPath: zipPath.value, leaveOut: leaveOut.value })
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
@@ -216,6 +226,15 @@ watch(keep, preview)
         {{ sized(doomed.bytes) }}.
       </Message>
 
+      <fieldset class="pe-contents" data-testid="prepare-export-contents">
+        <legend>The zip holds</legend>
+        <label v-for="c in CONTENTS" :key="c.value" class="pe-content">
+          <RadioButton v-model="leaveOut" :value="c.value" :data-testid="`prepare-export-leave-out-${c.value}`" />
+          <span>{{ c.label }} <span class="pe-note">({{ c.note }})</span></span>
+        </label>
+        <div class="pe-note">Left-out results stay in the working dir; only the zip goes without them.</div>
+      </fieldset>
+
       <label class="pe-zip">
         <span>Save the zip as</span>
         <InputText v-model="zipPath" size="small" data-testid="prepare-export-zip-path" />
@@ -279,6 +298,21 @@ watch(keep, preview)
 }
 .pe-reason {
   margin-left: 1.9rem;
+}
+.pe-contents {
+  border: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+}
+.pe-contents legend {
+  padding: 0;
+  margin-bottom: 0.2rem;
+}
+.pe-content {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.1rem 0;
 }
 .pe-zip {
   display: flex;

@@ -38,8 +38,9 @@ def ca(monkeypatch, tmp_path):
         asked.setdefault("prune", []).append({"keep": keep, "dry_run": dry_run})
         return {"runs": ["CMA-ES_old"], "inputs": [], "bytes": 10}
 
-    def export(directory, zip_path):
+    def export(directory, zip_path, leave_out):
         asked["zip"] = zip_path
+        asked["leave_out"] = leave_out
         open(zip_path, "wb").close()
         return []
 
@@ -87,6 +88,22 @@ def test_prepare_prunes_then_zips_beside_the_working_dir(client, ca):
     assert asked["prune"] == [{"keep": ["workflow/wf/output"], "dry_run": False}]
     assert resp.json()["zip"] == asked["zip"]
     assert os.path.dirname(asked["zip"]) == str(work.parent) and os.path.isfile(asked["zip"])
+    assert asked["leave_out"] == "traces"
+
+
+def test_the_zip_can_leave_out_every_result(client, ca):
+    work, asked = ca
+    client.post("/api/working-dir/prepare-export",
+                json={"dir": str(work), "keep": [], "leave_out": "results"})
+    assert asked["leave_out"] == "results"
+
+
+def test_an_unknown_leave_out_is_refused_before_anything_is_deleted(client, ca):
+    work, asked = ca
+    resp = client.post("/api/working-dir/prepare-export",
+                       json={"dir": str(work), "keep": [], "leave_out": "everything"})
+    assert resp.status_code == 422
+    assert "prune" not in asked
 
 
 def test_a_zip_inside_the_working_dir_is_refused(client, ca):

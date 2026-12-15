@@ -23,6 +23,11 @@ const stubs = {
     emits: ['update:modelValue'],
     template: '<input type="checkbox" :checked="modelValue" :disabled="disabled" @change="$emit(\'update:modelValue\', $event.target.checked)" />',
   },
+  RadioButton: {
+    props: ['modelValue', 'value'],
+    emits: ['update:modelValue'],
+    template: '<input type="radio" v-bind="$attrs" :checked="modelValue === value" @change="$emit(\'update:modelValue\', value)" />',
+  },
   InputText: {
     props: ['modelValue'],
     emits: ['update:modelValue'],
@@ -98,11 +103,21 @@ describe('PrepareExportDialog', () => {
     api.prepareExport.mockResolvedValueOnce({ deleted: { runs: ['CMA-ES_old'], inputs: [], bytes: 2000 }, zip: '/elsewhere/s.zip' })
     await d.find('[data-testid="prepare-export-confirm"]').trigger('click')
     await flushPromises()
-    expect(api.prepareExport).toHaveBeenLastCalledWith('/w', PLAN.keep, { zipPath: '/elsewhere/s.zip' })
+    expect(api.prepareExport).toHaveBeenLastCalledWith('/w', PLAN.keep, { zipPath: '/elsewhere/s.zip', leaveOut: 'traces' })
     expect(d.find('[data-testid="prepare-export-done"]').text()).toContain('/elsewhere/s.zip')
     api.revealFile.mockResolvedValue({ opened: true, reason: '' })
     await d.find('[data-testid="prepare-export-reveal"]').trigger('click')
     expect(api.revealFile).toHaveBeenCalledWith('/elsewhere/s.zip')
+  })
+
+  it('leaves sweep traces out by default and can zip the inputs only', async () => {
+    const d = await opened()
+    expect(d.find('[data-testid="prepare-export-leave-out-traces"]').element.checked).toBe(true)
+    await d.find('[data-testid="prepare-export-leave-out-results"]').setValue(true)
+    api.prepareExport.mockResolvedValueOnce({ deleted: { runs: [], inputs: [], bytes: 0 }, zip: '/z.zip' })
+    await d.find('[data-testid="prepare-export-confirm"]').trigger('click')
+    await flushPromises()
+    expect(api.prepareExport).toHaveBeenLastCalledWith('/w', PLAN.keep, { zipPath: PLAN.zip_path, leaveOut: 'results' })
   })
 
   it('refuses while a run is going', async () => {

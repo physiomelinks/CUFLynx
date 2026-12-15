@@ -4164,6 +4164,10 @@ def working_dir_export_plan(dir: str = Query(...)) -> dict:
             "busy": _busy_runs()}
 
 
+#: What an export can leave out of its zip (libcuflynx's ``cuflynx_study.LEAVE_OUT``).
+LEAVE_OUT = ("nothing", "traces", "results")
+
+
 class PrepareExportRequest(BaseModel):
     dir: str
     #: The ids of the runs to keep; the rest that are not locked are deleted.
@@ -4172,6 +4176,9 @@ class PrepareExportRequest(BaseModel):
     dry_run: bool = False
     #: Where the zip goes; default ``<study>_<yyyy-mm-dd>.zip`` beside the working dir.
     zip_path: str | None = None
+    #: What the zip leaves out: ``nothing``, ``traces`` (sweep and simulate steps' time
+    #: traces, which a rerun makes again) or ``results`` (every run: the inputs only).
+    leave_out: str = "traces"
 
 
 @app.post("/api/working-dir/prepare-export")
@@ -4182,6 +4189,9 @@ def prepare_working_dir_export(req: PrepareExportRequest) -> dict:
     Refused (409) while any run is going, since a run writes into the working dir.
     """
     directory = _prepared_working_dir(req.dir)
+    if req.leave_out not in LEAVE_OUT:
+        raise HTTPException(status_code=422,
+                            detail=f"leave_out is one of {', '.join(LEAVE_OUT)}.")
     in_use = _runs_in_use(directory)
     try:
         if req.dry_run:
@@ -4200,7 +4210,7 @@ def prepare_working_dir_export(req: PrepareExportRequest) -> dict:
             raise HTTPException(status_code=422,
                                 detail=f"{os.path.dirname(zip_path)} is not a folder.")
         deleted = working_dir.prune(directory, req.keep, in_use)
-        left_behind = working_dir.export(directory, zip_path)
+        left_behind = working_dir.export(directory, zip_path, req.leave_out)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except FileNotFoundError as exc:

@@ -891,15 +891,17 @@ export async function getExportPlan(dir) {
  *
  * @param {string} dir - The working dir.
  * @param {string[]} keep - The ids of the runs to keep.
- * @param {{dryRun?: boolean, zipPath?: string}} [options] - Only say what would go; where the zip goes.
+ * @param {{dryRun?: boolean, zipPath?: string, leaveOut?: string}} [options] - Only say what would go;
+ *   where the zip goes; what it leaves out: 'nothing', 'traces' (sweep and simulate steps) or 'results'.
  * @returns {Promise<{deleted: {runs: string[], inputs: string[], bytes: number}, zip?: string}>}
  */
-export async function prepareExport(dir, keep, { dryRun = false, zipPath = null } = {}) {
+export async function prepareExport(dir, keep, { dryRun = false, zipPath = null, leaveOut = 'traces' } = {}) {
   const { data } = await axios.post(url('/api/working-dir/prepare-export'), {
     dir,
     keep,
     dry_run: dryRun,
     zip_path: zipPath || null,
+    leave_out: leaveOut,
   })
   return data
 }

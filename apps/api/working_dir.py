@@ -213,11 +213,14 @@ def prune(working_dir: str | os.PathLike, keep: list[str],
     return _ca("prune_working_dir")(str(working_dir), list(keep), in_use, dry_run)
 
 
-def export(working_dir: str | os.PathLike, zip_path: str | os.PathLike) -> list[dict]:
+def export(working_dir: str | os.PathLike, zip_path: str | os.PathLike,
+           leave_out: str = "nothing") -> list[dict]:
     """Write a zip of ``working_dir`` to share it (libcuflynx's ``export_working_dir``).
 
     :param working_dir: the working dir.
     :param zip_path: where the zip goes.
+    :param leave_out: ``nothing``, ``traces`` (sweep and simulate steps' results) or
+        ``results`` (every run: the zip is the inputs).
     :returns: the paths left behind, as libcuflynx says them.
     """
-    return _ca("export_working_dir")(str(working_dir), str(zip_path))
+    return _ca("export_working_dir")(str(working_dir), str(zip_path), leave_out=leave_out)
