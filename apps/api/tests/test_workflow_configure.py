@@ -188,3 +188,26 @@ def test_a_step_is_set_up_again_in_its_own_workflow_on_its_own_model(
     listed = client.get("/api/workflow/list", params={"config_outputs_dir": str(work)}).json()
     assert [w["name"] for w in listed["workflows"]] == ["study"]
     assert fake_runs() == []
+
+
+def test_a_step_set_up_again_keeps_its_own_funcs(client, fake_runs, tmp_path):
+    """A step changed from its tab keeps the operation funcs file it names, not the working
+    dir's latest one, which may be another step's (#616)."""
+    import json  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    _new_workflow(client, model_id, work)
+    assert _configure(client, "calibration", model_id, work, _box(_draft(client)),
+                      **CALIBRATION).status_code == 200
+    path = work / "workflow" / "study" / "calibration_workflow.json"
+    (path.parent / "own_funcs.py").write_text("def own(x, series_output=False):\n    return x\n")
+    raw = json.loads(path.read_text())
+    step = next(s for s in raw["steps"] if s["id"] == "calibration-1")
+    step.setdefault("settings", {})["operation_funcs_external_path"] = "own_funcs.py"
+    path.write_text(json.dumps(raw, indent=2))
+
+    r = _configure(client, "calibration", model_id, work, {"mode": "edit", "step": "calibration-1"},
+                   **CALIBRATION)
+    assert r.status_code == 200, r.text
+    assert _steps(work)["calibration-1"]["settings"]["operation_funcs_external_path"] == "own_funcs.py"

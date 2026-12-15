@@ -4543,6 +4543,9 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
                 own_model = found.get("model")
                 config["study_model"] = study_workflow.resolved_model(
                     own_model, os.path.dirname(os.fspath(builder.path))) if own_model else None
+                # and its own funcs files, not the working dir's latest (#616)
+                config["step_funcs"] = study_workflow.step_funcs(
+                    found, os.path.dirname(os.fspath(builder.path)))
         # a CellML target given its own parameters file (#517): CA needs every step on that
         # model to name the same file, so this run's step takes the target's model
         own = builder.target
@@ -4581,7 +4584,8 @@ def _study_settings(config: dict, settings: dict, extra: dict) -> dict:
     out = study_workflow.step_settings(
         model_type=config["model_type"], solver=config["solver"],
         solver_info=_solver_info_from_config(config, settings), dt=settings.get("dt"),
-        funcs=user_func_paths(config["output_dir"], include_modules=False),
+        funcs={**user_func_paths(config["output_dir"], include_modules=False),
+               **config.get("step_funcs", {})},
         debug=bool(settings.get("DEBUG")), extra=extra)
     for key in ("pre_time", "sim_time"):
         if settings.get(key) not in (None, ""):
