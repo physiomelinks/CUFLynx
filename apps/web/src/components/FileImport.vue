@@ -8,6 +8,7 @@ import FileBrowserDialog from './FileBrowserDialog.vue'
 import EditParamsDialog from './EditParamsDialog.vue'
 import EditObsDataDialog from './EditObsDataDialog.vue'
 import StartDialog from './StartDialog.vue'
+import PrepareExportDialog from './PrepareExportDialog.vue'
 import {
   uploadCellML,
   uploadObsData,
@@ -86,6 +87,7 @@ const notice = ref('')
 // rejected looked exactly like one that had loaded perfectly.
 const warnings = ref([])
 const workingDirBrowserOpen = ref(false)
+const prepareExportOpen = ref(false)
 const editParamsOpen = ref(false)
 const editObsOpen = ref(false)
 const startOpen = ref(false)
@@ -1122,7 +1124,18 @@ async function onParamsDrop(event) {
         data-testid="export-plotting"
         @click="emit('export-plotting')"
       />
+      <Button
+        label="Prepare working dir for export"
+        icon="pi pi-box"
+        size="small"
+        text
+        :disabled="!workingDir"
+        title="Keep the runs you choose, delete the rest, and zip the working dir to share it"
+        data-testid="prepare-export-open"
+        @click="prepareExportOpen = true"
+      />
     </div>
+    <PrepareExportDialog v-model:visible="prepareExportOpen" :working-dir="workingDir" />
 
     <StartDialog
       v-model:visible="startOpen"

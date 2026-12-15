@@ -186,3 +186,38 @@ def sensitivity_dir(working_dir: str | os.PathLike) -> Path:
 def saved_params_dir(working_dir: str | os.PathLike) -> Path:
     """``<W>/saved_params/``: where saved manual parameter sets go."""
     return Path(working_dir) / SAVED_PARAMS
+
+
+def runs(working_dir: str | os.PathLike, in_use: dict[str, str] | None = None) -> list[dict]:
+    """The runs ``working_dir`` holds, newest first (libcuflynx's ``working_dir_runs``).
+
+    :param working_dir: the working dir.
+    :param in_use: ``{folder: reason}`` to lock as well.
+    :returns: ``[{"id", "kind", "label", "method", "status", "updated", "bytes", "within",
+        "locked", "reason"}]``.
+    """
+    return _ca("working_dir_runs")(str(working_dir), in_use)
+
+
+def prune(working_dir: str | os.PathLike, keep: list[str],
+          in_use: dict[str, str] | None = None, dry_run: bool = False) -> dict:
+    """Delete the runs of ``working_dir`` not in ``keep`` and not locked, and the input versions
+    only they used (libcuflynx's ``prune_working_dir``).
+
+    :param working_dir: the working dir.
+    :param keep: the ids of the runs to keep.
+    :param in_use: ``{folder: reason}`` to lock as well.
+    :param dry_run: say what would be deleted and delete nothing.
+    :returns: ``{"runs", "inputs", "bytes"}``: what was (or would be) deleted.
+    """
+    return _ca("prune_working_dir")(str(working_dir), list(keep), in_use, dry_run)
+
+
+def export(working_dir: str | os.PathLike, zip_path: str | os.PathLike) -> list[dict]:
+    """Write a zip of ``working_dir`` to share it (libcuflynx's ``export_working_dir``).
+
+    :param working_dir: the working dir.
+    :param zip_path: where the zip goes.
+    :returns: the paths left behind, as libcuflynx says them.
+    """
+    return _ca("export_working_dir")(str(working_dir), str(zip_path))
