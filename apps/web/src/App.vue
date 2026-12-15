@@ -715,28 +715,33 @@ const PANEL_REFS = { calibration: calibrationPanel, sensitivity: sensitivityPane
  * A step's settings to change (its details' "Change its settings"): the next run from its
  * panel changes this step (and reruns what takes from it); a run of another kind leaves it
  * alone (runTargetFor). Its panel opens on the left with its settings, and the step loads as
- * the study (loadWorkflowStep). Only this marks a step "Editing": opening one to look at it
- * (onOpenWorkflowStep) does not.
+ * the study (loadWorkflowStep). Opening a step (onOpenWorkflowStep) does the same but
+ * leaves the left tab as it is.
  */
 async function onSelectWorkflowStep(stepId) {
   const step = workflowFileSteps.value.find((s) => s.id === stepId)
-  if (!step) return
+  if (step) await editWorkflowStep(step, { showPanel: true })
+}
+/**
+ * `step` marked "Editing" and its panel (kept mounted) filled with its settings at once; its
+ * model then loads behind (CA generates it, seconds on a library model), so a click is not
+ * held up by it. `showPanel` brings that panel's tab to the front.
+ */
+async function editWorkflowStep(step, { showPanel = false } = {}) {
   wf.error.value = ''
-  // Selected and its panel filled at once; its model then loads behind (CA generates it,
-  // seconds on a library model), so a click is not held up by it.
-  wf.editStep(stepId)
+  wf.editStep(step.id)
   const panel = stepPanel(step.kind)
   const fill = PANEL_REFS[panel]
     ? () => PANEL_REFS[panel].value?.applySettings?.(panelSettings(step, wf.described.value))
     : null
-  if (fill) {
+  if (fill && showPanel) {
     leftTab.value = panel
     await nextTick()
-    fill()
   }
+  fill?.()
   const loaded = await loadWorkflowStep(step)
   // a study loaded may re-seed a panel's defaults: fill it again, if still this step's
-  if (loaded && fill && wf.target.value?.step === stepId) fill()
+  if (loaded && fill && wf.target.value?.step === step.id) fill()
 }
 
 // A step that has run, opened: its saved results are what is shown (Progress, Analysis), and
@@ -1684,9 +1689,10 @@ async function onCloseWorkflow() {
 }
 /**
  * Into a step (a double-click in the chart, a box's view button with its `tab`, a dot of the
- * mini map): it opens as the study,
- * once, to look at. It is not marked for editing (wf.target stays as it was) and its panel
- * is left alone; one that has run shows its saved results with no live run (loadWorkflowStep).
+ * mini map): it opens as the study, once, marked "Editing" with its panel holding its
+ * settings, so the panel shows and a panel Run changes the step that is open
+ * (editWorkflowStep); one that has run shows its saved results with no live run
+ * (loadWorkflowStep).
  */
 async function onOpenWorkflowStep(stepId, tab = null) {
   // a box's view button: that tab of the step (its Output plots, Progress or Analysis)
@@ -1697,9 +1703,7 @@ async function onOpenWorkflowStep(stepId, tab = null) {
   workflowStep.value = stepId
   workflowLevel.value = 'step'
   const step = workflowFileSteps.value.find((s) => s.id === stepId)
-  if (!step) return
-  wf.error.value = ''
-  await loadWorkflowStep(step)
+  if (step) await editWorkflowStep(step)
 }
 /** The bar's Details, inside a step: back to the chart, with the step's details open. */
 function onWorkflowStepDetails() {

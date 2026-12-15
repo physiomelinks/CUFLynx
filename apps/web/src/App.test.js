@@ -4267,7 +4267,8 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
   const DESCRIBED = {
     loaded: true, path: '/p/w.json',
     workflow: { workflow_name: 'w', target: { cellml_model_path: 'm.cellml' },
-                steps: [{ id: 'calib-1' }, { id: 'calib-2' }] },
+                steps: [{ id: 'calib-1', settings: { optimiser_options: { num_calls_to_function: 112 } } },
+                        { id: 'calib-2' }] },
     // calib-1 has run; calib-2 has not
     status: { steps: { 'calib-1': { status: 'done', best_cost: 0.1 } } },
   }
@@ -4284,8 +4285,8 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
   const view = (wrapper) => wrapper.findComponent({ name: 'WorkflowView' })
   const miniMap = (wrapper) => wrapper.findComponent({ name: 'WorkflowMiniMap' })
 
-  async function atChart() {
-    const wrapper = shallowMount(App)
+  async function atChart(options = {}) {
+    const wrapper = shallowMount(App, options)
     await flushPromises()
     wrapper.vm.wf.described.value = DESCRIBED
     await flushPromises()
@@ -4359,23 +4360,33 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
   })
 
-  it('opening a step does not mark it for editing', async () => {
-    const wrapper = await atChart()
-    const before = wrapper.vm.wf.target.value
+  it('opening a step marks it for editing and fills its panel, leaving the left tab', async () => {
+    // the Calibration panel, kept mounted behind another tab: what it is filled with
+    const filled = []
+    const CalibrationPanel = {
+      name: 'CalibrationPanel',
+      template: '<div />',
+      setup(_, { expose }) { expose({ applySettings: (v) => filled.push(v) }) },
+    }
+    const wrapper = await atChart({ global: { stubs: { CalibrationPanel } } })
     const leftTab = wrapper.vm.leftTab
     view(wrapper).vm.$emit('open-step', 'calib-1')
     await flushPromises()
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'calib-1' })
+    expect(filled.at(-1)).toMatchObject({ num_calls_to_function: 112 })
+    expect(wrapper.vm.leftTab).toBe(leftTab)
+    // the mini map into another step: that step is the one a panel Run changes
     miniMap(wrapper).vm.$emit('open', 'calib-2')
     await flushPromises()
-    expect(wrapper.vm.wf.target.value).toEqual(before)
-    expect(wrapper.vm.wf.target.value.mode).toBe('default')
-    expect(wrapper.vm.leftTab).toBe(leftTab)
-    // only the explicit edit path ("Change its settings") marks it
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'calib-2' })
+    expect(filled.at(-1)).not.toHaveProperty('num_calls_to_function')
+    // a click to select it ("Change its settings") also brings its panel to the front
     bar(wrapper).vm.$emit('back')
     await flushPromises()
     view(wrapper).vm.$emit('select-step', 'calib-1')
     await flushPromises()
     expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'calib-1' })
+    expect(wrapper.vm.leftTab).toBe('calibration')
   })
 
   it('one open is one /api/workflow/view, and the open step again is none', async () => {
