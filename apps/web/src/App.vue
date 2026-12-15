@@ -10,7 +10,7 @@ import CalibrationPanel from './components/CalibrationPanel.vue'
 import EmulatorPanel from './components/EmulatorPanel.vue'
 import ProgressPanel from './components/ProgressPanel.vue'
 import { applyReopenedProgress } from './lib/runProgress'
-import { runSteps } from './lib/workflowRunState'
+import { runSteps, showsRunningProgress } from './lib/workflowRunState'
 import SensitivityPanel from './components/SensitivityPanel.vue'
 import UQPanel from './components/UQPanel.vue'
 import WorkflowBar from './components/WorkflowBar.vue'
@@ -1285,8 +1285,10 @@ const workflowRun = computed(() => (wf.jobState.value === 'idle' ? null : {
   error: wf.jobError.value,
 }))
 // A running calibration step's curves are the Calibration section's (no calibration of the
-// panel's can run beside a workflow).
-watch(() => wf.stepProgress.value, (p) => { if (p) calib.applyProgress(p) })
+// panel's can run beside a workflow), except inside another step, which keeps its own (#617).
+watch(() => wf.stepProgress.value, (p) => {
+  if (showsRunningProgress(workflowLevel.value, workflowStep.value, p)) calib.applyProgress(p)
+})
 
 function onRunWorkflow(which) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
@@ -4628,8 +4630,9 @@ watch(() => obs.obsData.value, scheduleRun)
             :profile-progress="iaJob.progress.value"
             :sensitivity-progress="sa.progress.value"
             :sensitivity-sobol="sa.sobolProgress.value"
-            :workflow-run="workflowRun"
-            :workflow-step="wf.stepProgress.value?.step ?? null"
+            :workflow-run="workflowLevel === 'step' ? null : workflowRun"
+            :workflow-step="workflowLevel === 'step' ? workflowStep
+              : (wf.stepProgress.value?.step ?? null)"
             @set-params="onSetParamsFromPoint"
           />
         </div>
