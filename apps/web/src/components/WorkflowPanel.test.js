@@ -296,6 +296,17 @@ describe('WorkflowPanel', () => {
     expect(html.indexOf('workflow-plan-error')).toBeLessThan(html.indexOf(described.path))
   })
 
+  it('lets the plan error be closed like a warning, still refusing the run', async () => {
+    const props = { described: { ...described, path: '/w/a.json', plan_error: 'no lin_a' }, tabs }
+    const panel = mountPanel(props)
+    await panel.findComponent('[data-testid="workflow-plan-error"]').vm.$emit('close')
+    expect(panel.find('[data-testid="workflow-plan-error"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="workflow-run"]').attributes('disabled')).toBeDefined()
+    expect(mountPanel(props).find('[data-testid="workflow-plan-error"]').exists()).toBe(false)
+    const changed = { described: { ...props.described, plan_error: 'no lin_b' }, tabs }
+    expect(mountPanel(changed).find('[data-testid="workflow-plan-error"]').exists()).toBe(true)
+  })
+
   it('says to open an uploaded workflow with Browse when its relative files are missing', () => {
     const hint = 'This workflow names its files relative to its own folder, which an upload ' +
       'does not carry, so these are not found: fit_a_obs_data.json. Open it with Browse (the ' +
