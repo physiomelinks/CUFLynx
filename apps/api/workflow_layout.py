@@ -34,10 +34,10 @@ from study_workflow import StudyWorkflowError
 SINGLE_KEYS = ("result_from", "start_from", "emulator_from", "sensitivity_from",
                "params_for_id_from")
 #: The keys a step can list several sources under.
-LIST_KEYS = ("fixed_from", "priors_from", "combine_from")
-#: The keys only an action box's step takes (a combine step's inputs), so a plain new step,
-#: whose kind is the panel run that makes it, is never offered them.
-ACTION_KEYS = {"combine_from": ("combine",)}
+LIST_KEYS = ("fixed_from", "priors_from", "combine_from", "joint_from")
+#: The keys only an action box's step takes (a combine step's inputs, a joint step's parts), so
+#: a plain new step, whose kind is the panel run that makes it, is never offered them.
+ACTION_KEYS = {"combine_from": ("combine",), "joint_from": ("joint",)}
 #: A combine step's methods (CA's ``combine.method``), the first CA's default.
 COMBINE_METHODS = ("best_fit", "mean")
 LINK_KEYS = SINGLE_KEYS + LIST_KEYS

@@ -939,7 +939,7 @@ def references(step: dict, ids=None, steps: list[dict] | None = None) -> list[tu
     ``"fixed_from": "all"`` names the steps it reads as in the workflow's ``steps``, and none
     without them."""
     out = [(k, step[k]) for k in _SINGLE_KEYS if isinstance(step.get(k), str)]
-    for key in ("fixed_from", "priors_from", "combine_from"):
+    for key in ("fixed_from", "priors_from", "combine_from", "joint_from"):
         value = step.get(key)
         entries = (fixed_from_entries(step, steps) if key == "fixed_from"
                    else value if isinstance(value, list) else [value] if value else [])
@@ -1065,7 +1065,8 @@ def delete_plan(raw: dict, step_id: str) -> dict:
     uses the model's own values in their place (a set entry scaling the deleted step's value
     scales the model's own, CA's ``inherited``). Only a step that cannot be without its
     source goes too: a reduction reading a deleted sensitivity step, a step taking its
-    parameters from a deleted reduction, a combine step left with nothing to combine.
+    parameters from a deleted reduction, a combine step left with nothing to combine, a joint
+    step left with fewer than two calibrations to refit together.
 
     Returns:
         ``{"deleted": [ids, file order], "dropped": [{"step", "key", "from"}]}``.
@@ -1082,8 +1083,10 @@ def delete_plan(raw: dict, step_id: str) -> dict:
                 continue
             refs = references(step, doomed, steps)
             combined = [s for k, s in references(step) if k == "combine_from"]
+            joined = [s for k, s in references(step) if k == "joint_from"]
             if any(k in _STRUCTURAL for k, _ in refs) or (
-                    combined and all(s in doomed for s in combined)):
+                    combined and all(s in doomed for s in combined)) or (
+                    joined and len([s for s in joined if s not in doomed]) < 2):
                 more.add(step["id"])
             dropped += [{"step": step["id"], "key": k, "from": s} for k, s in refs]
         if not more:
@@ -1196,6 +1199,42 @@ def set_step_settings(path: str, step_id: str, changes: dict) -> dict:
         else:
             settings[key] = value
     step["settings"] = settings
+    _checked(raw, path)
+    _write_raw(path, raw)
+    return step
+
+
+def set_joint(path: str, step_id: str, tie: list, changes: dict) -> dict:
+    """Set joint step ``step_id``'s ``tie`` (groups of target values fitted as one; an empty
+    list removes it) and ``changes`` over its settings (as :func:`set_step_settings`). CA checks
+    the workflow before it is written; the step is then stale. Returns the step.
+
+    Raises:
+        UnknownStepError: no such step.
+        StudyWorkflowError: not a joint step, or CA refuses the result (the file is unchanged).
+    """
+    raw = copy.deepcopy(read_raw(path))
+    step = next((s for s in raw.get("steps") or [] if s["id"] == step_id), None)
+    if step is None:
+        raise UnknownStepError(f"the workflow has no step {step_id!r}")
+    if step.get("kind") != "joint":
+        raise StudyWorkflowError(f"step {step_id} is not a joint step")
+    groups = [[n.strip() for n in group if n.strip()] for group in tie]
+    groups = [list(dict.fromkeys(g)) for g in groups if g]
+    if groups:
+        step["tie"] = groups
+    else:
+        step.pop("tie", None)
+    settings = dict(step.get("settings") or {})
+    for key, value in changes.items():
+        if value is None:
+            settings.pop(key, None)
+        else:
+            settings[key] = value
+    if settings:
+        step["settings"] = settings
+    else:
+        step.pop("settings", None)
     _checked(raw, path)
     _write_raw(path, raw)
     return step

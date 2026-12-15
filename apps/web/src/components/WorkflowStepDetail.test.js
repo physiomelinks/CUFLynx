@@ -31,6 +31,22 @@ function detail(step, extra = {}) {
 }
 
 describe('WorkflowStepDetail', () => {
+  it('says what a joint step does and edits its shared constants in place', () => {
+    const joint = { id: 'shared', kind: 'joint', joint_from: ['calibration-1', 'calibration-2'],
+                    tie: [['A/k', 'B/k']] }
+    const saveJoint = vi.fn(async () => '')
+    const d = detail(joint, { saveJoint, detail: { viewable: false },
+                              described: { plan: { steps: [] } } })
+    expect(d.text()).toContain('Refitted together')
+    expect(d.find('[data-testid="workflow-step-detail-joint"]').text())
+      .toBe('calibration-1, calibration-2, with 1 shared constant')
+    expect(d.find('[data-testid="workflow-joint"]').exists()).toBe(true)
+    // no model or data of its own: its parts have them
+    expect(d.findAll('dt').map((t) => t.text())).not.toContain('obs_data')
+    expect(d.findAll('dt').map((t) => t.text())).not.toContain('Model')
+    expect(d.find('.sd-settings').exists()).toBe(false)
+  })
+
   it('shows what set the values, the data, what it takes from, the result and settings', () => {
     const d = detail(steps[1])
     const text = d.text()

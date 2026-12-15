@@ -364,6 +364,16 @@ describe('WorkflowView: an output step edited with its own form', () => {
     expect(v.vm.editStep('calibration-1')).toBe(null)
     expect(v.emitted('configure-step')).toEqual([['calibration-1']])
   })
+
+  it("Edit settings on a joint step opens its detail, where its ties are edited", async () => {
+    const joint = { id: 'shared', kind: 'joint', joint_from: ['calibration-1', 'fig16'] }
+    const v = view({ steps: [...STEPS, joint] })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('edit-step', 'shared')
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')?.id).toBe('shared')
+    expect(v.emitted('select-step')).toBeUndefined()
+    expect(v.emitted('configure-step')).toBeUndefined()
+  })
 })
 
 describe("WorkflowView: a step's dialog configures it", () => {

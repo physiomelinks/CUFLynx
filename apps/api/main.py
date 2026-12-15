@@ -5923,6 +5923,15 @@ class WorkflowSetValuesRequest(BaseModel):
     point: bool = False
 
 
+class WorkflowJointRequest(BaseModel):
+    step_id: str
+    #: groups of target values ("vessel/param") the step fits as one value each
+    tie: list[list[str]] = []
+    #: CA's param_id_method, and the optimiser options set over the step's own
+    param_id_method: str | None = None
+    optimiser_options: dict = {}
+
+
 class WorkflowCombineRequest(BaseModel):
     draft: str
     #: CA's combine.method: best_fit or mean
@@ -6157,6 +6166,41 @@ def workflow_combine(req: WorkflowCombineRequest) -> dict:
     return _layout_edit("make_combine", req.draft, req.method)
 
 
+@app.post("/api/workflow/joint")
+def workflow_joint(req: WorkflowJointRequest) -> dict:
+    """Set a joint step's ties and its optimiser (its method, and options set over the step's
+    own), checked by CA (``study_workflow.set_joint``). Its parts are its arrows."""
+    path = _editable_workflow()
+    with study_workflow.lock():
+        try:
+            raw = study_workflow.read_raw(path)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"cannot read {path}: {exc}") from exc
+        step = next((s for s in raw.get("steps") or [] if s.get("id") == req.step_id), None)
+        if step is None:
+            raise HTTPException(status_code=404,
+                                detail=f"the workflow has no step {req.step_id!r}")
+        old = (step.get("settings") or {}).get("optimiser_options") or {}
+        options = {**old, **{k: v for k, v in req.optimiser_options.items() if v is not None}}
+        changes = {"optimiser_options": options or None}
+        if req.param_id_method:
+            changes["param_id_method"] = req.param_id_method
+        try:
+            study_workflow.set_joint(path, req.step_id, req.tie, changes)
+        except study_workflow.UnknownStepError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        described = _reopen_edited(path)
+        # CA checks a tie's names when it plans, not when it parses: a plan that fails puts
+        # the file back
+        if described.get("plan_error"):
+            study_workflow._write_raw(path, raw)
+            _reopen_edited(path)
+            raise HTTPException(status_code=422, detail=described["plan_error"])
+    return described
+
+
 @app.get("/api/workflow/figure_functions")
 def workflow_figure_functions() -> dict:
     """What a figure action box can draw: libcuflynx's standard figures and the scripts beside
@@ -6358,17 +6402,21 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
         view = {**view, **_workflow_http(workflow.step_input_paths, req.inputs_from)}
     if not req.inputs:
         view = {**view, "obs_data_path": None, "params_for_id_path": None}
+    # a joint step's part ("joint/part") is packed under a name of its own, and runs as its
+    # own step does
+    prefix = req.view.replace("/", "__")
     try:
         if (view.get("model") or {}).get("external_model_path"):
-            result = _load_external_view(view, req.view, req.config_outputs_dir)
+            result = _load_external_view(view, prefix, req.config_outputs_dir)
         else:
-            result = _load_cellml_view(view, req.view)
+            result = _load_cellml_view(view, prefix)
     finally:
         if work_dir is not None:
             shutil.rmtree(work_dir, ignore_errors=True)
     _workflow_view_models[result["model_id"]] = workflow.path
     workflow.view_models[result["model_id"]] = req.view
-    _adopt_step_settings(result["model_id"], req.inputs_from or req.view)
+    runs_as = view.get("step_id") if view.get("joint") else req.view
+    _adopt_step_settings(result["model_id"], req.inputs_from or runs_as)
     result["name"] = _view_model_name(view, req.view)
     # A step of a study workflow opened as the study (a block clicked in the workflow): its
     # model is a packed copy, so runs from it name the workflow's own target, or the next
@@ -6380,13 +6428,14 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
         key: view.get(key) for key in (
             "view", "kind", "model", "step_id", "place", "fixed", "calibrated",
             "waiting_for", "stale", "param_id_output_dir", "obs_data_path",
-            "params_for_id_path")
+            "params_for_id_path", "joint")
     }
     # The calibration's run directory sits beside its MCMC run's (CA's param_id dir):
     # results are loaded from there, with the calibration's run chosen.
     case_dir = view.get("param_id_output_dir")
     result["workflow_view"]["results_dir"] = os.path.dirname(case_dir) if case_dir else None
-    if case_dir and (view.get("result") or {}).get("kind") == "calibration":
+    # a joint step's part: its outputs at the joint fit, read as a calibration's
+    if case_dir and (view.get("result") or {}).get("kind") in ("calibration", "joint"):
         _models[result["model_id"]].opened_calibration = {
             "results_dir": os.path.dirname(case_dir), "step": view.get("step_id"),
             "workflow": workflow.path}
@@ -6418,9 +6467,16 @@ _warm: dict = {}
 def _tab_views(path: str) -> list[str]:
     """The tabs of a workflow that have a model to build: its steps', then the target."""
     steps = study_workflow.read_raw(path).get("steps") or []
-    views = [s["id"] for s in steps if isinstance(s, dict) and s.get("id")
-             and not s.get("on_target")
-             and (s.get("kind") or "calibration") not in _NO_TAB_KINDS]
+    views = []
+    for s in steps:
+        if not isinstance(s, dict) or not s.get("id") or s.get("on_target"):
+            continue
+        kind = s.get("kind") or "calibration"
+        if kind == "joint":
+            # a joint step's tabs are its parts (CA's "joint/part" views)
+            views += [f"{s['id']}/{part}" for part in s.get("joint_from") or []]
+        elif kind not in _NO_TAB_KINDS:
+            views.append(s["id"])
     return [*views, "target"]
 
 
