@@ -604,6 +604,69 @@ def test_an_action_box_combines_the_calibrations_drawn_into_it(client, fake_runs
     assert described["layout"]["drafts"] == []
 
 
+def _joint_of_two_calibrations(client, work):
+    """Two calibrations of the model, and a joint step refitting them, written by hand: the
+    workflow path, the joint step's id and the target names the first calibration fits."""
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    assert _calibrate(client, model_id, work, workflow_target=NEW_STEP)["state"] == "done"
+    path = study_workflow.workflow_path(str(work))
+    raw = study_workflow.read_raw(path)
+    raw["steps"].append({"id": "together", "kind": "joint",
+                         "joint_from": ["calibration-1", "calibration-2"]})
+    study_workflow._write_raw(path, raw)
+    described = client.post("/api/workflow/load", json={"path": path}).json()
+    if "joint" not in described["step_kinds"]:
+        pytest.skip("this CA has no joint step")
+    assert not described.get("plan_error"), described.get("plan_error")
+    plan = {s["id"]: s for s in described["plan"]["steps"]}
+    names = [c["target_parameterisation_name"] or c["target_model_name"]
+             for c in plan["calibration-1"]["calibrates"]]
+    return path, described, names
+
+
+def test_a_joint_steps_parts_are_its_arrows_and_its_ties_and_optimiser_are_set(
+        client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    path, described, names = _joint_of_two_calibrations(client, work)
+    assert described["link_kinds"]["joint_from"]["users"] == ["joint"]
+    assert len(names) >= 2
+
+    r = client.post("/api/workflow/joint", json={
+        "step_id": "together", "tie": [names[:2], [" "]], "param_id_method": "CMA-ES",
+        "optimiser_options": {"num_calls_to_function": 50, "max_patience": None}})
+    assert r.status_code == 200, r.text
+    step = _steps(work)["together"]
+    # an empty group goes; what is not sent stays as it was
+    assert step["tie"] == [names[:2]]
+    assert step["settings"] == {"param_id_method": "CMA-ES",
+                                "optimiser_options": {"num_calls_to_function": 50}}
+
+    # CA refuses a name no part fits, and the file is unchanged
+    r = client.post("/api/workflow/joint", json={"step_id": "together",
+                                                 "tie": [[names[0], "nowhere/x"]]})
+    assert r.status_code == 422 and "nowhere/x" in r.json()["detail"]
+    assert _steps(work)["together"] == step
+
+    # no ties: the key goes
+    r = client.post("/api/workflow/joint", json={"step_id": "together", "tie": []})
+    assert r.status_code == 200, r.text
+    assert "tie" not in _steps(work)["together"]
+
+    r = client.post("/api/workflow/joint", json={"step_id": "calibration-1", "tie": []})
+    assert r.status_code == 422 and "not a joint step" in r.json()["detail"]
+
+
+def test_a_joint_step_left_with_one_calibration_is_deleted_with_the_other(
+        client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    path, _, _ = _joint_of_two_calibrations(client, work)
+    plan = study_workflow.delete_plan(study_workflow.read_raw(path), "calibration-2")
+    assert plan["deleted"] == ["calibration-2", "together"]
+    assert ("joint_from", "calibration-1") in study_workflow.references(
+        _steps(work)["together"])
+
+
 def test_a_model_box_keeps_parameters_chosen_by_hand(client, fake_runs, tmp_path):
     """CA #686: a model box's Choose parameters is a reduction chosen by hand, of the study's
     params_for_id entries ticked (named as CA labels them), with its reason; the file is kept

@@ -1389,10 +1389,11 @@ class WorkflowManager:
 
     @staticmethod
     def _step_progress(job: WorkflowJob) -> dict | None:
-        """The running calibration step's progress, as CA's run history has it so far (the
-        Progress tab's curves); None for any other step, or before it has written one."""
+        """The running calibration or joint step's progress, as CA's run history has it so far
+        (the Progress tab's curves; a joint step's is its joint cost); None for any other step,
+        or before it has written one."""
         step = job.current_step
-        if not step or (job.step_info.get(step) or {}).get("kind") != "calibration":
+        if not step or (job.step_info.get(step) or {}).get("kind") not in ("calibration", "joint"):
             return None
         # CA's param_id_output_dir for a calibration step (calibration.study_read_dir)
         read_dir = os.path.join(job.output_dir, step, "param_id")

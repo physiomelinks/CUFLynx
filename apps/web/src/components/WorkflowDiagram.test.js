@@ -882,6 +882,22 @@ describe('WorkflowDiagram', () => {
     expect(box).toContain('chose fit-b')
   })
 
+  it("a joint step takes its parts' place in the target, and says what it refits", () => {
+    const fits = [
+      { id: 'fit-a' }, { id: 'fit-b' },
+      { id: 'both', kind: 'joint', joint_from: ['fit-a', 'fit-b'], tie: [['A/k', 'B/k']],
+        settings: { param_id_method: 'CMA-ES' } },
+    ]
+    const c = chart({ steps: fits, details: {}, states: {}, results: {} })
+    const hits = c.findAll('.wf-hit').map((h) => h.attributes('data-testid'))
+    expect(hits).toEqual(expect.arrayContaining(['workflow-edge-fit-a-both', 'workflow-edge-fit-b-both']))
+    expect(hits.filter((t) => t.endsWith('-target'))).toEqual(['workflow-edge-both-target'])
+    const box = c.find('[data-testid="workflow-node-both"]')
+    expect(box.classes()).toContain('cal')
+    expect(box.text()).toContain('refitted together')
+    expect(box.text()).toContain('refits fit-a, fit-b · 1 shared · CMA-ES')
+  })
+
   it('a reduction chosen by hand is an orange box that names what it keeps', () => {
     const steps = [{ id: 'keep', kind: 'reduction', params_for_id: 'data/keep_params_for_id.json',
       settings: { param_reduction_options: { method: 'manual', parameters: ['m/alpha', 'm/beta'], reason: 'x' } } }]

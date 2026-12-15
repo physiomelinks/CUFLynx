@@ -772,8 +772,14 @@ function onSimulateSavedStep() {
  */
 async function loadWorkflowStep(step) {
   const stepId = step.id
-  const view = workflowDetails.value[stepId]?.viewable !== false ? stepId
-    : step.on_target ? 'target' : null
+  // a joint step is viewed a part at a time (CA's "joint/part"): the part last open, else its first
+  const parts = step.kind === 'joint' ? (step.joint_from ?? []) : []
+  if (parts.length && !parts.includes(workflowParts.value[stepId])) {
+    workflowParts.value = { ...workflowParts.value, [stepId]: parts[0] }
+  }
+  const view = parts.length ? `${stepId}/${workflowParts.value[stepId]}`
+    : workflowDetails.value[stepId]?.viewable !== false ? stepId
+      : step.on_target ? 'target' : null
   if (!view) return false
   const mine = ++holdSeq
   const hold = ['done', 'stale'].includes(wf.stateOf(stepId))
@@ -783,7 +789,8 @@ async function loadWorkflowStep(step) {
   } else releaseLiveHold()
   let loaded = false
   try {
-    loaded = await onSelectWorkflowTab(view, view === stepId ? {} : { inputsFrom: stepId })
+    // a step run on the target takes the target's model with its own inputs; a joint part has its own
+    loaded = await onSelectWorkflowTab(view, view === 'target' ? { inputsFrom: stepId } : {})
   } finally {
     if (hold && mine === holdSeq) {
       if (loaded) {
@@ -1658,6 +1665,24 @@ for (const [job, kind] of [[calib, 'calibration'], [sa, 'sensitivity'], [uq, 'uq
 // the column is always in it: only the bar's Exit workflows, which closes it, gets out.
 const workflowLevel = ref(null)
 const workflowStep = ref(null)
+// The part open of each joint step, by its id.
+const workflowParts = ref({})
+// The open step's joint parts, and the open one, for the bar's chips.
+const workflowStepParts = computed(() =>
+  (workflowFileSteps.value.find((s) => s.id === workflowStep.value && s.kind === 'joint')?.joint_from) ?? [])
+/**
+ * Open another part of the open joint step.
+ *
+ * @param {string} part - A calibration the joint step refits.
+ * @returns {Promise<void>}
+ */
+async function onOpenWorkflowPart(part) {
+  const step = workflowFileSteps.value.find((s) => s.id === workflowStep.value)
+  if (!step) return
+  workflowParts.value = { ...workflowParts.value, [step.id]: part }
+  wf.error.value = ''
+  await loadWorkflowStep(step)
+}
 // The step whose details the chart shows (the bar's Details, inside a step), or null.
 const workflowInspect = ref(null)
 // Whether the Workflow view is open, at either level: opening it goes to the chart. It is
@@ -4204,6 +4229,10 @@ watch(() => obs.obsData.value, scheduleRun)
           :loaded="wf.loaded.value"
           :level="workflowLevel"
           :step="workflowLevel === 'step' ? workflowStep : null"
+          :parts="workflowLevel === 'step' ? workflowStepParts : []"
+          :part="workflowParts[workflowStep] ?? null"
+          :joint-cost="wf.view.value?.joint?.best_cost ?? null"
+          @part="onOpenWorkflowPart"
           @enter="workflowOpen = true"
           @leave="workflowOpen = false"
           @back="workflowLevel = 'chart'"
@@ -4234,6 +4263,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :origins="wf.described.value?.value_origins ?? null"
           :rename-step="(step, to) => wf.renameStep(step, to)"
           :save-step-settings="(step, s) => wf.saveStepSettings(step, s)"
+          :save-joint="(form) => wf.saveJoint(form)"
           :calibration-defaults="calibDefaults"
           :gradient-sources="gradientSources"
           :ad-available="adAvailable"

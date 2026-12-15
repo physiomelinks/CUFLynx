@@ -1093,6 +1093,18 @@ export async function calibrateWorkflowValue({ name, min, max, step = null, mode
   return data
 }
 
+/**
+ * Set a joint step's ties and optimiser, checked by CA.
+ *
+ * @param {Object} form - {stepId, tie: [[target name]], paramIdMethod, optimiserOptions}.
+ * @returns {Promise<Object>} The described workflow.
+ */
+export async function saveJointStep({ stepId, tie, paramIdMethod = null, optimiserOptions = {} }) {
+  const { data } = await axios.post(url('/api/workflow/joint'), {
+    step_id: stepId, tie, param_id_method: paramIdMethod, optimiser_options: optimiserOptions })
+  return data
+}
+
 /** Make a Choose a parameter set by cost box a combine step of the steps drawn into it
  * (CA's combine.method: best_fit or mean). */
 export async function combineWorkflowSteps({ draft, method = 'best_fit' }) {
