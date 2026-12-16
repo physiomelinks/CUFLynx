@@ -288,8 +288,10 @@ class _ModelRecord:
         #: Its best fit is the previous best fit until this session calibrates.
         self.opened_calibration: dict | None = None
         # the study workflow's own target, when the study is one of its steps opened as the
-        # study (/api/workflow/view): what runs from it name as their model
+        # study (/api/workflow/view): what runs from it name as their model -- its CellML or
+        # external model file, or (study_model) a module array target, paths made absolute
         self.study_target: str | None = None
+        self.study_model: dict | None = None
         #: A workflow tab's user func files, the ones its workflow names
         #: (:meth:`WorkflowManager.func_paths`); None for a study, whose funcs are its
         #: working dir's. Read through :func:`_funcs_source`.
@@ -4525,8 +4527,12 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
     config.setdefault("cellml_model_path", study_target or _model_file(record))
     if study_target:
         config["study_target_path"] = study_target
+    # a step of a module-array workflow opened as the study: its runs are on that target
+    study_model = getattr(record, "study_model", None)
+    if study_model:
+        config.setdefault("study_model", study_model)
     try:
-        target = _study_target(config)
+        target = study_model or _study_target(config)
         wanted = config.get("workflow_target") or {}
         open_path = wanted.get("workflow") or (
             workflow.path if study_workflow.working_dir_of(workflow.path) else None)
@@ -4583,6 +4589,23 @@ def _study_settings(config: dict, settings: dict, extra: dict) -> dict:
     if config.get("use_emulator"):
         out["emulator_settings"] = dict(config.get("emulator_settings") or {})
     return out
+
+
+def _own_target(path: str) -> tuple[str | None, dict | None]:
+    """``(study_target, study_model)`` of a study opened from a step of the workflow at
+    ``path`` (:class:`_ModelRecord`): its target's CellML or external model file, or a
+    module array target with its paths made absolute; ``(None, None)`` for any other."""
+    try:
+        target = study_workflow.read_raw(path).get("target") or {}
+    except (OSError, ValueError):
+        return None, None
+    directory = os.path.dirname(path)
+    rel = target.get("cellml_model_path") or target.get("external_model_path")
+    if isinstance(rel, str):
+        return os.path.normpath(os.path.join(directory, rel)), None
+    if isinstance(target.get("module_array"), str):
+        return None, study_workflow.resolved_model(target, directory)
+    return None, None
 
 
 def _study_target(config: dict) -> dict | None:
@@ -6261,14 +6284,8 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     # model is a packed copy, so runs from it name the workflow's own target, or the next
     # run would see another model and start a new workflow instead of changing the step.
     if study_workflow.working_dir_of(workflow.path):
-        try:
-            target = study_workflow.read_raw(workflow.path).get("target") or {}
-        except (OSError, ValueError):
-            target = {}
-        rel = target.get("cellml_model_path") or target.get("external_model_path")
-        if isinstance(rel, str):
-            _models[result["model_id"]].study_target = os.path.normpath(
-                os.path.join(os.path.dirname(workflow.path), rel))
+        record = _models[result["model_id"]]
+        record.study_target, record.study_model = _own_target(workflow.path)
     result["workflow_view"] = {
         key: view.get(key) for key in (
             "view", "kind", "model", "step_id", "place", "fixed", "calibrated",
