@@ -21,3 +21,16 @@ export function runSteps(order, jobStates = {}, stepInfo = {}) {
     ...Object.keys(jobStates).filter((id) => !order.includes(id))]
   return ids.map((id) => ({ ...(stepInfo[id] ?? {}), id, state: jobStates[id] }))
 }
+
+/**
+ * Whether the running step's progress is what the Calibration charts show: always outside a
+ * step, and inside one only when that step is the one running (#617).
+ *
+ * @param {string|null} level - The Workflow view's level: null, 'chart' or 'step'.
+ * @param {string|null} openStep - The step open at the 'step' level.
+ * @param {Object|null} progress - The running step's progress ({ step, ... }), or null.
+ * @returns {boolean} Whether to show it.
+ */
+export function showsRunningProgress(level, openStep, progress) {
+  return !!progress && (level !== 'step' || progress.step === openStep)
+}

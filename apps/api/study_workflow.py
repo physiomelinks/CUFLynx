@@ -450,7 +450,7 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
 
 
 #: The keys of a step's model that are file paths, relative to the workflow's folder.
-_MODEL_PATH_KEYS = ("cellml_model_path", "external_model_path", "module_array")
+_MODEL_PATH_KEYS = ("cellml_model_path", "external_model_path", "module_array", "parameters")
 
 
 def resolved_model(model, directory: str):
