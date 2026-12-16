@@ -1758,7 +1758,8 @@ describe('App.vue trace plots, slide 35', () => {
       { lo: -1, hi: 0, label: 'rest', shaded: true },
       { lo: 0, hi: 2, label: 'u 5', shaded: false },
     ])
-    expect(trace.defaultSource).toBe('rose1971')
+    // the file's reference_key is not a target's source
+    expect(trace.defaultSource).toBeUndefined()
   })
 })
 

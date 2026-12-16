@@ -99,8 +99,6 @@ const props = defineProps({
   controlSummary: { type: String, default: '' },
   // The experiment's phases (`phaseSpans`), shaded and labelled behind the traces.
   phases: { type: Array, default: () => [] },
-  // A target's source when it names none: the obs_data's reference_key.
-  defaultSource: { type: String, default: '' },
   title: { type: String, default: '' },
   varLabel: { type: String, default: '' },
   // CellML units for the plotted variable and for the x axis (#125), shown
@@ -152,7 +150,6 @@ const chartData = computed(() =>
         stepped: props.stepped,
         savedSeries: props.savedSeries,
         subexpTimes: props.subexpTimes,
-        defaultSource: props.defaultSource,
       }),
 )
 

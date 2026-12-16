@@ -1620,7 +1620,12 @@ describe('trace plot rules (slide 35)', () => {
 
   it('shortens an input with more than three values', () => {
     const p = { sim_times: [[1, 1, 1, 1, 1]], params_to_change: { 'm/c': [[0, 5, 10, 15, 20]] } }
-    expect(controlledSummary(p, 0, { units: { 'm/c': 'mM' } })).toBe('c 5 steps, 0–20 mM')
+    expect(controlledSummary(p, 0, { units: { 'm/c': 'mM' } })).toBe('c 4 steps, 0–20 mM')
+  })
+
+  it('counts a pulse train in steps by its values in turn, and names a trace input', () => {
+    const p = { sim_times: [[1, 1, 1, 1]], params_to_change: { 'm/u': [[0, 1, 0, 1]], 'm/f': [['rest', 'ramp', 'ramp', 'rest']] } }
+    expect(controlledSummary(p, 0)).toBe('u 3 steps, 0–1; f: rest → ramp')
   })
 
   it('reads weight 0 or a placeholder std as not fitted', () => {
@@ -1631,10 +1636,9 @@ describe('trace plot rules (slide 35)', () => {
     expect(isPlaceholderStd({ std: 4 })).toBe(false)
   })
 
-  it('takes a source from data_reference, else the file reference', () => {
-    expect(targetSource({ data_reference: 'rabbit ileum (Rose & Schultz 1971); p. 648' }, 'rose1971')).toBe('rabbit ileum (Rose & Schultz 1971)')
-    expect(targetSource({}, 'rose1971')).toBe('rose1971')
-    expect(targetSource({})).toBe('')
+  it('takes a source from data_reference before any ;, and nothing else', () => {
+    expect(targetSource({ data_reference: 'rabbit ileum (Rose & Schultz 1971); p. 648' })).toBe('rabbit ileum (Rose & Schultz 1971)')
+    expect(targetSource({ reference_key: 'rose1971' })).toBe('')
   })
 
   it('titles the data with its distinct sources', () => {
@@ -1665,9 +1669,9 @@ describe('trace plot rules (slide 35)', () => {
       expect(obsLine).toMatchObject({ legendStyle: 'band', suffix: 'obs mean, rabbit, fitted' })
     })
 
-    it('falls back to the file reference and says not fitted', () => {
-      const { datasets } = buildChartData(sim, { dataItems: [item({ weight: 0 })], defaultSource: 'rose1971' })
-      expect(datasets.find((d) => d.kind === 'obs-constant').suffix).toBe('obs mean, rose1971, not fitted')
+    it('says not fitted, with no source when the item names none', () => {
+      const { datasets } = buildChartData(sim, { dataItems: [item({ weight: 0 })] })
+      expect(datasets.find((d) => d.kind === 'obs-constant').suffix).toBe('obs mean, not fitted')
     })
 
     it('draws no band or measurement for a placeholder std, only the model value', () => {

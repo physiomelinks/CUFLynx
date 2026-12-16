@@ -340,14 +340,14 @@ export function isFitted(item) {
   return Number(item?.weight ?? 1) !== 0 && !isPlaceholderStd(item)
 }
 
-/** A target's source: its `data_reference` before ';', else `fallback` (the obs_data's `reference_key`). */
-export function targetSource(item, fallback = '') {
-  return String(item?.data_reference ?? '').split(';')[0].trim() || fallback || ''
+/** A target's source: its `data_reference` before ';', or ''. */
+export function targetSource(item) {
+  return String(item?.data_reference ?? '').split(';')[0].trim()
 }
 
 /** "<experiment label> against <sources>", the label alone when no target has a source. */
-export function dataTitle(label, items, fallback = '') {
-  const sources = [...new Set((items ?? []).map((i) => targetSource(i, fallback)).filter(Boolean))]
+export function dataTitle(label, items) {
+  const sources = [...new Set((items ?? []).map(targetSource).filter(Boolean))]
   return sources.length ? `${label} against ${sources.join('; ')}` : label
 }
 
@@ -419,8 +419,9 @@ export const PHASE_LABEL_MIN_FRAC = 0.08
 
 /**
  * One line naming experiment `expIdx`'s controlled inputs, those that change
- * first: "<var> a → b <unit> at t = x" for up to three values, "<var> N steps,
- * min–max <unit>" beyond, "<var> v <unit>" when held.
+ * first: "<var> a → b <unit> at t = x" for up to three values in turn, "<var>
+ * N steps, min–max <unit>" beyond (N changes), "<var> v <unit>" when held, and
+ * "<var>: a → b" for a named trace or shape.
  */
 export function controlledSummary(protocolInfo, expIdx, { units = {}, x0 = 0 } = {}) {
   const { starts } = subexpStarts(protocolInfo, expIdx, x0)
@@ -430,6 +431,7 @@ export function controlledSummary(protocolInfo, expIdx, { units = {}, x0 = 0 } =
     .map(([qname, values]) => {
       const name = varName(qname)
       const unit = unitOf(units, qname)
+      if (values.some((v) => typeof v === 'string')) return `${name}: ${[...new Set(values.map(String))].join(' → ')}`
       if (!varies(values)) return `${name} ${valueText(values[0])}${unit}`
       const changes = values.map((v, k) => [v, starts[k] ?? x0]).filter(([v], k) => k === 0 || v !== values[k - 1])
       if (changes.length <= 3) {
@@ -438,7 +440,7 @@ export function controlledSummary(protocolInfo, expIdx, { units = {}, x0 = 0 } =
       }
       const nums = values.filter((v) => typeof v === 'number')
       const range = nums.length ? `, ${valueText(Math.min(...nums))}–${valueText(Math.max(...nums))}${unit}` : ''
-      return `${name} ${changes.length} steps${range}`
+      return `${name} ${changes.length - 1} steps${range}`
     })
     .join('; ')
 }
@@ -1099,7 +1101,7 @@ export function buildChartData(simResult, options = {}) {
     const feature = model != null ? { value: model, at: null } : computeFeature(op, windowed.time, series)
     // A placeholder std (sigma 1e15) marks a value nobody measured: no band, no line.
     const measured = !isPlaceholderStd(item)
-    const note = [targetSource(item, options.defaultSource), isFitted(item) ? 'fitted' : 'not fitted']
+    const note = [targetSource(item), isFitted(item) ? 'fitted' : 'not fitted']
       .filter(Boolean)
       .join(', ')
 

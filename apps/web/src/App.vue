@@ -3743,7 +3743,6 @@ const plotGroups = computed(() => {
           controls,
           controlSummary,
           phases,
-          defaultSource: obs.obsData.value?.reference_key ?? '',
           // This experiment's sub-experiment durations, so a constant's line is
           // drawn only across the one its operation reduced (#347).
           subexpTimes: (pi?.sim_times ?? [])[e] ?? [],
@@ -3761,7 +3760,7 @@ const plotGroups = computed(() => {
       // The fitted targets' sources: a not-fitted term (sigma 1e15) names no data.
       const fitted = (obs.obsData.value?.data_items ?? [])
         .filter((d) => Number(d.experiment_idx ?? 0) === e && isFitted(d))
-      const label = dataTitle(named, fitted, obs.obsData.value?.reference_key)
+      const label = dataTitle(named, fitted)
       return {
         key: `exp${e}`,
         expIdx: e,
@@ -4574,7 +4573,6 @@ watch(() => obs.obsData.value, scheduleRun)
                 :controls="cell.controls ?? []"
                 :control-summary="cell.controlSummary ?? ''"
                 :phases="cell.phases ?? []"
-                :default-source="cell.defaultSource ?? ''"
                 :sim-result="cell.simResult"
                 :data-items="cell.dataItems"
                 :feature-items="cell.featureItems ?? null"
