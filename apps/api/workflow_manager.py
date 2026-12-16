@@ -1404,6 +1404,17 @@ class WorkflowManager:
             return None
         return {"step": step, **progress} if progress.get("cost_history") else None
 
+    def wait_stopped(self, timeout: float) -> None:
+        """Wait up to ``timeout`` seconds for a cancelled run's runner to exit (cancel only asks
+        it to); a run still going is not waited for."""
+        job = self._job
+        if job is None or job.state == "running" or job.proc is None:
+            return
+        try:
+            job.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            pass
+
     def cancel(self, job_id: str) -> bool:
         job = self._job
         if job is None or job.id != job_id:

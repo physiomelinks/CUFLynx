@@ -5494,6 +5494,8 @@ async def workflow_upload(file: UploadFile = File(...), config_outputs_dir: str 
 
 @app.post("/api/workflow/close")
 def workflow_close() -> dict:
+    """Close the open workflow; a run just cancelled is given a few seconds to stop."""
+    workflow.wait_stopped(10)
     if workflow.busy:
         raise HTTPException(status_code=409, detail="a workflow is running; cancel it first")
     workflow.reset()
