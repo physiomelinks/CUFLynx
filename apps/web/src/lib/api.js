@@ -1219,6 +1219,17 @@ export async function moveWorkflowStep(step, index) {
 }
 
 /** Open a calibration_workflow.json by path, or reopen a workflow run directory. */
+/**
+ * Bring the workflow a returning archive was sent from up to date with the archive's
+ * (#640): `archiveWorkflow` is the import's `calibration_workflow.path`. Returns
+ * `{origin, written, added, conflicts, backup}`.
+ */
+export async function updateWorkflowFromArchive(archiveWorkflow, workingDir) {
+  const { data } = await axios.post(url('/api/workflow/update_from_archive'),
+    { archive_workflow: archiveWorkflow, working_dir: workingDir })
+  return data
+}
+
 export async function loadWorkflow({ path = '', runDir = '', workingDir = '' } = {}) {
   const { data } = await axios.post(url('/api/workflow/load'), {
     path,

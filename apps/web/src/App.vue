@@ -1269,6 +1269,12 @@ const workflowActivityLabel = computed(() => {
   return ms >= ACTIVITY_SLOW_MS ? `${workflowActivity.value} ${Math.floor(ms / 1000)} s` : workflowActivity.value
 })
 
+/** Update the workflow the archive was sent from, and open it as onOpenWorkflow does (#640). */
+async function onUpdateOfferedWorkflow() {
+  const opened = await wf.updateFromOffered(workingDir.value.trim())
+  if (opened?.loaded && !opened.plan_error) await onSelectWorkflowTab('target')
+}
+
 async function onOpenWorkflow(source) {
   const opened = await wf.open({ ...source, workingDir: workingDir.value.trim() })
   // Straight to the supermodule: it is what the workflow is about.
@@ -4279,6 +4285,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :lines="wf.lines.value"
           :error="wf.error.value"
           :offered="wf.offered.value"
+          :updated="wf.updated.value"
           :unset="wf.unset.value"
           :warm-up="wf.warmUp.value"
           :working-dir="workingDir"
@@ -4303,6 +4310,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @move-step="({ step, index }) => wf.moveStep(step, index)"
           @open-step-view="onSelectWorkflowTab"
           @open="onOpenWorkflow"
+          @update-offered="onUpdateOfferedWorkflow"
           @select="onSelectWorkflowTab"
           @run="onRunWorkflow"
           @cancel="wf.cancel()"
