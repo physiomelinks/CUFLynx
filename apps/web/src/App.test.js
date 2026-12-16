@@ -184,6 +184,21 @@ describe('App.vue', () => {
     expect(localStorage.getItem('cuflynx-working-dir')).toBe('/data/outputs')
   })
 
+  it('closes that prompt when a study sets the working dir (a cuflynx:// link, Load study)', async () => {
+    localStorage.removeItem('cuflynx-working-dir')
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    const setup = () => wrapper
+      .findAllComponents({ name: 'FileBrowserDialog' })
+      .find((d) => d.props('title') === "Choose a working dir: the folder that keeps this study's inputs and outputs")
+    expect(setup().props('visible')).toBe(true)
+    // the study's Load study answers with its directory, which FileImport sets
+    wrapper.findComponent({ name: 'FileImport' }).vm.$emit('update:workingDir', '/data/3C_ANS')
+    await flushPromises()
+    expect(wrapper.vm.workingDir).toBe('/data/3C_ANS')
+    expect(setup().props('visible')).toBe(false)
+  })
+
   it('shows that prompt without waiting for any startup request', async () => {
     // It used to be the last line of six sequential awaits, one of them an
     // interpreter discovery that walks the filesystem -- so the only thing the

@@ -421,8 +421,10 @@ function applyLoadedOutputs(found) {
   // likelihood sections.
   applyReopenedProgress(found.run_progress, { sa, emu, ia: iaJob })
 }
-// On open, ask the user for a working dir (the first thing they see).
+// On open, ask the user for a working dir (the first thing they see). A working dir set
+// any other way (a study opened from a cuflynx:// link, a dropped manifest) answers it.
 const workingDirSetupOpen = ref(false)
+watch(workingDir, () => { workingDirSetupOpen.value = false })
 
 // Raw params_for_id entries (incl. param_type, which the slider store drops) and
 // the loaded CSV filename — fed to the params Edit dialog so it can pre-fill rows
