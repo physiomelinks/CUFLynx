@@ -151,3 +151,59 @@ def test_a_run_from_a_panel_still_runs(client, fake_runs, tmp_path):
     status = _calibrate(client, model_id, work)
     assert status["state"] == "done", status["lines"]
     assert len(fake_runs()) == 1
+
+
+def test_a_step_of_a_module_array_workflow_opened_as_the_study_is_changed(
+        client, fake_runs, tmp_path):
+    """A step of a workflow whose target is a module array, opened as the study (a box
+    opened in the chart, /api/workflow/view), is changed by its panel's run in that
+    workflow: the run's model is the workflow's target, not the step's packed CellML, which
+    no workflow is of (that run started a new workflow "study" with no such step)."""
+    import json
+
+    import main
+    import study_workflow
+
+    work = tmp_path / "w"
+    folder = work / "workflow" / "arr"
+    folder.mkdir(parents=True)
+    for name in ("m_module_array.csv", "m_parameters.json", "obs.json", "p.json"):
+        (work / name).write_text("{}")
+    target = {"module_array": "../../m_module_array.csv", "parameters": "../../m_parameters.json"}
+    path = folder / "calibration_workflow.json"
+    path.write_text(json.dumps({"schema_version": 1, "workflow_name": "arr", "target": target,
+        "steps": [{"id": "ga_fit", "model": target, "obs_data": "../../obs.json",
+                   "params_for_id": "../../p.json", "settings": {
+                       "param_id_method": "CMA-ES",
+                       "optimiser_options": {"num_calls_to_function": 112}}}]}))
+    model_id = _setup(client)
+    main._models[model_id].study_model = study_workflow.resolved_model(target, str(folder))
+
+    r = _configure(client, "calibration", model_id, work,
+                   {"mode": "edit", "step": "ga_fit", "workflow": str(path)},
+                   **{**CALIBRATION, "num_calls_to_function": 20})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"configured": ["ga_fit"]}
+    assert [w["name"] for w in study_workflow.list_workflows(str(work))] == ["arr"]
+    (step,) = json.loads(path.read_text())["steps"]
+    assert step["settings"]["optimiser_options"]["num_calls_to_function"] == 20
+    assert study_workflow._model_file(step["model"], str(folder)) == str(work / "m_module_array.csv")
+
+
+def test_a_step_opened_as_the_study_runs_on_the_workflows_own_target(tmp_path):
+    import json
+
+    import main
+
+    folder = tmp_path / "workflow" / "x"
+    folder.mkdir(parents=True)
+    path = folder / "calibration_workflow.json"
+
+    def own(target):
+        path.write_text(json.dumps({"workflow_name": "x", "target": target, "steps": []}))
+        return main._own_target(str(path))
+
+    assert own({"cellml_model_path": "../../m.cellml"}) == (str(tmp_path / "m.cellml"), None)
+    assert own({"module_array": "../../a.csv", "parameters": "../../p.json"}) == (
+        None, {"module_array": str(tmp_path / "a.csv"), "parameters": str(tmp_path / "p.json")})
+    assert own({"module_type": "i_K1", "version": "v1"}) == (None, None)
