@@ -865,7 +865,7 @@ describe('controlled strip and phases', () => {
   ]
   const mountStrip = (props = {}) =>
     mount(PlotPanel, {
-      props: { simResult, controls, controlSummary: 'v_Glc 0 → 5 at t = 1; c_Na_init 12 mM', phases, ...props },
+      props: { simResult, controls, controlSummary: 'v_Glc 0 → 5 at t = 1; held: c_Na_init 12 mM', phases, ...props },
       global: { stubs },
     })
   const lines = (w) => w.findAllComponents({ name: 'Line' })
@@ -874,7 +874,7 @@ describe('controlled strip and phases', () => {
     const wrapper = mountStrip()
     const toggle = wrapper.get('[data-testid="plot-controls-toggle"]')
     expect(toggle.text()).toContain('Controlled (2):')
-    expect(toggle.text()).toContain('v_Glc 0 → 5 at t = 1; c_Na_init 12 mM')
+    expect(toggle.text()).toContain('v_Glc 0 → 5 at t = 1; held: c_Na_init 12 mM')
     expect(toggle.attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('[data-testid="plot-controls-chart"]').exists()).toBe(false)
     expect(lines(wrapper)).toHaveLength(1)

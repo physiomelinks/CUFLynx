@@ -417,6 +417,11 @@ export function phaseSpans(protocolInfo, expIdx, { units = {}, x0 = 0 } = {}) {
 /** Phase labels are drawn only on phases at least this fraction of the axis wide. */
 export const PHASE_LABEL_MIN_FRAC = 0.08
 
+/** Whether a phase `phasePx` wide on an axis `axisPx` wide shows a label `textPx` wide: when the phase is wide enough and the whole label fits. */
+export function phaseLabelShown(phasePx, axisPx, textPx) {
+  return phasePx >= PHASE_LABEL_MIN_FRAC * axisPx && textPx <= phasePx - 4
+}
+
 /**
  * One line naming experiment `expIdx`'s controlled inputs, those that change
  * first: "<var> a → b <unit> at t = x" for up to three values in turn, "<var>
@@ -426,23 +431,27 @@ export const PHASE_LABEL_MIN_FRAC = 0.08
 export function controlledSummary(protocolInfo, expIdx, { units = {}, x0 = 0 } = {}) {
   const { starts } = subexpStarts(protocolInfo, expIdx, x0)
   const rows = inputRows(protocolInfo, expIdx)
-  const ordered = [...rows.filter(([, v]) => varies(v)), ...rows.filter(([, v]) => !varies(v))]
-  return ordered
-    .map(([qname, values]) => {
-      const name = varName(qname)
-      const unit = unitOf(units, qname)
-      if (values.some((v) => typeof v === 'string')) return `${name}: ${[...new Set(values.map(String))].join(' → ')}`
-      if (!varies(values)) return `${name} ${valueText(values[0])}${unit}`
-      const changes = values.map((v, k) => [v, starts[k] ?? x0]).filter(([v], k) => k === 0 || v !== values[k - 1])
-      if (changes.length <= 3) {
-        const times = changes.slice(1).map(([, t]) => fmtSigFigs(t, 3)).join(', ')
-        return `${name} ${changes.map(([v]) => valueText(v)).join(' → ')}${unit} at t = ${times}`
-      }
-      const nums = values.filter((v) => typeof v === 'number')
-      const range = nums.length ? `, ${valueText(Math.min(...nums))}–${valueText(Math.max(...nums))}${unit}` : ''
-      return `${name} ${changes.length - 1} steps${range}`
-    })
-    .join('; ')
+  const held = ([qname, values]) => {
+    const unit = unitOf(units, qname)
+    return typeof values[0] === 'string' ? `${varName(qname)}: ${values[0]}` : `${varName(qname)} ${valueText(values[0])}${unit}`
+  }
+  const changing = ([qname, values]) => {
+    const name = varName(qname)
+    const unit = unitOf(units, qname)
+    if (values.some((v) => typeof v === 'string')) return `${name}: ${[...new Set(values.map(String))].join(' → ')}`
+    const changes = values.map((v, k) => [v, starts[k] ?? x0]).filter(([v], k) => k === 0 || v !== values[k - 1])
+    if (changes.length <= 3) {
+      const times = changes.slice(1).map(([, t]) => fmtSigFigs(t, 3)).join(', ')
+      return `${name} ${changes.map(([v]) => valueText(v)).join(' → ')}${unit} at t = ${times}`
+    }
+    const nums = values.filter((v) => typeof v === 'number')
+    const range = nums.length ? `, ${valueText(Math.min(...nums))}–${valueText(Math.max(...nums))}${unit}` : ''
+    return `${name} ${changes.length - 1} steps${range}`
+  }
+  const heldRows = rows.filter(([, v]) => !varies(v))
+  const parts = rows.filter(([, v]) => varies(v)).map(changing)
+  if (heldRows.length) parts.push(`held: ${heldRows.map(held).join(', ')}`)
+  return parts.join('; ')
 }
 
 /**

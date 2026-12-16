@@ -15,7 +15,7 @@ import {
   Tooltip,
   Filler,
 } from 'chart.js'
-import { buildChartData, buildFeatureChartData, PHASE_LABEL_MIN_FRAC } from '../lib/plot'
+import { buildChartData, buildFeatureChartData, phaseLabelShown } from '../lib/plot'
 import { renderMath } from '../lib/math'
 import { fmtSci, fmtAxisTick, fmtSigFigs } from '../lib/format'
 
@@ -64,7 +64,7 @@ const phasesPlugin = {
       for (const s of spans) {
         const l = Math.max(px(s.lo), a.left)
         const r = Math.min(px(s.hi), a.right)
-        if (r - l >= PHASE_LABEL_MIN_FRAC * (a.right - a.left)) ctx.fillText(s.label, (l + r) / 2, a.top + 3, r - l - 4)
+        if (phaseLabelShown(r - l, a.right - a.left, ctx.measureText(s.label).width)) ctx.fillText(s.label, (l + r) / 2, a.top + 3)
       }
     }
     ctx.restore()

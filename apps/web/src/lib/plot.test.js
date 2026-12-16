@@ -40,6 +40,7 @@ import {
   isFitted,
   isPlaceholderStd,
   targetSource,
+  phaseLabelShown,
   dataTitle,
 } from './plot'
 
@@ -1609,13 +1610,19 @@ describe('trace plot rules (slide 35)', () => {
     expect(phaseSpans(p, 0).map((s) => [s.lo, s.hi, s.label])).toEqual([[0, 1, 'rest'], [1, 6, 'u 5']])
   })
 
+  it('labels a phase only when it is 8% of the axis and the label fits', () => {
+    expect(phaseLabelShown(100, 1000, 60)).toBe(true)
+    expect(phaseLabelShown(70, 1000, 20)).toBe(false)
+    expect(phaseLabelShown(100, 1000, 97)).toBe(false)
+  })
+
   it('has no phases for one sub-experiment, or one label throughout', () => {
     expect(phaseSpans({ sim_times: [[10]] }, 0)).toEqual([])
     expect(phaseSpans({ sim_times: [[1, 1]], params_to_change: { 'm/u': [[2, 2]] } }, 0)).toEqual([])
   })
 
   it('summarises the inputs in one line, the changing ones first', () => {
-    expect(controlledSummary(pi, 0, { units })).toBe('v_Glc 0 → 1.5e4 → 0 fmol_per_s at t = 200, 201; c_Na_init 12 mM')
+    expect(controlledSummary(pi, 0, { units })).toBe('v_Glc 0 → 1.5e4 → 0 fmol_per_s at t = 200, 201; held: c_Na_init 12 mM')
   })
 
   it('shortens an input with more than three values', () => {
