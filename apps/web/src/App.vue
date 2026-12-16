@@ -1410,7 +1410,7 @@ async function onRunWorkflow(which, settings = null) {
 /** A left panel's Run with a step open (RunSplitButton): `which` with the panel's settings
  * written to the step first; the panel's cores (if it names any) are the run's. */
 function runOpenStep(settings, which) {
-  onRunWorkflow({ ...which, numCores: settings?.num_cores }, settings)
+  onRunWorkflow({ ...which, numCores: settings?.num_cores || undefined }, settings)
 }
 
 // The protocol editor on a workflow step's own obs_data ({stepId, document, preselect}).
