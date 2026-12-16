@@ -602,10 +602,11 @@ const progressText = computed(() => {
         {{ described.upload_hint }}
       </Message>
       <Message
-        v-if="described.plan_error"
+        v-if="described.plan_error && !dismissed.includes(dismissKey(described.plan_error))"
         severity="error"
-        :closable="false"
+        closable
         data-testid="workflow-plan-error"
+        @close="dismissProblem(described.plan_error)"
       >
         <strong>libcuflynx cannot plan this workflow.</strong> Until it can, nothing runs and the
         chart has no boxes of where the values come from. A libcuflynx older than the workflow
