@@ -4459,6 +4459,15 @@ describe('App.vue runs of the step open for editing', () => {
       .toBeLessThan(api.runWorkflow.mock.invocationCallOrder[0])
   })
 
+  it("the panel's split Run with its Cores cleared names no cores", async () => {
+    const { wrapper, api } = await openStep()
+    wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_cores: null },
+      { only: 'calibration-1', writeCalibrated: false })
+    await flushPromises()
+    // the store's default: 1, or null (the top bar's Cores) once #634 is in; never a blank
+    expect([1, null]).toContain(api.runWorkflow.mock.calls[0][0].numCores)
+  })
+
   it("the Workflow view's Run writes the open step's changed settings first", async () => {
     const { wrapper, api } = await openStep()
     panelNow.num_calls_to_function = 5
