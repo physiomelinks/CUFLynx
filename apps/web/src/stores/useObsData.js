@@ -71,7 +71,10 @@ export function useObsData() {
     return d.protocol_info?.sim_times?.length ?? 0
   })
 
-  const experimentLabels = computed(() => obsData.value?.experiment_labels ?? [])
+  // protocol_info's, as CA's schema has them; a top-level list is read as before.
+  const experimentLabels = computed(
+    () => obsData.value?.protocol_info?.experiment_labels ?? obsData.value?.experiment_labels ?? [],
+  )
 
   const dataItems = computed(() => obsData.value?.data_items ?? [])
   const predictionItems = computed(() => obsData.value?.prediction_items ?? [])
