@@ -237,3 +237,25 @@ describe('IAPanel identifiability analysis', () => {
     expect(text).toContain('unbounded')
   })
 })
+
+describe('IAPanel with a workflow step open', () => {
+  it("puts a reduction step on Reduce and leaves the analysis's Run plain", async () => {
+    const wrapper = mountPanel({ step: 'reduce-1', stepKind: 'reduction' })
+    expect(wrapper.find('[data-testid="pr-run"]').text()).toBe('Run only reduce-1')
+    expect(wrapper.find('[data-testid="ia-run"]').text()).toBe('Run')
+    await wrapper.find('[data-testid="pr-source-sobol"]').trigger('change')
+    await wrapper.find('[data-testid="pr-run"]').trigger('click')
+    const [settings, which] = wrapper.emitted('run-reduction')[0]
+    expect(which).toEqual({ only: 'reduce-1', writeCalibrated: false })
+    expect(wrapper.vm.currentSettings('reduction')).toEqual(settings)
+  })
+
+  it('puts an identifiability step on Run', async () => {
+    const wrapper = mountPanel({ step: 'ia-1', stepKind: 'identifiability' })
+    expect(wrapper.find('[data-testid="pr-run"]').text()).toBe('Reduce')
+    await wrapper.find('[data-testid="ia-run"]').trigger('click')
+    const [settings, which] = wrapper.emitted('run-ia')[0]
+    expect(which).toEqual({ only: 'ia-1', writeCalibrated: false })
+    expect(wrapper.vm.currentSettings('identifiability')).toEqual(settings)
+  })
+})

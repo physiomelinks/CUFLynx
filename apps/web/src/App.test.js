@@ -4451,3 +4451,97 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
 
   const bar = (wrapper) => wrapper.findComponent({ name: 'WorkflowBar' })
 })
+
+// A step open for editing runs what its panel shows: the panel's own Run (a split button
+// then) and the Workflow view's Run both write the panel's changed settings to the step
+// first (T-1051, T-1053).
+describe('App.vue runs of the step open for editing', () => {
+  const PATH = '/w/workflow/study/calibration_workflow.json'
+  let panelNow
+  const CalibrationPanelStub = {
+    props: ['step', 'writeCalibratedDefault'],
+    setup(_, { expose }) {
+      expose({ applySettings: (v) => { panelNow = { ...v?.settings ?? v } },
+               currentSettings: () => ({ ...panelNow }) })
+      return () => null
+    },
+  }
+
+  const openStep = async () => {
+    const wrapper = shallowMount(App, { global: { stubs: { CalibrationPanel: CalibrationPanelStub } } })
+    await flushPromises()
+    wrapper.vm.model.modelId.value = 'abc'
+    wrapper.vm.workingDir = '/w'
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: PATH,
+      workflow: { workflow_name: 'study', steps: [
+        { id: 'calibration-1', settings: { param_id_method: 'CMA-ES', num_calls_to_function: 100 } },
+        { id: 'calibration-2', settings: {} },
+      ] },
+    }
+    await wrapper.vm.onSelectWorkflowStep('calibration-1')
+    await flushPromises()
+    const api = await import('./lib/api')
+    api.startCalibration.mockClear()
+    api.runWorkflow.mockClear()
+    return { wrapper, api }
+  }
+  const writes = (api) => api.startCalibration.mock.calls
+    .filter(([, p]) => p.workflow_target?.configure_only)
+
+  it('tells the panel which step it is set to', async () => {
+    const { wrapper } = await openStep()
+    expect(wrapper.findComponent(CalibrationPanelStub).props('step')).toBe('calibration-1')
+  })
+
+  it("the panel's split Run writes its settings to the step, then runs it", async () => {
+    const { wrapper, api } = await openStep()
+    wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_calls_to_function: 5, num_cores: 2 },
+      { only: 'calibration-1', writeCalibrated: false })
+    await flushPromises()
+    expect(writes(api)).toHaveLength(1)
+    const [, payload] = writes(api)[0]
+    expect(payload.num_calls_to_function).toBe(5)
+    expect(payload.workflow_target).toEqual(
+      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true })
+    expect(api.runWorkflow).toHaveBeenCalledWith(expect.objectContaining(
+      { only: 'calibration-1', numCores: 2, writeCalibrated: false }))
+    expect(api.startCalibration.mock.invocationCallOrder[0])
+      .toBeLessThan(api.runWorkflow.mock.invocationCallOrder[0])
+  })
+
+  it("the Workflow view's Run writes the open step's changed settings first", async () => {
+    const { wrapper, api } = await openStep()
+    panelNow.num_calls_to_function = 5
+    await wrapper.vm.onRunWorkflow({ only: 'calibration-1' })
+    await flushPromises()
+    expect(writes(api)).toHaveLength(1)
+    expect(writes(api)[0][1].num_calls_to_function).toBe(5)
+    expect(api.runWorkflow).toHaveBeenCalledWith(expect.objectContaining({ only: 'calibration-1' }))
+    // written once: a second run with nothing changed since writes nothing
+    api.startCalibration.mockClear()
+    await wrapper.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(writes(api)).toHaveLength(0)
+  })
+
+  it('writes nothing when the panel is as the step left it', async () => {
+    const { wrapper, api } = await openStep()
+    await wrapper.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(api.startCalibration).not.toHaveBeenCalled()
+    expect(api.runWorkflow).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs nothing when the write is refused, and says which step and tab', async () => {
+    const { wrapper, api } = await openStep()
+    panelNow.num_calls_to_function = 5
+    api.startCalibration.mockRejectedValueOnce(new Error('bad option'))
+    await wrapper.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(api.runWorkflow).not.toHaveBeenCalled()
+    expect(wrapper.vm.wf.jobState.value).toBe('error')
+    expect(wrapper.vm.wf.jobError.value).toBe('Not run: the settings changed in the calibration '
+      + 'tab were not written to calibration-1: bad option')
+  })
+})

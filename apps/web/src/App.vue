@@ -47,7 +47,7 @@ import { pointToSliderValues } from './lib/pointParams'
 import { useEmulator } from './stores/useEmulator'
 import { useSensitivity } from './stores/useSensitivity'
 import { useUQ } from './stores/useUQ'
-import { anyRunEnded, useWorkflow } from './stores/useWorkflow'
+import { anyRunEnded, cellmlFile, externalFile, useWorkflow } from './stores/useWorkflow'
 import { useParamReduction, useIdentifiabilityAnalysis } from './stores/useIdentifiability'
 import {
   startCalibration,
@@ -745,9 +745,47 @@ async function editWorkflowStep(step, { showPanel = false } = {}) {
     await nextTick()
   }
   fill?.()
+  await noteFilled(step)
   const loaded = await loadWorkflowStep(step)
   // a study loaded may re-seed a panel's defaults: fill it again, if still this step's
-  if (loaded && fill && wf.target.value?.step === step.id) fill()
+  if (loaded && fill && wf.target.value?.step === step.id) {
+    fill()
+    await noteFilled(step)
+  }
+}
+
+// The step open for editing ("Editing"): the left panel showing its settings runs it with
+// them (RunSplitButton's "Run only <step>"), and every workflow run writes them to it first.
+const editingStep = computed(() => {
+  const t = wf.target.value
+  return t?.mode === 'edit' ? workflowFileSteps.value.find((s) => s.id === t.step) ?? null : null
+})
+const workflowWritesCalibrated = computed(() => {
+  const d = wf.described.value
+  const target = d?.plan?.target ?? d?.workflow?.target ?? null
+  return !!(externalFile(target) || cellmlFile(target))
+})
+/** The props that tell the panel on left tab `tab` which step it is set to (if any). */
+function panelStepProps(tab) {
+  const step = editingStep.value
+  const mine = !!step && stepPanel(step.kind) === tab
+  return {
+    step: mine ? step.id : null,
+    writeCalibratedDefault: workflowWritesCalibrated.value,
+    ...(tab === 'ia' ? { stepKind: mine ? (step.kind ?? 'calibration') : null } : {}),
+  }
+}
+/** The settings `step`'s panel would give it now, or null. */
+function panelSettingsNow(step) {
+  return PANEL_REFS[stepPanel(step.kind)]?.value?.currentSettings?.(step.kind ?? 'calibration') ?? null
+}
+// What the open step's panel showed when it was filled from (or last written to) the step,
+// {step, json}: a change since is written to the step before a workflow run.
+let filledSettings = null
+async function noteFilled(step) {
+  await nextTick()
+  const now = panelSettingsNow(step)
+  filledSettings = now ? { step: step.id, json: JSON.stringify(now) } : null
 }
 
 // A step that has run, opened: its saved results are what is shown (Progress, Analysis), and
@@ -970,25 +1008,34 @@ async function saveConfigured({ form, settings, run, fit = null }) {
     // params_for_id editor stores one; the study's own is loaded back after
     return withFitSubset(fit, () => saveConfigured({ form, settings, run }))
   }
-  const [kind, start, slidersToo] = FORM_RUNS[form]
   const where = box.mode === 'draft' ? { mode: 'new_step', draft: box.id }
     : { mode: 'edit', step: box.id }
-  const target = { ...where, workflow: wf.described.value?.path ?? undefined,
-    configure_only: true }
-  let made
+  let steps
   try {
-    made = await start(model.modelId.value, runPayload(kind, settings, target),
-      slidersToo ? { ...sliders.analysisDict.value } : null)
+    steps = await writeStepSettings(form, settings, where)
   } catch (e) {
     return errorMessage(e)
   }
-  await wf.refresh()
   wf.useDefault()
-  const steps = made?.configured ?? []
   if (run && steps.length) {
     onRunWorkflow(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) })
   }
   return ''
+}
+
+/**
+ * Write `settings` (a run of `form`'s) to the step `where` names (a workflow_target), with
+ * workflow_target.configure_only, so nothing runs; the workflow is read again. The ids of the
+ * steps written (a run that makes a calibration first writes two). Throws when refused.
+ */
+async function writeStepSettings(form, settings, where) {
+  const [kind, start, slidersToo] = FORM_RUNS[form]
+  const target = { ...where, workflow: wf.described.value?.path ?? undefined,
+    configure_only: true }
+  const made = await start(model.modelId.value, runPayload(kind, settings, target),
+    slidersToo ? { ...sliders.analysisDict.value } : null)
+  await wf.refresh()
+  return made?.configured ?? []
 }
 
 /**
@@ -1304,9 +1351,39 @@ watch(() => wf.stepProgress.value, (p) => {
   if (showsRunningProgress(workflowLevel.value, workflowStep.value, p)) calib.applyProgress(p)
 })
 
-function onRunWorkflow(which) {
+/**
+ * Run the workflow (`which`: all of it, or {only | fromStep | toStep | staleOnly}). With a
+ * step open for editing, its panel's settings are written to it first when they changed
+ * since the panel was filled, or always when that panel's own Run started this (`settings`,
+ * its settings then): so the step runs what its panel shows, or the run is refused saying so.
+ */
+async function onRunWorkflow(which, settings = null) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
-  wf.run(which)
+  const step = editingStep.value
+  const now = settings ?? (step && filledSettings?.step === step.id ? panelSettingsNow(step) : null)
+  let run = which
+  if (step && now && (settings || JSON.stringify(now) !== filledSettings.json)) {
+    let steps
+    try {
+      steps = await writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], now,
+        { mode: 'edit', step: step.id })
+    } catch (e) {
+      wf.jobState.value = 'error'
+      wf.jobError.value = `Not run: the settings changed in the ${stepPanel(step.kind)} tab were `
+        + `not written to ${step.id}: ${errorMessage(e)}`
+      return
+    }
+    await noteFilled(step)
+    // a run that also made the calibration it starts from wrote two steps: run both
+    if (run.only && steps.length > 1) run = { ...run, only: '', toStep: steps.at(-1) }
+  }
+  wf.run(run)
+}
+
+/** A left panel's Run with a step open (RunSplitButton): `which` with the panel's settings
+ * written to the step first; the panel's cores are the run's. */
+function runOpenStep(settings, which) {
+  onRunWorkflow({ ...which, numCores: Number(settings?.num_cores) || 1 }, settings)
 }
 
 // The protocol editor on a workflow step's own obs_data ({stepId, document, preselect}).
@@ -2789,7 +2866,8 @@ function runPayload(kind, settings, target = null) {
   }
 }
 
-function onRunCalibration(settings) {
+function onRunCalibration(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   if (refuseWithoutWorkingDir(calib)) return
   // Remembered because the cost it reports is only interpretable with it: a
   // calibration on the emulator minimises the em cost, and the Output plots'
@@ -2903,7 +2981,8 @@ async function onExportPlotting() {
 // Sensitivity reuses the same prerequisites as calibration (model + obs + params).
 // When 'run calibration first' is set, fold in the calibration panel's GA
 // settings rather than duplicating those controls in the sensitivity panel.
-function onRunSensitivity(settings) {
+function onRunSensitivity(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   if (refuseWithoutWorkingDir(sa)) return
   sa.start(
     model.modelId.value,
@@ -2944,7 +3023,8 @@ watch(
 
 // "Run a Sobol analysis first" takes the Sensitivity tab's Sobol settings
 // (num_samples, sample_type, cores); the backend sets the method to sobol.
-function onRunReduction(settings) {
+function onRunReduction(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   // a reduction step of the Sobol step's workflow (or of a Sobol step made first)
   reduction.start(
     model.modelId.value,
@@ -2966,14 +3046,16 @@ async function onAdoptReduction(reportDir) {
 }
 
 // CA's identifiability analysis runs through the UQ runner's laplace method.
-function onRunIA(settings) {
+function onRunIA(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   // a Laplace analysis is a uq step of the study workflow; a profile likelihood an
   // identifiability step
   iaJob.start(model.modelId.value, runPayload('ia', settings))
 }
 
 // UQ reuses the same prerequisites as calibration (model + obs + params).
-function onRunUQ(settings) {
+function onRunUQ(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   if (refuseWithoutWorkingDir(uq)) return
   uq.start(model.modelId.value, runPayload('uq', settings))
 }
@@ -2989,7 +3071,8 @@ function onSelectEmulatorBundle(dir) {
   emu.select(dir, model.modelId.value, workingDir.value.trim() || '')
 }
 
-function onTrainEmulator(settings) {
+function onTrainEmulator(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   if (refuseWithoutWorkingDir(emu)) return
   // The SAME window every other analysis uses (runPayload's runTimes). CA's staleness
   // fingerprint covers protocol_info's sim_times, so an emulator trained on the runner's
@@ -4128,6 +4211,7 @@ watch(() => obs.obsData.value, scheduleRun)
         <div v-show="leftTab === 'emulator'" class="left-pane left-pane-scroll">
           <EmulatorPanel
             ref="emulatorPanel"
+            v-bind="panelStepProps('emulator')"
             v-model="emu.useEmulator.value"
             :defaults="emuDefaults"
             :can-run="canCalibrate"
@@ -4151,6 +4235,7 @@ watch(() => obs.obsData.value, scheduleRun)
         <div v-show="leftTab === 'ia'" class="left-pane left-pane-scroll">
           <IAPanel
             ref="iaPanel"
+            v-bind="panelStepProps('ia')"
             :defaults="iaDefaults"
             :sobol-runs="sobolRuns"
             :can-run="canCalibrate"
@@ -4173,6 +4258,7 @@ watch(() => obs.obsData.value, scheduleRun)
         <div v-show="leftTab === 'sensitivity'" class="left-pane left-pane-scroll">
           <SensitivityPanel
             ref="sensitivityPanel"
+            v-bind="panelStepProps('sensitivity')"
             :defaults="saDefaults"
             :can-run="canCalibrate"
             :mpiexec-available="mpiexecAvailable"
@@ -4190,6 +4276,7 @@ watch(() => obs.obsData.value, scheduleRun)
         <div v-show="leftTab === 'calibration'" class="left-pane left-pane-scroll">
           <CalibrationPanel
             ref="calibrationPanel"
+            v-bind="panelStepProps('calibration')"
             :defaults="calibDefaults"
             :can-run="canCalibrate"
             :fits="calibrationFits"
@@ -4209,6 +4296,7 @@ watch(() => obs.obsData.value, scheduleRun)
         <div v-show="leftTab === 'uq'" class="left-pane left-pane-scroll">
           <UQPanel
             ref="uqPanel"
+            v-bind="panelStepProps('uq')"
             :defaults="uqDefaults"
             :can-run="canCalibrate"
             :mpiexec-available="mpiexecAvailable"
