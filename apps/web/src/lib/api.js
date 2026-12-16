@@ -1195,6 +1195,15 @@ export async function shiftWorkflowColumnNames(fromCol) {
 }
 
 /**
+ * The module versions the open workflow's target uses, each a model a new step can analyse
+ * alone (#632): `[{model: {module_type, version, parameterisation}, instances}]`.
+ */
+export async function getWorkflowTargetModules() {
+  const { data } = await axios.get(url('/api/workflow/target_modules'))
+  return data.modules ?? []
+}
+
+/**
  * Make an after-target new step a simulation of the merged target: its protocol (`obsData`,
  * else the study `modelId`'s obs_data), `outputs` recorded, swept `parameters`
  * ({name: CA's sweep_range}), `design` and `dt`. With `stepId` instead of `draft`, that

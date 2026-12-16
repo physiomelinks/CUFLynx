@@ -5596,6 +5596,18 @@ def workflow_edge(source: str, target: str, key: str = "") -> dict:
     return workflow_edges.edge_detail(workflow.output_dir or "", raw, source, target, key)
 
 
+@app.get("/api/workflow/target_modules")
+def workflow_target_modules() -> dict:
+    """The module versions the open workflow's target uses, each a model a new step can
+    analyse alone (``WorkflowManager.target_modules``)."""
+    if not workflow.loaded:
+        raise HTTPException(status_code=422, detail="no workflow is open")
+    try:
+        return {"modules": workflow.target_modules()}
+    except (workflow_manager.WorkflowError, workflow_manager.WorkflowUnavailable) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/api/workflow/step/delete")
 def workflow_step_delete(req: WorkflowStepDeleteRequest) -> dict:
     """Delete a step of the open workflow; the steps that took values from it stay, on the
