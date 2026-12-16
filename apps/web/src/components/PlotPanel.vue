@@ -328,12 +328,14 @@ function switchAxes() {
 let appliedWidth = null
 let naturalWidth = 0
 
-// The trace's x range and y-axis width as drawn, so the controlled strip's plot area
-// lines up with it.
-const traceAxis = ref({ min: null, max: null, yWidth: 0 })
+// The trace's x range, right padding (room for its last tick label) and y-axis width
+// as drawn, so the controlled strip's plot area lines up with it.
+const traceAxis = ref({ min: null, max: null, padRight: 0, yWidth: 0 })
 function noteXRange(scale) {
   const { min, max } = scale
-  if (traceAxis.value.min !== min || traceAxis.value.max !== max) traceAxis.value = { ...traceAxis.value, min, max }
+  const padRight = scale.paddingRight || 0
+  const t = traceAxis.value
+  if (t.min !== min || t.max !== max || t.padRight !== padRight) traceAxis.value = { ...t, min, max, padRight }
 }
 
 const controlsOpen = ref(false)
@@ -360,7 +362,15 @@ const controlOptions = computed(() => ({
   maintainAspectRatio: false,
   animation: false,
   scales: {
-    x: { type: 'linear', min: traceAxis.value.min ?? undefined, max: traceAxis.value.max ?? undefined, ticks: { display: false } },
+    x: {
+      type: 'linear',
+      min: traceAxis.value.min ?? undefined,
+      max: traceAxis.value.max ?? undefined,
+      ticks: { display: false },
+      afterFit: (scale) => {
+        scale.paddingRight = Math.max(scale.paddingRight || 0, traceAxis.value.padRight)
+      },
+    },
     y: {
       type: 'linear',
       ticks: { ...sciTicks, maxTicksLimit: 3 },
@@ -467,6 +477,7 @@ defineExpose({
   chartData,
   controlOptions,
   traceAxis,
+  noteXRange,
   displayData,
   chartOptions,
   originalUnit,

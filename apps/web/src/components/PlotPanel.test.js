@@ -891,6 +891,11 @@ describe('controlled strip and phases', () => {
     const strip = lines(wrapper)[0].vm.$attrs
     expect(strip.data.datasets[0].data).toEqual([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 5 }, { x: 2, y: 5 }])
     expect(wrapper.vm.controlOptions.scales.x).toMatchObject({ min: -1, max: 3 })
+    // the trace keeps room right of its plot area for its last tick label: so does the strip
+    wrapper.vm.noteXRange({ min: -1, max: 3, paddingRight: 16 })
+    const scale = { paddingRight: 0 }
+    wrapper.vm.controlOptions.scales.x.afterFit(scale)
+    expect(scale.paddingRight).toBe(16)
     // shaded like the trace, labelled only on the trace
     expect(strip.options.plugins.phases).toEqual({ spans: phases, labels: false })
   })
