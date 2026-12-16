@@ -113,8 +113,12 @@ Details, the mini map, and its Output plots / Progress / Analysis, whose tabs st
 step); `null` is the plain study. A click on a box only selects it; opening a step
 (`onOpenWorkflowStep`) loads it once and marks it "Editing" with its panel filled with its
 settings (`editWorkflowStep`, left tab unchanged; the details' "Change its settings",
-`onSelectWorkflowStep`, also brings that panel to the front), so a panel Run changes the step
-that is open; a step that has run is
+`onSelectWorkflowStep`, also brings that panel to the front). That panel's Run is then a
+split button (`RunSplitButton.vue`, `panelStepProps`): "Run only <step>" and the Workflow
+view's runs, each writing the panel's settings to the step first (`writeStepSettings`, a
+configure_only start) and then running the workflow (`runOpenStep`); the Workflow view's
+own Run also writes them first when they changed since the panel was filled (`noteFilled`,
+`onRunWorkflow`), and a refused write runs nothing. A step that has run is
 held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output
 plots' Simulate is pressed, which shows its saved results meanwhile. A workflow loaded does
 not open the column by itself: a tab's run makes and reloads the study workflow, and someone
