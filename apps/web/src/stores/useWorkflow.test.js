@@ -422,9 +422,9 @@ describe('useWorkflow', () => {
                                current_step: null })
     getWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow({ intervalMs: 10 })
-    await wf.run({ fromStep: 'fit_a', numCores: 2 })
+    await wf.run({ fromStep: 'fit_a' })
     expect(runWorkflow).toHaveBeenCalledWith({ fromStep: 'fit_a', only: '', toStep: '', staleOnly: false,
-                                               numCores: 2, writeCalibrated: false })
+                                               writeCalibrated: false })
     expect(wf.running.value).toBe(true)
     expect(wf.currentStep.value).toBe('fit_a')
     expect(wf.stepInfo.value.fit_a.kind).toBe('calibration')
@@ -447,7 +447,7 @@ describe('useWorkflow', () => {
     const wf = useWorkflow({ intervalMs: 10 })
     await wf.run({ toStep: 'rest' })
     expect(runWorkflow).toHaveBeenCalledWith({ fromStep: '', only: '', toStep: 'rest', staleOnly: false,
-                                               numCores: 1, writeCalibrated: false })
+                                               writeCalibrated: false })
   })
 
   it('follows the tabs\' build until it pauses, then builds all when asked', async () => {

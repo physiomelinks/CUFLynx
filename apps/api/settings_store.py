@@ -31,6 +31,7 @@ PERSISTED_KEYS = (
     "solver_info",
     "python_path",
     "seed",
+    "num_cores",
     "phlynx_url",
     "module_library_dirs",
     # {working dir: workflow file}: the workflow last opened in each (study_workflow)

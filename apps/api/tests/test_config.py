@@ -319,6 +319,27 @@ def test_solver_only_post_preserves_the_seed(client):
     assert body["seed"] == 99
 
 
+# ---------------------------------------------------------------------------
+# Global Cores (top bar): what runs use unless a panel overrides it, default 1.
+# ---------------------------------------------------------------------------
+def test_num_cores_defaults_to_one(client):
+    assert client.get("/api/config").json()["num_cores"] == 1
+
+
+def test_num_cores_roundtrips_and_persists(client):
+    from settings_store import load
+
+    assert client.post("/api/config", json={"num_cores": 4}).json()["num_cores"] == 4
+    assert client.get("/api/config").json()["num_cores"] == 4
+    assert load()["num_cores"] == 4
+    # A POST that doesn't mention it leaves it unchanged.
+    assert client.post("/api/config", json={"seed": 3}).json()["num_cores"] == 4
+
+
+def test_num_cores_below_one_422(client):
+    assert client.post("/api/config", json={"num_cores": 0}).status_code == 422
+
+
 def test_ca_exists_is_false_when_unconfigured_and_nothing_is_installed(client, monkeypatch):
     """Regression: frozen + unconfigured, _circulatory_autogen_src() returns "",
     and Path("").is_dir() is True (empty path -> cwd). ca_exists must still be

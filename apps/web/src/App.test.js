@@ -787,6 +787,39 @@ describe('App.vue', () => {
       expect(setConfig).toHaveBeenCalledWith(expect.objectContaining({ seed: '' }))
     })
   })
+
+  // Cores every run uses unless a panel overrides them (T-1048): top bar, left of the solver.
+  describe('global cores', () => {
+    const BASE_CONFIG = {
+      ca_dir: '', ca_exists: true, generated_model_format: 'cellml', solver: 'CVODE_myokit',
+      solver_info: {}, differentiable_operations: {},
+    }
+
+    it('sits left of the Solver chip, hydrates without echoing, and persists a change', async () => {
+      getConfig.mockResolvedValueOnce({ ...BASE_CONFIG, num_cores: 4 })
+      setConfig.mockClear()
+      const wrapper = shallowMount(App)
+      await flushPromises()
+
+      const bar = wrapper.find('header.topbar').element
+      const order = [...bar.querySelectorAll('[data-testid="cores-bar"], [data-testid="solver-chip"]')]
+        .map((el) => el.dataset.testid)
+      expect(order).toEqual(['cores-bar', 'solver-chip'])
+      expect(wrapper.vm.numCores).toBe(4)
+      expect(setConfig).not.toHaveBeenCalledWith(expect.objectContaining({ numCores: expect.anything() }))
+
+      wrapper.vm.numCores = 2
+      await flushPromises()
+      expect(setConfig).toHaveBeenCalledWith({ numCores: 2 })
+    })
+
+    it('is invalid above 1 when the interpreter has no MPI launcher', async () => {
+      getConfig.mockResolvedValueOnce({ ...BASE_CONFIG, num_cores: 4, mpiexec_available: false })
+      const wrapper = shallowMount(App)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="cores-input"]').attributes('invalid')).toBe('true')
+    })
+  })
 })
 
 // Regression for #84: switching the backend solver must update the LOCAL-SA

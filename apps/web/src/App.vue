@@ -541,6 +541,12 @@ const compilerAlternatives = computed(() =>
 // UQ reproducible. Persisted server-side via /api/config, so it survives a restart.
 const seed = ref(null)
 
+// Cores (mpiexec -n N) every run uses unless its panel overrides them under Advanced
+// settings; a workflow run always uses them. Top bar; persisted server-side like the seed.
+const numCores = ref(1)
+// The top bar's Cores need an MPI launcher.
+const coresBarInvalid = computed(() => (numCores.value || 1) > 1 && !mpiexecAvailable.value)
+
 // Where the "Edit" button sends a study (Settings popup, developer setting).
 // Blank = the production PhLynx that `lib/examples.js` names. Persisted
 // server-side via /api/config, so it survives a restart.
@@ -559,6 +565,8 @@ const variableMappingOpen = ref(false)
 let serverPythonPath = ''
 // Same guard for the seed: hydrating it must not immediately POST it back.
 let serverSeed = null
+// And for the cores.
+let serverNumCores = 1
 // And for the PhLynx URL.
 let serverPhlynxUrl = ''
 
@@ -581,6 +589,8 @@ function applyConfigPayload(c) {
   serverPythonPath = pythonPath.value
   seed.value = c.seed ?? null
   serverSeed = seed.value
+  numCores.value = c.num_cores ?? 1
+  serverNumCores = numCores.value
   phlynxUrl.value = c.phlynx_url ?? ''
   serverPhlynxUrl = phlynxUrl.value
   moduleLibraryDirs.value = [...(c.module_library_dirs ?? [])]
@@ -626,6 +636,18 @@ watch(seed, async (s) => {
   try {
     serverSeed = s
     await setConfig({ seed: s == null ? '' : s })
+  } catch {
+    /* keep the in-session choice even if persisting fails */
+  }
+})
+
+// Persist the global cores; a blank field means 1.
+watch(numCores, async (n) => {
+  const cores = Math.max(1, Number(n) || 1)
+  if (cores === serverNumCores) return
+  try {
+    serverNumCores = cores
+    await setConfig({ numCores: cores })
   } catch {
     /* keep the in-session choice even if persisting fails */
   }
@@ -886,12 +908,16 @@ const FORM_RUNS = {
 // Each form's props: what its tab gives it.
 const configureFormProps = computed(() => ({
   calibration: { defaults: calibDefaults.value, adAvailable: adAvailable.value,
-    gradientSources: gradientSources.value, mpiexecAvailable: mpiexecAvailable.value },
+    gradientSources: gradientSources.value, mpiexecAvailable: mpiexecAvailable.value,
+    globalCores: numCores.value || 1 },
   sensitivity: { defaults: saDefaults.value, adAvailable: adAvailable.value,
     gradientSources: localGradientSources.value, mpiexecAvailable: mpiexecAvailable.value,
+    globalCores: numCores.value || 1,
     predictionFeatureCount: predictionFeatureCount.value },
-  uq: { defaults: uqDefaults.value, mpiexecAvailable: mpiexecAvailable.value },
+  uq: { defaults: uqDefaults.value, mpiexecAvailable: mpiexecAvailable.value,
+    globalCores: numCores.value || 1 },
   emulation: { defaults: emuDefaults.value, mpiexecAvailable: mpiexecAvailable.value,
+    globalCores: numCores.value || 1,
     predictionFeatureCount: predictionFeatureCount.value },
   identifiability: { defaults: iaDefaults.value },
   reduction: { defaults: iaDefaults.value, sobolRuns: sobolRuns.value },
@@ -3888,6 +3914,24 @@ watch(() => obs.obsData.value, scheduleRun)
       <!-- Shared Python interpreter for calibration / sensitivity / UQ runs.
            Not a <label>: two controls (Select + browse Button) would make label
            clicks forward to the button and hijack the dropdown. -->
+      <!-- Cores every run uses unless a panel overrides them (Advanced settings). -->
+      <label
+        class="cores-bar"
+        data-testid="cores-bar"
+        :title="coresBarInvalid
+          ? 'No MPI launcher for the selected interpreter: runs need 1 core, or an interpreter marked MPI ✓'
+          : 'mpiexec -n N for every run; a panel can override it under Advanced settings'"
+      >
+        <span class="py-label">Cores</span>
+        <InputNumber
+          v-model="numCores"
+          :min="1"
+          :max="256"
+          size="small"
+          :invalid="coresBarInvalid"
+          data-testid="cores-input"
+        />
+      </label>
       <!-- The solver every run uses (Settings): said here because it decides what a run is
            (which backends, which gradients, whether a model is regenerated), and it is
            otherwise only visible with the Settings dialog open. -->
@@ -4115,6 +4159,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :defaults="emuDefaults"
             :can-run="canCalibrate"
             :mpiexec-available="mpiexecAvailable"
+            :global-cores="numCores || 1"
             :lines="emu.lines.value"
             :state="emu.state.value"
             :error="emu.error.value"
@@ -4159,6 +4204,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :defaults="saDefaults"
             :can-run="canCalibrate"
             :mpiexec-available="mpiexecAvailable"
+            :global-cores="numCores || 1"
             :ad-available="adAvailable"
             :gradient-sources="localGradientSources"
             :prediction-feature-count="predictionFeatureCount"
@@ -4177,6 +4223,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :can-run="canCalibrate"
             :fits="calibrationFits"
             :mpiexec-available="mpiexecAvailable"
+            :global-cores="numCores || 1"
             :ad-available="adAvailable"
             :gradient-sources="gradientSources"
             :lines="calib.lines.value"
@@ -4195,6 +4242,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :defaults="uqDefaults"
             :can-run="canCalibrate"
             :mpiexec-available="mpiexecAvailable"
+            :global-cores="numCores || 1"
             :lines="uq.lines.value"
             :state="uq.state.value"
             :error="uq.error.value"
@@ -4284,6 +4332,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :working-dir="workingDir"
           :module-library-dirs="moduleLibraryDirs"
           :mpiexec-available="mpiexecAvailable"
+          :global-cores="numCores || 1"
           :provenance="wf.provenance.value"
           @open-workflow="(path) => onOpenWorkflow({ path })"
           @new-workflow="wf.newWorkflow()"
@@ -5383,6 +5432,15 @@ watch(() => obs.obsData.value, scheduleRun)
 }
 .spacer {
   flex: 1;
+}
+.cores-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-right: 0.6rem;
+}
+.cores-bar :deep(.p-inputnumber-input) {
+  width: 3.5rem;
 }
 .solver-chip {
   display: flex;

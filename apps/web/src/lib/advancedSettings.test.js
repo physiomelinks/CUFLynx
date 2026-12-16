@@ -12,19 +12,17 @@ describe('advancedSettings', () => {
     }
   })
 
-  it('keeps Cores a standard setting on every tab (Finbar, 2026-11-20)', () => {
-    for (const [tab, entry] of Object.entries(ADVANCED)) {
-      if (tab === 'about') continue
-      expect(entry.cuflynx, tab).not.toContain('num_cores')
-      expect(entry.ca, tab).not.toContain('num_cores')
+  it("puts a panel's Cores under Advanced settings: the top bar's Cores is the usual one (T-1048)", () => {
+    for (const tab of ['calibration', 'sensitivity', 'uq']) {
+      expect(isAdvanced(tab, { name: 'num_cores', own: true }), tab).toBe(true)
     }
   })
 
   it('a setting not in the table is standard, so a new CA option is too', () => {
     const items = [{ name: 'num_calls_to_function' }, { name: 'num_elite' },
-      { name: 'an_option_ca_adds_later' }, { name: 'num_cores', own: true }]
+      { name: 'an_option_ca_adds_later' }, { name: 'start_from', own: true }]
     const { standard, advanced } = splitSettings('calibration', items)
-    expect(standard.map((i) => i.name)).toEqual(['num_calls_to_function', 'an_option_ca_adds_later', 'num_cores'])
+    expect(standard.map((i) => i.name)).toEqual(['num_calls_to_function', 'an_option_ca_adds_later', 'start_from'])
     expect(advanced.map((i) => i.name)).toEqual(['num_elite'])
   })
 
