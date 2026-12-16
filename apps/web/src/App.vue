@@ -18,7 +18,7 @@ import WorkflowView from './components/WorkflowView.vue'
 import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
-import { PANEL_KINDS, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
+import { PANEL_KINDS, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { workflowFigures } from './lib/workflowFigures'
 import EditObsDataDialog from './components/EditObsDataDialog.vue'
 import EditVariableMappingDialog from './components/EditVariableMappingDialog.vue'
@@ -901,7 +901,9 @@ const configureArrows = computed(() => {
   const out = []
   for (const key of ['start_from', 'result_from', 'params_for_id_from', 'emulator_from',
     'sensitivity_from', 'fixed_from', 'priors_from']) {
-    for (const v of [].concat(step[key] ?? [])) {
+    const values = key === 'fixed_from' ? fixedFromEntries(step, workflowFileSteps.value)
+      : [].concat(step[key] ?? [])
+    for (const v of values) {
       out.push({ key, source: typeof v === 'string' ? v : (v.step ?? v.from ?? '') })
     }
   }
@@ -4242,6 +4244,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :layout="wf.described.value?.layout ?? null"
           :link-kinds="wf.described.value?.link_kinds ?? {}"
           :fixed-parameters="!!wf.described.value?.fixed_parameters"
+          :fixed-all="!!wf.described.value?.fixed_all"
           :editor="workflowEditor"
           :step-kinds="wf.described.value?.step_kinds ?? []"
           :draft-panels="Object.keys(PANEL_REFS)"
