@@ -532,11 +532,11 @@ export function useWorkflow(options = {}) {
   }
 
   async function run({ fromStep = '', only = '', toStep = '', staleOnly = false,
-    writeCalibrated = false } = {}) {
+    numCores = null, writeCalibrated = false } = {}) {
     resetJob()
     jobState.value = 'running'
     try {
-      const { job_id } = await runWorkflow({ fromStep, only, toStep, staleOnly,
+      const { job_id } = await runWorkflow({ fromStep, only, toStep, staleOnly, numCores,
         writeCalibrated })
       jobId = job_id
       await poll()
