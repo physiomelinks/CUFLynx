@@ -1,6 +1,6 @@
 import { ref, computed, watch } from 'vue'
 import { figureFunction } from '../lib/workflowFigures'
-import { runTargetFor, targetAfterRun } from '../lib/workflowTarget'
+import { fixedFromEntries, runTargetFor, targetAfterRun } from '../lib/workflowTarget'
 import {
   cancelWorkflow,
   closeWorkflow,
@@ -231,7 +231,7 @@ export function workflowTabs(described) {
     calibrates: s.calibrates ?? [],
     // CA's plan names every value a step is given ({from_step, model_name, in_step});
     // the file alone only names the steps.
-    fixedFrom: (s.fixed_from ?? []).map((f) => (typeof f === 'string' ? { from_step: f } : f)),
+    fixedFrom: fixedFromEntries(s, fileSteps).map((f) => (typeof f === 'string' ? { from_step: f } : f)),
     priorsFrom: (s.priors_from ?? []).map((p) =>
       typeof p === 'string' ? { step: p, kind: 'mvnormal' } : p,
     ),

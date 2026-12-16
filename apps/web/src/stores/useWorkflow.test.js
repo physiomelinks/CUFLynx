@@ -98,6 +98,12 @@ beforeEach(() => {
 })
 
 describe('workflowTabs', () => {
+  it('lists the steps a "fixed_from": "all" names when only the file is read', () => {
+    const tabs = workflowTabs({ loaded: true, workflow: { steps: [
+      { id: 'a' }, { id: 'b', kind: 'set' }, { id: 't', fixed_from: 'all' }] } })
+    expect(tabs.find((x) => x.id === 't').fixedFrom).toEqual([{ from_step: 'a' }, { from_step: 'b' }])
+  })
+
   it('marks each step\'s kind and what it takes, and gives a reduction no model tab', () => {
     const tabs = workflowTabs({
       loaded: true,

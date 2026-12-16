@@ -523,6 +523,7 @@ class WorkflowManager:
         except (ImportError, AttributeError):
             out["link_kinds"] = {}
         out["fixed_parameters"] = workflow_layout.fixed_parameters_supported()
+        out["fixed_all"] = workflow_layout.fixed_all_supported()
         out["step_kinds"] = workflow_layout.step_kinds()
         out["manual_reduction"] = workflow_layout.manual_reduction_supported()
         if out["workflow"].get("steps") == []:
