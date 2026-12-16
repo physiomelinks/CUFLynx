@@ -22,6 +22,8 @@ const props = defineProps({
   // False when no MPI launcher is available for the current interpreter: Cores>1 is
   // marked invalid and the run is blocked until it's set back to 1.
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores, which the form's blank Cores stands for.
+  globalCores: { type: Number, default: 1 },
   // How many of the obs_data's prediction_items carry an operation -- the ones
   // "Include prediction items" can turn into features. 0 disables the box.
   predictionFeatureCount: { type: Number, default: 0 },
@@ -71,6 +73,7 @@ function onRun(coresInvalid, buildSettings, which = null) {
       :ad-available="adAvailable"
       :gradient-sources="gradientSources"
       :mpiexec-available="mpiexecAvailable"
+      :global-cores="globalCores"
       :prediction-feature-count="predictionFeatureCount"
       @change="(s) => emit('change', s)"
     >

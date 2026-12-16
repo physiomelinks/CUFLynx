@@ -32,6 +32,8 @@ const props = defineProps({
   state: { type: String, default: 'idle' },
   error: { type: String, default: '' },
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores, which the form's blank Cores stands for.
+  globalCores: { type: Number, default: 1 },
   /** CA's emulator_metadata.json for the trained emulator, or null. */
   metadata: { type: Object, default: null },
   /** Per-feature {label, r2, rmse} rows derived from it. */
@@ -330,6 +332,7 @@ function onRun(coresInvalid, buildSettings, which = null) {
         ref="form"
         :defaults="defaults"
         :mpiexec-available="mpiexecAvailable"
+        :global-cores="globalCores"
         :reusable="reusable"
         :prediction-feature-count="predictionFeatureCount"
         @change="(s) => emit('change', s)"

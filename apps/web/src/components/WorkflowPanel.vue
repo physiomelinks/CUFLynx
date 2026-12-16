@@ -12,7 +12,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { KIND_WORDS, SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { errorMessage, exportWorkflow } from '../lib/api'
 import Button from 'primevue/button'
-import InputNumber from 'primevue/inputnumber'
 import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Textarea from 'primevue/textarea'
@@ -48,6 +47,8 @@ const props = defineProps({
   workingDir: { type: String, default: '' },
   moduleLibraryDirs: { type: Array, default: () => [] },
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores, which a workflow run uses.
+  globalCores: { type: Number, default: 1 },
   // The run's provenance ({svg, graph} URLs), once CA has written it.
   provenance: { type: Object, default: null },
   // Set the workflow's description (async; '' when done, else why not); null: not editable.
@@ -74,7 +75,6 @@ function duration(seconds) {
 }
 
 const path = ref('')
-const numCores = ref(1)
 const browseFile = ref(false)
 const browseRun = ref(false)
 const showLog = ref(false)
@@ -246,7 +246,7 @@ async function saveDescriptionDraft() {
   if (!descError.value) descDraft.value = null
 }
 
-const coresInvalid = computed(() => numCores.value > 1 && !props.mpiexecAvailable)
+const coresInvalid = computed(() => props.globalCores > 1 && !props.mpiexecAvailable)
 
 // The target as CA reads it, and whether it is an external Python model.
 const target = computed(() => props.described?.plan?.target ?? workflow.value.target ?? null)
@@ -330,7 +330,7 @@ function run(which = {}) {
   }
   pendingRun.value = null
   const { anyway, ...asked } = which
-  emit('run', { ...asked, numCores: numCores.value || 1, writeCalibrated: writeCalibrated.value })
+  emit('run', { ...asked, writeCalibrated: writeCalibrated.value })
 }
 
 function fmt(value) {
@@ -398,25 +398,13 @@ const progressText = computed(() => {
                 size="small"
                 class="wf-split-more"
                 aria-label="More ways to run"
-                title="Cores, writing the calibrated values, and runs of part of the workflow"
+                title="Writing the calibrated values, and runs of part of the workflow"
                 aria-haspopup="menu"
                 :aria-expanded="runMenu"
                 data-testid="workflow-run-more"
                 @click="runMenu = !runMenu"
               />
               <div v-if="runMenu" class="wf-run-menu" data-testid="workflow-run-menu">
-                <div class="wf-run">
-                  <label class="wf-label" for="wf-cores">Cores</label>
-                  <InputNumber
-                    v-model="numCores"
-                    input-id="wf-cores"
-                    :min="1"
-                    :max="256"
-                    size="small"
-                    :invalid="coresInvalid"
-                    :title="coresInvalid ? 'No mpiexec for the selected interpreter: run on one core' : ''"
-                  />
-                </div>
                 <label class="wf-check" :title="calibratedTitle">
                   <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
                   Write calibrated values
@@ -1072,10 +1060,6 @@ const progressText = computed(() => {
   color: var(--p-red-500, #e84a5f);
   font-size: 0.75rem;
 }
-.wf-label {
-  font-size: 0.75rem;
-  opacity: 0.8;
-}
 .wf-row {
   display: flex;
   flex-wrap: wrap;
@@ -1166,11 +1150,6 @@ const progressText = computed(() => {
 .wf-state[data-state='failed'] {
   color: #e84a5f;
 }
-.wf-run {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
 .wf-details-toggle {
   flex-shrink: 0;
 }
@@ -1222,9 +1201,6 @@ const progressText = computed(() => {
   background: var(--p-content-background, #1e1e1e);
   box-shadow: 0 4px 14px rgb(0 0 0 / 25%);
   white-space: nowrap;
-}
-.wf-run-menu :deep(.p-inputnumber-input) {
-  width: 4rem;
 }
 .wf-run-menu .wf-check {
   margin: 0;

@@ -28,6 +28,8 @@ const props = defineProps({
   // would then silently run on one core, so we mark the Cores field invalid and
   // block the run until it's set back to 1.
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores: what a run uses when this form's Cores is left blank.
+  globalCores: { type: Number, default: 1 },
   // How many of the obs_data's prediction_items carry an operation -- the ones
   // "Include prediction items" can turn into features. 0 disables the box.
   predictionFeatureCount: { type: Number, default: 0 },
@@ -45,7 +47,8 @@ const emit = defineEmits(['change'])
 // new CA sensitivity options surface automatically.
 const settings = reactive({
   method: 'sobol',
-  num_cores: 1,
+  // Cores override (mpiexec -n N); null: the top bar's Cores (the server resolves it).
+  num_cores: null,
   // Local (derivative-based) options:
   gradient_method: 'FD',
   rel_step: 0.01,
@@ -241,6 +244,7 @@ const settingItems = computed(() => [
 
 /** Whether a setting differs from its default (CA's default for its options). */
 function settingChanged(item) {
+  if (item.name === 'num_cores') return settings.num_cores != null
   if (item.own) return item.name === 'rel_step' && differs(settings.rel_step, props.defaults.rel_step)
   return differs(optionValues[item.name], currentDefault(item, settings.DEBUG))
 }
@@ -248,7 +252,7 @@ function settingChanged(item) {
 // launcher is available. Otherwise the field is invalid (the panel blocks the run).
 const coresInvalid = computed(
   () =>
-    !props.forStep && !isLocal.value && !props.mpiexecAvailable && Number(settings.num_cores) > 1,
+    !props.forStep && !isLocal.value && !props.mpiexecAvailable && Number(settings.num_cores ?? props.globalCores) > 1,
 )
 
 
@@ -283,6 +287,7 @@ defineExpose({ applySettings, buildSettings, coresInvalid, settings, optionValue
                 :min="1"
                 :max="64"
                 size="small"
+                :placeholder="`${globalCores} (top bar)`"
                 :invalid="coresInvalid"
                 data-testid="sa-cores"
               />
