@@ -1314,6 +1314,8 @@ export async function runWorkflow({
   toStep = '',
   // Run what's left: the steps not run, or whose inputs changed since
   staleOnly = false,
+  // null: the top bar's Cores (the server's num_cores)
+  numCores = null,
   writeCalibrated = false,
 } = {}) {
   const { data } = await axios.post(url('/api/workflow/run'), {
@@ -1321,6 +1323,7 @@ export async function runWorkflow({
     from_step: fromStep,
     only,
     to_step: toStep,
+    ...(numCores != null ? { num_cores: numCores } : {}),
     write_calibrated: writeCalibrated,
   })
   return data
