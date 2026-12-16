@@ -965,6 +965,20 @@ def fixed_parameters_supported() -> bool:
     return any(s.get("type") == "object" or "$ref" in s for s in shapes)
 
 
+def fixed_all_supported() -> bool:
+    """Whether this CA takes ``"fixed_from": "all"`` (every earlier step whose values reach
+    the target), read from its workflow schema."""
+    try:
+        spec = ca_import("calibration_workflow.spec")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(spec.__file__)))
+        with open(os.path.join(root, "schemas", "calibration_workflow.schema.json")) as fh:
+            schema = json.load(fh)
+        shapes = schema["$defs"]["step"]["properties"]["fixed_from"].get("anyOf") or []
+    except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return any(s.get("const") == study_workflow.FIXED_FROM_ALL for s in shapes)
+
+
 def _entry(source: str, key: str, options: dict | None):
     """A list key's entry for ``source``: the bare id, or an object with its options."""
     options = {k: v for k, v in (options or {}).items() if v not in (None, "", [])}
@@ -1005,6 +1019,17 @@ def _with_link(raw: dict, source: str, target: str, key: str, options: dict | No
             # the log posterior (or samples one), CA's rule
             settings = step.setdefault("settings", {})
             settings.setdefault("optimiser_options", {})["objective_function"] = "likelihood"
+        if key == "fixed_from":
+            every = (options or {}).get("all")
+            options = {k: v for k, v in (options or {}).items() if k != "all"}
+            if every:  # every earlier step's values, those added later too
+                step[key] = study_workflow.FIXED_FROM_ALL
+                return raw
+            if step.get(key) == study_workflow.FIXED_FROM_ALL:
+                if every is None and not options \
+                        and source in study_workflow.fixed_from_all(raw["steps"], target):
+                    return raw  # "all" already fixes every value of it
+                step[key] = study_workflow.fixed_from_all(raw["steps"], target)
         entries = [e for e in step.get(key) or [] if study_workflow._list_ref(e) != source]
         entries.append(_entry(source, key, options))
         step[key] = entries
@@ -1074,8 +1099,11 @@ def remove_link(workflow_path: str, source: str, target: str, key: str) -> None:
         return
     raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
     step = next((s for s in raw.get("steps") or [] if s["id"] == target), None)
-    if step is None or (key, source) not in study_workflow.references(step):
+    if step is None or (key, source) not in study_workflow.references(step, steps=raw["steps"]):
         raise StudyWorkflowError(f"{target!r} does not take {key} from {source!r}")
+    if key == "fixed_from" and step[key] == study_workflow.FIXED_FROM_ALL:
+        # the other steps "all" names stay fixed, as a list
+        step[key] = study_workflow.fixed_from_all(raw["steps"], target)
     study_workflow._replace_ref(step, key, source, None)
     if step.get(key) == []:
         step.pop(key)

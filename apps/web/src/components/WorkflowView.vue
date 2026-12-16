@@ -72,6 +72,8 @@ const props = defineProps({
   layout: { type: Object, default: null },
   linkKinds: { type: Object, default: () => ({}) },
   fixedParameters: { type: Boolean, default: false },
+  // Whether this CA takes `"fixed_from": "all"`.
+  fixedAll: { type: Boolean, default: false },
   // The chart's edits (useWorkflow): {link, unlink, place, placeMany, addDraft, makeSweep,
   // makeFigure, chooseDraft, deleteDraft, ...}, each async; '' when done, else why not
   // (addDraft: the id); figureFunctions: what a figure box can draw; openFigureScript,
@@ -939,6 +941,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :link-kinds="linkKinds"
           :pending-links="layout?.links ?? []"
           :fixed-parameters="fixedParameters"
+          :fixed-all="fixedAll"
           :save="(a) => editor ? editor.link(a) : Promise.resolve('editing is not available')"
           :remove="(a) => editor ? editor.unlink(a) : Promise.resolve('editing is not available')"
           :busy="busy || running"
