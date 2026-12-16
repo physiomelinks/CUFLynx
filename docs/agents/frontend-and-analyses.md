@@ -30,6 +30,13 @@ Agent reference, linked from `CLAUDE.md`. Read the section you need.
   obs_data rather than in the CellML. `/api/models/upload` returns it as
   `protocol_obs_data`; `FileImport.vue` adopts it only when the user has no
   obs_data of their own, so a hand-written one is never replaced by a derived one
+- **Trace plots** (`lib/plot.js` block "slide-35 trace plots", `PlotPanel.vue`,
+  `App.vue` `plotGroups`): each experiment's trace cell carries a collapsible
+  controlled strip (one small chart per changing input), grey phase shading from
+  the sub-experiment windows (labels from `protocol_info.subexperiment_labels`,
+  else the varying inputs), ±1 std bands, and legend/heading sources from
+  `data_reference`. The same rules live in CA's
+  `libcuflynx/param_id/trace_plot_rules.py` for its static plots: change both together
 - `scripts/package.py` — build the desktop app, a folder per OS (see below)
 - `apps/desktop/app.py` — pywebview shell; `packaging/cuflynx.spec` — PyInstaller spec
 - `README.md` — user-facing quick start

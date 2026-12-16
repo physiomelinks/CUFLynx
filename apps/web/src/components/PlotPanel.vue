@@ -13,8 +13,9 @@ import {
   ScatterController,
   LineController,
   Tooltip,
+  Filler,
 } from 'chart.js'
-import { buildChartData, buildFeatureChartData } from '../lib/plot'
+import { buildChartData, buildFeatureChartData, phaseLabelShown } from '../lib/plot'
 import { renderMath } from '../lib/math'
 import { fmtSci, fmtAxisTick, fmtSigFigs } from '../lib/format'
 
@@ -25,7 +26,50 @@ ChartJS.register(
   ScatterController,
   LineController,
   Tooltip,
+  Filler,
 )
+
+/**
+ * Shades and labels an experiment's phases (`plotGroups`' `phaseSpans`) behind the
+ * data, a dotted line at each boundary. Options `plugins.phases`: `{ spans, labels }`,
+ * spans in displayed x units.
+ */
+const phasesPlugin = {
+  id: 'phases',
+  beforeDatasetsDraw(chart, _args, opts) {
+    const spans = opts?.spans ?? []
+    if (!spans.length) return
+    const { ctx, chartArea: a, scales } = chart
+    const px = (v) => scales.x.getPixelForValue(v)
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(a.left, a.top, a.right - a.left, a.bottom - a.top)
+    ctx.clip()
+    ctx.fillStyle = 'rgba(128, 128, 128, 0.13)'
+    for (const s of spans) if (s.shaded) ctx.fillRect(px(s.lo), a.top, px(s.hi) - px(s.lo), a.bottom - a.top)
+    ctx.strokeStyle = 'rgba(128, 128, 128, 0.7)'
+    ctx.lineWidth = 1
+    ctx.setLineDash([2, 3])
+    for (const s of spans.slice(1)) {
+      ctx.beginPath()
+      ctx.moveTo(px(s.lo), a.top)
+      ctx.lineTo(px(s.lo), a.bottom)
+      ctx.stroke()
+    }
+    if (opts.labels) {
+      ctx.fillStyle = 'rgba(128, 128, 128, 1)'
+      ctx.font = '11px sans-serif'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'top'
+      for (const s of spans) {
+        const l = Math.max(px(s.lo), a.left)
+        const r = Math.min(px(s.hi), a.right)
+        if (phaseLabelShown(r - l, a.right - a.left, ctx.measureText(s.label).width)) ctx.fillText(s.label, (l + r) / 2, a.top + 3)
+      }
+    }
+    ctx.restore()
+  },
+}
 
 const props = defineProps({
   // model unit -> [{ unit, factor }]: the common units the converter offers (#136)
@@ -49,6 +93,12 @@ const props = defineProps({
   // constant's reference line be drawn only across the sub-experiment its
   // operation reduced (#347); empty means "one window", as before.
   subexpTimes: { type: Array, default: () => [] },
+  // The experiment's controlled inputs (`controlledSeries`), on this trace's time
+  // axis, and their one-line summary: a strip above the plot, collapsed until clicked.
+  controls: { type: Array, default: () => [] },
+  controlSummary: { type: String, default: '' },
+  // The experiment's phases (`phaseSpans`), shaded and labelled behind the traces.
+  phases: { type: Array, default: () => [] },
   title: { type: String, default: '' },
   varLabel: { type: String, default: '' },
   // CellML units for the plotted variable and for the x axis (#125), shown
@@ -278,6 +328,50 @@ function switchAxes() {
 let appliedWidth = null
 let naturalWidth = 0
 
+// The trace's x range and y-axis width as drawn, so the controlled strip's plot area
+// lines up with it.
+const traceAxis = ref({ min: null, max: null, yWidth: 0 })
+function noteXRange(scale) {
+  const { min, max } = scale
+  if (traceAxis.value.min !== min || traceAxis.value.max !== max) traceAxis.value = { ...traceAxis.value, min, max }
+}
+
+const controlsOpen = ref(false)
+const fx = () => xAxis.conversion.value?.factor || 1
+const shownPhases = computed(() => props.phases.map((s) => ({ ...s, lo: s.lo * fx(), hi: s.hi * fx() })))
+// The inputs that change get a chart each; the held ones are named in the summary.
+const changingControls = computed(() =>
+  props.controls.filter((c) => c.values.some((v) => v !== c.values[0])),
+)
+function controlData(c) {
+  return {
+    datasets: [{
+      label: c.label,
+      data: c.time.map((t, i) => ({ x: t * fx(), y: c.values[i] })),
+      borderColor: '#a142f4',
+      borderWidth: 1.5,
+      pointRadius: 0,
+      tension: 0,
+    }],
+  }
+}
+const controlOptions = computed(() => ({
+  responsive: true,
+  maintainAspectRatio: false,
+  animation: false,
+  scales: {
+    x: { type: 'linear', min: traceAxis.value.min ?? undefined, max: traceAxis.value.max ?? undefined, ticks: { display: false } },
+    y: {
+      type: 'linear',
+      ticks: { ...sciTicks, maxTicksLimit: 3 },
+      afterFit: (scale) => {
+        if (traceAxis.value.yWidth > scale.width) scale.width = traceAxis.value.yWidth
+      },
+    },
+  },
+  plugins: { legend: { display: false }, tooltip: { enabled: true }, phases: { spans: shownPhases.value, labels: false } },
+}))
+
 /**
  * Report this plot's natural y-axis width and adopt the shared one (#145).
  *
@@ -287,6 +381,8 @@ let naturalWidth = 0
  */
 function fitYAxis(scale) {
   if (scale.width !== appliedWidth) naturalWidth = scale.width
+  const width = Math.max(naturalWidth, props.alignWidth)
+  if (traceAxis.value.yWidth !== width) traceAxis.value = { ...traceAxis.value, yWidth: width }
   emit('axis-width', naturalWidth)
   // Widen only. Never below what this plot's own labels need, or they clip.
   if (props.alignWidth > naturalWidth) {
@@ -332,16 +428,20 @@ const chartOptions = computed(() => ({
         ? { afterBuildTicks: fixedTicks(chartData.value.xTicks, xAxis.conversion.value?.factor || 1) }
         : {}),
       ...scaledRange(chartData.value.xRange, xAxis.conversion.value?.factor || 1),
+      afterFit: noteXRange,
     },
     y: {
       type: 'linear',
       ticks: sciTicks,
       afterFit: fitYAxis,
+      // headroom for the phase labels
+      ...(props.phases.length ? { grace: '10%' } : {}),
       ...scaledRange(chartData.value.yRange, yAxis.conversion.value?.factor || 1, true),
     },
   },
   plugins: {
     legend: { display: false },
+    phases: { spans: shownPhases.value, labels: true },
     tooltip: {
       // An error bar is part of its point, which reports the std.
       filter: (item) => !item.dataset?.decoration,
@@ -365,6 +465,8 @@ const chartOptions = computed(() => ({
 
 defineExpose({
   chartData,
+  controlOptions,
+  traceAxis,
   displayData,
   chartOptions,
   originalUnit,
@@ -455,6 +557,27 @@ defineExpose({
         ✕
       </button>
     </div>
+    <div v-if="controls.length" class="plot-controls" data-testid="plot-controls">
+      <button
+        type="button"
+        class="controls-toggle"
+        data-testid="plot-controls-toggle"
+        :aria-expanded="controlsOpen"
+        :title="controlSummary"
+        @click="controlsOpen = !controlsOpen"
+      >
+        <span aria-hidden="true">{{ controlsOpen ? '▾' : '▸' }}</span>
+        Controlled ({{ controls.length }}):
+        <span class="controls-summary" data-testid="plot-controls-summary">{{ controlSummary }}</span>
+      </button>
+      <template v-if="controlsOpen">
+        <div v-for="c in changingControls" :key="c.qname" class="controls-chart" data-testid="plot-controls-chart">
+          <span class="controls-name">{{ c.label }}</span>
+          <Line :data="controlData(c)" :options="controlOptions" :plugins="[phasesPlugin]" />
+        </div>
+        <p v-if="!changingControls.length" class="controls-held">Every input is held through the experiment.</p>
+      </template>
+    </div>
     <div class="chart-wrap">
       <!--
         Remount the chart when the maximize state changes (issue #115): Chart.js
@@ -468,6 +591,7 @@ defineExpose({
         :key="maximized ? 'maximized' : 'normal'"
         :data="displayData"
         :options="chartOptions"
+        :plugins="[phasesPlugin]"
       />
     </div>
     <!--
@@ -594,8 +718,12 @@ defineExpose({
     <ul class="legend" data-testid="legend">
       <li v-for="(d, i) in legendDatasets" :key="i" class="legend-item">
         <svg class="swatch" width="22" height="10" aria-hidden="true">
+          <g v-if="d.legendStyle === 'band'">
+            <rect x="1" y="0" width="20" height="10" :fill="d.borderColor" fill-opacity="0.25" />
+            <line x1="1" y1="5" x2="21" y2="5" :stroke="d.borderColor" stroke-width="2" stroke-dasharray="4 2" />
+          </g>
           <circle
-            v-if="d.legendStyle === 'point'"
+            v-else-if="d.legendStyle === 'point'"
             cx="11"
             cy="5"
             r="3.5"
@@ -652,6 +780,42 @@ defineExpose({
   align-items: center;
   gap: 0.4rem;
   margin: 0 0 0.25rem;
+}
+.plot-controls {
+  margin: 0 0 0.25rem;
+  font-size: 0.75rem;
+}
+.controls-toggle {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--p-content-border-color, rgba(128, 128, 128, 0.3));
+  border-radius: 3px;
+  background: rgba(128, 128, 128, 0.08);
+  color: inherit;
+  cursor: pointer;
+  padding: 0.15rem 0.4rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.controls-summary {
+  opacity: 0.85;
+}
+.controls-chart {
+  position: relative;
+  height: 70px;
+}
+.controls-name {
+  position: absolute;
+  right: 0.3rem;
+  top: 0;
+  opacity: 0.7;
+  font-size: 0.7rem;
+}
+.controls-held {
+  margin: 0.2rem 0 0;
+  opacity: 0.7;
 }
 .plot-tag {
   font-size: 0.65rem;

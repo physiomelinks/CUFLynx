@@ -851,3 +851,66 @@ describe('PlotPanel feature cells', () => {
     expect(y.suggestedMin).toBeUndefined()
   })
 })
+
+// T-1065: the experiment's controlled inputs as a collapsed strip above the trace,
+// its phases behind it.
+describe('controlled strip and phases', () => {
+  const controls = [
+    { qname: 'lumen/v_Glc', label: 'lumen/v_Glc', time: [0, 1, 1, 2], values: [0, 0, 5, 5] },
+    { qname: 'enterocyte/c_Na_init', label: 'enterocyte/c_Na_init', time: [0, 2], values: [12, 12] },
+  ]
+  const phases = [
+    { lo: 0, hi: 1, label: 'rest', shaded: true },
+    { lo: 1, hi: 2, label: 'v_Glc 5', shaded: false },
+  ]
+  const mountStrip = (props = {}) =>
+    mount(PlotPanel, {
+      props: { simResult, controls, controlSummary: 'v_Glc 0 → 5 at t = 1; held: c_Na_init 12 mM', phases, ...props },
+      global: { stubs },
+    })
+  const lines = (w) => w.findAllComponents({ name: 'Line' })
+
+  it('is collapsed to one summary line by default', () => {
+    const wrapper = mountStrip()
+    const toggle = wrapper.get('[data-testid="plot-controls-toggle"]')
+    expect(toggle.text()).toContain('Controlled (2):')
+    expect(toggle.text()).toContain('v_Glc 0 → 5 at t = 1; held: c_Na_init 12 mM')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-testid="plot-controls-chart"]').exists()).toBe(false)
+    expect(lines(wrapper)).toHaveLength(1)
+  })
+
+  it('expands to a chart of each input that changes, on the trace\'s x range', async () => {
+    const wrapper = mountStrip()
+    wrapper.vm.traceAxis.min = -1
+    wrapper.vm.traceAxis.max = 3
+    await wrapper.get('[data-testid="plot-controls-toggle"]').trigger('click')
+    const charts = wrapper.findAll('[data-testid="plot-controls-chart"]')
+    expect(charts).toHaveLength(1)
+    expect(charts[0].text()).toContain('lumen/v_Glc')
+    const strip = lines(wrapper)[0].vm.$attrs
+    expect(strip.data.datasets[0].data).toEqual([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 5 }, { x: 2, y: 5 }])
+    expect(wrapper.vm.controlOptions.scales.x).toMatchObject({ min: -1, max: 3 })
+    // shaded like the trace, labelled only on the trace
+    expect(strip.options.plugins.phases).toEqual({ spans: phases, labels: false })
+  })
+
+  it('says so when every input is held', async () => {
+    const wrapper = mountStrip({ controls: [controls[1]] })
+    await wrapper.get('[data-testid="plot-controls-toggle"]').trigger('click')
+    expect(wrapper.text()).toContain('Every input is held through the experiment.')
+  })
+
+  it('shades and labels the phases on the trace', () => {
+    const wrapper = mountStrip()
+    expect(wrapper.vm.chartOptions.plugins.phases).toEqual({ spans: phases, labels: true })
+    expect(wrapper.vm.chartOptions.scales.y.grace).toBe('10%')
+    expect(lines(wrapper)[0].vm.$attrs.plugins.map((p) => p.id)).toEqual(['phases'])
+  })
+
+  it('draws no strip without controlled inputs', () => {
+    const wrapper = mount(PlotPanel, { props: { simResult }, global: { stubs } })
+    expect(wrapper.find('[data-testid="plot-controls"]').exists()).toBe(false)
+    expect(wrapper.vm.chartOptions.plugins.phases.spans).toEqual([])
+  })
+})

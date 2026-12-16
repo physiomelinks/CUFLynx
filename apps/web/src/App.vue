@@ -103,6 +103,10 @@ import {
   offScaleGroups,
   featureInput,
   controlledSeries,
+  controlledSummary,
+  phaseSpans,
+  dataTitle,
+  isFitted,
   buildExtraPlotCells,
   unitForVars,
   hasMixedUnits,
@@ -2459,16 +2463,13 @@ function extraCellsFor(groupKey, time, outputs, expIdx = null) {
  *
  * Every cell goes through this on its way out of `plotGroups`, so the "+"
  * affordance means the same thing on an obs-derived plot as on an added one.
- * The one exception is a `controlled` cell: it draws a params_to_change input
- * on its own synthesised time base, not the run's, so a model variable dropped
- * onto it would be plotted against the wrong x.
  *
  * An overlaid variable brings its saved-run traces (#126) with it — otherwise
  * ticking a saved run would redraw only half of a two-variable comparison.
  */
 function withUserVars(cell, outputs, expIdx = null) {
   // A feature cell plots values, not a model variable over time: nothing to add.
-  if (cell.controlled || cell.featureItems) return cell
+  if (cell.featureItems) return cell
   const added = plotVars.value[cell.key]
   const merged = withOverlayVars(cell, added, outputs, modelUnits.value)
   if (merged === cell) return { ...cell, addable: true }
@@ -3714,7 +3715,6 @@ function featureCellsFor(keyPrefix, e, skip = new Set()) {
       yUnit: g.unit,
       xLabel: input ? input.name : 'sub-experiment',
       xUnit: input ? (modelUnits.value[input.name] ?? '') : '',
-      controlled: false,
       simResult: { time: [], outputs: {} },
       featureItems: g.items,
       featureInput: input,
@@ -3723,12 +3723,13 @@ function featureCellsFor(keyPrefix, e, skip = new Set()) {
   })
 }
 
-// Plots grouped by experiment: each group has a heading and its plot cells.
-// A protocol run shows every experiment, prefixing each with the controlled
-// (params_to_change) inputs, then one plot per (experiment, variable). Data
-// items measured across experiments come first, one plot per group of them
-// against the input that varies (lib/dataItemPlots), and leave the per-experiment
-// plots they used to be split over.
+// Plots grouped by experiment: each group has a heading naming its data and its
+// plot cells. A protocol run shows every experiment, one plot per (experiment,
+// variable); each trace carries the experiment's controlled (params_to_change)
+// inputs as a collapsed strip and its phases as shading (T-1065). Data items
+// measured across experiments come first, one plot per group of them against the
+// input that varies (lib/dataItemPlots), and leave the per-experiment plots they
+// used to be split over.
 const plotGroups = computed(() => {
   if (obs.hasProtocol.value && sim.experiments.value.length) {
     const vars = obs.plotVariables.value
@@ -3744,18 +3745,11 @@ const plotGroups = computed(() => {
     )
     const groups = sim.experiments.value.map((exp, e) => {
       const cells = []
-      // Controlled inputs first, flagged so they get a "controlled" label.
-      for (const c of controlledSeries(pi, e)) {
-        cells.push({
-          key: `${e}:ctrl:${c.qname}`,
-          title: c.label,
-          varLabel: c.label,
-          yUnit: unitForVars(modelUnits.value, [c.qname]),
-          controlled: true,
-          simResult: { time: c.time, outputs: { [c.qname]: c.values } },
-          dataItems: [],
-        })
-      }
+      // On the trace's own time axis, which need not start at 0.
+      const x0 = exp.time?.[0] ?? 0
+      const controls = controlledSeries(pi, e, x0)
+      const controlSummary = controlledSummary(pi, e, { units: modelUnits.value, x0 })
+      const phases = phaseSpans(pi, e, { units: modelUnits.value, x0 })
       for (const v of vars) {
         const qnames = v.qnames ?? [v.qname]
         // The whole group's qnames: one trace can be named by several (#347).
@@ -3768,9 +3762,11 @@ const plotGroups = computed(() => {
           title: v.label,
           varLabel: v.label,
           yUnit: unitForVars(modelUnits.value, [v.qname]),
-          controlled: false,
           simResult: { time: exp.time, outputs: { [v.qname]: exp.outputs?.[v.qname] ?? [] } },
           savedSeries: savedRuns.seriesFor(v.qname, e),
+          controls,
+          controlSummary,
+          phases,
           // This experiment's sub-experiment durations, so a constant's line is
           // drawn only across the one its operation reduced (#347).
           subexpTimes: (pi?.sim_times ?? [])[e] ?? [],
@@ -3779,9 +3775,11 @@ const plotGroups = computed(() => {
       }
       cells.push(...featureCellsFor(`${e}:`, e, itemPlots.indices))
       cells.push(...extraCellsFor(`exp${e}`, exp.time, exp.outputs, e))
-      const label = labels[e]
-        ? `Experiment ${e}: ${labels[e]}`
-        : `Experiment ${e}`
+      const named = labels[e] ? `Experiment ${e}: ${labels[e]}` : `Experiment ${e}`
+      // The fitted targets' sources: a not-fitted term (sigma 1e15) names no data.
+      const fitted = (obs.obsData.value?.data_items ?? [])
+        .filter((d) => Number(d.experiment_idx ?? 0) === e && isFitted(d))
+      const label = dataTitle(named, fitted)
       return {
         key: `exp${e}`,
         expIdx: e,
@@ -3809,7 +3807,6 @@ const plotGroups = computed(() => {
       title: v.label,
       varLabel: v.label,
       yUnit: unitForVars(modelUnits.value, [v.qname]),
-      controlled: false,
       simResult: { time: sim.result.value.time, outputs: { [v.qname]: out[v.qname] ?? [] } },
       savedSeries: savedRuns.seriesFor(v.qname),
       dataItems: attachOutputSeries(
@@ -3846,7 +3843,6 @@ const plotGroups = computed(() => {
         varLabel: '',
         // Combined plot: only annotated when every trace shares one unit.
         yUnit: unitForVars(modelUnits.value, Object.keys(mainOutputs)),
-        controlled: false,
         simResult: { time: sim.result.value.time, outputs: mainOutputs },
         // The combined cell draws several variables, so it takes each shown
         // run's trace for every one of them.
@@ -4598,8 +4594,9 @@ watch(() => obs.obsData.value, scheduleRun)
                 :y-unit="cell.yUnit ?? ''"
                 :x-label="cell.xLabel || 'time'"
                 :x-unit="cell.xUnit ?? timeUnitLabel"
-                :tag="cell.controlled ? 'controlled' : ''"
-                :stepped="cell.controlled"
+                :controls="cell.controls ?? []"
+                :control-summary="cell.controlSummary ?? ''"
+                :phases="cell.phases ?? []"
                 :sim-result="cell.simResult"
                 :data-items="cell.dataItems"
                 :feature-items="cell.featureItems ?? null"
