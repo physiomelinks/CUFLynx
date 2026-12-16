@@ -439,6 +439,30 @@ describe('useWorkflow', () => {
     vi.useRealTimers()
   })
 
+  it('follows a run it did not start, once the workflow it reads says one is going (#612)', async () => {
+    vi.useFakeTimers()
+    getWorkflowStatus
+      .mockResolvedValueOnce({ state: 'running', lines: ['a'], next_offset: 1,
+                               step_states: { fit_a: 'running' }, current_step: 'fit_a' })
+      .mockResolvedValueOnce({ state: 'done', lines: ['b'], next_offset: 2,
+                               step_states: { fit_a: 'done' }, current_step: null })
+    getWorkflow
+      .mockResolvedValueOnce({ ...DESCRIBED, job: { job_id: 'elsewhere', state: 'running',
+                                                    step_states: { fit_a: 'running' },
+                                                    current_step: 'fit_a' } })
+      .mockResolvedValueOnce(DESCRIBED)
+    const wf = useWorkflow({ intervalMs: 10 })
+    await wf.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getWorkflowStatus).toHaveBeenCalledWith('elsewhere', 0)
+    expect(wf.running.value).toBe(true)
+    expect(wf.currentStep.value).toBe('fit_a')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(wf.jobState.value).toBe('done')
+    expect(wf.lines.value).toEqual(['a', 'b'])
+    vi.useRealTimers()
+  })
+
   it('runs up to a step', async () => {
     runWorkflow.mockResolvedValueOnce({ job_id: 'j2' })
     getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
