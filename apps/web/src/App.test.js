@@ -4248,6 +4248,49 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     expect(centre(wrapper).classes()).not.toContain('wf-open')
   })
 
+  describe('Close workflow while it runs', () => {
+    async function running() {
+      const { getWorkflowStatus } = await import('./lib/api')
+      getWorkflowStatus.mockResolvedValueOnce({ state: 'running', lines: [], next_offset: 0,
+        current_step: 'fit_a', step_states: { fit_a: 'running' } })
+      const wrapper = await atChart()
+      await wrapper.vm.wf.run()
+      await flushPromises()
+      expect(wrapper.vm.wf.running.value).toBe(true)
+      bar(wrapper).vm.$emit('close')
+      await flushPromises()
+      return wrapper
+    }
+    const ask = (wrapper) => wrapper.findComponent({ name: 'CloseWorkflowDialog' })
+
+    it('asks first, naming the running step; Keep running leaves it open and running', async () => {
+      const { closeWorkflow, cancelWorkflow } = await import('./lib/api')
+      const wrapper = await running()
+      expect(ask(wrapper).props('running')).toBe('step "fit_a"')
+      expect(closeWorkflow).not.toHaveBeenCalled()
+      ask(wrapper).vm.$emit('keep')
+      await flushPromises()
+      expect(ask(wrapper).props('running')).toBe('')
+      expect(cancelWorkflow).not.toHaveBeenCalled()
+      expect(closeWorkflow).not.toHaveBeenCalled()
+      expect(wrapper.vm.wf.loaded.value).toBe(true)
+    })
+
+    it('Cancel run and close cancels the run, then closes the workflow', async () => {
+      const { closeWorkflow, cancelWorkflow } = await import('./lib/api')
+      closeWorkflow.mockResolvedValueOnce({ loaded: false })
+      const wrapper = await running()
+      ask(wrapper).vm.$emit('cancel-and-close')
+      await flushPromises()
+      expect(cancelWorkflow).toHaveBeenCalledWith('w1')
+      expect(closeWorkflow).toHaveBeenCalledTimes(1)
+      expect(cancelWorkflow.mock.invocationCallOrder[0])
+        .toBeLessThan(closeWorkflow.mock.invocationCallOrder[0])
+      expect(wrapper.vm.wf.loaded.value).toBe(false)
+      expect(bar(wrapper).props('level')).toBe(null)
+    })
+  })
+
   it("a workflow a tab's run loads leaves the study in front; the bar's entry opens it", async () => {
     // Finbar teaches from the tabs: their runs make and reload the study workflow, and
     // someone working there need never be taken to it

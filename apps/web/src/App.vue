@@ -119,6 +119,7 @@ import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
 import WorkflowChoiceDialog from './components/WorkflowChoiceDialog.vue'
 import WorkingDirSwitchDialog from './components/WorkingDirSwitchDialog.vue'
+import CloseWorkflowDialog from './components/CloseWorkflowDialog.vue'
 import { useWorkingDirSwitch } from './stores/useWorkingDirSwitch'
 import { requestNotificationPermission } from './lib/notify'
 import { useRunNotifications } from './stores/useRunNotifications'
@@ -1769,10 +1770,27 @@ const workflowOpen = computed({
 watch(() => wf.loaded.value, (loaded, before) => {
   if (!loaded && before) workflowLevel.value = null
 }, { immediate: true })
-/** The bar's Exit workflows with one loaded: close it, back to the plain study. */
+// What is running while Exit workflows asks whether to cancel it ('' when not asking).
+const closeAsk = ref('')
+/** The bar's Exit workflows with one loaded: close it, back to the plain study; while it
+ * runs, ask first (CloseWorkflowDialog). */
 async function onCloseWorkflow() {
+  if (wf.running.value) {
+    const step = wf.currentStep.value
+    closeAsk.value = step ? `step "${step}"` : `workflow "${wf.name.value || 'workflow'}"`
+    return
+  }
+  await closeOpenWorkflow()
+}
+async function closeOpenWorkflow() {
   await wf.close()
   if (!wf.loaded.value) workflowLevel.value = null
+}
+/** "Cancel run and close": the server's close waits for the cancelled run to stop. */
+async function onCancelRunAndClose() {
+  closeAsk.value = ''
+  await wf.cancel()
+  await closeOpenWorkflow()
 }
 /**
  * Into a step (a double-click in the chart, a box's view button with its `tab`, a dot of the
@@ -5294,6 +5312,11 @@ watch(() => obs.obsData.value, scheduleRun)
       @cancel-and-switch="dirSwitch.cancelAndSwitch()"
       @new-window="dirSwitch.newWindow()"
       @close="dirSwitch.close()"
+    />
+    <CloseWorkflowDialog
+      :running="closeAsk"
+      @cancel-and-close="onCancelRunAndClose"
+      @keep="closeAsk = ''"
     />
     <WorkflowChoiceDialog
       :ask="workflowChoice"
