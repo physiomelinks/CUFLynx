@@ -111,8 +111,10 @@ ordinary study. The workflow is the level **above** a step (`workflowLevel` in `
 (or a `WorkflowMiniMap.vue` dot) goes into the step (`'step'`: `WorkflowBar`'s breadcrumb +
 Details, the mini map, and its Output plots / Progress / Analysis, whose tabs stay inside the
 step); `null` is the plain study. A click on a box only selects it; opening a step
-(`onOpenWorkflowStep`) loads it once, to look at: it never calls `wf.editStep` (only the
-details' "Change its settings", `onSelectWorkflowStep`, does), and a step that has run is
+(`onOpenWorkflowStep`) loads it once and marks it "Editing" with its panel filled with its
+settings (`editWorkflowStep`, left tab unchanged; the details' "Change its settings",
+`onSelectWorkflowStep`, also brings that panel to the front), so a panel Run changes the step
+that is open; a step that has run is
 held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output
 plots' Simulate is pressed, which shows its saved results meanwhile. A workflow loaded does
 not open the column by itself: a tab's run makes and reloads the study workflow, and someone
