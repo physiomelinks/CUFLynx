@@ -130,6 +130,17 @@ describe('WorkflowPanel', () => {
     expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
   })
 
+  it('offers an archive\'s workflow while another is open, until it is the open one (#636)', async () => {
+    const offered = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json' }
+    const panel = mountPanel({ described, tabs, offered })
+    const offer = panel.find('[data-testid="workflow-offered"]')
+    expect(offer.text()).toContain('Opening it replaces the open workflow.')
+    await panel.find('[data-testid="workflow-open-offered"]').trigger('click')
+    expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
+    await panel.setProps({ described: { ...described, path: offered.path } })
+    expect(panel.find('[data-testid="workflow-offered"]').exists()).toBe(false)
+  })
+
   it('has no header of its own: the Workflow bar names the workflow and is the way out', () => {
     const panel = mountPanel({ described, tabs })
     expect(panel.find('[data-testid="workflow-name"]').exists()).toBe(false)
