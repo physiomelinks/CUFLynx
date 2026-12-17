@@ -471,6 +471,34 @@ def test_another_model_in_the_working_dir_starts_a_new_workflow(client, fake_run
     assert fake_runs()[-1]["workflow_output_dir"] == str(work / "workflow" / "study-2" / "output")
 
 
+def test_a_new_step_on_a_library_module_box_stays_in_the_open_workflow(
+        client, fake_runs, tmp_path):
+    """#649: the study of a box on a library module is the module alone, never the workflow's
+    target, so the run keeps the open workflow (keep) rather than one of the study's model,
+    and its step is on the box's module."""
+    import main  # noqa: PLC0415
+    import workflow_layout  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    path = study_workflow.workflow_path(str(work))
+    katp = {"module_type": "Katp_SS", "version": "Katp", "parameterisation": "Katp_SS"}
+    module_box = workflow_layout.add_draft(path, model=katp)
+    plain_box = workflow_layout.add_draft(path)
+
+    assert main._library_draft_model(path, {"mode": "new_step", "draft": module_box}) == katp
+    assert main._library_draft_model(path, {"mode": "new_step", "draft": plain_box}) is None
+    assert main._library_draft_model(path, {"mode": "edit", "step": "calibration-1"}) is None
+
+    other = {"cellml_model_path": str(tmp_path / "elsewhere.cellml")}
+    builder, note = study_workflow.open_workflow(str(work), other, path=path, keep=True)
+    assert os.path.abspath(os.fspath(builder.path)) == os.path.abspath(path) and note is None
+    # without keep, another model starts a workflow of its own, as before
+    builder, note = study_workflow.open_workflow(str(work), other, path=path)
+    assert "study-2" in os.fspath(builder.path)
+
+
 @pytest.mark.integration
 def test_the_workflow_opens_in_the_workflow_tab_and_again_with_the_working_dir(
         client, fake_runs, tmp_path):

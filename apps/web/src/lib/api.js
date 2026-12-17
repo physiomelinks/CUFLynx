@@ -1352,7 +1352,7 @@ export async function followWorkingDir(workingDir) {
  * dropped .omex gives, plus `workflow_view` (fixed values, own results, what it waits for).
  */
 /** Load one tab of the workflow; an external Python model is kept in `workingDir`. */
-export async function openWorkflowView(view, workingDir = '', { inputs = true, inputsFrom = '' } = {}) {
+export async function openWorkflowView(view, workingDir = '', { inputs = true, inputsFrom = '', module = null } = {}) {
   const { data } = await axios.post(url('/api/workflow/view'), {
     view,
     config_outputs_dir: workingDir,
@@ -1360,6 +1360,8 @@ export async function openWorkflowView(view, workingDir = '', { inputs = true, i
     ...(inputs ? {} : { inputs: false }),
     // a step run on the target: the target's model with this step's obs_data and params_for_id
     ...(inputsFrom ? { inputs_from: inputsFrom } : {}),
+    // a library module no step uses yet: its model alone, as a new step on it runs it (#649)
+    ...(module ? { module } : {}),
   })
   return data
 }

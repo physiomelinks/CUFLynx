@@ -906,18 +906,22 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
   const target = wf.described.value?.workflow?.target
   // a new workflow with no step yet (#512) is of the study already loaded, and CA builds no
   // target of it until it has one: the box goes on as the study is
+  // a box on a model no step uses and that is not the target (a module of the target, or a
+  // library module): a new step on it starts with no obs_data or params_for_id (#647), and a
+  // library module's model loads alone, as a new step on it runs it (#649)
+  const fresh = !!boxModel && !step && !same(target) && !wf.described.value?.empty
+  const module = fresh && boxModel.module_type ? boxModel : null
   const view = wf.described.value?.empty ? null
     : step && workflowDetails.value[step.id]?.viewable !== false ? step.id
-      : boxModel && !step && same(target) ? 'target' : null
-  // a box on a model no step uses and that is not the target (a module of the target, or a
-  // library module) has no tab to load, so the study's obs_data and params_for_id would stay
-  // with it: a new step on it starts with none, as one on another step's model does (#647)
-  if (boxModel && !step && !same(target) && !wf.described.value?.empty) clearStudyInputs()
+      : boxModel && !step && same(target) ? 'target' : module ? 'module' : null
+  if (fresh) clearStudyInputs()
+  // the view's model without its inputs: a new step brings its own
+  const opening = { inputs: false, ...(module ? { module } : {}) }
   if (configure) {
     // the Configure dialog: on the target's model (every step of a working dir's study
     // workflow is), the study stays as it is, its obs_data and params_for_id the step's to
     // take; a box on another model (a library module) loads that model, as the tab would
-    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, { inputs: false })
+    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, opening)
     wf.chooseDraft(draft)
     configureBox.value = { id: draft, form: PANEL_FORMS[panel], mode: 'draft', tab: panel,
       model: boxModel ?? null }
@@ -928,12 +932,12 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
     // params_for_id. On the target's model the study stays as it is, so its params_for_id is
     // there to choose from and the form opens at once; Imports ask for one only when there is
     // none (or the box is on another model, which loads with none)
-    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, { inputs: false })
+    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, opening)
     needsParams.value = !loadedParamsFilename.value
     reductionDraft.value = draft
     return
   }
-  if (view) await onSelectWorkflowTab(view, { inputs: false })
+  if (view) await onSelectWorkflowTab(view, opening)
   needsObsData.value = !simulation || !loadedObsFilename.value || !!view
   if (simulation) {
     // no panel makes it: Add simulation in the Workflow view does, once it has its obs_data
