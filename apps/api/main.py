@@ -6321,7 +6321,7 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     workflow.view_models[result["model_id"]] = req.view
     _adopt_step_settings(result["model_id"], req.inputs_from or req.view)
     result["name"] = _view_model_name(view, req.view)
-    # A step of a study workflow opened as the study (a block clicked in the chart): its
+    # A step of a study workflow opened as the study (a block clicked in the workflow): its
     # model is a packed copy, so runs from it name the workflow's own target, or the next
     # run would see another model and start a new workflow instead of changing the step.
     if study_workflow.working_dir_of(workflow.path):

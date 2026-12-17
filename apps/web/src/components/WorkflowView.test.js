@@ -541,6 +541,8 @@ describe('WorkflowView: New workflow blanks the menu run and paste too', () => {
     const chart = () => v.findComponent({ name: 'WorkflowDiagram' })
     expect(chart().props('canRun')).toBe(true)
     chart().vm.$emit('pick', 'calibration-1')
+    // App hears of it too: the picked box is the left Step tab's step
+    expect(v.emitted('pick')).toEqual([['calibration-1']])
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true }))
     await v.setProps({ target: { mode: 'new_workflow' } })
     expect(chart().props('canRun')).toBe(false)

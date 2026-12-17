@@ -133,6 +133,8 @@ const emit = defineEmits([
   'new-step',
   'new-step-instead',
   'select-step',
+  // a box clicked in the workflow: the step the left Step tab shows (App)
+  'pick',
   // an analysis step's settings, in the Configure dialog (App)
   'configure-step',
   'delete-step',
@@ -602,7 +604,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             size="small"
             outlined
             :disabled="running"
-            title="Click: choose a model box or an action box to drag onto the chart. Drag this button: a plain new step (after the target: a simulation)."
+            title="Click: choose a model box or an action box to drag onto the workflow. Drag this button: a plain new step (after the target: a simulation)."
             aria-label="New step"
             draggable="true"
             class="wv-new-step"
@@ -815,7 +817,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :layout="blank ? null : layout"
           :busy="busy || running"
           @open="(id) => emit('open-step', id)"
-          @pick="(id) => (picked = id)"
+          @pick="(id) => { picked = id; emit('pick', id) }"
           :can-run="!!run.canRun && !blank && !empty"
           :can-rename="!!renameStep"
           @select="editStep"

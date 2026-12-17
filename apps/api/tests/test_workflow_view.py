@@ -336,7 +336,7 @@ def described(monkeypatch):
 
 def test_a_run_from_a_step_opened_as_the_study_changes_that_step(
         client, fake_runs, described, tmp_path):
-    """A block clicked in the chart loads the step as the study (a packed copy of its model);
+    """A block clicked in the workflow loads the step as the study (a packed copy of its model);
     a run from it names the workflow's own target, so it changes the step in the same
     workflow rather than starting study-2 for a model it has not seen."""
     import workflow_manager
