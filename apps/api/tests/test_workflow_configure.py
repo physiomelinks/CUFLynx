@@ -151,3 +151,40 @@ def test_a_run_from_a_panel_still_runs(client, fake_runs, tmp_path):
     status = _calibrate(client, model_id, work)
     assert status["state"] == "done", status["lines"]
     assert len(fake_runs()) == 1
+
+
+def test_a_step_is_set_up_again_in_its_own_workflow_on_its_own_model(
+        client, fake_runs, tmp_path):
+    """#606: a step whose model is not the study's (a library module, a module array's
+    target, a copy elsewhere) is set up again in the workflow and step the dialog names,
+    keeping its own model, not matched to a workflow by the study's model."""
+    import json
+    import shutil
+
+    from conftest import LV_MODEL_PATH
+    from test_study_workflow import _workflow_dir
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    _new_workflow(client, model_id, work)
+    assert _configure(client, "calibration", model_id, work, _box(_draft(client)),
+                      **CALIBRATION).status_code == 200
+    folder = _workflow_dir(work)
+    path = folder / "calibration_workflow.json"
+    shutil.copy(LV_MODEL_PATH, folder / "elsewhere.cellml")
+    raw = json.loads(path.read_text())
+    own = {"cellml_model_path": "elsewhere.cellml"}
+    raw["target"] = own
+    raw["steps"][0]["model"] = own
+    path.write_text(json.dumps(raw))
+
+    r = _configure(client, "calibration", model_id, work,
+                   {"mode": "edit", "step": "calibration-1", "workflow": str(path)},
+                   param_id_method="CMA-ES", num_calls_to_function=99)
+    assert r.status_code == 200, r.text
+    step = _steps(work)["calibration-1"]
+    assert step["settings"]["optimiser_options"]["num_calls_to_function"] == 99
+    assert step["model"] == own
+    listed = client.get("/api/workflow/list", params={"config_outputs_dir": str(work)}).json()
+    assert [w["name"] for w in listed["workflows"]] == ["study"]
+    assert fake_runs() == []
