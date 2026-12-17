@@ -110,7 +110,7 @@ describe('EditObsDataDialog', () => {
     getObsDataOptions.mockResolvedValue({
       operations: ['max', 'min'],
       cost_types: ['gaussian_MLE'],
-      plot_types: ['', 'horizontal', 'separate_vs_subexp'],
+      plot_types: ['', 'horizontal', 'pooled'],
     })
     const peak = STUDY_OBS.data_items[0]
     getObsDataDocument.mockResolvedValue({

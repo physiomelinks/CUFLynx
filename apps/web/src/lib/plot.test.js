@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import * as protocolKit from '@physiomelinks/protocol-kit'
 import {
   obsModelVar,
   isPlottableOverlay,
@@ -24,17 +23,10 @@ import {
   sliceByTime,
   overlayPlotType,
   overlayPlotTypes,
-  hasSeparateChart,
   POINTS_FROM,
   attachModelValues,
-  isSameScaleItem,
-  offScaleGroups,
-  buildFeatureChartData,
+  isOnTrace,
   modelFeatureFor,
-  SEPARATE_VS_SUBEXP,
-  SEPARATE_VS_PARAMS_TO_CHANGE,
-  subexpInput,
-  featureInput,
   phaseLabel,
   phaseSpans,
   controlledSummary,
@@ -1397,204 +1389,15 @@ describe('features scored off the operand scale', () => {
     expect(datasets.find((d) => d.kind === 'calc-points').data.map((p) => p.y)).toEqual(items.map((_, s) => s))
   })
 
-  // An obs_data document with a recorded trace of cell/I in fA, as libcuflynx reads the
-  // trace's unit (it reads no model units).
-  const trace = { data_item_name: 'I', data_type: 'series', unit: 'fA', operands: ['cell/I'] }
-  const doc = (protocolInfo = {}, dataItems = [trace]) => ({ data_items: dataItems, protocol_info: protocolInfo })
-  const twoSubs = { sim_times: [[1, 2]] }
-
-  it('reads a constant with no recorded trace against it by its operation', () => {
-    expect(isSameScaleItem(peak)).toBe(true)
-    expect(isSameScaleItem({ data_type: 'constant' })).toBe(true)
-    expect(isSameScaleItem({ data_type: 'constant', operation: 'max_minus_min_in_range' })).toBe(true)
-    expect(isSameScaleItem(ratio(0, 0.9))).toBe(false)
-    expect(isSameScaleItem({ data_type: 'constant', operation: 'first_peak_time' })).toBe(false)
-    expect(isSameScaleItem({ data_type: 'series', operation: 'calculate_period' })).toBe(true)
-  })
-
-  it('decides by the unit of a series item on the same operand when there is one', () => {
-    // A unit of its own moves even a whitelisted operation off the trace ...
-    expect(isSameScaleItem({ ...peak, unit: 'pA' }, doc())).toBe(false)
-    // ... and the trace's unit keeps an unlisted one on it.
-    expect(isSameScaleItem(ratio(0, 0.9, { unit: 'fA' }), doc())).toBe(true)
-    expect(isSameScaleItem(ratio(0, 0.9), doc())).toBe(false)
-  })
-
-  it('follows an explicit plot_type over the units', () => {
-    expect(isSameScaleItem({ ...peak, unit: 'fA', plot_type: SEPARATE_VS_SUBEXP }, doc())).toBe(false)
-    expect(isSameScaleItem(ratio(0, 0.9, { plot_type: 'horizontal' }), doc())).toBe(true)
-    expect(offScaleGroups([{ ...peak, unit: 'fA', plot_type: SEPARATE_VS_SUBEXP }], doc())).toHaveLength(1)
-  })
-
-  it('draws an item whose plot_type is a list on its trace and in a chart of its own', () => {
-    const both = { ...peak, unit: 'fA', plot_type: [SEPARATE_VS_PARAMS_TO_CHANGE, 'horizontal'] }
-    expect(overlayPlotTypes(both)).toEqual([SEPARATE_VS_PARAMS_TO_CHANGE, 'horizontal'])
-    // The trace draws it with its on-trace type, whatever the list's order.
-    expect(overlayPlotType(both)).toBe('horizontal')
-    expect(isPlottableOverlay(both)).toBe(true)
-    expect(isSameScaleItem(both, doc())).toBe(true)
-    expect(hasSeparateChart(both, doc())).toBe(true)
-    const [group] = offScaleGroups([both], doc())
-    expect(group.plotType).toBe(SEPARATE_VS_PARAMS_TO_CHANGE)
-    expect(group.items).toEqual([both])
-    // "none" in a list is dropped; a list of only separate types stays off the trace.
-    const separateOnly = { ...peak, plot_type: ['none', SEPARATE_VS_SUBEXP] }
-    expect(overlayPlotTypes(separateOnly)).toEqual([SEPARATE_VS_SUBEXP])
-    expect(isSameScaleItem(separateOnly, doc())).toBe(false)
-    expect(hasSeparateChart(separateOnly, doc())).toBe(true)
-    // An empty list draws nothing, as plot_type "none" does.
+  it('draws a constant over its trace by its plot_types that are not pooled', () => {
+    const both = { ...peak, plot_type: ['pooled', 'horizontal', 'None'] }
+    expect(overlayPlotTypes(both)).toEqual(['pooled', 'horizontal'])
+    expect([overlayPlotType(both), isOnTrace(both), isPlottableOverlay(both)]).toEqual(['horizontal', true, true])
+    const pooledOnly = { ...peak, plot_type: ['pooled_vs_exp_name'] }
+    expect([overlayPlotType(pooledOnly), isOnTrace(pooledOnly), isPlottableOverlay(pooledOnly)]).toEqual([null, false, true])
     const none = { ...peak, plot_type: [] }
-    expect([isPlottableOverlay(none), isSameScaleItem(none), hasSeparateChart(none)]).toEqual([false, false, false])
-    // A string still works.
-    expect(hasSeparateChart({ ...peak, unit: 'fA', plot_type: 'horizontal' }, doc())).toBe(false)
-  })
-
-  it("gives a constant with no plot_type libcuflynx's default by unit and protocol (Q-0370)", () => {
-    const sameUnit = { ...peak, unit: 'fA' }
-    // In its trace's unit and a protocol with several sub-experiments: on its trace and on a chart of its own.
-    expect(overlayPlotTypes(sameUnit, doc(twoSubs))).toEqual([SEPARATE_VS_SUBEXP, 'horizontal'])
-    expect([isSameScaleItem(sameUnit, doc(twoSubs)), hasSeparateChart(sameUnit, doc(twoSubs))]).toEqual([true, true])
-    // ... a single sub-experiment: on its trace only.
-    expect(overlayPlotTypes(sameUnit, doc({ sim_times: [[1]] }))).toEqual(['horizontal'])
-    expect(hasSeparateChart(sameUnit, doc())).toBe(false)
-    // ... an input varying over its sub-experiments names the chart's axis.
-    const varied = doc({ sim_times: [[1, 2]], params_to_change: { 'cell/g': [[1, 2]] } })
-    expect(overlayPlotTypes(sameUnit, varied)).toEqual([SEPARATE_VS_PARAMS_TO_CHANGE, 'horizontal'])
-    // A unit of its own: its own chart only, whatever the protocol.
-    expect(overlayPlotTypes(ratio(0, 0.9), doc({ sim_times: [[1]] }))).toEqual([SEPARATE_VS_SUBEXP])
-    // No trace recorded: its operation decides its unit.
-    expect(hasSeparateChart(peak, doc(twoSubs, []))).toBe(true)
-    expect(isSameScaleItem(peak, doc(twoSubs, []))).toBe(true)
-    // An explicit plot_type is followed as written.
-    expect(hasSeparateChart({ ...sameUnit, plot_type: 'horizontal' }, doc(twoSubs))).toBe(false)
-    expect(offScaleGroups([sameUnit, { ...sameUnit, plot_type: 'horizontal' }], doc(twoSubs)).map((g) => g.items)).toEqual([[sameUnit]])
-  })
-
-  it('groups off-scale items by plotting name, else trace and operation', () => {
-    const named = ratio(2, 0.7, { item_name_for_plotting: 'I ratio' })
-    const groups = offScaleGroups([peak, ...all.slice(1), named, { ...ratio(0, 1), plot_type: 'none' }])
-    expect(groups.map((g) => [g.name, g.items.length, g.unit])).toEqual([
-      ['I (calculate_two_observable_division_series)', 2, 'dimensionless'],
-      ['I ratio', 1, 'dimensionless'],
-    ])
-    const bare = offScaleGroups([{ ...ratio(0, 1), trace_name_for_plotting: undefined }])
-    expect(bare[0].name).toBe('cell/I (calculate_two_observable_division_series)')
-  })
-
-  it('draws the measurement and the model against the sub-experiment index', () => {
-    const items = [ratio(0, 0.9, { model_value: 0.85 }), ratio(2, 0.8)]
-    const { datasets, xRange, xTicks, yRange } = buildFeatureChartData(items)
-    const obs = datasets.find((d) => d.kind === 'obs-points')
-    const calc = datasets.find((d) => d.kind === 'calc-points')
-    expect(obs.data).toEqual([
-      { x: 0, y: 0.9, name: 'ratio_0', std: 0.05 },
-      { x: 2, y: 0.8, name: 'ratio_2', std: 0.05 },
-    ])
-    expect(calc.data).toEqual([{ x: 0, y: 0.85, name: 'ratio_0' }])
-    expect([obs.legendStyle, calc.legendStyle]).toEqual(['point', 'ring'])
-    expect(xRange).toEqual({ min: -0.5, max: 2.5 })
-    expect(xTicks).toEqual([0, 1, 2])
-    // obs +- std is covered, not just the points.
-    expect(yRange.min).toBeLessThan(0.75)
-    expect(yRange.max).toBeGreaterThan(0.95)
-  })
-
-  it("draws each measurement's std as an error bar", () => {
-    const { datasets } = buildFeatureChartData([ratio(1, 0.9, { std: -0.1 }), ratio(2, 0.5, { std: undefined })])
-    const bars = datasets.find((d) => d.kind === 'obs-error-bars')
-    expect(bars.decoration).toBe(true)
-    expect(bars.spanGaps).toBe(false)
-    // One item has a std: its bar and two caps, each ended by a gap.
-    const segments = []
-    let run = []
-    for (const p of bars.data) {
-      if (Number.isNaN(p.y)) {
-        segments.push(run)
-        run = []
-      } else run.push([Number(p.x.toFixed(3)), Number(p.y.toFixed(3))])
-    }
-    expect(segments).toEqual([
-      [[1, 0.8], [1, 1]],
-      [[0.92, 0.8], [1.08, 0.8]],
-      [[0.92, 1], [1.08, 1]],
-    ])
-  })
-
-  it("is protocol-kit's input rule and plot types, not a copy of them", () => {
-    expect(subexpInput).toBe(protocolKit.subexpInput)
-    expect(SEPARATE_VS_SUBEXP).toBe(protocolKit.SEPARATE_VS_SUBEXP)
-    expect(SEPARATE_VS_PARAMS_TO_CHANGE).toBe(protocolKit.SEPARATE_VS_PARAMS_TO_CHANGE)
-  })
-
-  // CA's subexp_input: the first entry that is a number in every sub-experiment and varies.
-  const PARAMS_TO_CHANGE = {
-    'cell/label': [['a', 'b', 'c']],
-    'cell/g_K': [[2, 2, 2], [1, 1, 1]],
-    'cell/I_stim': [[0.5, 1, 2], [1, 2, 3]],
-    'cell/V_hold': [[-80, -60, -40]],
-  }
-
-  it('picks the first params_to_change entry that varies as a number, per experiment', () => {
-    expect(subexpInput(PARAMS_TO_CHANGE, 0)).toEqual({ name: 'cell/I_stim', values: [0.5, 1, 2] })
-    expect(subexpInput(PARAMS_TO_CHANGE, 1)).toEqual({ name: 'cell/I_stim', values: [1, 2, 3] })
-    // Experiment 2 has no row anywhere; constant or non-numeric rows never count.
-    expect(subexpInput(PARAMS_TO_CHANGE, 2)).toBe(null)
-    expect(subexpInput({ 'cell/g_K': [[2, 2]] })).toBe(null)
-    expect(subexpInput({ 'cell/g_K': [[2, 'x']] })).toBe(null)
-    expect(subexpInput(null)).toBe(null)
-    expect(subexpInput([[1, 2]])).toBe(null)
-  })
-
-  it('draws against the input unless the plot_type asks for the index', () => {
-    const input = { name: 'cell/I_stim', values: [0.5, 1, 2] }
-    expect(featureInput(SEPARATE_VS_PARAMS_TO_CHANGE, PARAMS_TO_CHANGE, 0)).toEqual(input)
-    // No plot_type (an off-scale default) takes the input too ...
-    expect(featureInput(null, PARAMS_TO_CHANGE, 0)).toEqual(input)
-    // ... separate_vs_subexp keeps the index, and with no input either falls back to it.
-    expect(featureInput(SEPARATE_VS_SUBEXP, PARAMS_TO_CHANGE, 0)).toBe(null)
-    expect(featureInput(SEPARATE_VS_PARAMS_TO_CHANGE, {}, 0)).toBe(null)
-  })
-
-  it('keeps separate_vs_params_to_change off the trace and records a group plot_type', () => {
-    const item = { ...peak, unit: 'fA', plot_type: SEPARATE_VS_PARAMS_TO_CHANGE }
-    expect(isSameScaleItem(item, doc())).toBe(false)
-    expect(isPlottableOverlay(item)).toBe(true)
-    const [named] = offScaleGroups([ratio(0, 0.9, { plot_type: [] }), ratio(1, 0.8, { plot_type: SEPARATE_VS_PARAMS_TO_CHANGE })], doc())
-    expect(named.plotType).toBe(SEPARATE_VS_PARAMS_TO_CHANGE)
-    // The default names the type it draws (separate_vs_subexp with no varying input).
-    expect(offScaleGroups([ratio(0, 0.9)], doc())[0].plotType).toBe(SEPARATE_VS_SUBEXP)
-  })
-
-  it('draws a same-unit default against the input its experiment varies', () => {
-    const protocolInfo = { params_to_change: { 'cell/I_stim': [[0.5, 1, 2], [1, 1, 1]] }, sim_times: [[1, 1, 1], [1]] }
-    const [group] = offScaleGroups([{ ...peak, unit: 'fA' }, { ...peak, unit: 'fA', experiment_idx: 1 }], doc(protocolInfo))
-    expect(group.items).toHaveLength(1)
-    // libcuflynx's default names the input's axis.
-    expect(group.plotType).toBe(SEPARATE_VS_PARAMS_TO_CHANGE)
-    expect(featureInput(group.plotType, protocolInfo.params_to_change, 0)).toEqual({ name: 'cell/I_stim', values: [0.5, 1, 2] })
-  })
-
-  it("draws against the input's values, a tick on each", () => {
-    const input = { name: 'cell/I_stim', values: [0.5, 1, 2] }
-    const items = [ratio(0, 0.9, { model_value: 0.85 }), ratio(2, 0.8), ratio(5, 0.1)]
-    const { datasets, xRange, xTicks } = buildFeatureChartData(items, { input })
-    // Sub-experiment 5 has no input value and is not drawn.
-    expect(datasets.find((d) => d.kind === 'obs-points').data.map((p) => p.x)).toEqual([0.5, 2])
-    expect(datasets.find((d) => d.kind === 'calc-points').data.map((p) => p.x)).toEqual([0.5])
-    expect(xTicks).toEqual([0.5, 1, 2])
-    // Half the closest spacing (0.5) beyond the outer ticks.
-    expect(xRange).toEqual({ min: 0.25, max: 2.25 })
-    // Caps scale with that spacing: 0.08 of 0.5 either side.
-    const bars = datasets.find((d) => d.kind === 'obs-error-bars').data
-    expect(Number((bars[4].x - bars[3].x).toFixed(3))).toBe(0.08)
-  })
-
-  it('covers a model value outside the measurements and draws no model without one', () => {
-    const { datasets, yRange } = buildFeatureChartData([ratio(0, 0.9, { model_value: 3 })])
-    expect(datasets.find((d) => d.kind === 'obs-points').data[0].x).toBe(0)
-    expect(yRange.max).toBeGreaterThan(3)
-    const none = buildFeatureChartData([ratio(0, 0.9, { std: undefined })]).datasets
-    expect(none.map((d) => d.kind)).toEqual(['obs-points'])
+    expect([isOnTrace(none), isPlottableOverlay(none)]).toEqual([false, false])
+    expect(isOnTrace({ data_type: 'series' })).toBe(true)
   })
 })
 

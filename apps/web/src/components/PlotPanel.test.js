@@ -784,28 +784,14 @@ describe('PlotPanel add-variable affordance', () => {
 })
 
 describe('PlotPanel feature cells', () => {
-  const featureItems = [
-    {
-      data_item_name: 'ratio_0',
-      data_type: 'constant',
-      operation: 'calculate_two_observable_division_series',
-      value: 0.9,
-      std: 0.1,
-      model_value: 2,
-    },
-  ]
-
-  it('plots feature items as points against the sub-experiment index', () => {
-    const vm = mount(PlotPanel, {
-      props: { simResult: { time: [0, 10], outputs: {} }, featureItems, xLabel: 'sub-experiment' },
-      global: { stubs },
-    }).vm
-    expect(vm.chartData.datasets.map((d) => d.kind)).toEqual(['obs-points', 'obs-error-bars', 'calc-points'])
-    expect(vm.chartOptions.scales.x).toMatchObject({ min: -0.5, max: 0.5 })
-    expect(vm.chartOptions.scales.y.suggestedMin).toBeLessThan(0.8)
-    expect(vm.chartOptions.scales.y.suggestedMax).toBeGreaterThan(2)
+  const item = { data_item_name: 'ratio', data_type: 'constant', operation: 'ratio', value: 0.9, std: 0.1, model_value: 2 }
+  // A pooled figure's layout (pooledLayout) at `xs`.
+  const layoutAt = (xs, rest = {}) => ({
+    xs, xLabel: 'cell/I_stim', ticks: null, series: null, seriesOrder: null, fromModel: xs.map(() => false), step: 10, note: '', ...rest,
   })
-
+  const mountFigure = (xs, rest, props = {}) => mount(PlotPanel, {
+    props: { simResult: null, featureItems: xs.map(() => item), featureLayout: layoutAt(xs, rest), ...props }, global: { stubs },
+  })
   // The ticks Chart.js would draw over the axis, as afterBuildTicks leaves them.
   const ticksOf = (vm) => {
     const { min, max, afterBuildTicks } = vm.chartOptions.scales.x
@@ -813,31 +799,36 @@ describe('PlotPanel feature cells', () => {
     afterBuildTicks(scale)
     return scale.ticks.map((t) => t.value)
   }
+  const titleOf = (vm, point) => vm.chartOptions.plugins.tooltip.callbacks.title([{ raw: point, parsed: point }])
 
-  it('puts a tick on each sub-experiment, not on the half steps the axis ends at', () => {
-    const items = [0, 1, 2].map((s) => ({ ...featureItems[0], subexperiment_idx: s }))
-    const vm = mount(PlotPanel, { props: { simResult: null, featureItems: items }, global: { stubs } }).vm
-    expect(vm.chartOptions.scales.x).toMatchObject({ min: -0.5, max: 2.5 })
-    expect(ticksOf(vm)).toEqual([0, 1, 2])
+  it("plots its items at the layout's x, a tick on each, half a step beyond the outer ones", () => {
+    const { vm } = mountFigure([10, 20, 40])
+    expect(vm.chartData.datasets.map((d) => d.kind)).toEqual(['obs-points', 'obs-error-bars', 'calc-points'])
+    expect(vm.chartOptions.scales.x).toMatchObject({ min: 5, max: 45 })
+    expect(vm.chartOptions.scales.y.suggestedMin).toBeLessThan(0.8)
+    expect(vm.chartOptions.scales.y.suggestedMax).toBeGreaterThan(2)
+    expect(ticksOf(vm)).toEqual([10, 20, 40])
+    // A point is drawn beside its x, and its tooltip names the x.
+    const [point] = vm.chartData.datasets[0].data
+    expect(point.x).not.toBe(10)
+    expect(titleOf(vm, point)).toBe('10')
   })
 
-  it("plots against the input's values when given one", () => {
-    const items = [0, 1, 2].map((s) => ({ ...featureItems[0], subexperiment_idx: s }))
-    const featureInput = { name: 'cell/I_stim', values: [10, 20, 40] }
-    const vm = mount(PlotPanel, {
-      props: { simResult: null, featureItems: items, featureInput, xLabel: 'cell/I_stim' },
-      global: { stubs },
-    }).vm
-    expect(vm.chartData.datasets[0].data.map((p) => p.x)).toEqual([10, 20, 40])
-    expect(vm.chartOptions.scales.x).toMatchObject({ min: 5, max: 45 })
-    expect(ticksOf(vm)).toEqual([10, 20, 40])
+  it('labels a categorical axis with its experiments', () => {
+    const ticks = [{ value: 0, label: 'WT' }, { value: 1, label: 'KO' }]
+    const { vm } = mountFigure([0, 1], { ticks, step: 1 })
+    expect(ticksOf(vm)).toEqual([0, 1])
+    expect([0, 1, 2].map(vm.chartOptions.scales.x.ticks.callback)).toEqual(['WT', 'KO', ''])
+    expect(titleOf(vm, vm.chartData.datasets[0].data[1])).toBe('KO')
+  })
+
+  it('says what the layout notes', () => {
+    expect(mountFigure([10]).find('[data-testid="plot-note"]').exists()).toBe(false)
+    expect(mountFigure([10], { note: '1 point(s) left out' }).get('[data-testid="plot-note"]').text()).toBe('1 point(s) left out')
   })
 
   it('gives the error bars no legend row and no tooltip', () => {
-    const wrapper = mount(PlotPanel, {
-      props: { simResult: { time: [0, 10], outputs: {} }, featureItems },
-      global: { stubs },
-    })
+    const wrapper = mountFigure([10])
     expect(wrapper.findAll('.legend-item')).toHaveLength(2)
     const { filter } = wrapper.vm.chartOptions.plugins.tooltip
     const bars = wrapper.vm.chartData.datasets.find((d) => d.kind === 'obs-error-bars')
@@ -910,7 +901,7 @@ describe('controlled strip and phases', () => {
     const wrapper = mountStrip()
     expect(wrapper.vm.chartOptions.plugins.phases).toEqual({ spans: phases, labels: true })
     expect(wrapper.vm.chartOptions.scales.y.grace).toBe('10%')
-    expect(lines(wrapper)[0].vm.$attrs.plugins.map((p) => p.id)).toEqual(['phases'])
+    expect(lines(wrapper)[0].vm.$attrs.plugins.map((p) => p.id)).toContain('phases')
   })
 
   it('draws no strip without controlled inputs', () => {

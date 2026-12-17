@@ -1,17 +1,10 @@
-import {
-  defaultPlotType,
-  expandShape,
-  normaliseShape,
-  readDataItem,
-  SEPARATE_VS_PARAMS_TO_CHANGE,
-  SEPARATE_VS_SUBEXP,
-  subexpInput,
-} from '@physiomelinks/protocol-kit'
+import { expandShape, normaliseShape, POOLED, POOLED_VS_EXP_NAME } from '@physiomelinks/protocol-kit'
 import { fmtSigFigs } from './format'
 
-// The separate_vs_* plot types and the input their charts are drawn against are
-// protocol-kit's, so the editor and the plots read a document alike.
-export { SEPARATE_VS_PARAMS_TO_CHANGE, SEPARATE_VS_SUBEXP, subexpInput }
+export { POOLED, POOLED_VS_EXP_NAME }
+
+/** The plot types that draw a constant on a pooled figure (`pooledCells`), not over its trace. */
+export const POOLED_PLOT_TYPES = new Set([POOLED, POOLED_VS_EXP_NAME])
 
 /** A protocol_shapes entry over a sub-experiment as a {t, values} trace; null if it is not one. */
 function shapeTrace(shape, duration, name) {
@@ -150,33 +143,29 @@ export function emulatorFeatureFor(features, item) {
 }
 
 /**
- * Every `plot_type` libcuflynx draws a data_item with (its obs_data parser's rule):
- * `plot_type` is one type or a list of them, so one constant can be drawn on its
- * trace and in a chart of its own. A missing key takes libcuflynx's default for the
- * item in `document` (its obs_data: protocol-kit's `defaultPlotType`, Q-0370), else
- * the data_type's own -- `horizontal` for a constant -- while `""`, `null` or
- * `"none"` (alone or in the list) means "draw no marker" and is dropped.
+ * Every `plot_type` libcuflynx draws a data_item with: `plot_type` is one type or a list of them, so one constant can
+ * be drawn on its trace and on a pooled figure. `""`, `null` or `"none"` (alone or in the list) means "draw no marker"
+ * and is dropped. An item with no plot_type gets its data_type's own, `horizontal` for a constant; libcuflynx's default
+ * depends on the whole document, so the plots set it on each item first (protocol-kit's `resolvePlotTypes`).
  */
-export function overlayPlotTypes(item, document = null) {
+export function overlayPlotTypes(item) {
   if (item && 'plot_type' in item) {
     const raw = Array.isArray(item.plot_type) ? item.plot_type : [item.plot_type]
-    return raw.filter((pt) => !(pt == null || ['', 'none', 'null'].includes(String(pt).toLowerCase()))).map(String)
+    return raw.filter((pt) => !(pt == null || ['', 'none', 'null', 'nan'].includes(String(pt).toLowerCase()))).map(String)
   }
   const dt = item?.data_type
-  if (dt === 'constant') return defaultPlotType(readDataItem(item), document) ?? ['horizontal']
-  if (dt === 'plot_dist') return ['horizontal']
+  if (dt === 'constant' || dt === 'plot_dist') return ['horizontal']
   if (dt === 'series' || dt === 'frequency') return [dt]
   return []
 }
 
-/**
- * The `plot_type` a data_item is drawn with over its trace: the first of
- * `overlayPlotTypes` that is not a separate_vs_* one, else the first, else null.
- */
+/** The `plot_type` a data_item is drawn with over its trace, or null when it is not drawn there. */
 export function overlayPlotType(item) {
-  const types = overlayPlotTypes(item)
-  return types.find((pt) => !SEPARATE_PLOT_TYPES.has(pt)) ?? types[0] ?? null
+  return overlayPlotTypes(item).find((pt) => !POOLED_PLOT_TYPES.has(pt)) ?? null
 }
+
+/** Whether a data_item is drawn over its operand's trace: a constant only when a plot_type of it is not a pooled one. */
+export const isOnTrace = (item) => item?.data_type !== 'constant' || overlayPlotType(item) !== null
 
 /** A data_item that renders as a reference line (horizontal or vertical). */
 export function isPlottableOverlay(item) {
@@ -187,9 +176,9 @@ export function isPlottableOverlay(item) {
   // a trace (typically at weight 0, purely so it can be seen behind the simulation)
   // showed nothing at all.
   if (item.data_type === 'series') return true
-  // 'horizontal', 'horizontal_from_min', ..., 'vertical' and the separate_vs_* types.
+  // 'horizontal', 'horizontal_from_min', ..., 'vertical' and the pooled types.
   return overlayPlotTypes(item).some(
-    (pt) => pt.startsWith('horizontal') || pt === 'vertical' || SEPARATE_PLOT_TYPES.has(pt),
+    (pt) => pt.startsWith('horizontal') || pt === 'vertical' || POOLED_PLOT_TYPES.has(pt),
   )
 }
 
@@ -684,58 +673,6 @@ function modelValueOf(item) {
   return typeof v === 'number' && Number.isFinite(v) ? v : null
 }
 
-const SEPARATE_PLOT_TYPES = new Set([SEPARATE_VS_SUBEXP, SEPARATE_VS_PARAMS_TO_CHANGE])
-
-/**
- * The input a separate chart of `plotType` (a group's, `offScaleGroups`) is drawn
- * against: `subexpInput`'s, unless the plot_type asks for the index.
- */
-export function featureInput(plotType, paramsToChange, experiment = 0) {
-  return plotType === SEPARATE_VS_SUBEXP ? null : subexpInput(paramsToChange, experiment)
-}
-
-/**
- * Whether a data_item is drawn over its operand's trace: a constant when its
- * plot_types (`overlayPlotTypes`, with libcuflynx's default from `document`) name a
- * type other than separate_vs_*. Series items are drawn as before.
- */
-export function isSameScaleItem(item, document = null) {
-  if (item?.data_type !== 'constant') return true
-  return overlayPlotTypes(item, document).some((pt) => !SEPARATE_PLOT_TYPES.has(pt))
-}
-
-/**
- * Whether a constant data_item gets a chart of its own (`offScaleGroups`,
- * `buildFeatureChartData`): its plot_types (`overlayPlotTypes`, with libcuflynx's
- * default from `document`) name a separate_vs_* type.
- */
-export function hasSeparateChart(item, document = null) {
-  if (item?.data_type !== 'constant') return false
-  return overlayPlotTypes(item, document).some((pt) => SEPARATE_PLOT_TYPES.has(pt))
-}
-
-/**
- * The constants of `items` that get a chart of their own (`hasSeparateChart`, with
- * the obs_data `document` they come from), grouped one chart each: `[{ key, name, unit, plotType, items }]` in
- * first-appearance order. A group is named by `item_name_for_plotting`, else by
- * its trace (or first operand) and operation, so the same feature measured on
- * several sub-experiments shares one chart. `plotType` is the first separate_vs_*
- * plot_type its items name, else null (`featureInput` decides the axis).
- */
-export function offScaleGroups(items, document = null) {
-  const groups = new Map()
-  for (const item of items ?? []) {
-    if (!hasSeparateChart(item, document) || !isPlottableOverlay(item)) continue
-    const subject = item.trace_name_for_plotting ?? (item.operands ?? [])[0] ?? item.data_item_name ?? 'obs'
-    const name = item.item_name_for_plotting || `${subject} (${item.operation})`
-    if (!groups.has(name)) groups.set(name, { key: name, name, unit: item.unit ?? '', plotType: null, items: [] })
-    const group = groups.get(name)
-    group.plotType ??= overlayPlotTypes(item, document).find((pt) => SEPARATE_PLOT_TYPES.has(pt)) ?? null
-    group.items.push(item)
-  }
-  return [...groups.values()]
-}
-
 /**
  * The x-range a constant data_item's reference line describes (#347).
  *
@@ -1211,36 +1148,38 @@ export function buildChartData(simResult, options = {}) {
 }
 
 // Half the width of an error bar's caps, in steps between neighbouring x values.
-const ERROR_CAP = 0.08
+const ERROR_CAP = 0.04
 
 /**
- * Chart.js datasets for off-scale features (`offScaleGroups`): one point per item
- * against its sub-experiment index, or against `input`'s value in that
- * sub-experiment (`featureInput`), the measurement filled with its std as an
- * error bar, and the model's value (`model_value`) as a ring on it. Same shape as
- * `buildChartData`, plus `xTicks` (a tick on each sub-experiment's x), `xRange`
- * (half the closest spacing beyond the outer ticks) and `yRange` (obs +- std and
- * the model, which Chart.js would not cover on its own: it scales to the points,
- * not to their std).
- *
- * Items that all carry a numeric `input_x` (a group measured across experiments,
- * `groupedItemCells`) are plotted at it instead, a tick on each.
+ * Each point's offset from its x and width, as fractions of the step: the points sharing an x side by side, ordered by
+ * series then by point, within 0.6 of the step (libcuflynx's `_slots`).
  */
-export function buildFeatureChartData(items, { input = null } = {}) {
-  const obs = []
-  const calc = []
-  const bars = []
+function pointSlots({ xs, series, seriesOrder }) {
+  const at = new Map()
+  xs.forEach((x, i) => { if (x != null) at.set(x, [...(at.get(x) ?? []), i]) })
+  const slots = xs.map(() => ({ offset: 0, width: 0.4 }))
+  for (const places of at.values()) {
+    if (series) places.sort((a, b) => seriesOrder.indexOf(series[a]) - seriesOrder.indexOf(series[b]) || a - b)
+    const width = Math.min(0.4, 0.6 / places.length)
+    places.forEach((i, k) => { slots[i] = { offset: (k + 0.5 - places.length / 2) * width, width } })
+  }
+  return slots
+}
+
+/**
+ * Chart.js datasets of a pooled figure: each item placed by `layout` (`pooledLayout`), its measurement filled with its
+ * std as an error bar and the model's value (`model_value`) as a ring beside it, no lines. A series has its own colour;
+ * a point whose x is the model's value carries `mark`, the text drawn over it. Same shape as `buildChartData`, plus
+ * `xTicks` (`[{ value, label? }]`), `xRange` (half a step beyond the outer ones) and `yRange` (obs +- std and the model,
+ * which Chart.js would not cover on its own: it scales to the points, not to their std). Each point's `at` is the x it
+ * stands for, before it was moved beside its neighbours.
+ */
+export function buildFeatureChartData(items, layout) {
+  const { xs, series, seriesOrder, ticks, fromModel, step } = layout
+  const slots = pointSlots(layout)
+  const tickLabels = new Map((ticks ?? []).map(({ value, label }) => [value, label]))
   let yMin = Infinity
   let yMax = -Infinity
-  const byItem = !!items?.length && items.every((item) => Number.isFinite(item.input_x))
-  const xOf = (s) => (input ? Number(input.values[s]) : s)
-  const xTicks = byItem
-    ? [...new Set(items.map((item) => item.input_x))].sort((a, b) => a - b)
-    : input
-      ? [...new Set(input.values.map(Number))].sort((a, b) => a - b)
-      : [...Array(Math.max(0, ...(items ?? []).map((d) => Number(d.subexperiment_idx ?? 0))) + 1).keys()]
-  const gaps = xTicks.slice(1).map((x, i) => x - xTicks[i])
-  const spacing = gaps.length ? Math.min(...gaps) : 1
   const cover = (...ys) => {
     for (const y of ys) {
       if (y < yMin) yMin = y
@@ -1248,66 +1187,77 @@ export function buildFeatureChartData(items, { input = null } = {}) {
     }
   }
   const gap = () => ({ x: NaN, y: NaN })
-  for (const item of items ?? []) {
-    const x = byItem ? item.input_x : xOf(Number(item.subexperiment_idx ?? 0))
-    if (!Number.isFinite(x)) continue
-    const name = item.data_item_name ?? item.item_name_for_plotting ?? 'obs'
-    const value = Number(item.value)
-    if (Number.isFinite(value)) {
-      const std = Math.abs(Number(item.std))
-      if (Number.isFinite(std)) {
-        obs.push({ x, y: value, name, std })
-        // The bar and its two caps, as segments a NaN apart (Chart.js breaks a line there).
-        const [lo, hi] = [value - std, value + std]
-        const cap = ERROR_CAP * spacing
-        bars.push(
-          { x, y: lo }, { x, y: hi }, gap(),
-          { x: x - cap, y: lo }, { x: x + cap, y: lo }, gap(),
-          { x: x - cap, y: hi }, { x: x + cap, y: hi }, gap(),
-        )
-        cover(lo, hi)
-      } else {
-        obs.push({ x, y: value, name })
-        cover(value)
+  const first = items[0] ?? {}
+  const figureLabel = first.item_name_for_plotting ?? first.trace_name_for_plotting ?? first.data_item_name ?? 'obs'
+  const datasets = []
+  ;(series ? seriesOrder : [null]).forEach((name, n) => {
+    const obs = []
+    const calc = []
+    const bars = []
+    items.forEach((item, i) => {
+      if (xs[i] == null || (series && series[i] !== name)) return
+      const { offset, width } = slots[i]
+      const centre = xs[i] + offset * step
+      const point = {
+        name: item.data_item_name ?? item.item_name_for_plotting ?? 'obs',
+        at: tickLabels.get(xs[i]) ?? xs[i],
       }
-    }
-    const model = modelValueOf(item)
-    if (model != null) {
-      calc.push({ x, y: model, name })
-      cover(model)
-    }
-  }
-  const first = items?.[0] ?? {}
-  const label = first.item_name_for_plotting ?? first.trace_name_for_plotting ?? first.data_item_name ?? 'obs'
-  const op = first.item_name_for_plotting ? '' : first.operation
-  const c = color(0)
-  const datasets = [points({ label, op, role: 'obs', kind: 'obs-points', color: c, data: obs, style: 'point' })]
-  if (bars.length) {
-    datasets.push({
-      label: `${label} (obs std)`,
-      kind: 'obs-error-bars',
-      // Part of the measurement's marker: no legend row and no tooltip of its own.
-      decoration: true,
-      data: bars,
-      type: 'line',
-      showLine: true,
-      spanGaps: false,
-      pointRadius: 0,
-      pointHitRadius: 0,
-      borderColor: c,
-      borderWidth: 1.5,
+      const value = item.value == null || isPlaceholderStd(item) ? NaN : Number(item.value)
+      if (Number.isFinite(value)) {
+        const x = centre - (width / 4) * step
+        const std = item.std == null ? NaN : Math.abs(Number(item.std))
+        obs.push({ x, y: value, ...point, ...(Number.isFinite(std) ? { std } : {}), ...(fromModel[i] ? { mark: 'model value' } : {}) })
+        cover(value)
+        if (Number.isFinite(std)) {
+          // The bar and its two caps, as segments a NaN apart (Chart.js breaks a line there).
+          const [lo, hi] = [value - std, value + std]
+          const cap = ERROR_CAP * step
+          bars.push(
+            { x, y: lo }, { x, y: hi }, gap(),
+            { x: x - cap, y: lo }, { x: x + cap, y: lo }, gap(),
+            { x: x - cap, y: hi }, { x: x + cap, y: hi }, gap(),
+          )
+          cover(lo, hi)
+        }
+      }
+      const model = modelValueOf(item)
+      if (model != null) {
+        const isMarked = fromModel[i] && !Number.isFinite(value)
+        calc.push({ x: centre + (width / 4) * step, y: model, ...point, ...(isMarked ? { mark: 'model value' } : {}) })
+        cover(model)
+      }
     })
-  }
-  if (calc.length) {
-    datasets.push(points({ label, op, role: 'calc', kind: 'calc-points', color: c, data: calc, style: 'ring' }))
-  }
+    const label = name ?? figureLabel
+    const op = series || first.item_name_for_plotting ? '' : first.operation
+    const c = color(n)
+    if (obs.length) datasets.push(points({ label, op, role: 'obs', kind: 'obs-points', color: c, data: obs, style: 'point' }))
+    if (bars.length) {
+      datasets.push({
+        label: `${label} (obs std)`,
+        kind: 'obs-error-bars',
+        // Part of the measurement's marker: no legend row and no tooltip of its own.
+        decoration: true,
+        data: bars,
+        type: 'line',
+        showLine: true,
+        spanGaps: false,
+        pointRadius: 0,
+        pointHitRadius: 0,
+        borderColor: c,
+        borderWidth: 1.5,
+      })
+    }
+    if (calc.length) datasets.push(points({ label, op, role: 'calc', kind: 'calc-points', color: c, data: calc, style: 'ring' }))
+  })
+  const hasMark = datasets.some(({ data }) => data.some((p) => p.mark))
   let yRange = null
   if (Number.isFinite(yMin)) {
-    // A little headroom, so a point on the bound is not drawn on the frame.
-    const pad = (yMax - yMin) * 0.05 || Math.abs(yMax) * 0.05 || 1
+    // A little headroom, so a point on the bound is not drawn on the frame, and room for a mark's text.
+    const pad = (yMax - yMin) * (hasMark ? 0.15 : 0.05) || Math.abs(yMax) * 0.05 || 1
     yRange = { min: yMin - pad, max: yMax + pad }
   }
-  const xRange = { min: xTicks[0] - spacing / 2, max: xTicks[xTicks.length - 1] + spacing / 2 }
+  const xTicks = ticks ?? [...new Set(xs.filter((x) => x != null))].sort((a, b) => a - b).map((value) => ({ value }))
+  const xRange = xTicks.length ? { min: xTicks[0].value - step / 2, max: xTicks.at(-1).value + step / 2 } : null
   return { datasets, xRange, xTicks, yRange }
 }
 

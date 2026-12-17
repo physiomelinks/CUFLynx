@@ -71,17 +71,32 @@ const phasesPlugin = {
   },
 }
 
+/** Writes each point's `mark` over it, above its error bar. */
+const marksPlugin = {
+  id: 'marks',
+  afterDatasetsDraw(chart) {
+    const { ctx, scales } = chart
+    ctx.save()
+    ctx.fillStyle = 'rgba(128, 128, 128, 1)'
+    ctx.font = '11px sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'bottom'
+    for (const { data } of chart.data.datasets) {
+      for (const p of data) if (p.mark) ctx.fillText(p.mark, scales.x.getPixelForValue(p.x), scales.y.getPixelForValue(p.y + (p.std ?? 0)) - 7)
+    }
+    ctx.restore()
+  },
+}
+
 const props = defineProps({
   // model unit -> [{ unit, factor }]: the common units the converter offers (#136)
   unitOptions: { type: Object, default: () => ({}) },
   simResult: { type: Object, default: null },
   dataItems: { type: Array, default: () => [] },
-  // Off-scale features (a ratio, a period, a custom operation's result) whose
-  // values mean nothing on their operand's axis. When given, the cell plots these
-  // as points against the sub-experiment index instead of `simResult`'s traces,
-  // or against `featureInput`'s values ({ name, values }, `featureInput` in plot.js).
+  // A pooled figure's items. When given, the cell plots these as points, placed by
+  // `featureLayout` (`pooledLayout` in dataItemPlots.js), instead of `simResult`'s traces.
   featureItems: { type: Array, default: null },
-  featureInput: { type: Object, default: null },
+  featureLayout: { type: Object, default: null },
   // { [emulator feature label]: value } when an emulator is in use, so each
   // data_item can draw the surrogate's prediction beside the model's own
   // feature and the measurement (CA #333). Null when none is in use.
@@ -142,7 +157,7 @@ const emit = defineEmits([
 
 const chartData = computed(() =>
   props.featureItems
-    ? buildFeatureChartData(props.featureItems, { input: props.featureInput })
+    ? buildFeatureChartData(props.featureItems, props.featureLayout)
     : buildChartData(props.simResult, {
         dataItems: props.dataItems,
         emulatorFeatures: props.emulatorFeatures,
@@ -233,6 +248,7 @@ const displayData = computed(() => {
         x: p.x * fx,
         y: p.y * fy,
         ...(p.std != null ? { std: p.std * Math.abs(fy) } : {}),
+        ...(typeof p.at === 'number' ? { at: p.at * fx } : {}),
       })),
     })),
   }
@@ -415,12 +431,19 @@ function scaledRange(range, factor, suggested = false) {
 }
 
 // Ticks at `values` (in model units, scaled by `factor`) inside the axis: a feature
-// cell's sub-experiments, which Chart.js's own steps would put half a step out.
+// cell's x values, which Chart.js's own steps would put half a step out.
 function fixedTicks(values, factor) {
   return (scale) => {
     scale.ticks = values.map((v) => v * factor).filter((v) => v >= scale.min && v <= scale.max).map((value) => ({ value }))
   }
 }
+
+// The labels of a categorical x axis (experiments) by position, or null.
+const categoryLabels = computed(() =>
+  chartData.value.xTicks?.some((t) => t.label != null)
+    ? new Map(chartData.value.xTicks.map(({ value, label }) => [value, label]))
+    : null,
+)
 
 // Custom HTML legend (below) renders LaTeX labels, so disable the canvas one.
 const chartOptions = computed(() => ({
@@ -432,10 +455,12 @@ const chartOptions = computed(() => ({
   scales: {
     x: {
       type: 'linear',
-      ticks: sciTicks,
-      // A feature cell's x is a sub-experiment's index or input value: a tick on each one.
+      ticks: categoryLabels.value
+        ? { autoSkip: false, callback: (v) => categoryLabels.value.get(v) ?? '' }
+        : sciTicks,
+      // A tick on each x of a feature cell.
       ...(chartData.value.xTicks
-        ? { afterBuildTicks: fixedTicks(chartData.value.xTicks, xAxis.conversion.value?.factor || 1) }
+        ? { afterBuildTicks: fixedTicks(chartData.value.xTicks.map(({ value }) => value), xAxis.conversion.value?.factor || 1) }
         : {}),
       ...scaledRange(chartData.value.xRange, xAxis.conversion.value?.factor || 1),
       afterFit: noteXRange,
@@ -459,7 +484,12 @@ const chartOptions = computed(() => ({
         // Title is the shared x value of the hovered points. On a phase-plane
         // cell that x is another variable rather than the time, but it wants the
         // same brief 3 s.f. treatment either way.
-        title: (items) => (items.length ? fmtSigFigs(items[0].parsed.x, 3) : ''),
+        // A feature cell's point names the x it stands for, as it is drawn beside it.
+        title: (items) => {
+          if (!items.length) return ''
+          const at = items[0].raw?.at ?? items[0].parsed.x
+          return typeof at === 'string' ? at : fmtSigFigs(at, 3)
+        },
         // The canvas tooltip can't render LaTeX, so use the plain `label`.
         // A per-sub-experiment point names its own data_item (and std).
         label: (ctx) => {
@@ -602,7 +632,7 @@ defineExpose({
         :key="maximized ? 'maximized' : 'normal'"
         :data="displayData"
         :options="chartOptions"
-        :plugins="[phasesPlugin]"
+        :plugins="[phasesPlugin, marksPlugin]"
       />
     </div>
     <!--
@@ -639,6 +669,7 @@ defineExpose({
         <i class="pi pi-sort-alt" />
       </button>
     </div>
+    <p v-if="featureLayout?.note" class="plot-note" data-testid="plot-note">{{ featureLayout.note }}</p>
     <Dialog
       v-model:visible="convertOpen"
       modal
@@ -849,6 +880,12 @@ defineExpose({
 }
 /* The label stays centred under the plot whether or not the switch button is
    there, so the button is taken out of the flow rather than sharing the row. */
+.plot-note {
+  margin: 0;
+  font-size: 0.75rem;
+  text-align: center;
+  opacity: 0.75;
+}
 .plot-foot {
   position: relative;
   display: flex;
