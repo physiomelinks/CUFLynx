@@ -4,7 +4,7 @@ Agent reference, linked from `CLAUDE.md`. Read the section you need.
 
 ## Key files
 
-- `apps/web/src/App.vue` — main UI (left tabs: Parameters and one analysis tab, whose menu picks Surrogate · Identifiability · Sensitivity · Calibration · UQ; `leftTab` is the panel shown; center: Output plots · Progress · Analysis)
+- `apps/web/src/App.vue` — main UI (left tabs: Parameters and the Step tab, whose menu picks Surrogate · Identifiability · Sensitivity · Calibration · UQ; `leftTab` is the panel shown; center: Output plots · Progress · Analysis)
 - `apps/web/src/components/TourOverlay.vue` + `lib/tourSteps.js` — the **Tutorial**
   button's guided tour. **Every anchor is a `data-testid`** and nothing else:
   renaming one breaks a tour step silently in the app, which is why
@@ -110,7 +110,7 @@ ordinary study. The workflow is the level **above** a step (`workflowLevel` in `
 #467): `'chart'` gives the centre column to the chart (no plots tabs); double-clicking a box
 (or a `WorkflowMiniMap.vue` dot) goes into the step (`'step'`: `WorkflowBar`'s breadcrumb +
 Details, the mini map, and its Output plots / Progress / Analysis, whose tabs stay inside the
-step); `null` is the plain study. In the column (`workflowOpen`) the left analysis tab has no
+step); `null` is the plain study. In the column (`workflowOpen`) the left Step tab (named Step when none is selected) has no
 menu: it is the kind of the step selected (`stepTab`: the box clicked, `onPickWorkflowStep`,
 else the step or draft a panel Run makes), and with none it says to select one. A click on a
 box of a kind a panel makes, opening a step (`onOpenWorkflowStep`) and the details' "Change its

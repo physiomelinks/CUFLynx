@@ -130,7 +130,7 @@ const emit = defineEmits([
   'new-step',
   'new-step-instead',
   'select-step',
-  // a box clicked on the chart: the step the left analysis tab shows (App)
+  // a box clicked on the chart: the step the left Step tab shows (App)
   'pick',
   // an analysis step's settings, in the Configure dialog (App)
   'configure-step',
