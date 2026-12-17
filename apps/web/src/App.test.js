@@ -4543,6 +4543,7 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
 
   // #598: what the open tab is waiting for is read again once a run has finished steps
   describe('a workflow run that finishes steps', () => {
+    afterEach(settle) // the live run each study schedules, which would land in the next test
     const waiting = (id, names) => ({
       ...study(id), workflow_view: { view: id, waiting_for: names } })
     /** The chart on the target's tab, opened before its step ran; `run()` then runs it. */
