@@ -135,7 +135,7 @@ describe('WorkflowStepPrep', () => {
     expect(combine.attributes('title')).toContain(reason)
     const sweep = prep.find('[data-testid="workflow-prep-option-action:sweep"]')
     expect(sweep.find('.sp-reason').exists()).toBe(false)
-    expect(sweep.attributes('title')).toContain('drag it straight onto the chart')
+    expect(sweep.attributes('title')).toContain('drag it straight onto the workflow')
     // the chosen action's box shows what it does
     await sweep.trigger('click')
     expect(prep.find('[data-testid="workflow-prep-actions"]').text()).toContain('over ranges of parameters')

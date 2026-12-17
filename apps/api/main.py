@@ -4572,8 +4572,22 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
         wanted = config.get("workflow_target") or {}
         open_path = wanted.get("workflow") or (
             workflow.path if study_workflow.working_dir_of(workflow.path) else None)
+        editing = wanted.get("step") if wanted.get("mode") == "edit" else None
         builder, note = study_workflow.open_workflow(
-            configured, target, path=open_path, new=wanted.get("mode") == "new_workflow")
+            configured, target, path=open_path, new=wanted.get("mode") == "new_workflow",
+            step=editing)
+        if editing:
+            # the step keeps its own model, not the study's (a packed copy of it): none when
+            # it runs on the target
+            found = next((s for s in study_workflow.file_steps(builder) if s["id"] == editing),
+                         None)
+            if found is not None:
+                own_model = found.get("model")
+                config["study_model"] = study_workflow.resolved_model(
+                    own_model, os.path.dirname(os.fspath(builder.path))) if own_model else None
+                # and its own funcs files, not the working dir's latest (#616)
+                config["step_funcs"] = study_workflow.step_funcs(
+                    found, os.path.dirname(os.fspath(builder.path)))
         # a CellML target given its own parameters file (#517): CA needs every step on that
         # model to name the same file, so this run's step takes the target's model
         own = builder.target
@@ -4612,7 +4626,8 @@ def _study_settings(config: dict, settings: dict, extra: dict) -> dict:
     out = study_workflow.step_settings(
         model_type=config["model_type"], solver=config["solver"],
         solver_info=_solver_info_from_config(config, settings), dt=settings.get("dt"),
-        funcs=user_func_paths(config["output_dir"], include_modules=False),
+        funcs={**user_func_paths(config["output_dir"], include_modules=False),
+               **config.get("step_funcs", {})},
         debug=bool(settings.get("DEBUG")), extra=extra)
     for key in ("pre_time", "sim_time"):
         if settings.get(key) not in (None, ""):
@@ -6355,7 +6370,7 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     workflow.view_models[result["model_id"]] = req.view
     _adopt_step_settings(result["model_id"], req.inputs_from or req.view)
     result["name"] = _view_model_name(view, req.view)
-    # A step of a study workflow opened as the study (a block clicked in the chart): its
+    # A step of a study workflow opened as the study (a block clicked in the workflow): its
     # model is a packed copy, so runs from it name the workflow's own target, or the next
     # run would see another model and start a new workflow instead of changing the step.
     if study_workflow.working_dir_of(workflow.path):

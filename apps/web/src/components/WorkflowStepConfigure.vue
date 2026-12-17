@@ -133,7 +133,7 @@ async function onSave(run) {
   >
     <template v-if="box">
       <p class="wc-hint">
-        Saved, the step waits on the chart until <strong>Run workflow</strong> runs it with
+        Saved, the step waits in the workflow until <strong>Run workflow</strong> runs it with
         the rest; nothing runs now unless you choose <em>Save and run now</em>.
       </p>
 
@@ -206,7 +206,7 @@ async function onSave(run) {
           <span>{{ ARROW_WORDS[a.key] }} <strong>{{ a.source }}</strong></span>
         </div>
         <p v-if="!arrowRows.length" class="wc-note">
-          No arrows drawn to it. Draw one on the chart to start from, or be analysed at,
+          No arrows drawn to it. Draw one in the workflow to start from, or be analysed at,
           another step's result.
         </p>
       </section>

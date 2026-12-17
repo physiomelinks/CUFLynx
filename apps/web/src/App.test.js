@@ -2956,6 +2956,38 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.needsObsData).toBe(false)
   })
 
+  it("a box on a model no step uses starts without the study's obs_data and params_for_id (#647)", async () => {
+    const { openWorkflowView } = await import('./lib/api')
+    const wrapper = await mountApp()
+    const katp = { module_type: 'Katp_SS', version: 'Katp', parameterisation: 'Katp_SS' }
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: '/p/enterocyte_calibration_workflow.json',
+      workflow: { workflow_name: 'enterocyte', target: { module_array: 'a.json' }, steps: [] },
+      layout: { positions: {}, links: [], drafts: [{ id: 'new-1', model: katp }] },
+    }
+    wrapper.vm.loadedObsFilename = 'enterocyte_obs_data.json'
+    wrapper.vm.loadedParamsFilename = 'enterocyte_params_for_id.json'
+    openWorkflowView.mockClear()
+    await wrapper.vm.onWorkflowDraftAction({ draft: 'new-1', model: katp, panel: 'calibration' })
+    expect(openWorkflowView).not.toHaveBeenCalled()
+    expect(wrapper.vm.loadedObsFilename).toBe(null)
+    expect(wrapper.vm.loadedParamsFilename).toBe(null)
+    expect(wrapper.vm.needsObsData).toBe(true)
+  })
+
+  it("a box on the target keeps the study's obs_data and params_for_id for its Configure dialog", async () => {
+    const wrapper = await mountApp()
+    const target = { module_array: 'a.json' }
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: '/p/enterocyte_calibration_workflow.json',
+      workflow: { workflow_name: 'enterocyte', target, steps: [] },
+      layout: { positions: {}, links: [], drafts: [{ id: 'new-1', model: target }] },
+    }
+    wrapper.vm.loadedParamsFilename = 'enterocyte_params_for_id.json'
+    await wrapper.vm.onWorkflowDraftAction({ draft: 'new-1', model: target, panel: 'calibration', configure: true })
+    expect(wrapper.vm.loadedParamsFilename).toBe('enterocyte_params_for_id.json')
+  })
+
   it("a model box's Simulation opens its model alone and waits for the obs_data to vary", async () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await mountApp()
@@ -4247,7 +4279,7 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await atChart()
     await intoStep(wrapper)
-    // the step loads as the study, as a click in the chart loads it
+    // the step loads as the study, as a click in the workflow loads it
     expect(openWorkflowView).toHaveBeenCalledWith('calib-1', expect.anything(), {})
     expect(bar(wrapper).props('step')).toBe('calib-1')
     expect(bar(wrapper).props('level')).toBe('step')
@@ -4497,7 +4529,7 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     // no step selected: no panel, and what to do
     expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Step')
     expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
-      'Select a step in the chart to see its settings.')
+      'Select a step in the workflow to see its settings.')
     expect(paneShown(wrapper, 'CalibrationPanel')).toBe(false)
     // a calibration step selected: its panel
     wrapper.vm.leftTab = 'uq'
@@ -4525,10 +4557,10 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Sweep')
     expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
-      'A sweep step is set up in the chart, not here.')
+      'A sweep step is set up in the workflow, not here.')
   })
 
-  it("a box clicked on the chart is the tab's step: its panel, with its settings", async () => {
+  it("a box clicked in the workflow is the tab's step: its panel, with its settings", async () => {
     const filled = []
     const CalibrationPanel = {
       name: 'CalibrationPanel',
