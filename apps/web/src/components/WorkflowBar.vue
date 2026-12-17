@@ -80,11 +80,12 @@ const emit = defineEmits(['enter', 'leave', 'back', 'details', 'close'])
       v-else
       class="wf-details wf-door"
       type="button"
-      title="Calibration workflows: open one, or start one"
+      :title="loaded ? 'The study\'s workflow, which its runs are steps of: its chart and steps'
+        : 'Calibration workflows: open one, or start one'"
       data-testid="workflow-enter"
       @click="emit('enter')"
     >
-      <i class="pi pi-sitemap" /> Workflows
+      <i class="pi pi-sitemap" /> {{ loaded ? 'View workflow' : 'Workflows' }}
     </button>
   </div>
 </template>

@@ -12,6 +12,8 @@ const props = defineProps({
   // False when no MPI launcher is available: cores>1 would silently run on one
   // core, so mark the Cores field invalid and block the run until it's set to 1.
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores, which the form's blank Cores stands for.
+  globalCores: { type: Number, default: 1 },
 })
 const emit = defineEmits(['run', 'cancel', 'change'])
 
@@ -56,6 +58,7 @@ function onRun(coresInvalid, buildSettings) {
       ref="form"
       :defaults="defaults"
       :mpiexec-available="mpiexecAvailable"
+      :global-cores="globalCores"
       @change="(s) => emit('change', s)"
     >
       <template #default="{ coresInvalid, buildSettings }">

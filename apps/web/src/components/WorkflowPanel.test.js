@@ -48,7 +48,7 @@ const described = {
 }
 
 const mountPanel = (props) => mount(WorkflowPanel, { props, global: { stubs } })
-// the Run workflow split button's menu: cores, write calibrated values and the partial runs
+// the Run workflow split button's menu: write calibrated values and the partial runs
 const runMenu = (panel) => panel.find('[data-testid="workflow-run-more"]').trigger('click')
 /** Open the run menu and click one of its runs (which closes it). */
 async function runVia(panel, id) {
@@ -130,6 +130,37 @@ describe('WorkflowPanel', () => {
     expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
   })
 
+  it('offers an archive\'s workflow while another is open, until it is the open one (#636)', async () => {
+    const offered = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json' }
+    const panel = mountPanel({ described, tabs, offered })
+    const offer = panel.find('[data-testid="workflow-offered"]')
+    expect(offer.text()).toContain('Opening it replaces the open workflow.')
+    await panel.find('[data-testid="workflow-open-offered"]').trigger('click')
+    expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
+    await panel.setProps({ described: { ...described, path: offered.path } })
+    expect(panel.find('[data-testid="workflow-offered"]').exists()).toBe(false)
+  })
+
+  it('offers to update the workflow an archive was sent from, or to open it as a copy (#640)', async () => {
+    const offered = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json',
+      origin: { path: '/w/sys/wf.json', name: 'wf.json' } }
+    const panel = mountPanel({ described, tabs, offered })
+    expect(panel.find('[data-testid="workflow-offered"]').text()).toContain('brings back the workflow it was sent from')
+    await panel.find('[data-testid="workflow-update-offered"]').trigger('click')
+    expect(panel.emitted('update-offered')).toHaveLength(1)
+    await panel.find('[data-testid="workflow-open-offered"]').trigger('click')
+    expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
+  })
+
+  it('says what the update did, where the replaced files are, and what was changed here too', () => {
+    const updated = { written: ['/w/a.json', '/w/b.json'], added: ['/w/k.cellml'],
+      conflicts: ['/w/b.json'], backup: '/w/inputs/workflows/wf_before_update/x' }
+    const text = mountPanel({ described, tabs, updated }).find('[data-testid="workflow-updated"]').text()
+    expect(text).toContain('2 files replaced, 1 file added.')
+    expect(text).toContain('/w/inputs/workflows/wf_before_update/x')
+    expect(text).toContain('Also changed here since it was sent, and replaced: b.json')
+  })
+
   it('has no header of its own: the Workflow bar names the workflow and is the way out', () => {
     const panel = mountPanel({ described, tabs })
     expect(panel.find('[data-testid="workflow-name"]').exists()).toBe(false)
@@ -181,11 +212,18 @@ describe('WorkflowPanel', () => {
     await runVia(panel, 'workflow-run-to')
     await runVia(panel, 'workflow-run-only')
     expect(panel.emitted('run').map(([w]) => w)).toEqual([
-      { numCores: 1, writeCalibrated: false },
-      { fromStep: 'rest', numCores: 1, writeCalibrated: false },
-      { toStep: 'rest', numCores: 1, writeCalibrated: false },
-      { only: 'rest', numCores: 1, writeCalibrated: false },
+      { writeCalibrated: false },
+      { fromStep: 'rest', writeCalibrated: false },
+      { toStep: 'rest', writeCalibrated: false },
+      { only: 'rest', writeCalibrated: false },
     ])
+  })
+
+  it("runs on the top bar's cores: more than one without an MPI launcher blocks the run", () => {
+    const ok = mountPanel({ described, tabs, globalCores: 4 })
+    expect(ok.find('[data-testid="workflow-run"]').attributes('disabled')).toBeUndefined()
+    const blocked = mountPanel({ described, tabs, globalCores: 4, mpiexecAvailable: false })
+    expect(blocked.find('[data-testid="workflow-run"]').attributes('disabled')).toBeDefined()
   })
 
   it('is a split button: Run workflow, and a menu that closes on a click outside it', async () => {
@@ -193,7 +231,8 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-run-menu"]').exists()).toBe(false)
     await runMenu(panel)
     const menu = panel.find('[data-testid="workflow-run-menu"]')
-    expect(menu.text()).toContain('Cores')
+    // Cores are the top bar's, not the menu's
+    expect(menu.text()).not.toContain('Cores')
     expect(menu.text()).toContain('Write calibrated values')
     expect(menu.find('[data-testid="workflow-run-left"]').exists()).toBe(true)
     // with no step selected, no runs of a step
@@ -207,13 +246,13 @@ describe('WorkflowPanel', () => {
   it('offers the runs of the step picked on the chart, before the selected one', async () => {
     const panel = mountPanel({ described, tabs, selected: 'rest', picked: 'fit_a' })
     await runVia(panel, 'workflow-run-only')
-    expect(panel.emitted('run')).toEqual([[{ only: 'fit_a', numCores: 1, writeCalibrated: false }]])
+    expect(panel.emitted('run')).toEqual([[{ only: 'fit_a', writeCalibrated: false }]])
   })
 
   it("runs what's left: the steps not run, or whose inputs changed", async () => {
     const panel = mountPanel({ described, tabs })
     await runVia(panel, 'workflow-run-left')
-    expect(panel.emitted('run')).toEqual([[{ staleOnly: true, numCores: 1, writeCalibrated: false }]])
+    expect(panel.emitted('run')).toEqual([[{ staleOnly: true, writeCalibrated: false }]])
   })
 
   it('names the boxes not set up before a whole run skips them', async () => {
@@ -224,11 +263,11 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-unset-boxes"]').text())
       .toContain('new-3, new-4 are not set up yet')
     await panel.find('[data-testid="workflow-run-anyway"]').trigger('click')
-    expect(panel.emitted('run')).toEqual([[{ numCores: 1, writeCalibrated: false }]])
+    expect(panel.emitted('run')).toEqual([[{ writeCalibrated: false }]])
     expect(panel.find('[data-testid="workflow-unset-boxes"]').exists()).toBe(false)
     // a run of one step and what it takes from says nothing of the other boxes
     await runVia(panel, 'workflow-run-only')
-    expect(panel.emitted('run')[1]).toEqual([{ only: 'rest', numCores: 1, writeCalibrated: false }])
+    expect(panel.emitted('run')[1]).toEqual([{ only: 'rest', writeCalibrated: false }])
   })
 
   it('runs nothing of the open workflow while a new one is blank (#479)', async () => {
@@ -294,6 +333,17 @@ describe('WorkflowPanel', () => {
     expect(error.text()).toContain('Settings')
     const html = panel.html()
     expect(html.indexOf('workflow-plan-error')).toBeLessThan(html.indexOf(described.path))
+  })
+
+  it('lets the plan error be closed like a warning, still refusing the run', async () => {
+    const props = { described: { ...described, path: '/w/a.json', plan_error: 'no lin_a' }, tabs }
+    const panel = mountPanel(props)
+    await panel.findComponent('[data-testid="workflow-plan-error"]').vm.$emit('close')
+    expect(panel.find('[data-testid="workflow-plan-error"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="workflow-run"]').attributes('disabled')).toBeDefined()
+    expect(mountPanel(props).find('[data-testid="workflow-plan-error"]').exists()).toBe(false)
+    const changed = { described: { ...props.described, plan_error: 'no lin_b' }, tabs }
+    expect(mountPanel(changed).find('[data-testid="workflow-plan-error"]').exists()).toBe(true)
   })
 
   it('says to open an uploaded workflow with Browse when its relative files are missing', () => {

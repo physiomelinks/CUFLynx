@@ -24,7 +24,7 @@ describe('CalibrationSettingsForm', () => {
   it("builds the settings: the method, only that method's options, and the form's own", () => {
     const w = form()
     expect(w.vm.buildSettings()).toEqual({
-      param_id_method: 'genetic_algorithm', num_cores: 1, DEBUG: false,
+      param_id_method: 'genetic_algorithm', num_cores: null, DEBUG: false,
       num_calls_to_function: 100, num_elite: 12,
     })
     expect(w.emitted('change').at(-1)[0]).toEqual(w.vm.buildSettings())
@@ -36,7 +36,7 @@ describe('CalibrationSettingsForm', () => {
       gradient_method: undefined })
     await w.vm.$nextTick()
     expect(w.vm.buildSettings()).toEqual({
-      param_id_method: 'sp_minimize', num_cores: 1, DEBUG: false, gradient_method: 'FD',
+      param_id_method: 'sp_minimize', num_cores: null, DEBUG: false, gradient_method: 'FD',
       start_from: 'best_fit', max_iter: 7,
     })
     expect(w.emitted('change').at(-1)[0].max_iter).toBe(7)
@@ -66,5 +66,20 @@ describe('CalibrationSettingsForm', () => {
       global: { stubs },
     })
     expect(w.find('[data-testid="slot"]').text()).toBe('true 4')
+  })
+
+  it("leaves Cores blank for the top bar's, under Advanced settings, and checks that one", () => {
+    const w = mount(CalibrationSettingsForm, {
+      props: { defaults: DEFAULTS, mpiexecAvailable: false, globalCores: 3 },
+      slots: { default: `<template #default="{ coresInvalid, buildSettings }">
+        <span data-testid="slot">{{ coresInvalid }} {{ buildSettings().num_cores }}</span>
+      </template>` },
+      global: { stubs },
+    })
+    // null: the server runs it on the top bar's cores
+    expect(w.find('[data-testid="slot"]').text()).toBe('true')
+    const adv = w.find('[data-testid="calibration-advanced"]')
+    expect(adv.find('[data-testid="calib-cores"]').exists()).toBe(true)
+    expect(adv.find('[data-testid="calib-cores"]').attributes('placeholder')).toBe('3 (top bar)')
   })
 })

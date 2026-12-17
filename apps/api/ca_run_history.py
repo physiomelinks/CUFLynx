@@ -1168,6 +1168,7 @@ def emulator_summary(emu_dir: str) -> dict | None:
         "best_r2": ordered[-1] if ordered else None,
         "num_samples": design.get("num_used"),
         "num_stages": design.get("num_stages"),
+        "param_names": list(meta.get("param_entry_labels") or []),
         "reused_samples": bool(design.get("reused_samples")),
         "reusable": emulator_reusable(emu_dir),
         "modified": modified,

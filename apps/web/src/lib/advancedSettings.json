@@ -17,7 +17,8 @@
       "convergence_cluster_tol_frac"
     ],
     "cuflynx": [
-      "DEBUG"
+      "DEBUG",
+      "num_cores"
     ]
   },
   "sensitivity": {
@@ -29,7 +30,8 @@
       "jacobian_check_steps"
     ],
     "cuflynx": [
-      "DEBUG"
+      "DEBUG",
+      "num_cores"
     ]
   },
   "uq": {
@@ -43,7 +45,8 @@
       "chain_save_every"
     ],
     "cuflynx": [
-      "DEBUG"
+      "DEBUG",
+      "num_cores"
     ]
   },
   "emulator": {

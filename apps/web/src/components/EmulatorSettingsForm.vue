@@ -22,6 +22,8 @@ const props = defineProps({
   // False when no MPI launcher is available: cores>1 would silently run on one core, so
   // mark the Cores field invalid.
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores: what a run uses when this form's Cores is left blank.
+  globalCores: { type: Number, default: 1 },
   /**
    * Whether the emulator directory holds both CA's metadata and the training samples it
    * saved — the two files `emulator_settings.reuse_samples` needs.
@@ -41,7 +43,8 @@ const emit = defineEmits(['change'])
 
 // CUFLynx-level settings; every CA emulator option comes from the schema below.
 const settings = reactive({
-  num_cores: 1,
+  // Cores override (mpiexec -n N); null: the top bar's Cores (the server resolves it).
+  num_cores: null,
   // No dt: a run that names none is given the engine's (Settings, or a study's
   // user_inputs), server-side. A literal here overrode both with 0.01.
   DEBUG: false,
@@ -273,7 +276,7 @@ const modelChoices = computed(() => {
 
 // cores>1 only runs with an MPI launcher available; otherwise invalid (the panel blocks).
 const coresInvalid = computed(
-  () => !props.forStep && !props.mpiexecAvailable && Number(settings.num_cores) > 1,
+  () => !props.forStep && !props.mpiexecAvailable && Number(settings.num_cores ?? props.globalCores) > 1,
 )
 
 watch([settings, optionValues], () => emit('change', buildSettings()), {
@@ -402,6 +405,7 @@ defineExpose({ applySettings, buildSettings, coresInvalid, settings, optionValue
                 :min="1"
                 :max="64"
                 size="small"
+                :placeholder="`${globalCores} (top bar)`"
                 :invalid="coresInvalid"
                 data-testid="emu-cores"
               />

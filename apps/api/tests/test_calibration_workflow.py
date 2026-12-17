@@ -1869,3 +1869,60 @@ def test_run_whats_left_asks_ca_for_the_steps_not_run(client, opened, tmp_path, 
     workflow_runner.run({"workflow": "w.json", "output_dir": str(tmp_path)})
     assert "stale_only" not in calls[-1]
 
+
+@pytest.mark.parametrize("steps", [None, ["fit_a", "rest"]])
+def test_a_run_asks_ca_for_no_calibration_figures(tmp_path, monkeypatch, steps):
+    """The app draws the fits, and figures saved by every run fill the working dir. A
+    libcuflynx without the option is called without it."""
+    import workflow_runner
+
+    calls = []
+
+    def current(source, *, trace_plots=True, **kw):
+        calls.append(trace_plots)
+
+    def older(source, *, output_dir, module_library_dirs, progress, only=None, from_step=None):
+        calls.append("older")
+
+    monkeypatch.setattr(workflow_runner, "ensure_ca_path", lambda: None)
+    config = {"workflow": "w.json", "output_dir": str(tmp_path), "run_steps": steps}
+    for engine, expected in ((current, False), (older, "older")):
+        calls.clear()
+        monkeypatch.setattr(workflow_runner, "ca_from", lambda *names, engine=engine: engine)
+        workflow_runner.run(config)
+        assert calls == [expected] * len(steps or [None])
+
+
+def test_target_modules_need_an_open_workflow(client):
+    r = client.get("/api/workflow/target_modules")
+    assert r.status_code == 422
+    assert "no workflow is open" in r.json()["detail"]
+
+
+@pytest.mark.integration
+def test_a_module_array_target_offers_each_module_version_it_uses(
+        client, requires_simulation, tmp_path):
+    """#632: each version the target's records use, once per parameterisation (its default
+    first), named with the instances using it."""
+    try:
+        from ca_imports import ca_from
+
+        build = ca_from("external_testing.workflow_library", "build_workflow_library")
+    except ImportError:
+        pytest.skip("this circulatory_autogen has no calibration workflows (CA #541)")
+    paths = build(str(tmp_path / "library"))
+    assert client.post("/api/config", json={"module_library_dirs": [paths["modules"]]}
+                       ).status_code == 200
+    r = client.post("/api/workflow/load", json={"path": paths["chain_array"],
+                                                "config_outputs_dir": str(tmp_path / "out")})
+    assert r.status_code == 200, r.text
+    r = client.get("/api/workflow/target_modules")
+    assert r.status_code == 200, r.text
+    assert r.json()["modules"] == [
+        {"model": {"module_type": "lin_a", "version": "v1", "parameterisation": "default"},
+         "instances": ["A"]},
+        {"model": {"module_type": "lin_a", "version": "v1", "parameterisation": "fit_a"},
+         "instances": ["A"]},
+        {"model": {"module_type": "lin_c", "version": "v1", "parameterisation": "default"},
+         "instances": ["C"]},
+    ]

@@ -19,6 +19,8 @@ const props = defineProps({
   // False when no MPI launcher is available: cores>1 would silently run on one
   // core, so mark the Cores field invalid and block the run until it's set to 1.
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores, which the form's blank Cores stands for.
+  globalCores: { type: Number, default: 1 },
   // The workflow step this run makes or changes takes its parameters from a reduction (an
   // orange box): {from, parameters}, parameters null when its run finds them; else null.
   fits: { type: Object, default: null },
@@ -82,6 +84,7 @@ function onRun(coresInvalid, buildSettings) {
       :ad-available="adAvailable"
       :gradient-sources="gradientSources"
       :mpiexec-available="mpiexecAvailable"
+      :global-cores="globalCores"
       @change="(s) => emit('change', s)"
     >
       <template #default="{ coresInvalid, buildSettings }">

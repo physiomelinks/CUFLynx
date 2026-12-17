@@ -19,7 +19,7 @@ describe('UQSettingsForm', () => {
   it("builds the settings: the form's own and the method's CA options", () => {
     const w = form()
     expect(w.vm.buildSettings()).toEqual({
-      method: 'mcmc', run_calibration_first: false, num_cores: 1, DEBUG: false,
+      method: 'mcmc', run_calibration_first: false, num_cores: null, DEBUG: false,
       num_steps: 1000, num_walkers: 64,
     })
     expect(w.emitted('change').at(-1)[0]).toEqual(w.vm.buildSettings())
