@@ -1287,10 +1287,16 @@ const needsObsData = ref(false)
  * params_for_id (a new step on that model brings its own). */
 // The latest tab asked for: a slower load of an earlier click is not applied over it.
 let selectSeq = 0
+// The open tab as it was opened, `{tabId, options, params, obs}`: the study is untouched while
+// its sliders and obs_data are still those.
+let openTab = null
+const studyParams = () => JSON.stringify(sliders.paramDict.value)
 // The workflow box whose study is loading, named in Imports until it arrives.
 const loadingStudy = ref('')
 async function onSelectWorkflowTab(tabId, options = {}) {
   needsObsData.value = false
+  tabBehind.value = false
+  openTab = null
   const mine = ++selectSeq
   const box = options.inputsFrom || tabId
   loadingStudy.value = box === 'target' ? 'the target' : box
@@ -1330,8 +1336,27 @@ async function onSelectWorkflowTab(tabId, options = {}) {
   // A sensitivity, emulation or identifiability step's own results (read with the tab).
   const stepOutputs = opened.workflow_view?.step_outputs
   if (stepOutputs) applyLoadedOutputs(stepOutputs)
+  // what the load set off has changed the sliders by the next tick
+  await nextTick()
+  if (mine === selectSeq) openTab = { tabId, options, params: studyParams(), obs: obs.obsData.value }
   return true
 }
+
+// A workflow run has finished steps since the open tab was opened, so the values fixed in it
+// and what it says is not yet calibrated may be out of date. On the chart the tab is opened
+// again, as a click on its box would; inside a step that waits for the return to the chart. A
+// study the user has changed since (a slider, its obs_data) is left until they click a box.
+const tabBehind = ref(false)
+watch(() => wf.jobState.value, (state, before) => {
+  if (before === 'running' && state !== 'running'
+    && Object.values(wf.jobStates.value).includes('done')) tabBehind.value = true
+})
+watch(() => tabBehind.value && workflowLevel.value === 'chart', (reopen) => {
+  if (!reopen || !openTab || openTab.options.inputs === false) return
+  if (wf.selected.value !== openTab.tabId) return
+  if (openTab.params !== studyParams() || openTab.obs !== obs.obsData.value) return
+  onSelectWorkflowTab(openTab.tabId, openTab.options)
+})
 
 // What the Workflow view is waiting on, said over the chart and in the status bar (#585):
 // opening a workflow, then building its target's model, each takes seconds.

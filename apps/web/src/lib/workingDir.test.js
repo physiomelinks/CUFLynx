@@ -102,10 +102,10 @@ describe('api: working dir on the wire', () => {
   it('reads a study through the /api/working-dir routes', async () => {
     await loadWorkingDir('/w', 'heart')
     expect(axios.get.mock.calls[0][0]).toContain('/api/working-dir/load?dir=%2Fw&file_prefix=heart')
-    await openStudyManifest('{"schema":1}', '/w/heart_cuflynx_study.json')
+    await openStudyManifest('{"schema":1}', '/w/heart_cuflynx_study.json', '/w')
     expect(axios.post.mock.calls[0][0]).toContain('/api/working-dir/manifest')
     expect(axios.post.mock.calls[0][1]).toEqual({
-      content: '{"schema":1}', path: '/w/heart_cuflynx_study.json',
+      content: '{"schema":1}', path: '/w/heart_cuflynx_study.json', working_dir: '/w',
     })
     await openStudyFromOutputs('/w')
     expect(axios.post.mock.calls[1][0]).toContain('/api/working-dir/study')

@@ -844,11 +844,13 @@ export async function openStudyFromOutputs(dir, runDir = null, filePrefix = null
 /**
  * Which working dir a dropped `<study>_cuflynx_study.json` opens. `text` is
  * the file's contents; `path` is its location when the shell knows it (a browser
- * drop does not, and the manifest's own `study_dir` answers instead).
+ * drop does not, and the manifest's own `study_dir` answers instead, or with none the
+ * current `workingDir` when it holds the manifest).
  */
-export async function openStudyManifest(text, path) {
+export async function openStudyManifest(text, path, workingDir) {
   const body = { content: text }
   if (path) body.path = path
+  if (workingDir) body.working_dir = workingDir
   const { data } = await axios.post(url('/api/working-dir/manifest'), body)
   return data
 }
