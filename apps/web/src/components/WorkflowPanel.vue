@@ -105,6 +105,8 @@ async function exportArchive() {
 }
 
 const loaded = computed(() => !!props.described?.loaded)
+// An archive's workflow (#636), offered whether or not another is open, until it is the open one.
+const showOffer = computed(() => !!props.offered && props.described?.path !== props.offered.path)
 const calibratedTitle = computed(() =>
   targetFile.value
     ? `A complete run writes the merged values as a parameters file beside ${targetFile.value}; run the model from it with external_parameters_file`
@@ -530,6 +532,22 @@ const progressText = computed(() => {
         @change="onFile"
       />
     </div>
+    <Message
+      v-if="showOffer"
+      severity="info"
+      :closable="false"
+      data-testid="workflow-offered"
+    >
+      The study you opened carries a calibration workflow ({{ offered.filename }}).
+      <template v-if="loaded">Opening it replaces the open workflow.</template>
+      <Button
+        label="Open it"
+        size="small"
+        text
+        data-testid="workflow-open-offered"
+        @click="openPath(offered.path)"
+      />
+    </Message>
     <template v-if="!loaded">
       <p v-if="showDetails" class="wf-intro" data-testid="workflow-intro">
         A <strong>calibration workflow</strong> runs calibrations in order -- each a model,
@@ -544,21 +562,6 @@ const progressText = computed(() => {
           Add one in Settings
         </a>
         if the workflow uses library modules its file does not find itself.
-      </Message>
-      <Message
-        v-if="offered"
-        severity="info"
-        :closable="false"
-        data-testid="workflow-offered"
-      >
-        The study you opened carries a calibration workflow ({{ offered.filename }}).
-        <Button
-          label="Open it"
-          size="small"
-          text
-          data-testid="workflow-open-offered"
-          @click="openPath(offered.path)"
-        />
       </Message>
       <p v-if="showDetails" class="wf-hint">
         <template v-if="workingDir">Runs go to <code>{{ `${workingDir}/workflow/<name>/output` }}</code>, beside the workflow.</template>
