@@ -523,6 +523,7 @@ class WorkflowManager:
         except (ImportError, AttributeError):
             out["link_kinds"] = {}
         out["fixed_parameters"] = workflow_layout.fixed_parameters_supported()
+        out["fixed_all"] = workflow_layout.fixed_all_supported()
         out["step_kinds"] = workflow_layout.step_kinds()
         out["manual_reduction"] = workflow_layout.manual_reduction_supported()
         if out["workflow"].get("steps") == []:
@@ -727,6 +728,40 @@ class WorkflowManager:
                         output_dir=os.path.join(work_dir, "no_run"),
                         work_dir=os.path.join(work_dir, "model"),
                         module_library_dirs=self.module_library_dirs)
+
+    def target_modules(self) -> list[dict]:
+        """Each module version the open workflow's module-array target uses, once for each
+        parameterisation it has (its default first), as the model of a step that analyses it
+        alone (#632): ``{model: {module_type, version, parameterisation}, instances}``, in the
+        order the target first uses them. None for any other target; a supermodule's
+        submodules are not listed."""
+        with self._lock:
+            path, libs = self.path, self.module_library_dirs
+        if path is None:
+            raise WorkflowError("no workflow is open")
+        with warnings.catch_warnings():
+            # the view shows CA's warnings about the workflow already (describe's problems)
+            warnings.simplefilter("ignore", UserWarning)
+            resolved = _ca_call("resolve_workflow", _ca_call("load_workflow", path, libs))
+        if getattr(resolved.target, "kind", None) != "array":
+            return []
+        available = ca_from("utilities.parameterisations", "available_parameterisations")
+        instances: dict[tuple, list[str]] = {}
+        for record in resolved.target.records:
+            instances.setdefault((record["module_type"], record["module_subtype"]), []
+                                 ).append(record["name"])
+        out = []
+        for (module_type, version), names in instances.items():
+            entry = (resolved.components or {}).get((module_type, version))
+            if not entry or not entry.get("config_path"):
+                continue
+            default = entry.get("default_parameterisation")
+            found = available(entry["config_path"])
+            for name in [default] * (default in found) + [n for n in found if n != default]:
+                out.append({"model": {"module_type": module_type, "version": version,
+                                      "parameterisation": name},
+                            "instances": names})
+        return out
 
     # -- a step's inputs -----------------------------------------------------
 

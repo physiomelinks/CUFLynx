@@ -18,7 +18,7 @@ import WorkflowView from './components/WorkflowView.vue'
 import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
-import { PANEL_KINDS, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
+import { PANEL_KINDS, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { workflowFigures } from './lib/workflowFigures'
 import EditObsDataDialog from './components/EditObsDataDialog.vue'
 import EditVariableMappingDialog from './components/EditVariableMappingDialog.vue'
@@ -317,11 +317,12 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
  * that import uses, so a reopened study and a dropped one cannot diverge.
  *
  * Never fatal: results are worth showing even when the model that produced them
- * cannot be opened, so a failure is reported and the panels still fill.
+ * cannot be opened, so a failure is reported and the panels still fill. A folder with
+ * no run has no model to open a study from, which is not a failure (#641).
  */
 async function openLoadedStudy(dir, found) {
   const study = found.study || {}
-  if (!study.model && !study.obs_data && !study.params_for_id) return null
+  if (!study.model) return null
   try {
     const opened = await openStudyFromOutputs(dir, found.run_dir ?? null,
                                               model.filePrefix.value || null)
@@ -908,7 +909,9 @@ const configureArrows = computed(() => {
   const out = []
   for (const key of ['start_from', 'result_from', 'params_for_id_from', 'emulator_from',
     'sensitivity_from', 'fixed_from', 'priors_from']) {
-    for (const v of [].concat(step[key] ?? [])) {
+    const values = key === 'fixed_from' ? fixedFromEntries(step, workflowFileSteps.value)
+      : [].concat(step[key] ?? [])
+    for (const v of values) {
       out.push({ key, source: typeof v === 'string' ? v : (v.step ?? v.from ?? '') })
     }
   }
@@ -1268,6 +1271,12 @@ const workflowActivityLabel = computed(() => {
   const ms = activityNow.value - activityStartedAt.value
   return ms >= ACTIVITY_SLOW_MS ? `${workflowActivity.value} ${Math.floor(ms / 1000)} s` : workflowActivity.value
 })
+
+/** Update the workflow the archive was sent from, and open it as onOpenWorkflow does (#640). */
+async function onUpdateOfferedWorkflow() {
+  const opened = await wf.updateFromOffered(workingDir.value.trim())
+  if (opened?.loaded && !opened.plan_error) await onSelectWorkflowTab('target')
+}
 
 async function onOpenWorkflow(source) {
   const opened = await wf.open({ ...source, workingDir: workingDir.value.trim() })
@@ -4250,6 +4259,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :layout="wf.described.value?.layout ?? null"
           :link-kinds="wf.described.value?.link_kinds ?? {}"
           :fixed-parameters="!!wf.described.value?.fixed_parameters"
+          :fixed-all="!!wf.described.value?.fixed_all"
           :editor="workflowEditor"
           :step-kinds="wf.described.value?.step_kinds ?? []"
           :draft-panels="Object.keys(PANEL_REFS)"
@@ -4279,6 +4289,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :lines="wf.lines.value"
           :error="wf.error.value"
           :offered="wf.offered.value"
+          :updated="wf.updated.value"
           :unset="wf.unset.value"
           :warm-up="wf.warmUp.value"
           :working-dir="workingDir"
@@ -4303,6 +4314,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @move-step="({ step, index }) => wf.moveStep(step, index)"
           @open-step-view="onSelectWorkflowTab"
           @open="onOpenWorkflow"
+          @update-offered="onUpdateOfferedWorkflow"
           @select="onSelectWorkflowTab"
           @run="onRunWorkflow"
           @cancel="wf.cancel()"
