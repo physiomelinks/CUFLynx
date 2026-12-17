@@ -99,9 +99,7 @@ import {
   overlayItemsFor,
   attachOutputSeries,
   attachModelValues,
-  isSameScaleItem,
-  offScaleGroups,
-  featureInput,
+  isOnTrace,
   controlledSeries,
   controlledSummary,
   phaseSpans,
@@ -113,6 +111,8 @@ import {
   withOverlayVars,
   timeUnit,
 } from './lib/plot'
+import { resolvePlotTypes } from '@physiomelinks/protocol-kit'
+import { keepsTimeCourse, pooledCells } from './lib/dataItemPlots'
 import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
@@ -3968,50 +3968,38 @@ const solverPlotCells = computed(() =>
 )
 
 // The data_items as the plots draw them: each carrying the backend's model value
-// of its feature (`model_value`), which is what the displayed cost scores.
+// of its feature (`model_value`), which is what the displayed cost scores, and a
+// constant the plot_types libcuflynx draws it with, its default included (Q-0383).
+const itemPlotTypes = computed(() => resolvePlotTypes(obs.obsData.value))
 const plotDataItems = computed(() => {
   const items = obs.obsData.value?.data_items ?? []
-  return attachModelValues(items, currentCost.value, items)
+  return attachModelValues(items, currentCost.value, items).map((d, i) =>
+    d?.data_type === 'constant' ? { ...d, plot_type: itemPlotTypes.value[i] } : d)
 })
 
-// A constant is drawn over its operand's trace only when it is in that trace's
-// units (`isSameScaleItem`); the rest (a separate_vs_* plot_type, or a unit of
-// their own: a ratio, a period, a custom operation's result) would sit on the
-// trace's zero.
-const sameScale = (d) => isSameScaleItem(d, modelUnits.value)
-
-// One cell per group of an experiment's off-scale features: their own axis,
-// after the experiment's variables, against the params_to_change entry that
-// varies over its sub-experiments (`featureInput`), else the sub-experiment index.
-function featureCellsFor(keyPrefix, e) {
-  const items = plotDataItems.value.filter((d) => Number(d.experiment_idx ?? 0) === e)
-  const paramsToChange = obs.obsData.value?.protocol_info?.params_to_change
-  return offScaleGroups(items, modelUnits.value).map((g) => {
-    const input = featureInput(g.plotType, paramsToChange, e)
-    return {
-      key: `${keyPrefix}feature:${g.key}`,
-      title: g.name,
-      varLabel: g.name,
-      yUnit: g.unit,
-      xLabel: input ? input.name : 'sub-experiment',
-      xUnit: input ? (modelUnits.value[input.name] ?? '') : '',
-      simResult: { time: [], outputs: {} },
-      featureItems: g.items,
-      featureInput: input,
-      dataItems: [],
-    }
+// The pooled figures of a run: a null params_to_change entry is the model's value, the slider's when it has one.
+const pooledCellsFor = (experiments) =>
+  pooledCells(obs.obsData.value, plotDataItems.value, experiments, {
+    units: modelUnits.value,
+    modelValue: (qname) =>
+      sliders.paramDict.value[qname] ?? model.variables.value.initial_values?.[qname] ?? null,
   })
-}
 
 // Plots grouped by experiment: each group has a heading naming its data and its
 // plot cells. A protocol run shows every experiment, one plot per (experiment,
 // variable); each trace carries the experiment's controlled (params_to_change)
-// inputs as a collapsed strip and its phases as shading (T-1065).
+// inputs as a collapsed strip and its phases as shading (T-1065). The pooled
+// figures of data items come first (lib/dataItemPlots), in no experiment's group.
 const plotGroups = computed(() => {
   if (obs.hasProtocol.value && sim.experiments.value.length) {
     const vars = obs.plotVariables.value
     const labels = obs.experimentLabels.value
     const pi = obs.obsData.value?.protocol_info
+    const allItems = plotDataItems.value
+    const itemPlots = pooledCellsFor(sim.experiments.value)
+    const predictionVars = new Set(
+      (obs.predictionItems.value ?? []).map((p) => (p.operands ?? [])[0]).filter(Boolean),
+    )
     const groups = sim.experiments.value.map((exp, e) => {
       const cells = []
       // On the trace's own time axis, which need not start at 0.
@@ -4019,8 +4007,13 @@ const plotGroups = computed(() => {
       const controls = controlledSeries(pi, e, x0)
       const controlSummary = controlledSummary(pi, e, { units: modelUnits.value, x0 })
       const phases = phaseSpans(pi, e, { units: modelUnits.value, x0 })
-      const allItems = plotDataItems.value
       for (const v of vars) {
+        const qnames = v.qnames ?? [v.qname]
+        // The whole group's qnames: one trace can be named by several (#347).
+        const drawn = overlayItemsFor({ data_items: allItems }, e, qnames)
+        const overlays = drawn.filter(isOnTrace)
+        const isPrediction = qnames.some((q) => predictionVars.has(q))
+        if (!keepsTimeCourse(drawn.length, overlays.length, isPrediction)) continue
         cells.push({
           key: `${e}:${v.qname}`,
           title: v.label,
@@ -4034,15 +4027,9 @@ const plotGroups = computed(() => {
           // This experiment's sub-experiment durations, so a constant's line is
           // drawn only across the one its operation reduced (#347).
           subexpTimes: (pi?.sim_times ?? [])[e] ?? [],
-          dataItems: attachOutputSeries(
-            // The whole group's qnames: one trace can be named by several (#347).
-            overlayItemsFor({ data_items: allItems }, e, v.qnames ?? [v.qname]).filter(sameScale),
-            exp.output_series,
-            allItems,
-          ),
+          dataItems: attachOutputSeries(overlays, exp.output_series, allItems),
         })
       }
-      cells.push(...featureCellsFor(`${e}:`, e))
       cells.push(...extraCellsFor(`exp${e}`, exp.time, exp.outputs, e))
       const named = labels[e] ? `Experiment ${e}: ${labels[e]}` : `Experiment ${e}`
       // The fitted targets' sources: a not-fitted term (sigma 1e15) names no data.
@@ -4061,6 +4048,10 @@ const plotGroups = computed(() => {
     if (groups.length && solverPlotCells.value.length) {
       groups[groups.length - 1].cells.push(...solverPlotCells.value)
     }
+    if (itemPlots.length) {
+      // Not an experiment's: "Add plot" has no outputs to draw here.
+      groups.unshift({ key: 'data-items', expIdx: 0, label: 'Data items', noAdd: true, cells: itemPlots })
+    }
     return groups
   }
   // Data-only obs_data: one group, no heading, one plot per referenced variable.
@@ -4075,12 +4066,12 @@ const plotGroups = computed(() => {
       simResult: { time: sim.result.value.time, outputs: { [v.qname]: out[v.qname] ?? [] } },
       savedSeries: savedRuns.seriesFor(v.qname),
       dataItems: attachOutputSeries(
-        overlayItemsFor({ data_items: allItems }, 0, v.qnames ?? [v.qname]).filter(sameScale),
+        overlayItemsFor({ data_items: allItems }, 0, v.qnames ?? [v.qname]).filter(isOnTrace),
         sim.result.value.output_series,
         allItems,
       ),
     }))
-    cells.push(...featureCellsFor('', 0))
+    cells.push(...pooledCellsFor([sim.result.value]))
     cells.push(...extraCellsFor('data-only', sim.result.value.time, out))
     return [
       {
@@ -4885,7 +4876,7 @@ watch(() => obs.obsData.value, scheduleRun)
                 :sim-result="cell.simResult"
                 :data-items="cell.dataItems"
                 :feature-items="cell.featureItems ?? null"
-                :feature-input="cell.featureInput ?? null"
+                :feature-layout="cell.featureLayout ?? null"
                 :emulator-features="emulatorFeatureMap"
                 :saved-series="cell.savedSeries ?? []"
                 :subexp-times="cell.subexpTimes ?? []"
@@ -4904,7 +4895,7 @@ watch(() => obs.obsData.value, scheduleRun)
               />
               </template>
             </div>
-            <div v-if="plottableVariables.length && !effectiveMaximized" class="add-plot-row">
+            <div v-if="plottableVariables.length && !effectiveMaximized && !g.noAdd" class="add-plot-row">
               <Button
                 label="Add plot"
                 icon="pi pi-plus"
