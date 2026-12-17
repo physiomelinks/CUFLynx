@@ -1284,6 +1284,27 @@ describe('App.vue interpreter MPI marker', () => {
   const labelFor = (wrapper, path) =>
     wrapper.vm.pythonOptions.find((o) => o.value === path).label
 
+  // #603: a libCellML older than CA needs passed the import check and failed deep in a
+  // BE_batched_c build.
+  const OLD_CELLML_PY = { ...PLAIN_PY, libcellml_version: '0.6.3', libcellml_min: '0.7.2', libcellml_too_old: true }
+
+  it('names an old libCellML and the minimum in the picker (#603)', async () => {
+    const wrapper = await mountWith([OLD_CELLML_PY], '')
+    expect(labelFor(wrapper, OLD_CELLML_PY.path)).toContain('libCellML 0.6.3 (BE_batched_c needs ≥ 0.7.2)')
+  })
+
+  it('warns on the bar when BE_batched_c runs on an old libCellML (#603)', async () => {
+    const wrapper = await mountWith([OLD_CELLML_PY], OLD_CELLML_PY.path, { solver: 'BE_batched_c' })
+    wrapper.vm.solver = 'BE_batched_c'
+    await flushPromises()
+    const chip = wrapper.find('[data-testid="python-libcellml-warning"]')
+    expect(chip.exists()).toBe(true)
+    expect(chip.attributes('title')).toContain('≥ 0.7.2')
+    wrapper.vm.solver = 'CVODE_myokit'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="python-libcellml-warning"]').exists()).toBe(false)
+  })
+
   it('marks only the MPI-capable interpreter in the picker', async () => {
     const wrapper = await mountWith([MPI_PY, PLAIN_PY], '')
     expect(labelFor(wrapper, MPI_PY.path)).toContain('MPI ✓')
