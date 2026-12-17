@@ -176,9 +176,9 @@ export function isPlottableOverlay(item) {
   // a trace (typically at weight 0, purely so it can be seen behind the simulation)
   // showed nothing at all.
   if (item.data_type === 'series') return true
-  // 'horizontal', 'horizontal_from_min', ..., 'vertical' and the pooled types.
+  // The horizontal and vertical families and the pooled types.
   return overlayPlotTypes(item).some(
-    (pt) => pt.startsWith('horizontal') || pt === 'vertical' || POOLED_PLOT_TYPES.has(pt),
+    (pt) => pt.startsWith('horizontal') || pt.startsWith('vertical') || POOLED_PLOT_TYPES.has(pt),
   )
 }
 
@@ -1041,19 +1041,25 @@ export function buildChartData(simResult, options = {}) {
       .filter(Boolean)
       .join(', ')
 
-    if (overlayPlotType(item) === 'vertical') {
+    const plotType = overlayPlotType(item)
+    if (plotType?.startsWith('vertical')) {
+      // vertical_from_subexp_start: the value is a time from the start of its sub-experiment, as the
+      // model's is; computeFeature's is already on the axis.
+      const from = plotType === 'vertical_from_subexp_start'
+        ? constantLineRange({ subexperiment_idx: item.subexperiment_idx }, { xMin, xMax, subexpTimes }).lo
+        : 0
       const vline = (x) => [
         { x, y: yMin },
         { x, y: yMax },
       ]
       if (measured) {
         datasets.push(
-          refLine({ name, op, role: 'obs', dashed: true, kind: 'obs-vertical', color: c, data: vline(item.value), note }),
+          refLine({ name, op, role: 'obs', dashed: true, kind: 'obs-vertical', color: c, data: vline(from + item.value), note }),
         )
       }
       if (feature) {
         datasets.push(
-          refLine({ name, op, role: 'calc', dashed: false, kind: 'calc-vertical', color: c, data: vline(feature.value) }),
+          refLine({ name, op, role: 'calc', dashed: false, kind: 'calc-vertical', color: c, data: vline(model != null ? from + feature.value : feature.value) }),
         )
       }
     } else {

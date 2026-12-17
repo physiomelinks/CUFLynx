@@ -1098,6 +1098,20 @@ describe('constant reference lines are confined to the window they describe (#34
     expect(v.data[0].x).toBe(0.5)
     expect(v.data[1].x).toBe(0.5)
   })
+
+  it('marks a vertical_from_subexp_start time from the start of its sub-experiment, obs and calc', () => {
+    const marker = (over) => {
+      const { datasets } = buildChartData(SIM, {
+        dataItems: [item({ operation: 'first_peak_time', plot_type: 'vertical_from_subexp_start', value: 0.25, subexperiment_idx: 1, ...over })],
+        subexpTimes: SUBEXP,
+      })
+      return ['obs-vertical', 'calc-vertical'].map((kind) => kinds(datasets, kind)[0]?.data[0].x)
+    }
+    const start = SUBEXP[0]
+    expect(marker({ model_value: 0.5 })).toEqual([start + 0.25, start + 0.5])
+    expect(marker({ model_value: 0.5, subexperiment_idx: 0 })).toEqual([0.25, 0.5])
+    expect(isPlottableOverlay({ plot_type: 'vertical_from_subexp_start' })).toBe(true)
+  })
 })
 
 // What the figure should contain, counted rather than eyeballed: one plot per
