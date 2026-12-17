@@ -4568,8 +4568,12 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
             configured, target, path=open_path, new=wanted.get("mode") == "new_workflow",
             step=editing, keep=module is not None)
         if module is not None:
-            # the step is on the box's library module, not the study (its model, generated)
+            # the step is on the box's library module, not the study (its model, generated),
+            # and names its constants as CA's step on the module does
             config["study_model"] = module
+            config["obs_path"], config["params_path"] = workflow_manager.module_step_inputs(
+                config.get("obs_path"), config.get("params_path"),
+                str(UPLOAD_DIR / "module_step_inputs" / uuid.uuid4().hex))
         if editing:
             # the step keeps its own model, not the study's (a packed copy of it): none when
             # it runs on the target

@@ -72,6 +72,57 @@ TARGET_VIEW = "target"
 MODULE_VIEW_PREFIX = "module-"
 #: The keys of a library module model, in the order its tab's name joins them.
 MODULE_KEYS = ("module_type", "version", "parameterisation")
+#: The one instance (vessel) CA gives a step on a library module.
+MODULE_VESSEL = "mod"
+
+
+def module_step_name(name: str) -> str:
+    """A constant's name in a library module's generated model (``parameters/K_mod``,
+    ``parameters_global/F``, CA's hoisting convention) as a step on that module names it in
+    its inputs (``mod/K``, ``global/F``); any other name unchanged."""
+    if not isinstance(name, str):
+        return name
+    component, _, variable = name.rpartition("/")
+    if component == "parameters_global":
+        return f"global/{variable}"
+    suffix = f"_{MODULE_VESSEL}"
+    if component == "parameters" and variable.endswith(suffix) and len(variable) > len(suffix):
+        return f"{MODULE_VESSEL}/{variable[:-len(suffix)]}"
+    return name
+
+
+def module_step_inputs(obs_path: str | None, params_path: str | None,
+                       out_dir: str) -> tuple[str | None, str | None]:
+    """Copies in ``out_dir`` of a study's obs_data and params_for_id (JSON) with the names its
+    library module's generated model gives (``parameters/K_mod``) put as a step on the module
+    names them (:func:`module_step_name`): the params_for_id's targets and names, the
+    obs_data's ``params_to_change``. A path that is not a file is returned as it is (#649)."""
+    def copy_to(path, change):
+        if not path or not os.path.isfile(path):
+            return path
+        with open(path, encoding="utf-8") as handle:
+            doc = json.load(handle)
+        change(doc)
+        os.makedirs(out_dir, exist_ok=True)
+        out = os.path.join(out_dir, os.path.basename(path))
+        with open(out, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle, indent=1)
+        return out
+
+    def params(doc):
+        for entry in doc.get("params") or [] if isinstance(doc, dict) else []:
+            if isinstance(entry.get("targets"), list):
+                entry["targets"] = [module_step_name(t) for t in entry["targets"]]
+            if "name" in entry:
+                entry["name"] = module_step_name(entry["name"])
+
+    def obs(doc):
+        info = doc.get("protocol_info") if isinstance(doc, dict) else None
+        changes = info.get("params_to_change") if isinstance(info, dict) else None
+        if isinstance(changes, dict):
+            info["params_to_change"] = {module_step_name(k): v for k, v in changes.items()}
+
+    return copy_to(obs_path, obs), copy_to(params_path, params)
 #: The provenance CA writes into a workflow run directory (``reporting.provenance``).
 PROVENANCE_FILES = {"svg": "provenance.svg", "graph": "provenance_graph.json"}
 #: A step's own input files, and the suffix a new one is named with (``<step><suffix>``).

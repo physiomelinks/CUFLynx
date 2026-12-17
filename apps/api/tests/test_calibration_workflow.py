@@ -1951,3 +1951,28 @@ def test_a_module_tab_needs_a_whole_library_module(tmp_path):
                                           "parameterisation": "Katp_SS"}
     with pytest.raises(wm.WorkflowError):
         manager.module_view({"module_type": "Katp_SS"})
+
+
+def test_a_library_module_steps_inputs_name_its_constants_as_ca_does(tmp_path):
+    """#649: a module's generated model names a constant parameters/K_mod (globals
+    parameters_global/F); a step on the module names it mod/K (global/F)."""
+    import json as _json  # noqa: PLC0415
+    import workflow_manager as wm  # noqa: PLC0415
+
+    assert wm.module_step_name("parameters/K__ATP_mod") == "mod/K__ATP"
+    assert wm.module_step_name("parameters_global/F") == "global/F"
+    assert wm.module_step_name("mod/I_Katp") == "mod/I_Katp"
+    params = tmp_path / "p.json"
+    params.write_text(_json.dumps({"version": 1, "params": [
+        {"name": "parameters/alpha_mod", "targets": ["parameters/alpha_mod"], "min": 0, "max": 1}]}))
+    obs = tmp_path / "o.json"
+    obs.write_text(_json.dumps({"protocol_info": {"params_to_change": {
+        "parameters/ATP_conc_mod": [[1.0]]}}, "data_items": []}))
+    new_obs, new_params = wm.module_step_inputs(str(obs), str(params), str(tmp_path / "out"))
+    entry = _json.loads(Path(new_params).read_text())["params"][0]
+    assert entry["targets"] == ["mod/alpha"] and entry["name"] == "mod/alpha"
+    assert _json.loads(Path(new_obs).read_text())["protocol_info"]["params_to_change"] == {
+        "mod/ATP_conc": [[1.0]]}
+    # the study's own files are left as they were
+    assert "parameters/alpha_mod" in params.read_text()
+    assert wm.module_step_inputs(None, "None", str(tmp_path / "x")) == (None, "None")
