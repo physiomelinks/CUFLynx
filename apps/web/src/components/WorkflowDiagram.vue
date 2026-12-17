@@ -26,7 +26,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { figureFunction } from '../lib/workflowFigures'
 
-import { figureInputs, figureReads, layoutSteps, modelShort, referencesOf, stepsAfterTarget } from '../lib/workflowTarget'
+import { figureInputs, figureReads, fixedFromEntries, layoutSteps, modelShort, referencesOf, stepsAfterTarget } from '../lib/workflowTarget'
 import { routeEdges } from '../lib/workflowRoutes'
 import { STATE_ICONS } from '../lib/workflowRunState'
 import { planDrop, stageName } from '../lib/workflowDrop'
@@ -329,7 +329,7 @@ function carriedOn(s) {
     if (d.id === s.id) continue
     // a combine step's values replace its inputs' in the target
     if ((d.combine_from ?? []).includes(s.id)) return true
-    for (const e of [...(d.fixed_from ?? []), ...(d.priors_from ?? [])]) {
+    for (const e of [...fixedFromEntries(d, props.steps), ...(d.priors_from ?? [])]) {
       const from = typeof e === 'string' ? e : (e?.step ?? e?.from_step)
       if (from !== s.id) continue
       if (typeof e === 'string' || !Array.isArray(e.parameters)) all = true

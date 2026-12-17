@@ -130,6 +130,37 @@ describe('WorkflowPanel', () => {
     expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
   })
 
+  it('offers an archive\'s workflow while another is open, until it is the open one (#636)', async () => {
+    const offered = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json' }
+    const panel = mountPanel({ described, tabs, offered })
+    const offer = panel.find('[data-testid="workflow-offered"]')
+    expect(offer.text()).toContain('Opening it replaces the open workflow.')
+    await panel.find('[data-testid="workflow-open-offered"]').trigger('click')
+    expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
+    await panel.setProps({ described: { ...described, path: offered.path } })
+    expect(panel.find('[data-testid="workflow-offered"]').exists()).toBe(false)
+  })
+
+  it('offers to update the workflow an archive was sent from, or to open it as a copy (#640)', async () => {
+    const offered = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json',
+      origin: { path: '/w/sys/wf.json', name: 'wf.json' } }
+    const panel = mountPanel({ described, tabs, offered })
+    expect(panel.find('[data-testid="workflow-offered"]').text()).toContain('brings back the workflow it was sent from')
+    await panel.find('[data-testid="workflow-update-offered"]').trigger('click')
+    expect(panel.emitted('update-offered')).toHaveLength(1)
+    await panel.find('[data-testid="workflow-open-offered"]').trigger('click')
+    expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
+  })
+
+  it('says what the update did, where the replaced files are, and what was changed here too', () => {
+    const updated = { written: ['/w/a.json', '/w/b.json'], added: ['/w/k.cellml'],
+      conflicts: ['/w/b.json'], backup: '/w/inputs/workflows/wf_before_update/x' }
+    const text = mountPanel({ described, tabs, updated }).find('[data-testid="workflow-updated"]').text()
+    expect(text).toContain('2 files replaced, 1 file added.')
+    expect(text).toContain('/w/inputs/workflows/wf_before_update/x')
+    expect(text).toContain('Also changed here since it was sent, and replaced: b.json')
+  })
+
   it('has no header of its own: the Workflow bar names the workflow and is the way out', () => {
     const panel = mountPanel({ described, tabs })
     expect(panel.find('[data-testid="workflow-name"]').exists()).toBe(false)

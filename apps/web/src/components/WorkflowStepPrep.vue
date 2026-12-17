@@ -2,7 +2,8 @@
 /**
  * The step prep box, opened by New step: the boxes a new step can be, to drag onto the
  * chart, in two labelled groups. "Analyse a model": one box per model the workflow uses
- * (its target and every step's own); which analysis it runs (calibration, sensitivity, UQ,
+ * (its target and every step's own), then each module version the target uses that no step
+ * does, with each of its parameterisations (#632); which analysis it runs (calibration, sensitivity, UQ,
  * a surrogate, identifiability) is chosen by clicking it on the chart once placed. "Act on
  * results": boxes on no model, each made by its own form (values set by hand; a parameter
  * set chosen from several calibrations by cost, figures drawn from other steps' results, and
@@ -21,16 +22,26 @@ const props = defineProps({
   workflow: { type: Object, default: null },
   // CA's step kinds (describe's step_kinds), for which actions this CA can make.
   stepKinds: { type: Array, default: () => [] },
+  // The target's module versions ({model, instances}, /api/workflow/target_modules).
+  targetModules: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['place', 'close'])
 
 const NEW_STEP_TYPE = 'application/x-cuflynx-new-step'
 
-/** Every model the workflow uses, once each, as a box: the target first, then each step's. */
+/** A model's key: a library module's by its type, version and parameterisation, whatever
+ * order the file gives them in, so the target's module and a step's on it are one box. */
+function modelKey(model) {
+  if (model?.module_type) return `module:${[model.module_type, model.version, model.parameterisation].join(':')}`
+  return `model:${JSON.stringify(model ?? null)}`
+}
+
+/** Every model the workflow uses, once each, as a box: the target first, then each step's,
+ * then the target's module versions no step uses yet. */
 const models = computed(() => {
   const out = []
   const add = (model, used) => {
-    const key = `model:${JSON.stringify(model ?? null)}`
+    const key = modelKey(model)
     const have = out.find((m) => m.key === key)
     if (have) {
       have.used.push(used)
@@ -43,7 +54,14 @@ const models = computed(() => {
   for (const s of props.workflow?.steps ?? []) {
     if (s.model && !s.on_target) add(s.model, s.id)
   }
-  return out.map((m) => ({ ...m, line: `used by ${m.used.join(', ')}`,
+  const boxes = out.map((m) => ({ ...m, line: `used by ${m.used.join(', ')}` }))
+  for (const { model, instances } of props.targetModules) {
+    const key = modelKey(model)
+    if (boxes.some((m) => m.key === key)) continue
+    boxes.push({ key, kind: 'model', title: modelShort(model), payload: { model },
+      line: `in the target as ${instances.join(', ')} · no step yet` })
+  }
+  return boxes.map((m) => ({ ...m,
     tag: 'model · choose the analysis after placing it',
     about: 'Once placed, click it on the chart to choose: calibrate, sensitivity, '
       + 'uncertainty, surrogate or identifiability.' }))
