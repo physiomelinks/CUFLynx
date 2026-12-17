@@ -1,9 +1,7 @@
 """Tests for saving a calibrated CellML (issue #114).
 
-The substitution tests run on both writers: libcuflynx's
-``substitute_parameter_values`` (what ``substitute_values`` uses when the
-configured CA has it) and the built-in fallback, so the two agree on what a
-calibrated model is.
+``substitute_values`` is libcuflynx's ``substitute_parameter_values``; these
+tests pin what CUFLynx relies on it for.
 """
 
 from __future__ import annotations
@@ -12,21 +10,14 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from calibrated_cellml import calibrated_cellml
+from calibrated_cellml import substitute_values
 from cellml_meta import parse_cellml
 from conftest import RESOURCES_DIR
 
 
-@pytest.fixture(params=["ca", "fallback"])
-def writer(request):
-    if request.param == "fallback":
-        return calibrated_cellml
-    import calibrated_cellml as module
-
-    found = module.ca_substitute_parameter_values()
-    if found is None:
-        pytest.skip("the configured circulatory_autogen has no substitute_parameter_values")
-    return found
+@pytest.fixture
+def writer():
+    return substitute_values
 
 
 def _reparse(text):
@@ -125,14 +116,16 @@ def test_roundtrip_matches_reloaded_slider_values(writer):
 
 
 class _SpyWriter:
-    """A fake ``param_id.calibrated_model`` whose writer records its calls."""
+    """A ``param_id.calibrated_model`` whose writer records its calls and then
+    writes with libcuflynx's."""
 
-    def __init__(self):
+    def __init__(self, real):
         self.calls = []
+        self._real = real
 
     def substitute_parameter_values(self, text, values):
         self.calls.append(dict(values))
-        return calibrated_cellml(text, values)
+        return self._real(text, values)
 
 
 @pytest.fixture
@@ -140,25 +133,11 @@ def ca_writer(monkeypatch):
     import ca_imports
     from conftest import set_ca_module
 
-    spy = _SpyWriter()
+    spy = _SpyWriter(ca_imports.ca_from("param_id.calibrated_model",
+                                        "substitute_parameter_values"))
     ca_imports.reset_cache()
     set_ca_module(monkeypatch, "param_id.calibrated_model", spy)
     yield spy
-    ca_imports.reset_cache()
-
-
-@pytest.fixture
-def old_ca(monkeypatch):
-    """A CA whose ``param_id.calibrated_model`` predates the writer."""
-    import types
-
-    import ca_imports
-    from conftest import set_ca_module
-
-    ca_imports.reset_cache()
-    set_ca_module(monkeypatch, "param_id.calibrated_model",
-                  types.ModuleType("calibrated_model"))
-    yield
     ca_imports.reset_cache()
 
 
@@ -172,19 +151,6 @@ def test_substitute_values_uses_cas_writer(ca_writer):
     _, report = module.substitute_values(LV_TEXT, LV_ALPHA)
     assert ca_writer.calls == [LV_ALPHA]
     assert report["resolved"] == {"Lotka_Volterra_module/alpha": "Lotka_Volterra_module/alpha"}
-
-
-def test_substitute_values_falls_back_on_an_old_ca(old_ca, monkeypatch):
-    import calibrated_cellml as module
-
-    calls = []
-    real = module.calibrated_cellml
-    monkeypatch.setattr(module, "calibrated_cellml",
-                        lambda text, values: calls.append(values) or real(text, values))
-    new_text, report = module.substitute_values(LV_TEXT, LV_ALPHA)
-    assert module.ca_substitute_parameter_values() is None
-    assert calls == [LV_ALPHA]
-    assert _reparse(new_text)["Lotka_Volterra_module/alpha"] == pytest.approx(7.5)
 
 
 def test_the_phlynx_send_writes_through_cas_writer(ca_writer):
@@ -221,6 +187,6 @@ def test_a_component_inside_an_import_does_not_hide_the_next_one():
         "  </component>\n"
         "</model>\n"
     )
-    new_text, report = calibrated_cellml(text, {"instance_parameters/decay_1_k": 0.25})
+    new_text, report = substitute_values(text, {"instance_parameters/decay_1_k": 0.25})
     assert report["updated"] == ["instance_parameters/decay_1_k"]
     assert parse_cellml(new_text).initial_values["instance_parameters/decay_1_k"] == 0.25
