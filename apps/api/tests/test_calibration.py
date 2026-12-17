@@ -117,7 +117,8 @@ def test_calibration_defaults(client):
     methods = body["methods"]
     assert any(m["value"] == "CMA-ES" for m in methods)
     assert all({"value", "label", "gradient_based"} <= set(m) for m in methods)
-    assert body["num_cores"] == 1
+    # Cores are the global setting (/api/config), not a panel default.
+    assert "num_cores" not in body
     # pre_time / sim_time come from obs_data protocol_info (#13)
     assert "pre_time" not in body and "sim_time" not in body
 
@@ -372,7 +373,7 @@ def test_calibration_pythons_lists_interpreters(client):
         assert p["mpiexec"] is None or isinstance(p["mpiexec"], str)
 
 
-def _stub_probe_subprocess(monkeypatch, *, missing="", runtime_mpi="", launcher_mpi=""):
+def _stub_probe_subprocess(monkeypatch, *, missing="", runtime_mpi="", launcher_mpi="", libcellml="0.7.2"):
     """Make _probe_python's subprocess calls answer without a real interpreter.
 
     Answers by what is being asked rather than by call order: the probe grew a
@@ -393,6 +394,8 @@ def _stub_probe_subprocess(monkeypatch, *, missing="", runtime_mpi="", launcher_
             return _R("3.11.4")
         if "find_spec" in joined:
             return _R(missing)
+        if "versionString" in joined:
+            return _R(libcellml)
         if "Get_library_version" in joined:
             return _R(runtime_mpi)
         if "--version" in joined:
@@ -400,6 +403,40 @@ def _stub_probe_subprocess(monkeypatch, *, missing="", runtime_mpi="", launcher_
         return _R("")
 
     monkeypatch.setattr(calibration_mod.subprocess, "run", fake_run)
+
+
+def test_probe_python_flags_a_libcellml_older_than_ca_needs(tmp_path, monkeypatch):
+    """A fenicsx env with libCellML 0.6.3 passed the import check and then failed deep
+    in a BE_batched_c build (#603): the probe reports the version and the minimum."""
+    _stub_probe_subprocess(monkeypatch, libcellml="0.6.3")
+    monkeypatch.setattr(calibration_mod, "min_libcellml_version", lambda: "0.7.2")
+    info = calibration_mod._probe_python(_fake_env(tmp_path, "venv", with_mpiexec=False))
+    assert info["libcellml_version"] == "0.6.3"
+    assert info["libcellml_min"] == "0.7.2"
+    assert info["libcellml_too_old"] is True
+
+
+def test_probe_python_accepts_a_new_enough_libcellml(tmp_path, monkeypatch):
+    _stub_probe_subprocess(monkeypatch, libcellml="0.7.10")
+    monkeypatch.setattr(calibration_mod, "min_libcellml_version", lambda: "0.7.2")
+    info = calibration_mod._probe_python(_fake_env(tmp_path, "venv", with_mpiexec=False))
+    assert info["libcellml_version"] == "0.7.10"
+    assert info["libcellml_too_old"] is False
+
+
+def test_the_libcellml_minimum_comes_from_ca(monkeypatch):
+    import ca_imports
+    monkeypatch.setattr(ca_imports, "ca_from", lambda module, name: "0.7.2")
+    assert calibration_mod.min_libcellml_version() == "0.7.2"
+
+    def missing(*_):
+        raise ImportError("older CA")
+
+    monkeypatch.setattr(ca_imports, "ca_from", missing)
+    assert calibration_mod.min_libcellml_version() is None
+    # An unknown version or minimum never flags.
+    assert calibration_mod.libcellml_too_old("0.6.3", None) is False
+    assert calibration_mod.libcellml_too_old(None, "0.7.2") is False
 
 
 def test_probe_python_reports_the_interpreters_own_mpi_launcher(tmp_path, monkeypatch):
@@ -891,6 +928,26 @@ def test_best_fit_start_supplies_last_completed_best_params(client, monkeypatch,
     )
     assert resp.status_code == 200, resp.text
     assert captured["config"]["best_fit_params"] == best
+
+
+@pytest.mark.parametrize("override, used", [(None, 3), (2, 2)], ids=["global", "override"])
+def test_calibration_cores_are_the_global_unless_the_panel_overrides(
+        client, monkeypatch, tmp_path, override, used):
+    """A run with no Cores override (num_cores null) uses the top bar's Cores."""
+    model_id = _setup_model_obs_params(
+        client, LV_MODEL_PATH, LV_OBS_DATA_PATH, LV_PARAMS_CSV_PATH
+    )
+    client.post("/api/config", json={"num_cores": 3})
+    captured: dict = {}
+    monkeypatch.setattr(calibration_mod.calibration, "start",
+                        lambda config: captured.setdefault("config", config) and "job-xyz")
+    resp = client.post(
+        "/api/calibration/run",
+        json={"model_id": model_id,
+              "settings": {"working_dir": str(tmp_path), "num_cores": override}},
+    )
+    assert resp.status_code == 200, resp.text
+    assert captured["config"]["num_cores"] == used
 
 
 @pytest.mark.integration

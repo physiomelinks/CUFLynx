@@ -332,17 +332,17 @@ export const TOUR_STEPS = Object.freeze([
    *        analysis, export
    *
    * Every pane below is `v-show`n, so each section opens with a step that asks
-   * the user to click its tab -- the tour cannot click it for them. Those steps
-   * skip themselves when the tab is already the open one.
+   * the user to choose it in the Step tab's menu -- the tour cannot choose it
+   * for them. Those steps skip themselves when it is already the open one.
    * ---------------------------------------------------------------- */
   {
     id: 'emulator-tab',
-    target: '[data-testid="tab-emulator"]',
+    target: '[data-testid="tab-kind-select"]',
     side: 'right',
     title: 'Surrogate',
-    text: 'Click the tab.',
+    text: 'Choose Surrogate in this menu.',
     when: (ctx) => ctx.leftTab() !== 'emulator',
-    advanceOn: { event: 'click' },
+    waitFor: (ctx) => ctx.leftTab() === 'emulator',
   },
   {
     id: 'emulator-what',
@@ -369,12 +369,12 @@ export const TOUR_STEPS = Object.freeze([
   },
   {
     id: 'ia-tab',
-    target: '[data-testid="tab-ia"]',
+    target: '[data-testid="tab-kind-select"]',
     side: 'right',
     title: 'Identifiability',
-    text: 'This answers "which parameters can the data actually fix?", so a calibration fits only those. Click the tab.',
+    text: 'This answers "which parameters can the data actually fix?", so a calibration fits only those. Choose Identifiability in this menu.',
     when: (ctx) => ctx.leftTab() !== 'ia',
-    advanceOn: { event: 'click' },
+    waitFor: (ctx) => ctx.leftTab() === 'ia',
   },
   {
     id: 'ia-run',
@@ -389,12 +389,12 @@ export const TOUR_STEPS = Object.freeze([
   },
   {
     id: 'sensitivity-tab',
-    target: '[data-testid="tab-sensitivity"]',
+    target: '[data-testid="tab-kind-select"]',
     side: 'right',
     title: 'Sensitivity',
-    text: 'This answers "which parameters actually matter?" before you spend a calibration finding out. Click the tab.',
+    text: 'This answers "which parameters actually matter?" before you spend a calibration finding out. Choose Sensitivity in this menu.',
     when: (ctx) => ctx.leftTab() !== 'sensitivity',
-    advanceOn: { event: 'click' },
+    waitFor: (ctx) => ctx.leftTab() === 'sensitivity',
   },
   {
     id: 'sensitivity-run',
@@ -404,12 +404,12 @@ export const TOUR_STEPS = Object.freeze([
   },
   {
     id: 'calibration-tab',
-    target: '[data-testid="tab-calibration"]',
+    target: '[data-testid="tab-kind-select"]',
     side: 'right',
     title: 'Calibration',
-    text: 'This fits the ticked parameters to your data_items. Click the tab.',
+    text: 'This fits the ticked parameters to your data_items. Choose Calibration in this menu.',
     when: (ctx) => ctx.leftTab() !== 'calibration',
-    advanceOn: { event: 'click' },
+    waitFor: (ctx) => ctx.leftTab() === 'calibration',
   },
   {
     id: 'calibration-run',
@@ -419,12 +419,12 @@ export const TOUR_STEPS = Object.freeze([
   },
   {
     id: 'uq-tab',
-    target: '[data-testid="tab-uq"]',
+    target: '[data-testid="tab-kind-select"]',
     side: 'right',
     title: 'UQ',
-    text: 'This goes past a single best fit to the distribution of parameters the data supports. Click the tab.',
+    text: 'This goes past a single best fit to the distribution of parameters the data supports. Choose UQ in this menu.',
     when: (ctx) => ctx.leftTab() !== 'uq',
-    advanceOn: { event: 'click' },
+    waitFor: (ctx) => ctx.leftTab() === 'uq',
   },
   {
     id: 'uq-run',

@@ -1257,3 +1257,15 @@ def test_an_emulation_step_keeps_the_quality_the_user_accepts(
     emu = step["settings"]["emulator_settings"]
     assert emu["min_r2"] == 0.5 and emu["num_train_samples"] == 16
     assert not {"working_dir", "output_dir", "outputs_dir", "config_outputs_dir"} & set(emu)
+
+
+def test_a_module_array_models_parameters_path_is_resolved_too(tmp_path):
+    """A step run from its tab is on its own model: every file path of it, its parameters
+    file's too, is made absolute against the workflow's folder, not left for the run's
+    temp folder to resolve (#614)."""
+    folder = tmp_path / "workflow" / "study"
+    model = {"module_array": "../../modules/m_module_array.json",
+             "parameters": "../../modules/m_parameters.json"}
+    resolved = study_workflow.resolved_model(model, str(folder))
+    assert resolved == {"module_array": str(tmp_path / "modules" / "m_module_array.json"),
+                        "parameters": str(tmp_path / "modules" / "m_parameters.json")}

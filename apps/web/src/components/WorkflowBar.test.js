@@ -18,6 +18,15 @@ describe('WorkflowBar', () => {
     expect(bar.emitted('enter')).toHaveLength(1)
   })
 
+  it('with a workflow loaded behind the study (a panel Run made it), the way in reads "View workflow"', async () => {
+    const bar = mount(WorkflowBar, { props: { loaded: true } })
+    const entry = bar.find('[data-testid="workflow-enter"]')
+    expect(entry.text()).toBe('View workflow')
+    expect(entry.attributes('title')).toContain("study's workflow")
+    await entry.trigger('click')
+    expect(bar.emitted('enter')).toHaveLength(1)
+  })
+
   it('at the chart with none loaded, "Exit workflows" is where the way in was and leaves', async () => {
     const bar = mount(WorkflowBar, { props: { level: 'chart' } })
     const root = bar.find('[data-testid="workflow-toggle"]')

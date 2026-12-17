@@ -137,6 +137,7 @@ from user_funcs import (
 from sensitivity import param_reduction as param_reduction_jobs
 from sensitivity import sensitivity
 import workflow_manager
+import workflow_origin
 import symbol_mapping
 import working_dir
 import unit_options
@@ -288,8 +289,10 @@ class _ModelRecord:
         #: Its best fit is the previous best fit until this session calibrates.
         self.opened_calibration: dict | None = None
         # the study workflow's own target, when the study is one of its steps opened as the
-        # study (/api/workflow/view): what runs from it name as their model
+        # study (/api/workflow/view): what runs from it name as their model -- its CellML or
+        # external model file, or (study_model) a module array target, paths made absolute
         self.study_target: str | None = None
+        self.study_model: dict | None = None
         #: A workflow tab's user func files, the ones its workflow names
         #: (:meth:`WorkflowManager.func_paths`); None for a study, whose funcs are its
         #: working dir's. Read through :func:`_funcs_source`.
@@ -641,6 +644,9 @@ class ConfigRequest(BaseModel):
     # sampling, MCMC) reproducible. Default is no seed (non-deterministic).
     #   omitted (None) -> leave unchanged   |   "" -> clear (no seed)   |   int -> use it
     seed: int | str | None = None
+    # Cores (MPI ranks) analysis runs and workflow runs use unless a panel overrides it.
+    #   omitted (None) -> leave unchanged   |   int >= 1 -> use it
+    num_cores: int | None = None
     # Module libraries a calibration workflow's library modules are looked up in
     # (physiome-modules and the like).
     #   omitted (None) -> leave unchanged   |   [] -> none
@@ -652,6 +658,9 @@ class ConfigRequest(BaseModel):
 # every calibration / sensitivity / UQ run config so CA's random processes repeat.
 _analysis_seed: int | None = None
 
+#: Cores (MPI ranks) runs use unless a panel overrides it (the top bar's Cores).
+_num_cores: int = 1
+
 #: Where the "Edit" button sends a study. Blank means the production PhLynx that
 #: `lib/examples.js` defaults to. A developer setting: the two halves of this
 #: exchange live in separate repos, phlynx.com serves PhLynx's `main`, and a
@@ -662,6 +671,11 @@ _phlynx_url: str = ""
 
 # Module libraries a calibration workflow finds its library modules in (Settings).
 _module_library_dirs: list[str] = []
+
+
+def _run_cores(settings: dict) -> int:
+    """The cores (mpiexec -n N) a run uses: its panel's override, else the global Cores."""
+    return int(settings.get("num_cores") or _num_cores)
 
 
 def _parse_seed(value) -> int | None:
@@ -758,6 +772,11 @@ def _restore_persisted_settings() -> None:
         global _analysis_seed
         _analysis_seed = seed
 
+    num_cores = saved.get("num_cores")
+    if isinstance(num_cores, int) and not isinstance(num_cores, bool) and num_cores >= 1:
+        global _num_cores
+        _num_cores = num_cores
+
     phlynx_url = (saved.get("phlynx_url") or "").strip().rstrip("/")
     if phlynx_url.startswith(("http://", "https://")):
         global _phlynx_url
@@ -804,6 +823,8 @@ def _config_payload(output_dir: str = "") -> dict:
         "python_default": default_python() or "",
         # Global random seed for analysis runs (null = none / non-deterministic).
         "seed": _analysis_seed,
+        # Cores runs use unless a panel overrides it.
+        "num_cores": _num_cores,
         # Where "Edit" sends a study; blank = the production PhLynx.
         "phlynx_url": _phlynx_url,
         # Where calibration workflows find their library modules.
@@ -906,6 +927,8 @@ def _check_config_request(req: ConfigRequest) -> None:
             raise HTTPException(
                 status_code=422, detail=f"seed must be an integer, got {req.seed!r}"
             ) from None
+    if req.num_cores is not None and req.num_cores < 1:
+        raise HTTPException(status_code=422, detail=f"num_cores must be 1 or more, got {req.num_cores}")
     # Where "Edit" sends a study: only http(s). The value becomes the `href` of an
     # anchor the app renders in its own page (#340), and `href="javascript:..."`
     # executes on click, so accepting one would turn a settings field into script
@@ -1015,6 +1038,10 @@ def set_config(req: ConfigRequest) -> dict:
     if req.seed is not None:
         global _analysis_seed
         _analysis_seed = _parse_seed(req.seed)
+
+    if req.num_cores is not None:
+        global _num_cores
+        _num_cores = req.num_cores
 
     # Where "Edit" sends a study (http(s) only, checked by _check_config_request).
     if req.phlynx_url is not None:
@@ -2065,12 +2092,20 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
     if parts.get("workflow_pack"):
         wf_dir = _workflow_input_dir(model_id)
         unpacked = _unpack_workflow(parts["workflow_pack"], wf_dir)
+        # the workflow it was sent from, kept beside it, to update in its place (#640)
+        sent_from = workflow_origin.valid(
+            ((parts.get("study") or {}).get("manifest") or {}).get("workflow_origin"))
+        if sent_from:
+            workflow_origin.keep(unpacked.parent, sent_from)
         result["calibration_workflow"] = {
             "filename": omex_import.PACKED_WORKFLOW_NAME,
             "path": str(_keep_workflow(out_dir, _record_prefix(_models[model_id]), unpacked)),
             "packed": True,
             "files": len(parts["workflow_pack"]),
         }
+        origin = workflow_origin.origin_in(result["calibration_workflow"]["path"], out_dir or "")
+        if origin is not None:
+            result["calibration_workflow"]["origin"] = {"path": str(origin), "name": origin.name}
         result["calibration_workflow"]["select_steps"] = _select_steps(
             result["calibration_workflow"]["path"])
     elif parts.get("calibration_workflow"):
@@ -2251,6 +2286,8 @@ def phlynx_send(req: PhlynxSendRequest):
     workflow_values = None
     if workflow.loaded and _workflow_view_models.get(req.model_id) == workflow.path:
         workflow_files = _packed_workflow()
+        # where it came from, so the study returning from PhLynx can update it (#640)
+        study["workflow_origin"] = workflow_origin.record(workflow.path, workflow_files)
         # A completed workflow also sends back its target with the merged values and the
         # chosen ones over them, for PhLynx to open (Q-0263); otherwise the response says why not.
         returned, workflow_values = _calibrated_target(values)
@@ -2401,9 +2438,11 @@ def workflow_export(req: WorkflowExportRequest) -> dict:
         name = _workflow_http(workflow.describe).get("workflow", {}).get("workflow_name") \
             or "workflow"
         funcs, study = _study_for_archive(name, req.output_dir)
+        workflow_files = _packed_workflow()
+        study["workflow_origin"] = workflow_origin.record(workflow.path, workflow_files)
         blob, report = omex_export.build_archive(
             cellml_text=cellml, values={}, model_name=f"{name}.cellml", study=study,
-            funcs=funcs, workflow_files=_packed_workflow())
+            funcs=funcs, workflow_files=workflow_files)
     except omex_export.OmexExportError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
@@ -4335,7 +4374,6 @@ CALIBRATION_DEFAULTS = {
     "dt": 0.01,
     "solver": "CVODE_myokit",
     "DEBUG": False,
-    "num_cores": 1,  # >1 -> mpiexec -n N (parallel GA population evaluation)
     # Note: pre_time / sim_time are taken from the obs_data protocol_info (#13).
 }
 
@@ -4525,13 +4563,31 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
     config.setdefault("cellml_model_path", study_target or _model_file(record))
     if study_target:
         config["study_target_path"] = study_target
+    # a step of a module-array workflow opened as the study: its runs are on that target
+    study_model = getattr(record, "study_model", None)
+    if study_model:
+        config.setdefault("study_model", study_model)
     try:
-        target = _study_target(config)
+        target = study_model or _study_target(config)
         wanted = config.get("workflow_target") or {}
         open_path = wanted.get("workflow") or (
             workflow.path if study_workflow.working_dir_of(workflow.path) else None)
+        editing = wanted.get("step") if wanted.get("mode") == "edit" else None
         builder, note = study_workflow.open_workflow(
-            configured, target, path=open_path, new=wanted.get("mode") == "new_workflow")
+            configured, target, path=open_path, new=wanted.get("mode") == "new_workflow",
+            step=editing)
+        if editing:
+            # the step keeps its own model, not the study's (a packed copy of it): none when
+            # it runs on the target
+            found = next((s for s in study_workflow.file_steps(builder) if s["id"] == editing),
+                         None)
+            if found is not None:
+                own_model = found.get("model")
+                config["study_model"] = study_workflow.resolved_model(
+                    own_model, os.path.dirname(os.fspath(builder.path))) if own_model else None
+                # and its own funcs files, not the working dir's latest (#616)
+                config["step_funcs"] = study_workflow.step_funcs(
+                    found, os.path.dirname(os.fspath(builder.path)))
         # a CellML target given its own parameters file (#517): CA needs every step on that
         # model to name the same file, so this run's step takes the target's model
         own = builder.target
@@ -4570,7 +4626,8 @@ def _study_settings(config: dict, settings: dict, extra: dict) -> dict:
     out = study_workflow.step_settings(
         model_type=config["model_type"], solver=config["solver"],
         solver_info=_solver_info_from_config(config, settings), dt=settings.get("dt"),
-        funcs=user_func_paths(config["output_dir"], include_modules=False),
+        funcs={**user_func_paths(config["output_dir"], include_modules=False),
+               **config.get("step_funcs", {})},
         debug=bool(settings.get("DEBUG")), extra=extra)
     for key in ("pre_time", "sim_time"):
         if settings.get(key) not in (None, ""):
@@ -4583,6 +4640,23 @@ def _study_settings(config: dict, settings: dict, extra: dict) -> dict:
     if config.get("use_emulator"):
         out["emulator_settings"] = dict(config.get("emulator_settings") or {})
     return out
+
+
+def _own_target(path: str) -> tuple[str | None, dict | None]:
+    """``(study_target, study_model)`` of a study opened from a step of the workflow at
+    ``path`` (:class:`_ModelRecord`): its target's CellML or external model file, or a
+    module array target with its paths made absolute; ``(None, None)`` for any other."""
+    try:
+        target = study_workflow.read_raw(path).get("target") or {}
+    except (OSError, ValueError):
+        return None, None
+    directory = os.path.dirname(path)
+    rel = target.get("cellml_model_path") or target.get("external_model_path")
+    if isinstance(rel, str):
+        return os.path.normpath(os.path.join(directory, rel)), None
+    if isinstance(target.get("module_array"), str):
+        return None, study_workflow.resolved_model(target, directory)
+    return None, None
 
 
 def _study_target(config: dict) -> dict | None:
@@ -5163,7 +5237,7 @@ def calibration_run(req: CalibrationRequest) -> dict:
         "cost_funcs_external_path": user_func_path("cost", configured or None),
         "output_dir": output_dir,
         "file_prefix": _record_prefix(record),
-        "num_cores": int(req.settings.get("num_cores", 1) or 1),
+        "num_cores": _run_cores(req.settings),
         "python": python_path,
         "settings": _with_engine_dt(req.settings),
         "workflow_target": req.settings.get("workflow_target"),
@@ -5287,7 +5361,8 @@ class WorkflowRunRequest(BaseModel):
     to_step: str = ""
     # only the steps that have not run, or whose inputs changed since (Run what's left)
     stale_only: bool = False
-    num_cores: int = 1
+    # None: the global Cores (top bar)
+    num_cores: int | None = None
     # Write the merged values beside the target (CA's <prefix>_calibrated_parameters.json)
     # when the run completes.
     write_calibrated: bool = False
@@ -5494,6 +5569,8 @@ async def workflow_upload(file: UploadFile = File(...), config_outputs_dir: str 
 
 @app.post("/api/workflow/close")
 def workflow_close() -> dict:
+    """Close the open workflow; a run just cancelled is given a few seconds to stop."""
+    workflow.wait_stopped(10)
     if workflow.busy:
         raise HTTPException(status_code=409, detail="a workflow is running; cancel it first")
     workflow.reset()
@@ -5550,6 +5627,30 @@ def workflow_working_dir(req: WorkflowWorkingDirRequest) -> dict:
     return _workflow_http(workflow.describe)
 
 
+class WorkflowUpdateRequest(BaseModel):
+    #: The archive's workflow, as the import offered it (``calibration_workflow.path``).
+    archive_workflow: str
+    #: The working dir: the workflow updated must be in it, and its backup goes there.
+    working_dir: str
+
+
+@app.post("/api/workflow/update_from_archive")
+def workflow_update_from_archive(req: WorkflowUpdateRequest) -> dict:
+    """Bring the workflow a returning archive was sent from up to date with it (#640):
+    the files the archive changed since the send, where that workflow keeps them, the
+    ones replaced backed up (``workflow_origin.update``). The workflow is then opened."""
+    if workflow.busy:
+        raise HTTPException(status_code=409, detail="a workflow is running; wait for it to finish")
+    directory = _working_dir_arg(req.working_dir)
+    try:
+        report = workflow_origin.update(
+            req.archive_workflow, working_dir=directory or "",
+            fallback_libraries=settings_store.load().get("module_library_dirs") or [])
+    except workflow_origin.WorkflowOriginError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return report
+
+
 @app.get("/api/workflow/list")
 def workflow_list(config_outputs_dir: str = "") -> dict:
     """The working dir's workflows (``study_workflow.list_workflows``), the most recently
@@ -5594,6 +5695,18 @@ def workflow_edge(source: str, target: str, key: str = "") -> dict:
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"cannot read {workflow.path}: {exc}") from exc
     return workflow_edges.edge_detail(workflow.output_dir or "", raw, source, target, key)
+
+
+@app.get("/api/workflow/target_modules")
+def workflow_target_modules() -> dict:
+    """The module versions the open workflow's target uses, each a model a new step can
+    analyse alone (``WorkflowManager.target_modules``)."""
+    if not workflow.loaded:
+        raise HTTPException(status_code=422, detail="no workflow is open")
+    try:
+        return {"modules": workflow.target_modules()}
+    except (workflow_manager.WorkflowError, workflow_manager.WorkflowUnavailable) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/workflow/step/delete")
@@ -6305,18 +6418,12 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     runs_as = view.get("step_id") if view.get("joint") else req.view
     _adopt_step_settings(result["model_id"], req.inputs_from or runs_as)
     result["name"] = _view_model_name(view, req.view)
-    # A step of a study workflow opened as the study (a block clicked in the chart): its
+    # A step of a study workflow opened as the study (a block clicked in the workflow): its
     # model is a packed copy, so runs from it name the workflow's own target, or the next
     # run would see another model and start a new workflow instead of changing the step.
     if study_workflow.working_dir_of(workflow.path):
-        try:
-            target = study_workflow.read_raw(workflow.path).get("target") or {}
-        except (OSError, ValueError):
-            target = {}
-        rel = target.get("cellml_model_path") or target.get("external_model_path")
-        if isinstance(rel, str):
-            _models[result["model_id"]].study_target = os.path.normpath(
-                os.path.join(os.path.dirname(workflow.path), rel))
+        record = _models[result["model_id"]]
+        record.study_target, record.study_model = _own_target(workflow.path)
     result["workflow_view"] = {
         key: view.get(key) for key in (
             "view", "kind", "model", "step_id", "place", "fixed", "calibrated",
@@ -6713,7 +6820,7 @@ def workflow_run(req: WorkflowRunRequest) -> dict:
                             + " Then open the workflow again.")
     job_id = _workflow_http(workflow.start, from_step=req.from_step or None,
                             only=req.only or None, to_step=req.to_step or None,
-                            stale_only=req.stale_only, num_cores=req.num_cores,
+                            stale_only=req.stale_only, num_cores=req.num_cores or _num_cores,
                             python=calibration.python,
                             write_calibrated=req.write_calibrated)
     return {"job_id": job_id}
@@ -6858,7 +6965,6 @@ SENSITIVITY_DEFAULTS = {
     "dt": 0.01,
     "solver": "CVODE_myokit",
     "DEBUG": False,
-    "num_cores": 1,  # >1 -> mpiexec -n N (parallel sample evaluation; Sobol only)
     # Note: pre_time / sim_time are taken from the obs_data protocol_info (#13).
 }
 
@@ -6955,7 +7061,7 @@ def _sensitivity_config(req: SensitivityRequest, study: bool = False) -> dict:
     output_dir = configured
     # Local (finite-difference) SA is single-process; only Sobol parallelises
     # sample evaluation across MPI ranks.
-    num_cores = int(req.settings.get("num_cores", 1) or 1)
+    num_cores = _run_cores(req.settings)
     if req.settings.get("method") == "local":
         num_cores = 1
     config = {
@@ -7333,7 +7439,7 @@ def emulator_train(req: EmulatorTrainRequest) -> dict:
         "cost_funcs_external_path": user_func_path("cost", configured or None),
         "output_dir": output_dir,
         "file_prefix": _record_prefix(record),
-        "num_cores": int(req.settings.get("num_cores", 1) or 1),
+        "num_cores": _run_cores(req.settings),
         "python": python_path,
         "settings": _with_engine_dt(req.settings),
         "workflow_target": req.settings.get("workflow_target"),
@@ -7708,7 +7814,6 @@ UQ_DEFAULTS = {
     "dt": 0.01,
     "solver": "CVODE_myokit",
     "DEBUG": False,
-    "num_cores": 1,  # >1 -> mpiexec -n N
     # False (default) reuses the latest completed calibration's best fit;
     # True runs a fresh GA calibration first (self-contained).
     "run_calibration_first": False,
@@ -7791,7 +7896,7 @@ def uq_run(req: UQRequest) -> dict:
         "cost_funcs_external_path": user_func_path("cost", configured or None),
         "output_dir": output_dir,
         "file_prefix": _record_prefix(record),
-        "num_cores": int(req.settings.get("num_cores", 1) or 1),
+        "num_cores": _run_cores(req.settings),
         "python": python_path,
         "settings": _with_engine_dt(req.settings),
         "workflow_target": req.settings.get("workflow_target"),

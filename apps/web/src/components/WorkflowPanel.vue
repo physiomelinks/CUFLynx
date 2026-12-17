@@ -12,7 +12,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { KIND_WORDS, SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { errorMessage, exportWorkflow } from '../lib/api'
 import Button from 'primevue/button'
-import InputNumber from 'primevue/inputnumber'
 import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Textarea from 'primevue/textarea'
@@ -41,6 +40,8 @@ const props = defineProps({
   // even with no workflow open, so the first box can be put on it before any run.
   blank: { type: Boolean, default: false },
   offered: { type: Object, default: null },
+  // What updating the workflow from an archive did ({written, added, conflicts, backup}).
+  updated: { type: Object, default: null },
   // A step's parameters nothing gives a value ({step_id, names}), for its protocol to set.
   unset: { type: Object, default: null },
   // The background build of the tabs (useWorkflow.warmUp): paused asks whether to go on.
@@ -48,6 +49,8 @@ const props = defineProps({
   workingDir: { type: String, default: '' },
   moduleLibraryDirs: { type: Array, default: () => [] },
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores, which a workflow run uses.
+  globalCores: { type: Number, default: 1 },
   // The run's provenance ({svg, graph} URLs), once CA has written it.
   provenance: { type: Object, default: null },
   // Set the workflow's description (async; '' when done, else why not); null: not editable.
@@ -55,6 +58,7 @@ const props = defineProps({
 })
 const emit = defineEmits([
   'open',
+  'update-offered',
   'select',
   'run',
   'cancel',
@@ -74,7 +78,6 @@ function duration(seconds) {
 }
 
 const path = ref('')
-const numCores = ref(1)
 const browseFile = ref(false)
 const browseRun = ref(false)
 const showLog = ref(false)
@@ -105,6 +108,17 @@ async function exportArchive() {
 }
 
 const loaded = computed(() => !!props.described?.loaded)
+// An archive's workflow (#636), offered whether or not another is open, until it is the open one.
+const showOffer = computed(() => !!props.offered && props.described?.path !== props.offered.path)
+const baseName = (path) => path.split(/[\\/]/).pop()
+const updatedLine = computed(() => {
+  const u = props.updated
+  if (!u) return ''
+  const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`
+  return u.written.length || u.added.length
+    ? `${count(u.written.length, 'file')} replaced, ${count(u.added.length, 'file')} added.`
+    : 'it had nothing the workflow did not have already.'
+})
 const calibratedTitle = computed(() =>
   targetFile.value
     ? `A complete run writes the merged values as a parameters file beside ${targetFile.value}; run the model from it with external_parameters_file`
@@ -246,7 +260,7 @@ async function saveDescriptionDraft() {
   if (!descError.value) descDraft.value = null
 }
 
-const coresInvalid = computed(() => numCores.value > 1 && !props.mpiexecAvailable)
+const coresInvalid = computed(() => props.globalCores > 1 && !props.mpiexecAvailable)
 
 // The target as CA reads it, and whether it is an external Python model.
 const target = computed(() => props.described?.plan?.target ?? workflow.value.target ?? null)
@@ -330,7 +344,7 @@ function run(which = {}) {
   }
   pendingRun.value = null
   const { anyway, ...asked } = which
-  emit('run', { ...asked, numCores: numCores.value || 1, writeCalibrated: writeCalibrated.value })
+  emit('run', { ...asked, writeCalibrated: writeCalibrated.value })
 }
 
 function fmt(value) {
@@ -398,25 +412,13 @@ const progressText = computed(() => {
                 size="small"
                 class="wf-split-more"
                 aria-label="More ways to run"
-                title="Cores, writing the calibrated values, and runs of part of the workflow"
+                title="Writing the calibrated values, and runs of part of the workflow"
                 aria-haspopup="menu"
                 :aria-expanded="runMenu"
                 data-testid="workflow-run-more"
                 @click="runMenu = !runMenu"
               />
               <div v-if="runMenu" class="wf-run-menu" data-testid="workflow-run-menu">
-                <div class="wf-run">
-                  <label class="wf-label" for="wf-cores">Cores</label>
-                  <InputNumber
-                    v-model="numCores"
-                    input-id="wf-cores"
-                    :min="1"
-                    :max="256"
-                    size="small"
-                    :invalid="coresInvalid"
-                    :title="coresInvalid ? 'No mpiexec for the selected interpreter: run on one core' : ''"
-                  />
-                </div>
                 <label class="wf-check" :title="calibratedTitle">
                   <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
                   Write calibrated values
@@ -530,6 +532,57 @@ const progressText = computed(() => {
         @change="onFile"
       />
     </div>
+    <Message
+      v-if="showOffer"
+      severity="info"
+      :closable="false"
+      data-testid="workflow-offered"
+    >
+      <template v-if="offered.origin">
+        The study you opened brings back the workflow it was sent from
+        (<code :title="offered.origin.path">{{ offered.origin.name }}</code>), changed in PhLynx.
+        Updating it writes those changes into it, keeping its steps and a backup of each
+        file it replaces.
+        <Button
+          label="Update it"
+          size="small"
+          text
+          data-testid="workflow-update-offered"
+          @click="emit('update-offered')"
+        />
+        <Button
+          label="Open it as a copy"
+          size="small"
+          text
+          data-testid="workflow-open-offered"
+          @click="openPath(offered.path)"
+        />
+      </template>
+      <template v-else>
+        The study you opened carries a calibration workflow ({{ offered.filename }}).
+        <template v-if="loaded">Opening it replaces the open workflow.</template>
+        <Button
+          label="Open it"
+          size="small"
+          text
+          data-testid="workflow-open-offered"
+          @click="openPath(offered.path)"
+        />
+      </template>
+    </Message>
+    <Message
+      v-if="updated"
+      severity="info"
+      :closable="false"
+      data-testid="workflow-updated"
+    >
+      Updated from PhLynx's archive: {{ updatedLine }}
+      <template v-if="updated.backup">The files it replaced are kept in <code>{{ updated.backup }}</code>.</template>
+      <template v-if="updated.conflicts.length">
+        Also changed here since it was sent, and replaced:
+        <code>{{ updated.conflicts.map(baseName).join(', ') }}</code>.
+      </template>
+    </Message>
     <template v-if="!loaded">
       <p v-if="showDetails" class="wf-intro" data-testid="workflow-intro">
         A <strong>calibration workflow</strong> runs calibrations in order -- each a model,
@@ -544,21 +597,6 @@ const progressText = computed(() => {
           Add one in Settings
         </a>
         if the workflow uses library modules its file does not find itself.
-      </Message>
-      <Message
-        v-if="offered"
-        severity="info"
-        :closable="false"
-        data-testid="workflow-offered"
-      >
-        The study you opened carries a calibration workflow ({{ offered.filename }}).
-        <Button
-          label="Open it"
-          size="small"
-          text
-          data-testid="workflow-open-offered"
-          @click="openPath(offered.path)"
-        />
       </Message>
       <p v-if="showDetails" class="wf-hint">
         <template v-if="workingDir">Runs go to <code>{{ `${workingDir}/workflow/<name>/output` }}</code>, beside the workflow.</template>
@@ -602,10 +640,11 @@ const progressText = computed(() => {
         {{ described.upload_hint }}
       </Message>
       <Message
-        v-if="described.plan_error"
+        v-if="described.plan_error && !dismissed.includes(dismissKey(described.plan_error))"
         severity="error"
-        :closable="false"
+        closable
         data-testid="workflow-plan-error"
+        @close="dismissProblem(described.plan_error)"
       >
         <strong>libcuflynx cannot plan this workflow.</strong> Until it can, nothing runs and the
         chart has no boxes of where the values come from. A libcuflynx older than the workflow
@@ -1071,10 +1110,6 @@ const progressText = computed(() => {
   color: var(--p-red-500, #e84a5f);
   font-size: 0.75rem;
 }
-.wf-label {
-  font-size: 0.75rem;
-  opacity: 0.8;
-}
 .wf-row {
   display: flex;
   flex-wrap: wrap;
@@ -1165,11 +1200,6 @@ const progressText = computed(() => {
 .wf-state[data-state='failed'] {
   color: #e84a5f;
 }
-.wf-run {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
 .wf-details-toggle {
   flex-shrink: 0;
 }
@@ -1221,9 +1251,6 @@ const progressText = computed(() => {
   background: var(--p-content-background, #1e1e1e);
   box-shadow: 0 4px 14px rgb(0 0 0 / 25%);
   white-space: nowrap;
-}
-.wf-run-menu :deep(.p-inputnumber-input) {
-  width: 4rem;
 }
 .wf-run-menu .wf-check {
   margin: 0;

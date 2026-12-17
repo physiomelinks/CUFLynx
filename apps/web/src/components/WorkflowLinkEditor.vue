@@ -29,6 +29,8 @@ const props = defineProps({
   pendingLinks: { type: Array, default: () => [] },
   // Whether this CA fixes only some of a fixed_from step's values.
   fixedParameters: { type: Boolean, default: false },
+  // Whether this CA takes `"fixed_from": "all"`.
+  fixedAll: { type: Boolean, default: false },
   // async ({source, target, key, options, oldKey}) => '' when done, else why not; and
   // async ({source, target, key}) for stopping one.
   save: { type: Function, required: true },
@@ -53,7 +55,7 @@ const passed = computed(() => {
   if (target.value && !target.value.draft) {
     for (const [key, id] of referencesOf(target.value, props.steps)) {
       if (id === a.source && DRAWN.includes(key) && !out.some((p) => p.name === key)) {
-        out.push({ name: key, options: linkEntry(target.value, a.source, key) ?? {}, pending: false })
+        out.push({ name: key, options: linkEntry(target.value, a.source, key, props.steps) ?? {}, pending: false })
       }
     }
   }
@@ -146,6 +148,7 @@ async function addKey() {
         :parameters="parameters"
         :labels="labels"
         :fixed-parameters="fixedParameters"
+        :fixed-all="fixedAll"
         :takes-calibration="takesCalibration"
         :busy="busy || working"
         @save="(o) => saveKey(p.name, o)"
@@ -175,6 +178,7 @@ async function addKey() {
           :parameters="parameters"
           :labels="labels"
           :fixed-parameters="fixedParameters"
+          :fixed-all="fixedAll"
           :takes-calibration="takesCalibration"
           :busy="busy || working"
         />

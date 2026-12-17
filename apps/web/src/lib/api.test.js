@@ -6,6 +6,7 @@ vi.mock('axios', () => ({
 
 import axios from 'axios'
 import {
+  runWorkflow,
   checkHealth,
   uploadCellML,
   simulate,
@@ -61,6 +62,14 @@ describe('api client', () => {
     expect(first.params._).toBeTruthy()
     // Two loads, two URLs: neither can be answered by what the other left behind.
     expect(second.params._).toBeGreaterThanOrEqual(first.params._)
+  })
+
+  it("runs a workflow on the top bar's cores unless it names its own", async () => {
+    axios.post.mockResolvedValue({ data: { job_id: 'j' } })
+    await runWorkflow({ only: 'fit' })
+    expect(axios.post.mock.calls.at(-1)[1]).not.toHaveProperty('num_cores')
+    await runWorkflow({ only: 'fit', numCores: 3 })
+    expect(axios.post.mock.calls.at(-1)[1].num_cores).toBe(3)
   })
 
   it('test_upload_cellml_resolves_model_id', async () => {

@@ -28,6 +28,8 @@ const props = defineProps({
   parameters: { type: Array, default: () => [] },
   labels: { type: Object, default: () => ({}) },
   fixedParameters: { type: Boolean, default: false },
+  // Whether this CA takes `"fixed_from": "all"` (every earlier step's values).
+  fixedAll: { type: Boolean, default: false },
   // The target is (or may become) a calibration, which uses a prior only with its objective.
   takesCalibration: { type: Boolean, default: true },
   busy: { type: Boolean, default: false },
@@ -55,6 +57,8 @@ const chosen = ref([])
 const priorKind = ref('mvnormal')
 const inflate = ref(1)
 const objective = ref(true)
+// the target fixes every earlier step's values ("fixed_from": "all")
+const every = ref(false)
 const detail = ref(null)
 const detailError = ref('')
 
@@ -64,6 +68,7 @@ function reset() {
   priorKind.value = o.kind ?? 'mvnormal'
   inflate.value = o.inflate ?? 1
   objective.value = props.isNew ? true : props.objectiveNow === 'likelihood'
+  every.value = !!o.all
 }
 watch(() => [props.name, props.options, props.parameters], reset, { immediate: true })
 
@@ -80,13 +85,16 @@ watch(() => [props.source, props.target, props.name, props.isNew, props.pending]
   }
 }, { immediate: true })
 
+const offersEvery = computed(() => props.name === 'fixed_from' && props.fixedAll)
 const names = computed(() => props.name === 'priors_from' ||
-  (props.name === 'fixed_from' && props.fixedParameters))
-const hasOptions = computed(() => props.name === 'priors_from' || (names.value && props.parameters.length))
+  (props.name === 'fixed_from' && props.fixedParameters && !every.value))
+const hasOptions = computed(() => props.name === 'priors_from' || offersEvery.value ||
+  (names.value && props.parameters.length))
 
 /** The options as the server takes them: none when they say nothing. */
 function current() {
-  const out = {}
+  if (offersEvery.value && every.value) return { all: true }
+  const out = offersEvery.value && props.options?.all ? { all: false } : {}
   if (names.value && props.parameters.length && chosen.value.length < props.parameters.length) {
     out.parameters = [...chosen.value]
   }
@@ -130,6 +138,11 @@ defineExpose({ current, empty })
     <WorkflowEdgeBody v-if="shownDetail" :edge="{ source, target, key: name }" :detail="shownDetail" :heading="false" />
 
     <div v-if="hasOptions" class="ak-options">
+      <label v-if="offersEvery" data-testid="workflow-link-fixed-every">
+        <input v-model="every" type="checkbox" />
+        Fix the values of every step above {{ target }}, steps added above it later too
+        (<code>"fixed_from": "all"</code>)
+      </label>
       <fieldset v-if="names && parameters.length" class="ak-params" :data-testid="`workflow-link-params-${name}`">
         <legend>{{ name === 'fixed_from' ? 'Fix these values' : 'Give these a prior' }}
           ({{ chosen.length }} of {{ parameters.length }})</legend>
@@ -160,7 +173,7 @@ defineExpose({ current, empty })
         </label>
       </template>
     </div>
-    <p v-else-if="name === 'fixed_from' && !fixedParameters" class="ak-hint" data-testid="workflow-link-fixed-all">
+    <p v-if="name === 'fixed_from' && !fixedParameters && !every" class="ak-hint" data-testid="workflow-link-fixed-all">
       Every value {{ source }} calibrated or set is fixed: this circulatory_autogen cannot fix
       only some of them.
     </p>

@@ -172,6 +172,39 @@ describe('WorkflowLinkEditor', () => {
     expect(e.emitted('close')).toBeUndefined()
   })
 
+  it('a fixed arrow offers every earlier step\'s values ("all") where CA takes it', async () => {
+    const save = vi.fn().mockResolvedValue('')
+    let e = editor({ source: 'fit_a', target: 'fit_b' }, { save })
+    await flushPromises()
+    expect(e.find('[data-testid="workflow-link-fixed-every"]').exists()).toBe(false)
+
+    e = editor({ source: 'fit_a', target: 'fit_b' }, { save, fixedAll: true, fixedParameters: true })
+    await flushPromises()
+    const fixed = e.find('[data-testid="workflow-arrow-key-fixed_from"]')
+    const every = fixed.find('[data-testid="workflow-link-fixed-every"] input')
+    expect(every.element.checked).toBe(false)
+    await every.setValue(true)
+    // every value is fixed: no choice of some
+    expect(fixed.find('[data-testid="workflow-link-params-fixed_from"]').exists()).toBe(false)
+    await fixed.find('[data-testid="workflow-link-save-fixed_from"]').trigger('click')
+    await flushPromises()
+    expect(save.mock.calls[0][0].options).toEqual({ all: true })
+  })
+
+  it('a step with "fixed_from": "all" shows each step it names as a fixed arrow, ticked', async () => {
+    const save = vi.fn().mockResolvedValue('')
+    const all = steps.map((s) => (s.id === 'fit_b' ? { ...s, fixed_from: 'all' } : s))
+    const e = editor({ source: 'fit_a', target: 'fit_b' }, { save, steps: all, fixedAll: true })
+    await flushPromises()
+    const fixed = e.find('[data-testid="workflow-arrow-key-fixed_from"]')
+    const every = fixed.find('[data-testid="workflow-link-fixed-every"] input')
+    expect(every.element.checked).toBe(true)
+    await every.setValue(false)
+    await fixed.find('[data-testid="workflow-link-save-fixed_from"]').trigger('click')
+    await flushPromises()
+    expect(save.mock.calls[0][0].options).toEqual({ all: false })
+  })
+
   it('a fixed arrow names its parameters where CA takes them', async () => {
     const save = vi.fn().mockResolvedValue('')
     const e = editor({ source: 'fit_a', target: 'fit_b' }, { save, fixedParameters: true })

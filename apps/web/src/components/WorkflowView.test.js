@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import WorkflowView from './WorkflowView.vue'
+import { getWorkflowTargetModules } from '../lib/api'
+
+vi.mock('../lib/api', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getWorkflowTargetModules: vi.fn(async () => []),
+}))
 
 const ButtonStub = {
   props: ['label', 'disabled'],
@@ -50,6 +56,23 @@ describe('WorkflowView: New step', () => {
     await prep.find('[data-testid="workflow-prep-place"]').trigger('click')
     await flushPromises()
     expect(addDraft).toHaveBeenCalledWith(null, null, false, null, 'set')
+    v.unmount()
+  })
+
+  it("offers the target's module versions, asked for each time the box opens (#632)", async () => {
+    const KATP = { module_type: 'Katp_SS', version: 'Katp', parameterisation: 'Katp_SS' }
+    getWorkflowTargetModules.mockResolvedValueOnce([{ model: KATP, instances: ['Katp'] }])
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, stepKinds: ['calibration'],
+        described: { workflow: { target: 'm.json', steps: [] } } },
+      global: { stubs: { ...stubs, WorkflowStepPrep: false } },
+      attachTo: document.body,
+    })
+    await v.find('[data-testid="workflow-new-step"]').trigger('click')
+    await flushPromises()
+    expect(getWorkflowTargetModules).toHaveBeenCalled()
+    await v.find('[data-testid="workflow-prep-models"]').trigger('click')
+    expect(v.find('[data-testid="workflow-prep-models-list"]').text()).toContain('in the target as Katp')
     v.unmount()
   })
 })
@@ -528,6 +551,8 @@ describe('WorkflowView: New workflow blanks the menu run and paste too', () => {
     const chart = () => v.findComponent({ name: 'WorkflowDiagram' })
     expect(chart().props('canRun')).toBe(true)
     chart().vm.$emit('pick', 'calibration-1')
+    // App hears of it too: the picked box is the left Step tab's step
+    expect(v.emitted('pick')).toEqual([['calibration-1']])
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true }))
     await v.setProps({ target: { mode: 'new_workflow' } })
     expect(chart().props('canRun')).toBe(false)
