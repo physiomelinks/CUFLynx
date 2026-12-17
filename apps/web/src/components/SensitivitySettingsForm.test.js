@@ -20,7 +20,7 @@ describe('SensitivitySettingsForm', () => {
   it("builds the settings: the form's own and the method's CA options", () => {
     const w = form()
     expect(w.vm.buildSettings()).toEqual({
-      method: 'sobol', num_cores: 1, gradient_method: 'FD', rel_step: 0.01, nominal: 'current',
+      method: 'sobol', num_cores: null, gradient_method: 'FD', rel_step: 0.01, nominal: 'current',
       run_calibration_first: false, include_prediction_items: false, DEBUG: false,
       num_samples: 32,
     })

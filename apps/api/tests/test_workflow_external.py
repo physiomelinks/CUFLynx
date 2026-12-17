@@ -517,6 +517,16 @@ def test_a_run_passes_write_calibrated_to_the_runner(client, opened, tmp_path):
     assert seen["write_calibrated"] is True
 
 
+@pytest.mark.parametrize("asked, used", [({}, 3), ({"num_cores": 2}, 2)], ids=["global", "asked"])
+def test_a_run_uses_the_global_cores_unless_it_asks(client, opened, monkeypatch, asked, used):
+    client.post("/api/config", json={"num_cores": 3})
+    seen = {}
+    monkeypatch.setattr(workflow_mod.workflow, "start",
+                        lambda **kw: seen.update(kw) or "job-1")
+    assert client.post("/api/workflow/run", json=asked).status_code == 200
+    assert seen["num_cores"] == used
+
+
 # ---------------------------------------------------------------------------
 # CA's heat1d example, for real
 # ---------------------------------------------------------------------------

@@ -48,7 +48,7 @@ const described = {
 }
 
 const mountPanel = (props) => mount(WorkflowPanel, { props, global: { stubs } })
-// the Run workflow split button's menu: cores, write calibrated values and the partial runs
+// the Run workflow split button's menu: write calibrated values and the partial runs
 const runMenu = (panel) => panel.find('[data-testid="workflow-run-more"]').trigger('click')
 /** Open the run menu and click one of its runs (which closes it). */
 async function runVia(panel, id) {
@@ -212,11 +212,18 @@ describe('WorkflowPanel', () => {
     await runVia(panel, 'workflow-run-to')
     await runVia(panel, 'workflow-run-only')
     expect(panel.emitted('run').map(([w]) => w)).toEqual([
-      { numCores: 1, writeCalibrated: false },
-      { fromStep: 'rest', numCores: 1, writeCalibrated: false },
-      { toStep: 'rest', numCores: 1, writeCalibrated: false },
-      { only: 'rest', numCores: 1, writeCalibrated: false },
+      { writeCalibrated: false },
+      { fromStep: 'rest', writeCalibrated: false },
+      { toStep: 'rest', writeCalibrated: false },
+      { only: 'rest', writeCalibrated: false },
     ])
+  })
+
+  it("runs on the top bar's cores: more than one without an MPI launcher blocks the run", () => {
+    const ok = mountPanel({ described, tabs, globalCores: 4 })
+    expect(ok.find('[data-testid="workflow-run"]').attributes('disabled')).toBeUndefined()
+    const blocked = mountPanel({ described, tabs, globalCores: 4, mpiexecAvailable: false })
+    expect(blocked.find('[data-testid="workflow-run"]').attributes('disabled')).toBeDefined()
   })
 
   it('is a split button: Run workflow, and a menu that closes on a click outside it', async () => {
@@ -224,7 +231,8 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-run-menu"]').exists()).toBe(false)
     await runMenu(panel)
     const menu = panel.find('[data-testid="workflow-run-menu"]')
-    expect(menu.text()).toContain('Cores')
+    // Cores are the top bar's, not the menu's
+    expect(menu.text()).not.toContain('Cores')
     expect(menu.text()).toContain('Write calibrated values')
     expect(menu.find('[data-testid="workflow-run-left"]').exists()).toBe(true)
     // with no step selected, no runs of a step
@@ -238,13 +246,13 @@ describe('WorkflowPanel', () => {
   it('offers the runs of the step picked on the chart, before the selected one', async () => {
     const panel = mountPanel({ described, tabs, selected: 'rest', picked: 'fit_a' })
     await runVia(panel, 'workflow-run-only')
-    expect(panel.emitted('run')).toEqual([[{ only: 'fit_a', numCores: 1, writeCalibrated: false }]])
+    expect(panel.emitted('run')).toEqual([[{ only: 'fit_a', writeCalibrated: false }]])
   })
 
   it("runs what's left: the steps not run, or whose inputs changed", async () => {
     const panel = mountPanel({ described, tabs })
     await runVia(panel, 'workflow-run-left')
-    expect(panel.emitted('run')).toEqual([[{ staleOnly: true, numCores: 1, writeCalibrated: false }]])
+    expect(panel.emitted('run')).toEqual([[{ staleOnly: true, writeCalibrated: false }]])
   })
 
   it('names the boxes not set up before a whole run skips them', async () => {
@@ -255,11 +263,11 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-unset-boxes"]').text())
       .toContain('new-3, new-4 are not set up yet')
     await panel.find('[data-testid="workflow-run-anyway"]').trigger('click')
-    expect(panel.emitted('run')).toEqual([[{ numCores: 1, writeCalibrated: false }]])
+    expect(panel.emitted('run')).toEqual([[{ writeCalibrated: false }]])
     expect(panel.find('[data-testid="workflow-unset-boxes"]').exists()).toBe(false)
     // a run of one step and what it takes from says nothing of the other boxes
     await runVia(panel, 'workflow-run-only')
-    expect(panel.emitted('run')[1]).toEqual([{ only: 'rest', numCores: 1, writeCalibrated: false }])
+    expect(panel.emitted('run')[1]).toEqual([{ only: 'rest', writeCalibrated: false }])
   })
 
   it('runs nothing of the open workflow while a new one is blank (#479)', async () => {

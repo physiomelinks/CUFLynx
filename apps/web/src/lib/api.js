@@ -89,6 +89,8 @@ export async function setConfig(opts = {}) {
     if (opts.pythonPath != null) body.python_path = opts.pythonPath
     // Global random seed: a number sets it, '' clears it; omit to leave unchanged.
     if (opts.seed !== undefined) body.seed = opts.seed
+    // Cores runs use unless a panel overrides them (top bar).
+    if (opts.numCores != null) body.num_cores = opts.numCores
     // Where "Edit" sends a study: a URL sets it, '' restores production PhLynx.
     if (opts.phlynxUrl != null) body.phlynx_url = opts.phlynxUrl
     // Module libraries a calibration workflow's library modules are found in; [] clears.
@@ -1332,7 +1334,8 @@ export async function runWorkflow({
   toStep = '',
   // Run what's left: the steps not run, or whose inputs changed since
   staleOnly = false,
-  numCores = 1,
+  // null: the top bar's Cores (the server's num_cores)
+  numCores = null,
   writeCalibrated = false,
 } = {}) {
   const { data } = await axios.post(url('/api/workflow/run'), {
@@ -1340,7 +1343,7 @@ export async function runWorkflow({
     from_step: fromStep,
     only,
     to_step: toStep,
-    num_cores: numCores,
+    ...(numCores != null ? { num_cores: numCores } : {}),
     write_calibrated: writeCalibrated,
   })
   return data

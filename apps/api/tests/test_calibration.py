@@ -117,7 +117,8 @@ def test_calibration_defaults(client):
     methods = body["methods"]
     assert any(m["value"] == "CMA-ES" for m in methods)
     assert all({"value", "label", "gradient_based"} <= set(m) for m in methods)
-    assert body["num_cores"] == 1
+    # Cores are the global setting (/api/config), not a panel default.
+    assert "num_cores" not in body
     # pre_time / sim_time come from obs_data protocol_info (#13)
     assert "pre_time" not in body and "sim_time" not in body
 
@@ -927,6 +928,26 @@ def test_best_fit_start_supplies_last_completed_best_params(client, monkeypatch,
     )
     assert resp.status_code == 200, resp.text
     assert captured["config"]["best_fit_params"] == best
+
+
+@pytest.mark.parametrize("override, used", [(None, 3), (2, 2)], ids=["global", "override"])
+def test_calibration_cores_are_the_global_unless_the_panel_overrides(
+        client, monkeypatch, tmp_path, override, used):
+    """A run with no Cores override (num_cores null) uses the top bar's Cores."""
+    model_id = _setup_model_obs_params(
+        client, LV_MODEL_PATH, LV_OBS_DATA_PATH, LV_PARAMS_CSV_PATH
+    )
+    client.post("/api/config", json={"num_cores": 3})
+    captured: dict = {}
+    monkeypatch.setattr(calibration_mod.calibration, "start",
+                        lambda config: captured.setdefault("config", config) and "job-xyz")
+    resp = client.post(
+        "/api/calibration/run",
+        json={"model_id": model_id,
+              "settings": {"working_dir": str(tmp_path), "num_cores": override}},
+    )
+    assert resp.status_code == 200, resp.text
+    assert captured["config"]["num_cores"] == used
 
 
 @pytest.mark.integration

@@ -644,6 +644,9 @@ class ConfigRequest(BaseModel):
     # sampling, MCMC) reproducible. Default is no seed (non-deterministic).
     #   omitted (None) -> leave unchanged   |   "" -> clear (no seed)   |   int -> use it
     seed: int | str | None = None
+    # Cores (MPI ranks) analysis runs and workflow runs use unless a panel overrides it.
+    #   omitted (None) -> leave unchanged   |   int >= 1 -> use it
+    num_cores: int | None = None
     # Module libraries a calibration workflow's library modules are looked up in
     # (physiome-modules and the like).
     #   omitted (None) -> leave unchanged   |   [] -> none
@@ -655,6 +658,9 @@ class ConfigRequest(BaseModel):
 # every calibration / sensitivity / UQ run config so CA's random processes repeat.
 _analysis_seed: int | None = None
 
+#: Cores (MPI ranks) runs use unless a panel overrides it (the top bar's Cores).
+_num_cores: int = 1
+
 #: Where the "Edit" button sends a study. Blank means the production PhLynx that
 #: `lib/examples.js` defaults to. A developer setting: the two halves of this
 #: exchange live in separate repos, phlynx.com serves PhLynx's `main`, and a
@@ -665,6 +671,11 @@ _phlynx_url: str = ""
 
 # Module libraries a calibration workflow finds its library modules in (Settings).
 _module_library_dirs: list[str] = []
+
+
+def _run_cores(settings: dict) -> int:
+    """The cores (mpiexec -n N) a run uses: its panel's override, else the global Cores."""
+    return int(settings.get("num_cores") or _num_cores)
 
 
 def _parse_seed(value) -> int | None:
@@ -761,6 +772,11 @@ def _restore_persisted_settings() -> None:
         global _analysis_seed
         _analysis_seed = seed
 
+    num_cores = saved.get("num_cores")
+    if isinstance(num_cores, int) and not isinstance(num_cores, bool) and num_cores >= 1:
+        global _num_cores
+        _num_cores = num_cores
+
     phlynx_url = (saved.get("phlynx_url") or "").strip().rstrip("/")
     if phlynx_url.startswith(("http://", "https://")):
         global _phlynx_url
@@ -807,6 +823,8 @@ def _config_payload(output_dir: str = "") -> dict:
         "python_default": default_python() or "",
         # Global random seed for analysis runs (null = none / non-deterministic).
         "seed": _analysis_seed,
+        # Cores runs use unless a panel overrides it.
+        "num_cores": _num_cores,
         # Where "Edit" sends a study; blank = the production PhLynx.
         "phlynx_url": _phlynx_url,
         # Where calibration workflows find their library modules.
@@ -909,6 +927,8 @@ def _check_config_request(req: ConfigRequest) -> None:
             raise HTTPException(
                 status_code=422, detail=f"seed must be an integer, got {req.seed!r}"
             ) from None
+    if req.num_cores is not None and req.num_cores < 1:
+        raise HTTPException(status_code=422, detail=f"num_cores must be 1 or more, got {req.num_cores}")
     # Where "Edit" sends a study: only http(s). The value becomes the `href` of an
     # anchor the app renders in its own page (#340), and `href="javascript:..."`
     # executes on click, so accepting one would turn a settings field into script
@@ -1018,6 +1038,10 @@ def set_config(req: ConfigRequest) -> dict:
     if req.seed is not None:
         global _analysis_seed
         _analysis_seed = _parse_seed(req.seed)
+
+    if req.num_cores is not None:
+        global _num_cores
+        _num_cores = req.num_cores
 
     # Where "Edit" sends a study (http(s) only, checked by _check_config_request).
     if req.phlynx_url is not None:
@@ -4350,7 +4374,6 @@ CALIBRATION_DEFAULTS = {
     "dt": 0.01,
     "solver": "CVODE_myokit",
     "DEBUG": False,
-    "num_cores": 1,  # >1 -> mpiexec -n N (parallel GA population evaluation)
     # Note: pre_time / sim_time are taken from the obs_data protocol_info (#13).
 }
 
@@ -5214,7 +5237,7 @@ def calibration_run(req: CalibrationRequest) -> dict:
         "cost_funcs_external_path": user_func_path("cost", configured or None),
         "output_dir": output_dir,
         "file_prefix": _record_prefix(record),
-        "num_cores": int(req.settings.get("num_cores", 1) or 1),
+        "num_cores": _run_cores(req.settings),
         "python": python_path,
         "settings": _with_engine_dt(req.settings),
         "workflow_target": req.settings.get("workflow_target"),
@@ -5338,7 +5361,8 @@ class WorkflowRunRequest(BaseModel):
     to_step: str = ""
     # only the steps that have not run, or whose inputs changed since (Run what's left)
     stale_only: bool = False
-    num_cores: int = 1
+    # None: the global Cores (top bar)
+    num_cores: int | None = None
     # Write the merged values beside the target (CA's <prefix>_calibrated_parameters.json)
     # when the run completes.
     write_calibrated: bool = False
@@ -6738,7 +6762,7 @@ def workflow_run(req: WorkflowRunRequest) -> dict:
                             + " Then open the workflow again.")
     job_id = _workflow_http(workflow.start, from_step=req.from_step or None,
                             only=req.only or None, to_step=req.to_step or None,
-                            stale_only=req.stale_only, num_cores=req.num_cores,
+                            stale_only=req.stale_only, num_cores=req.num_cores or _num_cores,
                             python=calibration.python,
                             write_calibrated=req.write_calibrated)
     return {"job_id": job_id}
@@ -6883,7 +6907,6 @@ SENSITIVITY_DEFAULTS = {
     "dt": 0.01,
     "solver": "CVODE_myokit",
     "DEBUG": False,
-    "num_cores": 1,  # >1 -> mpiexec -n N (parallel sample evaluation; Sobol only)
     # Note: pre_time / sim_time are taken from the obs_data protocol_info (#13).
 }
 
@@ -6980,7 +7003,7 @@ def _sensitivity_config(req: SensitivityRequest, study: bool = False) -> dict:
     output_dir = configured
     # Local (finite-difference) SA is single-process; only Sobol parallelises
     # sample evaluation across MPI ranks.
-    num_cores = int(req.settings.get("num_cores", 1) or 1)
+    num_cores = _run_cores(req.settings)
     if req.settings.get("method") == "local":
         num_cores = 1
     config = {
@@ -7358,7 +7381,7 @@ def emulator_train(req: EmulatorTrainRequest) -> dict:
         "cost_funcs_external_path": user_func_path("cost", configured or None),
         "output_dir": output_dir,
         "file_prefix": _record_prefix(record),
-        "num_cores": int(req.settings.get("num_cores", 1) or 1),
+        "num_cores": _run_cores(req.settings),
         "python": python_path,
         "settings": _with_engine_dt(req.settings),
         "workflow_target": req.settings.get("workflow_target"),
@@ -7733,7 +7756,6 @@ UQ_DEFAULTS = {
     "dt": 0.01,
     "solver": "CVODE_myokit",
     "DEBUG": False,
-    "num_cores": 1,  # >1 -> mpiexec -n N
     # False (default) reuses the latest completed calibration's best fit;
     # True runs a fresh GA calibration first (self-contained).
     "run_calibration_first": False,
@@ -7816,7 +7838,7 @@ def uq_run(req: UQRequest) -> dict:
         "cost_funcs_external_path": user_func_path("cost", configured or None),
         "output_dir": output_dir,
         "file_prefix": _record_prefix(record),
-        "num_cores": int(req.settings.get("num_cores", 1) or 1),
+        "num_cores": _run_cores(req.settings),
         "python": python_path,
         "settings": _with_engine_dt(req.settings),
         "workflow_target": req.settings.get("workflow_target"),

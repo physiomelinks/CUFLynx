@@ -499,7 +499,7 @@ describe('useWorkflow', () => {
     const wf = useWorkflow({ intervalMs: 10 })
     await wf.run({ toStep: 'rest' })
     expect(runWorkflow).toHaveBeenCalledWith({ fromStep: '', only: '', toStep: 'rest', staleOnly: false,
-                                               numCores: 1, writeCalibrated: false })
+                                               numCores: null, writeCalibrated: false })
   })
 
   it('follows the tabs\' build until it pauses, then builds all when asked', async () => {

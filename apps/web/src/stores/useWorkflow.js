@@ -549,8 +549,8 @@ export function useWorkflow(options = {}) {
     jobError.value = ''
   }
 
-  async function run({ fromStep = '', only = '', toStep = '', staleOnly = false, numCores = 1,
-    writeCalibrated = false } = {}) {
+  async function run({ fromStep = '', only = '', toStep = '', staleOnly = false,
+    numCores = null, writeCalibrated = false } = {}) {
     resetJob()
     jobState.value = 'running'
     try {
