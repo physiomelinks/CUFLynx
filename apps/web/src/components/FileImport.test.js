@@ -141,13 +141,13 @@ describe('FileImport', () => {
     'a dropped study manifest opens its study (%s)',
     async (box) => {
       openStudyManifest.mockResolvedValue({ dir: '/abs/study', study_name: 'RAAS6' })
-      const wrapper = mount(FileImport, { global: { stubs } })
+      const wrapper = mount(FileImport, { props: { workingDir: '/w ' }, global: { stubs } })
       const text = '{"schema": 1, "study_dir": "/abs/study"}'
       await wrapper
         .find(`[data-testid="${box}"]`)
         .trigger('drop', { dataTransfer: { files: [jsonFile('RAAS6_cuflynx_study.json', text)] } })
       await flushPromises()
-      expect(openStudyManifest).toHaveBeenCalledWith(text, undefined)
+      expect(openStudyManifest).toHaveBeenCalledWith(text, undefined, '/w')
       expect(wrapper.emitted('update:workingDir')[0]).toEqual(['/abs/study'])
       expect(wrapper.emitted('load-working-dir')).toHaveLength(1)
       expect(uploadCellML).not.toHaveBeenCalled()

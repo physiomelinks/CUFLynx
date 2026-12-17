@@ -4541,6 +4541,78 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     followWorkingDir.mockResolvedValue({ loaded: false })
   })
 
+  // #598: what the open tab is waiting for is read again once a run has finished steps
+  describe('a workflow run that finishes steps', () => {
+    const waiting = (id, names) => ({
+      ...study(id), workflow_view: { view: id, waiting_for: names } })
+    /** The chart on the target's tab, opened before its step ran; `run()` then runs it. */
+    async function waitingTarget() {
+      const { getWorkflowStatus } = await import('./lib/api')
+      const wrapper = await atChart()
+      openWorkflowView.mockResolvedValueOnce(waiting('target', ['calib-1']))
+      await wrapper.vm.onSelectWorkflowTab('target')
+      await flushPromises()
+      expect(wrapper.vm.wf.view.value.waiting_for).toEqual(['calib-1'])
+      openWorkflowView.mockClear()
+      openWorkflowView.mockResolvedValue(waiting('target', []))
+      const run = async (step = 'done') => {
+        getWorkflowStatus.mockResolvedValueOnce({ state: step === 'done' ? 'done' : 'error',
+          lines: [], next_offset: 0, step_states: { 'calib-1': step } })
+        await wrapper.vm.wf.run()
+        await flushPromises()
+      }
+      return { wrapper, run }
+    }
+
+    it('opens the open tab again, so it no longer says a step is not yet calibrated', async () => {
+      const { wrapper, run } = await waitingTarget()
+      await run()
+      expect(openWorkflowView).toHaveBeenCalledTimes(1)
+      expect(openWorkflowView).toHaveBeenCalledWith('target', expect.anything(), {})
+      expect(wrapper.vm.wf.view.value.waiting_for).toEqual([])
+    })
+
+    it('leaves the tab when no step finished', async () => {
+      const { run } = await waitingTarget()
+      await run('error')
+      expect(openWorkflowView).not.toHaveBeenCalled()
+    })
+
+    it('leaves a study whose sliders the user has moved', async () => {
+      const { wrapper, run } = await waitingTarget()
+      wrapper.vm.sliders.setValue('m/a', 1.5)
+      await run()
+      expect(openWorkflowView).not.toHaveBeenCalled()
+    })
+
+    it('leaves a study whose sliders were moved while the tab was still opening', async () => {
+      const { wrapper, run } = await waitingTarget()
+      let resultsRead
+      loadWorkingDir.mockReturnValueOnce(new Promise((resolve) => { resultsRead = resolve }))
+      openWorkflowView.mockResolvedValueOnce({
+        ...study('target'), workflow_view: { view: 'target', param_id_output_dir: '/run' } })
+      const opening = wrapper.vm.onSelectWorkflowTab('target')
+      await flushPromises()
+      wrapper.vm.sliders.setValue('m/a', 1.5)
+      resultsRead({ found: [], missing: [] })
+      await opening
+      openWorkflowView.mockClear()
+      await run()
+      expect(openWorkflowView).not.toHaveBeenCalled()
+      expect(wrapper.vm.sliders.paramDict.value['m/a']).toBe(1.5)
+    })
+
+    it('inside a step, waits for the return to the chart', async () => {
+      const { wrapper, run } = await waitingTarget()
+      wrapper.vm.workflowLevel = 'step'
+      await run()
+      expect(openWorkflowView).not.toHaveBeenCalled()
+      wrapper.vm.workflowLevel = 'chart'
+      await flushPromises()
+      expect(openWorkflowView).toHaveBeenCalledTimes(1)
+    })
+  })
+
   // T-1052: the left column is Parameters and the Step tab
   const paneShown = (wrapper, name) =>
     wrapper.findComponent({ name }).element.parentElement.style.display !== 'none'

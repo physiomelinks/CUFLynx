@@ -23,6 +23,7 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 - The LaTeX symbols dialog in the Variables panel edits a model's variable mapping for the generated methods text. (#370)
 - Calibrate a selection of PhLynx instances: unset boundaries, step inputs and send-back are supported, and archives with selection steps open straight away. (#388)
 - An OMEX carries a whole calibration workflow, packed on export and unpacked on import. (#386)
+- When a workflow run finishes steps, the open tab is read again, so the line above the chart no longer says they are not yet calibrated. (#598)
 
 ### PhLynx exchange
 - Send to PhLynx carries the study's observations and protocol, edits included, replacing the archive's copy under its own name. (#371)
@@ -46,6 +47,7 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 - Choose which emulator bundle a study is read with, listed with its worst-feature R2, instead of the newest. (#400)
 - The pipeline export uses libcuflynx's bundle writer, and MCMC results are read from the new run layout, falling back to the old one. (#409, #423)
 - On Linux, the process and its temporary files are removed when the last browser tab closes. (#379)
+- A study manifest dropped from the browser that records no `study_dir` opens the working dir when that holds it. (#599)
 
 ### Data and obs_data
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
@@ -56,6 +58,7 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 - A data item whose operation's result isn't in its operand's units (a custom ratio, a period, a frequency) is plotted on a chart of its own, observed ± std beside the model value the cost scores, which the backend computes, custom operations included. Plain reductions (max, min, mean) stay over the trace, and take that model value too. (#519)
 - That chart is the plot_type `separate_vs_subexp`: one point per sub-experiment against its index, observed with a std error bar and the model value beside it. A constant with no plot_type whose unit differs from its variable's model unit is drawn so, and the obs_data editor fills its plot_type box with it. (#528)
 - The plot_type `separate_vs_params_to_change` draws the same chart against the value a `params_to_change` entry sets in each sub-experiment: the first entry that is a number in every sub-experiment of the experiment and not the same in all of them, else the index. It is the default, in the plots and in the obs_data editor, for a constant in units other than its variable's when its experiment has such an entry. Needs libcuflynx with circulatory_autogen #793. (#543)
+- `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
 - The Identifiability tab runs parameter reduction and identifiability analysis. (#412)

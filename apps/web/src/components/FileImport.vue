@@ -693,7 +693,7 @@ async function handleStudyManifest(files) {
   }
   try {
     // `path` exists only where the desktop shell exposes one.
-    const opened = await openStudyManifest(await file.text(), file.path)
+    const opened = await openStudyManifest(await file.text(), file.path, props.workingDir.trim())
     await openStudyDirectory(opened, file.name)
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)
