@@ -2614,6 +2614,7 @@ const pythonOptions = computed(() => {
       label:
         `Python ${p.version} — ${p.path}` +
         (p.mpi ? ' — MPI ✓' : '') +
+        (p.libcellml_too_old ? ` — libCellML ${p.libcellml_version} (BE_batched_c needs ≥ ${p.libcellml_min})` : '') +
         (p.ready ? '' : ` (missing: ${(p.missing || []).join(', ')})`),
       value: p.path,
     })),
@@ -2636,6 +2637,14 @@ const selectedPython = computed(() =>
 const pythonNotReady = computed(() => {
   const p = selectedPython.value
   return p && !p.ready ? p.missing : null
+})
+
+// BE_batched_c on an interpreter whose libCellML is older than CA needs: the run
+// would fail deep in the build, so the bar says so before it starts.
+const pythonLibcellmlWarning = computed(() => {
+  const p = selectedPython.value
+  if (solver.value !== 'BE_batched_c' || !p?.libcellml_too_old) return null
+  return `libCellML ${p.libcellml_version} in this interpreter is older than BE_batched_c needs (≥ ${p.libcellml_min}).`
 })
 
 // The chosen interpreter's MPI launcher status, so the bar says whether this
@@ -3942,6 +3951,14 @@ watch(() => obs.obsData.value, scheduleRun)
           :title="'Selected interpreter is missing: ' + pythonNotReady.join(', ')"
         >
           ⚠
+        </span>
+        <span
+          v-if="pythonLibcellmlWarning"
+          class="py-warn"
+          data-testid="python-libcellml-warning"
+          :title="pythonLibcellmlWarning"
+        >
+          ⚠ libCellML {{ selectedPython.libcellml_version }}
         </span>
         <span
           v-if="pythonMpi"
