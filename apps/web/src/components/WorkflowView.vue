@@ -33,6 +33,7 @@ import WorkflowStepPrep from './WorkflowStepPrep.vue'
 import WorkflowKey from './WorkflowKey.vue'
 import WorkflowSetValuesForm from './WorkflowSetValuesForm.vue'
 import WorkflowCombineForm from './WorkflowCombineForm.vue'
+import WorkflowSharedFitMakeForm from './WorkflowSharedFitMakeForm.vue'
 import WorkflowFigureForm from './WorkflowFigureForm.vue'
 import WorkflowSweepForm from './WorkflowSweepForm.vue'
 import WorkflowChooseParamsForm from './WorkflowChooseParamsForm.vue'
@@ -202,7 +203,8 @@ const editError = ref('')
 const editNotice = ref('')
 const draftIds = computed(() => (props.layout?.drafts ?? []).map((d) => d.id))
 const chartSteps = computed(() => [...props.steps,
-  ...(props.layout?.drafts ?? []).map((d) => ({ id: d.id, draft: true, on_target: !!d.on_target }))])
+  ...(props.layout?.drafts ?? []).map((d) => ({ id: d.id, draft: true, on_target: !!d.on_target,
+    ...(d.action ? { action: d.action } : {}) }))])
 /** A Simulation box (a model box's choice, or a new step after the target): its model as the
  * study, alone, and Imports asking for its obs_data, whose protocol says what varies
  * (params_to_change); Add simulation, below, then makes it. */
@@ -269,33 +271,52 @@ watch(prepOpen, async (open) => {
 })
 const choosing = ref(null)
 const setDraft = ref(null)
-// the Choose a parameter set by cost box whose form is open, and the steps drawn into it
+// the Choose a parameter set by cost box whose form is open, and the steps drawn into it;
+// likewise the Fit calibrations together box
 const combineDraft = ref(null)
-const combineInputs = computed(() => (props.layout?.links ?? [])
-  .filter((l) => l.target === combineDraft.value && l.key === 'combine_from').map((l) => l.source))
-// the combine box whose form waits for the arrow editor to close
-let pendingCombine = null
-/** How many steps are drawn into each Choose a parameter set by cost box, by id. */
-function combineInputCounts() {
-  const counts = Object.fromEntries((props.layout?.drafts ?? [])
-    .filter((d) => d.action === 'combine').map((d) => [d.id, 0]))
-  for (const l of props.layout?.links ?? []) {
-    if (l.key === 'combine_from' && l.target in counts) counts[l.target] += 1
+const combineInputs = computed(() => inputsOf(combineDraft.value, 'combine_from'))
+const sharedFitDraft = ref(null)
+const sharedFitInputs = computed(() => inputsOf(sharedFitDraft.value, 'parts'))
+/** The steps drawn into the action box `draft` by `key`. */
+function inputsOf(draft, key) {
+  return (props.layout?.links ?? []).filter((l) => l.target === draft && l.key === key)
+    .map((l) => l.source)
+}
+// The action boxes whose form opens by itself when their second input is drawn: with fewer
+// there is nothing to choose between, or to fit together. A box that arrives with two
+// already (a workflow opened) does not open.
+const GATHERING = [
+  { action: 'combine', key: 'combine_from', open: combineDraft },
+  { action: 'shared_fit', key: 'parts', open: sharedFitDraft },
+]
+// the box whose form waits for the arrow editor to close
+let pendingGathered = null
+/** How many steps are drawn into each gathering action box, by id. */
+function gatheredCounts() {
+  const counts = {}
+  for (const g of GATHERING) {
+    for (const d of props.layout?.drafts ?? []) {
+      if (d.action === g.action) counts[d.id] = inputsOf(d.id, g.key).length
+    }
   }
   return counts
 }
-// Its form opens by itself when its second input is drawn: with fewer it has nothing to
-// choose between. A box that arrives with two already (a workflow opened) does not open.
-watch(combineInputCounts, (now, before = {}) => {
+/** Open the form of the gathering action box `id`. */
+function openGathered(id) {
+  const action = (props.layout?.drafts ?? []).find((d) => d.id === id)?.action
+  const g = GATHERING.find((x) => x.action === action)
+  if (g) g.open.value = id
+}
+watch(gatheredCounts, (now, before = {}) => {
   const fresh = Object.keys(now).find((id) => now[id] >= 2 && id in before && before[id] < 2)
   if (!fresh) return
-  if (editedArrow.value) pendingCombine = fresh
-  else combineDraft.value = fresh
+  if (editedArrow.value) pendingGathered = fresh
+  else openGathered(fresh)
 }, { immediate: true })
 watch(editedArrow, (now) => {
-  if (now || !pendingCombine) return
-  combineDraft.value = pendingCombine
-  pendingCombine = null
+  if (now || !pendingGathered) return
+  openGathered(pendingGathered)
+  pendingGathered = null
 })
 // the Draw figures box whose form is open
 const figureDraft = ref(null)
@@ -379,6 +400,7 @@ function onSelectDraft(id) {
   if (d.model) choosing.value = d
   else if (d.action === 'set') setDraft.value = id
   else if (d.action === 'combine') combineDraft.value = id
+  else if (d.action === 'shared_fit') sharedFitDraft.value = id
   else if (d.action === 'figure') figureDraft.value = id
   else if (d.action === 'simulate') simulate(d)
   else if (d.action === 'sweep') openSweep(id)
@@ -930,6 +952,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :save="(form) => editor ? editor.combine(form) : Promise.resolve('editing is not available')"
           :busy="busy || running"
           @close="combineDraft = null"
+        />
+        <WorkflowSharedFitMakeForm
+          :draft="sharedFitDraft"
+          :inputs="sharedFitInputs"
+          :save="(form) => editor ? editor.makeSharedFit(form) : Promise.resolve('editing is not available')"
+          :busy="busy || running"
+          @close="sharedFitDraft = null"
+          @made="(id) => { inspected = id }"
         />
         <WorkflowFigureForm
           :draft="figureDraft"

@@ -6057,6 +6057,10 @@ class WorkflowCombineRequest(BaseModel):
     method: str = "best_fit"
 
 
+class WorkflowSharedFitMakeRequest(BaseModel):
+    draft: str
+
+
 class WorkflowFigureRequest(BaseModel):
     #: The figure action box this makes, or the figure step this edits (exactly one).
     draft: str | None = None
@@ -6283,6 +6287,14 @@ def workflow_combine(req: WorkflowCombineRequest) -> dict:
     """Make a Choose a parameter set by cost action box a combine step of the steps drawn
     into it (CA's ``kind: combine``), checked by CA. The workflow's Run runs it."""
     return _layout_edit("make_combine", req.draft, req.method)
+
+
+@app.post("/api/workflow/shared_fit/make")
+def workflow_shared_fit_make(req: WorkflowSharedFitMakeRequest) -> dict:
+    """Make a Fit calibrations together action box one shared fit step, the calibrations drawn
+    into it its parts (``workflow_layout.make_shared_fit``); its ties and optimiser are then set
+    with ``/api/workflow/shared_fit``."""
+    return _layout_edit("make_shared_fit", req.draft)
 
 
 @app.post("/api/workflow/shared_fit")

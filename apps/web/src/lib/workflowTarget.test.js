@@ -218,6 +218,23 @@ describe('combine steps (CA #685)', () => {
   })
 })
 
+describe('arrows into a Fit calibrations together box', () => {
+  const linkKinds = {
+    fixed_from: { sources: ['calibration', 'shared_fit'], users: ['calibration', 'shared_fit'] },
+    parts: { sources: ['calibration'], users: ['shared_fit'] },
+  }
+  const fit = { id: 'a' }
+  it('makes a calibration a part, and passes nothing else', () => {
+    const box = { id: 'new-1', draft: true, action: 'shared_fit' }
+    expect(linkChoices(linkKinds, fit, box)).toEqual(['parts'])
+    expect(linkChoices(linkKinds, { id: 's', kind: 'set' }, box)).toEqual([])
+  })
+  it('is offered nowhere else: not to a shared fit already made, nor a plain new step', () => {
+    expect(linkChoices(linkKinds, fit, { id: 'both', kind: 'shared_fit' })).toEqual(['fixed_from'])
+    expect(linkChoices(linkKinds, fit, { id: 'new-2', draft: true })).toEqual(['fixed_from'])
+  })
+})
+
 describe('"fixed_from": "all" (CA #856)', () => {
   const steps = [
     { id: 'a' },
@@ -234,6 +251,7 @@ describe('"fixed_from": "all" (CA #856)', () => {
     expect(fixedFromAll(t, steps)).toEqual(['a', 'b'])
     const combined = [steps[0], steps[2], { id: 'c', kind: 'combine', combine_from: ['a', 'b'] }, t]
     expect(fixedFromAll(t, combined)).toEqual(['c'])
+    expect(fixedFromAll(t, [{ id: 'both', kind: 'shared_fit' }, t])).toEqual(['both'])
   })
 
   it('is read as those steps\' arrows, never as a step called "all" or its letters', () => {

@@ -1150,6 +1150,13 @@ export async function saveSharedFitStep({ stepId, tie, paramIdMethod = null, opt
   return data
 }
 
+/** Make a Fit calibrations together box one shared fit step, the calibrations drawn into it its
+ * parts, with no ties yet (saveSharedFitStep sets them). */
+export async function makeSharedFitStep({ draft }) {
+  const { data } = await axios.post(url('/api/workflow/shared_fit/make'), { draft })
+  return data
+}
+
 /** Make a Choose a parameter set by cost box a combine step of the steps drawn into it
  * (CA's combine.method: best_fit or mean). */
 export async function combineWorkflowSteps({ draft, method = 'best_fit' }) {

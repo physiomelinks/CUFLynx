@@ -127,7 +127,7 @@ describe('WorkflowStepPrep', () => {
     // every action says what it does; one this libcuflynx lacks says why, visibly and as a tooltip
     await prep.find('[data-testid="workflow-prep-actions"]').trigger('click')
     const boxes = prep.findAll('[data-testid="workflow-prep-actions-list"] .sp-option')
-    expect(boxes).toHaveLength(5)
+    expect(boxes).toHaveLength(6)
     for (const box of boxes) expect(box.find('.sp-about').text().length).toBeGreaterThan(10)
     const combine = prep.find('[data-testid="workflow-prep-option-action:combine"]')
     const reason = "This libcuflynx has no 'combine' step"
