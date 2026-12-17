@@ -1,9 +1,9 @@
 <script setup>
 /**
  * What a model box on the chart does, chosen by clicking it: a calibration or analysis opens
- * its tab on the left (the box's model loaded as the study, the tab's next run making the
- * box that step); a simulation and choosing parameters by hand open their forms, once the
- * study has the obs_data or params_for_id they need.
+ * the Configure dialog (set up now, run with the workflow, its ticks choosing which
+ * parameters a calibration fits); a simulation opens its form, once the study has the
+ * obs_data it needs.
  */
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
@@ -21,11 +21,11 @@ const props = defineProps({
 const emit = defineEmits(['choose', 'close'])
 
 const PANELS = {
-  calibration: ['Calibrate', 'fit its parameters to data (the Calibration tab)'],
-  sensitivity: ['Sensitivity', 'Sobol or local sensitivity (the Sensitivity tab)'],
-  uq: ['Uncertainty', 'MCMC or Laplace UQ (the UQ tab)'],
-  emulator: ['Surrogate', 'train an emulator of it (the Emulator tab)'],
-  ia: ['Identifiability', 'which parameters the data can identify (the Identifiability tab)'],
+  calibration: ['Calibrate', 'fit its parameters to data'],
+  sensitivity: ['Sensitivity', 'Sobol or local sensitivity'],
+  uq: ['Uncertainty', 'MCMC or Laplace UQ'],
+  emulator: ['Surrogate', 'train an emulator of it'],
+  ia: ['Identifiability', 'which parameters the data can identify'],
 }
 </script>
 
@@ -57,17 +57,7 @@ const PANELS = {
           data-testid="workflow-draft-choice-simulation"
           @click="emit('choose', { simulation: true })"
         >
-          <strong>Simulation</strong><span>run it over an obs_data's protocol; what varies is its params_to_change</span>
-        </button>
-        <button
-          type="button"
-          class="dc-item hand"
-          :disabled="!props.manualReduction"
-          :title="props.manualReduction ? '' : 'Needs a circulatory_autogen with a reduction chosen by hand (#686)'"
-          data-testid="workflow-draft-choice-params"
-          @click="emit('choose', { chooseParams: true })"
-        >
-          <strong>Choose parameters to calibrate</strong><span>which of its params_for_id a calibration fits: an orange box a calibration takes. To fix values instead, use Set values by hand{{ props.manualReduction ? '' : ' (needs a newer circulatory_autogen)' }}</span>
+          <strong>Simulation</strong><span>run it over an obs_data's protocol</span>
         </button>
       </div>
     </template>
@@ -89,7 +79,9 @@ const PANELS = {
   gap: 0.35rem;
 }
 .dc-item {
-  display: flex;
+  /* the names in one column, so every description starts at the same place */
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
   gap: 0.6rem;
   align-items: baseline;
   text-align: left;

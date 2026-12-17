@@ -3,8 +3,9 @@
  * An arrow of the workflow chart: everything the target step takes from the source, each as
  * a card (WorkflowArrowKey) showing what passes now (read from the run) with its options and
  * a way to stop passing it, and "Pass more": the other things CA lets the target take from
- * the source, added from a menu. Opened by clicking or double-clicking an arrow, and when an
- * arrow drawn from a box's handle is dropped on another box (nothing passed yet).
+ * the source, added from a menu. Opened by double-clicking an arrow (or its right-click
+ * menu's Edit…), and when an arrow drawn from a box's handle is dropped on another box
+ * (nothing passed yet).
  *
  * What an arrow can be comes from CA (describe's link_kinds), and CA checks every change:
  * its reason for refusing is shown here, and nothing changes.
@@ -12,7 +13,7 @@
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { computed, ref, watch } from 'vue'
-import { linkChoices, linkEntry, referencesOf } from '../lib/workflowTarget'
+import { LINK_LABELS, linkChoices, linkEntry, priorRefused, referencesOf } from '../lib/workflowTarget'
 import WorkflowArrowKey from './WorkflowArrowKey.vue'
 
 const props = defineProps({
@@ -28,6 +29,8 @@ const props = defineProps({
   pendingLinks: { type: Array, default: () => [] },
   // Whether this CA fixes only some of a fixed_from step's values.
   fixedParameters: { type: Boolean, default: false },
+  // Whether this CA takes `"fixed_from": "all"`.
+  fixedAll: { type: Boolean, default: false },
   // async ({source, target, key, options, oldKey}) => '' when done, else why not; and
   // async ({source, target, key}) for stopping one.
   save: { type: Function, required: true },
@@ -38,9 +41,7 @@ const emit = defineEmits(['close'])
 
 const DRAWN = ['fixed_from', 'priors_from', 'start_from', 'result_from', 'emulator_from',
   'sensitivity_from', 'params_for_id_from']
-const LABELS = { fixed_from: 'fixed values', priors_from: 'a prior', start_from: 'a start point',
-  result_from: 'the point it is analysed at', emulator_from: 'its emulator',
-  sensitivity_from: 'its sensitivity indices', params_for_id_from: 'the parameters it chose' }
+const LABELS = LINK_LABELS
 
 const byId = computed(() => Object.fromEntries(props.steps.map((s) => [s.id, s])))
 const source = computed(() => byId.value[props.arrow?.source] ?? null)
@@ -54,7 +55,7 @@ const passed = computed(() => {
   if (target.value && !target.value.draft) {
     for (const [key, id] of referencesOf(target.value, props.steps)) {
       if (id === a.source && DRAWN.includes(key) && !out.some((p) => p.name === key)) {
-        out.push({ name: key, options: linkEntry(target.value, a.source, key) ?? {}, pending: false })
+        out.push({ name: key, options: linkEntry(target.value, a.source, key, props.steps) ?? {}, pending: false })
       }
     }
   }
@@ -67,6 +68,9 @@ const passed = computed(() => {
 })
 const more = computed(() => (props.arrow ? linkChoices(props.linkKinds, source.value, target.value) : [])
   .filter((k) => !passed.value.some((p) => p.name === k)))
+// a calibration that keeps only its best fit gives no prior (CA refuses one)
+const noPrior = computed(() => !!props.arrow && !passed.value.some((p) => p.name === 'priors_from')
+  && priorRefused(props.linkKinds, source.value, target.value))
 const pending = computed(() => !!(source.value?.draft || target.value?.draft))
 // the source's parameters as CA names them in a fixed_from or priors_from entry (its model
 // names), and each one's name as the run reports its value (component/parameter)
@@ -144,6 +148,7 @@ async function addKey() {
         :parameters="parameters"
         :labels="labels"
         :fixed-parameters="fixedParameters"
+        :fixed-all="fixedAll"
         :takes-calibration="takesCalibration"
         :busy="busy || working"
         @save="(o) => saveKey(p.name, o)"
@@ -158,6 +163,10 @@ async function addKey() {
             <option v-for="k in more" :key="k" :value="k">{{ LABELS[k] ?? k }} ({{ k }})</option>
           </select>
         </label>
+        <p v-if="noPrior" class="le-hint" data-testid="workflow-link-no-prior">
+          No prior is offered: {{ arrow.source }} stores no distribution, only a point.
+          “A start point” passes its fit as the starting values instead.
+        </p>
         <WorkflowArrowKey
           v-if="adding"
           ref="addCard"
@@ -169,6 +178,7 @@ async function addKey() {
           :parameters="parameters"
           :labels="labels"
           :fixed-parameters="fixedParameters"
+          :fixed-all="fixedAll"
           :takes-calibration="takesCalibration"
           :busy="busy || working"
         />

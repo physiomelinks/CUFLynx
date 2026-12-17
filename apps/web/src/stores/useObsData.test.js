@@ -56,4 +56,12 @@ describe('useObsData', () => {
     expect(o.protocolPreTime.value).toBe(0)
     expect(o.protocolSimTime.value).toBe(5)
   })
+
+  it('reads experiment labels from protocol_info, where CA puts them, else the top level', () => {
+    const o = useObsData()
+    o.setObsData({ protocol_info: { sim_times: [[1]], experiment_labels: ['rest_then_sugar'] } })
+    expect(o.experimentLabels.value).toEqual(['rest_then_sugar'])
+    o.setObsData({ experiment_labels: ['old'], protocol_info: { sim_times: [[1]] } })
+    expect(o.experimentLabels.value).toEqual(['old'])
+  })
 })

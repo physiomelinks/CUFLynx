@@ -6,7 +6,9 @@ import Message from 'primevue/message'
 import FileBrowserDialog from './FileBrowserDialog.vue'
 import SearchableSelect from './SearchableSelect.vue'
 import { useObsExtract } from '../stores/useObsExtract'
-import { getObsDataOptions, saveObsExtractConfig, loadObsExtractConfig } from '../lib/api'
+import {
+  getObsDataOptions, saveObsExtractConfig, loadObsExtractConfig, previewObsExtract,
+} from '../lib/api'
 
 /**
  * Build obs_data from a directory of raw recordings (.wcp / .abf / .csv / .npy).
@@ -38,6 +40,8 @@ const expanded = ref({})
 const opts = ref({ operations: [], operation_kwargs_schema: {} })
 const savedPath = ref('')
 const localError = ref('')
+// Preview per case_name: { loading, png, window, ranges, notes, error }.
+const previews = ref({})
 
 // The five roles the extraction has to bind before it can write anything. Named
 // here rather than in the template so the labels and the config keys cannot
@@ -50,8 +54,15 @@ const BINDING_ROLES = [
   ['measured_current_variable', 'Measured current', 'variables'],
 ]
 
-const allNames = computed(() => props.modelVariables?.all_names ?? [])
-const paramNames = computed(() => props.modelVariables?.params ?? [])
+// A binding may use any name of a variable, so the connected names CA reads
+// (`SN_soma_membrane/set_V` for `parameters/set_V_SN_soma_membrane`) are offered too.
+function withAliases(names) {
+  const aliases = props.modelVariables?.aliases ?? {}
+  const own = new Set(names)
+  return [...names, ...Object.keys(aliases).filter((a) => own.has(aliases[a]))]
+}
+const allNames = computed(() => withAliases(props.modelVariables?.all_names ?? []))
+const paramNames = computed(() => withAliases(props.modelVariables?.params ?? []))
 
 const groups = computed(() => Object.entries(config.value?.subprotocols ?? {}))
 const datasets = computed(() => config.value?.datasets ?? [])
@@ -97,6 +108,10 @@ const canExtract = computed(
  * whole `mean_in_range_*` family -- all of which take the fractions and
  * therefore silently receive the defaults.
  */
+// `series` is the recorded sweep itself (the build's SERIES_FEATURE), not an
+// operation function, so it is offered ahead of them.
+const featureOperations = computed(() => ['series', ...(opts.value.operations ?? [])])
+
 function takesRange(operation) {
   const schema = opts.value.operation_kwargs_schema?.[operation] ?? []
   const names = schema.map((k) => k.name ?? k)
@@ -261,6 +276,51 @@ function addFeature(key) {
   })
 }
 
+// A recorded sweep is there to be plotted against the simulation: weight 0, as
+// the build documents, so one trace does not swamp a cost made of scalars.
+function setOperation(feature, operation) {
+  feature.operation = operation
+  feature.weight = operation === 'series' ? 0 : 1
+}
+
+function addModifier() {
+  config.value.data_modifiers = [
+    ...(config.value.data_modifiers ?? []),
+    { name: '', target: 'voltage', modifier: 'X' },
+  ]
+}
+
+function removeModifier(index) {
+  config.value.data_modifiers.splice(index, 1)
+}
+
+function setTimeWindow(group, end, value) {
+  group.plot_time_window = {
+    ...(group.plot_time_window ?? { time_start: null, time_end: null }),
+    [end]: value === '' ? null : Number(value),
+  }
+}
+
+/** Draw one recording as the current (unsaved) config would extract it. */
+async function onPreview(caseName) {
+  const shown = previews.value[caseName]
+  if (shown && !shown.loading && (shown.png || shown.error)) {
+    // A second click hides it; Refresh redraws after an edit.
+    delete previews.value[caseName]
+    return
+  }
+  await refreshPreview(caseName)
+}
+
+async function refreshPreview(caseName) {
+  previews.value[caseName] = { loading: true }
+  try {
+    previews.value[caseName] = await previewObsExtract(config.value, caseName)
+  } catch (e) {
+    previews.value[caseName] = { error: e?.response?.data?.detail || String(e) }
+  }
+}
+
 function removeFeature(key, index) {
   config.value.subprotocols[key].features.splice(index, 1)
 }
@@ -392,6 +452,31 @@ function onBrowsed(path) {
           </label>
         </div>
 
+        <!-- Data modifiers -->
+        <h3 class="obsx-section">Data modifiers</h3>
+        <p class="obsx-hint">
+          Corrections applied to every recording before anything is measured, in
+          order. <code>target</code> is a role (voltage/current) or a channel name;
+          <code>X</code> is that channel. A 16.9 mV liquid junction potential is
+          target <code>voltage</code>, <code>X - 16.9</code>.
+        </p>
+        <div v-for="(mod, i) in config.data_modifiers ?? []" :key="i"
+             class="obsx-modifier" data-testid="obsx-modifier">
+          <input type="text" placeholder="name" class="obsx-mod-name"
+                 data-testid="obsx-modifier-name" :value="mod.name"
+                 @input="mod.name = $event.target.value" />
+          <input type="text" placeholder="target" class="obsx-mod-target"
+                 data-testid="obsx-modifier-target" :value="mod.target"
+                 @input="mod.target = $event.target.value" />
+          <input type="text" placeholder="X - 16.9" class="obsx-mod-expr"
+                 data-testid="obsx-modifier-expr" :value="mod.modifier"
+                 @input="mod.modifier = $event.target.value" />
+          <Button icon="pi pi-times" text rounded size="small" severity="danger"
+                  aria-label="remove modifier" @click="removeModifier(i)" />
+        </div>
+        <Button label="Add modifier" icon="pi pi-plus" size="small" text
+                data-testid="obsx-modifier-add" @click="addModifier" />
+
         <!-- Groups -->
         <h3 class="obsx-section">
           Recordings ({{ usedCount }} of {{ datasets.length }} selected)
@@ -434,14 +519,34 @@ function onBrowsed(path) {
           </div>
 
           <div v-show="expanded[key]" class="obsx-group-body">
+            <div class="obsx-group-settings">
+              <label title="x-axis of the previews and the report's thumbnails (absolute seconds)">
+                plot from
+                <input type="number" step="any" class="obsx-range" placeholder="start (s)"
+                       data-testid="obsx-time-start"
+                       :value="group.plot_time_window?.time_start ?? ''"
+                       @input="setTimeWindow(group, 'time_start', $event.target.value)" />
+                to
+                <input type="number" step="any" class="obsx-range" placeholder="end (s)"
+                       data-testid="obsx-time-end"
+                       :value="group.plot_time_window?.time_end ?? ''"
+                       @input="setTimeWindow(group, 'time_end', $event.target.value)" />
+              </label>
+              <label title="Also write the pre-stimulus segment as a zero-frequency point">
+                <input type="checkbox" :checked="group.include_pre_stim_zerofrequency"
+                       data-testid="obsx-group-prestim"
+                       @change="group.include_pre_stim_zerofrequency = $event.target.checked" />
+                include pre-stim zero frequency
+              </label>
+            </div>
             <!-- Features -->
             <div v-for="(feature, i) in group.features" :key="i" class="obsx-feature"
                  data-testid="obsx-feature">
               <SearchableSelect
                 :model-value="feature.operation"
-                :options="opts.operations ?? []"
+                :options="featureOperations"
                 :data-testid="'obsx-feature-op'"
-                @update:model-value="feature.operation = $event"
+                @update:model-value="setOperation(feature, $event)"
               />
               <template v-if="takesRange(feature.operation)">
                 <input
@@ -487,8 +592,8 @@ function onBrowsed(path) {
                     data-testid="obsx-feature-add" @click="addFeature(key)" />
 
             <!-- Datasets in this group -->
-            <div v-for="d in datasetsIn(key)" :key="d.case_name" class="obsx-row"
-                 data-testid="obsx-dataset-row">
+            <template v-for="d in datasetsIn(key)" :key="d.case_name">
+            <div class="obsx-row" data-testid="obsx-dataset-row">
               <input
                 type="checkbox" :checked="d.used"
                 data-testid="obsx-dataset-used"
@@ -505,7 +610,36 @@ function onBrowsed(path) {
                 data-testid="obsx-dataset-error"
                 :title="scanRowFor(d.case_name).error"
               >unreadable</span>
+              <Button label="Preview" size="small" text data-testid="obsx-preview"
+                      :disabled="!scanRowFor(d.case_name)?.readable"
+                      @click="onPreview(d.case_name)" />
             </div>
+              <div v-if="previews[d.case_name]" class="obsx-preview"
+                   data-testid="obsx-preview-panel">
+                <span v-if="previews[d.case_name].loading">Drawing…</span>
+                <Message v-else-if="previews[d.case_name].error" severity="error"
+                         :closable="false">{{ previews[d.case_name].error }}</Message>
+                <template v-else>
+                  <img v-if="previews[d.case_name].png" data-testid="obsx-preview-img"
+                       :src="`data:image/png;base64,${previews[d.case_name].png}`"
+                       :alt="`preview of ${d.case_name}`" />
+                  <div class="obsx-preview-info">
+                    <span v-if="previews[d.case_name].window">
+                      stimulus window
+                      {{ previews[d.case_name].window.detected
+                        ? `${previews[d.case_name].window.t_start.toFixed(4)}–${previews[d.case_name].window.t_stop.toFixed(4)} s`
+                        : 'not detected: ranges are fractions of the whole sweep' }}
+                    </span>
+                    <span v-for="r in previews[d.case_name].ranges" :key="`${r.operation}${r.start_s}`">
+                      {{ r.operation }} {{ r.start_s.toFixed(4) }}–{{ r.end_s.toFixed(4) }} s
+                    </span>
+                    <span v-for="n in previews[d.case_name].notes" :key="n">{{ n }}</span>
+                    <Button label="Refresh" size="small" text data-testid="obsx-preview-refresh"
+                            @click="refreshPreview(d.case_name)" />
+                  </div>
+                </template>
+              </div>
+            </template>
           </div>
         </div>
       </template>
@@ -620,11 +754,38 @@ function onBrowsed(path) {
   gap: 0.3rem;
 }
 .obsx-feature,
+.obsx-modifier,
+.obsx-group-settings,
 .obsx-row {
   display: flex;
   gap: 0.35rem;
   align-items: center;
   font-size: 0.85rem;
+}
+.obsx-group-settings {
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+.obsx-mod-expr {
+  flex: 1;
+}
+.obsx-preview {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  padding: 0.3rem 0 0.6rem 1.5rem;
+}
+.obsx-preview img {
+  width: 480px;
+  max-width: 60%;
+  background: #fff;
+  border-radius: 3px;
+}
+.obsx-preview-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.75rem;
 }
 .obsx-name {
   flex: 1;

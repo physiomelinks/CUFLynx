@@ -137,7 +137,7 @@ def test_a_solver_this_format_does_not_offer_is_kept_out():
 
 def test_adopted_settings_persist_like_a_settings_change(monkeypatch):
     resets = []
-    monkeypatch.setattr(engine, "reset", lambda: resets.append(1))
+    monkeypatch.setattr(engine, "reset", lambda **_: resets.append(1))
     main._adopt_solver_settings({"MaximumStep": 1e-4, "dt": 0.005}, "u.yaml")
 
     assert resets, "cached helpers key on solver, not solver_info: they must be dropped"
@@ -147,9 +147,22 @@ def test_adopted_settings_persist_like_a_settings_change(monkeypatch):
     assert saved["solver_info"]["dt"] == pytest.approx(0.005)
 
 
+@pytest.mark.parametrize("dt, says, not_says", [
+    (0.005, "At the finer step simulations will be slower.", "coarser"),
+    (0.05, "At the coarser step the output grid misses the fast parts", "slower"),
+])
+def test_the_dt_note_names_the_way_the_step_changed(monkeypatch, dt, says, not_says):
+    monkeypatch.setattr(engine, "reset", lambda **_: None)
+    monkeypatch.setattr(engine, "dt", 0.01)
+    notes, _ = main._adopt_solver_settings({"dt": dt}, "u.yaml")
+    note = next(n for n in notes if n.startswith("Solver dt set to"))
+    assert says in note
+    assert not_says not in note
+
+
 def test_settings_already_in_force_are_not_re_persisted(monkeypatch):
     resets = []
-    monkeypatch.setattr(engine, "reset", lambda: resets.append(1))
+    monkeypatch.setattr(engine, "reset", lambda **_: resets.append(1))
     notes, adopted = main._adopt_solver_settings(
         {"solver": "CVODE_myokit", "MaximumStep": 0.001, "dt": 0.01}, "u.yaml")
     assert resets == []

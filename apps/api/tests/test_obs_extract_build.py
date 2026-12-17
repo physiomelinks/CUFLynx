@@ -495,7 +495,7 @@ def test_a_dataset_role_overrides_its_groups(tmp_path):
     held["study_role"] = "validation"
     doc, _ = _build(cfg)
 
-    held_case = held["case_name"]
+    held_case = held["case_name"].replace("_", "-")  # as the trace label writes it
     assert all(held_case not in i["trace_name_for_plotting"] for i in doc["data_items"])
     assert doc["prediction_items"]
     assert all(held_case in i["trace_name_for_plotting"] for i in doc["prediction_items"])
@@ -612,3 +612,21 @@ def test_the_command_median_is_only_for_a_voltage_command(tmp_path):
     a, _ = _build(_config(_corpus(tmp_path)))
     b, _ = _build(_config(_corpus(tmp_path), command_median_s=1e-3))
     assert a["protocol_info"]["protocol_traces"] == b["protocol_info"]["protocol_traces"]
+
+
+def test_every_trace_label_is_one_ca_can_plot(tmp_path):
+    """CA's plot labels take one underscore at most; Wistar file names have several."""
+    root = tmp_path
+    (root / "4AP").mkdir()
+    write_csv(root / "4AP" / "4AP_200926_005.1.Currentsteps.1.csv",
+              [[step(400, -70.0, -50.0, lo=100, hi=300),
+                step(400, 0.0, 20.0, lo=100, hi=300)]], dt=1e-4)
+    cfg = _config(root, features=[
+        {"operation": "series", "unit": "milliV", "unit_confirmed": True},
+        {"operation": "max_in_range", "unit": "milliV", "unit_confirmed": True,
+         "operation_kwargs": {}, "std": {"mode": "absolute", "value": 4.0}}])
+    doc, _ = _build(cfg, output_dir=str(tmp_path / "out"))
+    labels = [i["trace_name_for_plotting"] for i in doc["data_items"]]
+    assert len(labels) == 2
+    assert all(label.count("_") <= 1 for label in labels), labels
+    assert labels[0].endswith("4AP-200926-005.1.Currentsteps.1.csv sw0")

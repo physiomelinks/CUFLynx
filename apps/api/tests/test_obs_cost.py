@@ -334,6 +334,19 @@ def test_a_reference_to_another_sub_experiment_is_scored_by_ca(cross_segment):
     assert out["cost"] == pytest.approx((0.25 - 0.5) ** 2)  # MSE of the one weighted item
 
 
+def test_a_missing_operation_func_names_itself_on_the_fallback_cost(tmp_path, monkeypatch, ca_cost):
+    """#628: without the study's operation file CA raised KeyError, the panel fell back with
+    no reason, and every item whose kwargs named another item lost its model value."""
+    monkeypatch.setattr(obs_cost, "_ENGINES", {})
+    obs = _cross_segment_obs()
+    obs["data_items"].append({**obs["data_items"][0], "data_item_name": "peak",
+                              "operation": "max", "weight": 1.0})
+    out = obs_cost.evaluate(obs["data_items"], _cross_segment_run(8.0, 0.25),
+                            str(tmp_path), obs_data=obs, dt=0.01)
+    assert out["computed_by"] == "cuflynx" and out["incomplete"]
+    assert "no operation 'ratio_to'" in out["ca_why"]
+
+
 def test_concurrent_evaluations_of_one_study_each_get_their_own_values(cross_segment):
     """One engine serves every request for an obs_data, and the routes run in a threadpool.
     With the table kept across segments, an unlocked evaluation read the other's reference."""

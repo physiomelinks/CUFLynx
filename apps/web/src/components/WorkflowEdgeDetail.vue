@@ -12,6 +12,7 @@ import Dialog from 'primevue/dialog'
 import { errorMessage, getWorkflowEdge } from '../lib/api'
 import { fmtSci } from '../lib/format'
 import WorkflowEdgeBody from './WorkflowEdgeBody.vue'
+import PythonDerivationForm from './PythonDerivationForm.vue'
 import { CONSTANTS, recognise, reference, unrecordedConstants } from '../lib/physicalConstants'
 
 const props = defineProps({
@@ -20,7 +21,8 @@ const props = defineProps({
   // The clicked external figure ({id, description, command, reads, writes}), or null.
   figure: { type: Object, default: null },
   // The clicked box of values by origin ({id, title, mark, values: [{name, value, units, note,
-  // calibrated_by, origin, data_reference, reason}]}).
+  // calibrated_by, estimated_by, origin, data_reference, reason, set_in, used_by, in_target,
+  // replaced_by: [{step, how}], use}]}).
   origin: { type: Object, default: null },
   // Every box of values by origin, to say where an edited value has gone.
   boxes: { type: Array, default: () => [] },
@@ -33,9 +35,12 @@ const props = defineProps({
   calibrateValue: { type: Function, default: null },
   // The workflow's calibration steps, by id, a value can be added to.
   calibrations: { type: Array, default: () => [] },
+  // {read(name), save({output, derivation}), remove(name)} for a value set by a Python
+  // derivation (Q-0337; PythonDerivationForm), null when it cannot be written
+  pythonDerivations: { type: Object, default: null },
 })
-// step: a step id named in "calibrated in", to open that step; edit-step: the set step a
-// value is set in, to open its form (#517); open-origin: a box id
+// step: a step id named under "used in" or "set in, then replaced by", to open that step; edit-step: a set
+// step a value is set or reset in, to open its form (#517); open-origin: a box id
 const emit = defineEmits(['close', 'step', 'edit-step', 'open-origin'])
 
 
@@ -48,11 +53,28 @@ const HOW = [
   { id: 'constant', label: 'A physical constant (CODATA)', fields: ['constant', 'value', 'reference'],
     origin: 'measured' },
   { id: 'derived', label: 'Derived from data', fields: ['reference'] },
+  { id: 'python', label: 'Derived by a Python function you write (CellML is the default)',
+    fields: ['python'] },
   { id: 'calibrate', label: 'Calibrate it: between bounds, in a calibration step', fields: ['calibrate'] },
   { id: 'inherited', label: 'Inherited from the model', fields: [] },
   { id: '', label: 'Not recorded', fields: [] },
 ]
+// A value a derivation sets takes the derivation's value (Q-0358 [1]): it can only keep a value
+// of its own instead, set by hand or calibrated, which drops that one output of the derivation.
+const KEEPS = ['set_by_hand', 'calibrate']
+// A derivation's own parameter with no value is an obs_data input (Q-0379): each step's obs_data
+// gives it, unless it is set by hand or calibrated.
+const obsInput = (r) => !!r?.constant_of && (r.value === null || r.value === undefined)
+const keepsOnly = (r) => !!r?.derivation || obsInput(r)
+// the target's own Python derivation the edited value's derivation is, else null (CellML, a
+// module library's, or none): only that one, or a value no derivation sets, can take one
+const pythonOf = ref(null)
 const hows = computed(() => HOW.filter((h) => {
+  if (h.id === 'python') {
+    return !!props.pythonDerivations && !editingRow.value?.constant_of
+      && (!editingRow.value?.derivation || !!pythonOf.value)
+  }
+  if (keepsOnly(editingRow.value) && !KEEPS.includes(h.id)) return false
   if (h.id === 'calibrate') return !!props.calibrateValue
   return h.id === '' || props.originKinds.includes(h.origin ?? h.id)
 }))
@@ -77,10 +99,19 @@ function bounds(v) {
   return { min: Number(Math.min(a, b).toPrecision(4)), max: Number(Math.max(a, b).toPrecision(4)) }
 }
 
-function startEdit(r) {
+async function startEdit(r) {
   editing.value = r.name
+  pythonOf.value = null
+  if (r.derivation && props.pythonDerivations) {
+    try {
+      pythonOf.value = await props.pythonDerivations.read(r.derivation)
+    } catch {
+      pythonOf.value = null
+    }
+  }
   form.value = {
-    how: r.calibrated_by?.length ? 'calibrate' : (r.origin ?? ''),
+    how: pythonOf.value ? 'python' : r.calibrated_by?.length ? 'calibrate'
+      : keepsOnly(r) ? 'set_by_hand' : (r.origin ?? ''),
     value: r.value ?? '', dataReference: r.data_reference ?? '', reason: r.reason ?? '',
     constant: '', step: props.calibrations.at(-1) ?? '', ...bounds(r.value),
   }
@@ -126,7 +157,12 @@ async function save() {
 // -- several values at once (#517): tick them, then one way for all of them --------------
 const ticked = ref([])
 const editable = (r) => !(r.set_in ?? []).length
-const tickable = computed(() => (props.origin?.values ?? []).filter(editable).map((r) => r.name))
+// the set steps that reset a value another source gives
+const replacers = (r) => (r.calibrated_by?.length ?? 0) + (r.estimated_by?.length ?? 0) + resets(r).length
+const resets = (r) => (r.replaced_by ?? []).filter((x) => x.how === 'reset').map((x) => x.step)
+// a derived value, or an obs_data input, is kept one at a time, from its own form
+const tickable = computed(() => (props.origin?.values ?? [])
+  .filter((r) => editable(r) && !keepsOnly(r)).map((r) => r.name))
 const allTicked = computed(() => tickable.value.length > 0
   && tickable.value.every((n) => ticked.value.includes(n)))
 function tickAll(on) {
@@ -249,7 +285,9 @@ function splitName(qname) {
     <template v-if="origin">
       <p class="ed-hint">
         Each value's origin and its reason or data reference come from the model's parameters
-        files; a step named under "calibrated in" fits it.
+        files. "Used in, then replaced by" names the steps whose model uses a value (one the
+        final model does not keep is marked "replaced in the final model"), the set step that
+        gives it, and the steps that replace it by calibration, estimation or a reset.
         <template v-if="originKinds.length">Edit sets a value by hand, records where it is from,
           or sends it to be calibrated; the value then moves to its box.</template>
       </p>
@@ -322,14 +360,14 @@ function splitName(qname) {
               @change="tickAll($event.target.checked)"
             />
           </th>
-          <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>calibrated or set in</th>
+          <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>used in, then replaced by</th>
           <th v-if="originKinds.length" />
         </tr>
         <template v-for="r in origin.values" :key="r.name">
           <tr>
             <td v-if="originKinds.length" class="ed-tick">
               <input
-                v-if="editable(r)"
+                v-if="tickable.includes(r.name)"
                 v-model="ticked"
                 type="checkbox"
                 :value="r.name"
@@ -341,15 +379,26 @@ function splitName(qname) {
             </td>
             <td class="ed-num-cell">{{ fmtSci(r.value) }}</td><td class="ed-units">{{ r.units }}</td>
             <td class="ed-hint ed-why">{{ r.note }}</td>
-            <td class="ed-steps">
+            <td class="ed-steps" :title="r.use || null">
+              <div v-if="r.used_by?.length || r.in_target === false" class="ed-line">
+              <span v-if="r.used_by?.length" class="ed-steplabel">used in</span>
               <a
-                v-for="s in r.calibrated_by ?? []"
-                :key="s"
+                v-for="s in r.used_by ?? []"
+                :key="`use-${s}`"
                 href="#"
                 class="ed-step"
-                :data-testid="`workflow-origin-step-${s}`"
+                title="Its model uses this value"
+                :data-testid="`workflow-origin-used-in-${s}`"
                 @click.prevent="emit('step', s)"
               >{{ s }}</a>
+              <span
+                v-if="r.in_target === false"
+                class="ed-hint ed-replaced"
+                :data-testid="`workflow-origin-not-kept-${r.name}`"
+              >replaced in the final model</span>
+              </div>
+              <div v-if="(r.set_in ?? []).length || replacers(r)" class="ed-line">
+              <span v-if="r.set_in?.length" class="ed-steplabel">set in</span>
               <a
                 v-for="s in r.set_in ?? []"
                 :key="`set-${s}`"
@@ -359,6 +408,36 @@ function splitName(qname) {
                 :data-testid="`workflow-origin-set-in-${s}`"
                 @click.prevent="emit('edit-step', s)"
               >{{ s }}</a>
+              <span v-if="r.calibrated_by?.length" class="ed-steplabel">calibrated</span>
+              <a
+                v-for="s in r.calibrated_by ?? []"
+                :key="s"
+                href="#"
+                class="ed-step"
+                :data-testid="`workflow-origin-step-${s}`"
+                @click.prevent="emit('step', s)"
+              >{{ s }}</a>
+              <span v-if="r.estimated_by?.length" class="ed-steplabel">estimated</span>
+              <a
+                v-for="s in r.estimated_by ?? []"
+                :key="`est-${s}`"
+                href="#"
+                class="ed-step"
+                title="Estimated in this uq step"
+                :data-testid="`workflow-origin-estimated-in-${s}`"
+                @click.prevent="emit('step', s)"
+              >{{ s }}</a>
+              <span v-if="resets(r).length" class="ed-steplabel">reset</span>
+              <a
+                v-for="s in resets(r)"
+                :key="`reset-${s}`"
+                href="#"
+                class="ed-step"
+                title="Reset by hand in this set step: open its form"
+                :data-testid="`workflow-origin-reset-in-${s}`"
+                @click.prevent="emit('edit-step', s)"
+              >{{ s }}</a>
+              </div>
             </td>
             <td v-if="originKinds.length" class="ed-action">
               <Button
@@ -376,6 +455,16 @@ function splitName(qname) {
           <tr v-if="editing === r.name" class="ed-form-row">
             <td colspan="7">
               <form class="ed-form" data-testid="workflow-origin-form" @submit.prevent="save">
+                <p v-if="r.derivation" class="ed-hint" data-testid="workflow-origin-derived">
+                  Derivation <code>{{ r.derivation }}</code> sets this value. Set it by hand or
+                  calibrate it to keep a value of its own: the derivation then no longer sets it.
+                </p>
+                <p v-else-if="r.constant_of" class="ed-hint" data-testid="workflow-origin-constant-of">
+                  A constant of derivation <code>{{ r.constant_of }}</code>: the values it derives
+                  follow this one, in a calibration too.<template v-if="obsInput(r)"> Each step's
+                  obs_data gives its value; set it by hand or calibrate it to use a value of its
+                  own.</template>
+                </p>
                 <label class="ed-how">How is it set?
                   <select v-model="form.how" data-testid="workflow-origin-kind">
                     <option v-for="h in hows" :key="h.id" :value="h.id">{{ h.label }}</option>
@@ -429,11 +518,21 @@ function splitName(qname) {
                     A new calibration step fits the study's obs_data, on the target's model.
                   </p>
                 </template>
-                <span class="ed-form-buttons">
+                <span v-if="form.how !== 'python'" class="ed-form-buttons">
                   <Button type="submit" size="small" label="Save" :disabled="saving" data-testid="workflow-origin-save" />
                   <Button type="button" size="small" text severity="secondary" label="Cancel" @click="editing = null" />
                 </span>
               </form>
+              <PythonDerivationForm
+                v-if="form.how === 'python' && pythonDerivations"
+                :row="r"
+                :existing="pythonOf"
+                :parameters="(boxes ?? []).flatMap((b) => b.values ?? []).filter((v) => !v.constant_of).map((v) => v.name)"
+                :save="pythonDerivations.save"
+                :remove="pythonDerivations.remove"
+                @done="saved = editing; editing = null"
+                @cancel="editing = null"
+              />
               <p v-if="saveError" class="ed-error" data-testid="workflow-origin-error">{{ saveError }}</p>
             </td>
           </tr>
@@ -530,7 +629,10 @@ function splitName(qname) {
 }
 .ed-steps .ed-step { white-space: nowrap; color: var(--p-primary-color, #10b981); }
 .ed-action { text-align: right; white-space: nowrap; }
-.ed-step + .ed-step { margin-left: 0.5em; }
+.ed-step + .ed-step, .ed-step + .ed-replaced { margin-left: 0.5em; }
+.ed-steplabel { white-space: nowrap; font-size: 0.82em; color: var(--p-text-muted-color, #888); margin-right: 0.3em; }
+.ed-steplabel:not(:first-child) { margin-left: 0.6em; }
+.ed-replaced { font-size: 0.85em; white-space: nowrap; }
 .ed-moved {
   margin: 0.3rem 0;
   font-size: 0.88em;

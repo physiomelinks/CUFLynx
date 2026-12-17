@@ -496,20 +496,25 @@ def backend_importable(model_type: str) -> bool:
 # simulation failed." So the reason is recovered by watching stdout across the
 # call, and the settings that produced it are attached from our own state.
 # ---------------------------------------------------------------------------
-class _Tee(io.TextIOBase):
-    """Records everything written to it while still passing it through.
+class _ThreadStdout(io.TextIOBase):
+    """The process's ``sys.stdout``: every write passes through to the stream it
+    replaced, and is also kept by the recorders the writing thread has open.
 
     A plain ``redirect_stdout`` would swallow CA's progress lines ("Running
     experiments...", per-experiment completion), which are the only feedback a
-    long protocol run gives on the console. Teeing keeps them.
+    long protocol run gives on the console. Swapping ``sys.stdout`` per call is
+    also not thread-safe: a swap that starts while another thread's is active
+    (Myokit's compile capture, a warm-up's) restores that thread's stream after
+    it has been closed, and the whole process prints to a closed file from then
+    on (#610). So the stream is swapped once, and each thread records its own.
     """
 
     def __init__(self, target):
         self._target = target
-        self._chunks: list[str] = []
 
     def write(self, s):  # noqa: D102 - TextIOBase interface
-        self._chunks.append(s)
+        for recorded in getattr(_RECORDING, "stack", ()):
+            recorded.append(s)
         try:
             return self._target.write(s)
         except Exception:  # noqa: BLE001 - a closed/absent stdout must not fail a run
@@ -519,16 +524,69 @@ class _Tee(io.TextIOBase):
         with contextlib.suppress(Exception):
             self._target.flush()
 
+    def fileno(self):  # noqa: D102 - TextIOBase interface
+        return self._target.fileno()
+
+    def isatty(self):  # noqa: D102 - TextIOBase interface
+        try:
+            return self._target.isatty()
+        except Exception:  # noqa: BLE001
+            return False
+
+    @property
+    def encoding(self):  # noqa: D102 - TextIOBase interface
+        return getattr(self._target, "encoding", "utf-8")
+
+
+class _Recorded:
+    """What one thread printed while recording."""
+
+    def __init__(self):
+        self._chunks: list[str] = []
+
+    def append(self, s: str) -> None:
+        """Keep ``s``."""
+        self._chunks.append(s)
+
     def getvalue(self) -> str:
+        """Everything kept, in order."""
         return "".join(self._chunks)
+
+
+_RECORDING = threading.local()
+_INSTALL_LOCK = threading.Lock()
+
+
+def _install_thread_stdout() -> None:
+    """Make ``sys.stdout`` a :class:`_ThreadStdout`, unless it is one already.
+
+    Around the stream there now, or the process's own if that one is closed.
+    """
+    with _INSTALL_LOCK:
+        current = sys.stdout
+        if isinstance(current, _ThreadStdout):
+            return
+        if current is None or getattr(current, "closed", False):
+            current = sys.__stdout__
+        sys.stdout = _ThreadStdout(current)
 
 
 @contextlib.contextmanager
 def _tee_stdout():
-    """Yield a recorder of everything printed inside the block."""
-    tee = _Tee(sys.stdout)
-    with contextlib.redirect_stdout(tee):
-        yield tee
+    """Yield a recorder of everything this thread prints inside the block,
+    which still reaches the console.
+
+    Returns:
+        A :class:`_Recorded`; its ``getvalue()`` is the text.
+    """
+    _install_thread_stdout()
+    recorded = _Recorded()
+    stack = _RECORDING.__dict__.setdefault("stack", [])
+    stack.append(recorded)
+    try:
+        yield recorded
+    finally:
+        stack.remove(recorded)
 
 
 # Lines worth quoting back: CA prefixes its swallowed solver errors this way,
@@ -1035,8 +1093,12 @@ class SimulationEngine:
             "in_box": bool(in_box),
         }
 
-    def reset(self) -> None:
+    def reset(self, forget_ca: bool = True) -> None:
         """Drop all cached helpers/runners (used between tests).
+
+        ``forget_ca`` False keeps the imported CA modules: a solver or seed change
+        needs new helpers, not a new CA, and purging CA under requests that are
+        importing it can leave the process with a mix of two checkouts (#583).
 
         Stops the worker too: its caches are the same caches, and it holds an
         imported copy of CA that a reset is usually trying to be rid of.
@@ -1056,7 +1118,8 @@ class SimulationEngine:
         Anything a caller keeps a reference to across a CA-dir change is its own to
         discard.
         """
-        ca_imports.reset_cache()
+        if forget_ca:
+            ca_imports.reset_cache()
         with self._lock:
             self._helpers.clear()
             self._runners.clear()
@@ -1408,15 +1471,13 @@ class SimulationEngine:
 
             # CA's helper swallows the solver error and returns False, so the
             # only record of *why* is what it printed (issue #138).
-            tee = _Tee(sys.stdout)
             try:
                 # Warnings are the other half of what CA has to say -- the
                 # stiffness check that names a wrong-looking trace as wrong is a
                 # warning, not a print (#175).
-                with _warnings.catch_warnings(record=True) as caught:
+                with _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
                     _force_solver_warnings()
-                    with contextlib.redirect_stdout(tee):
-                        ok = helper.run()
+                    ok = helper.run()
             except Exception as exc:  # noqa: BLE001 - re-raised with context below
                 raise SimulationError(
                     self.describe_exception(
@@ -1538,30 +1599,28 @@ class SimulationEngine:
             # run_protocols raises a bare "Protocol simulation failed." while the
             # helper prints the actual solver error, so without capturing stdout
             # this reached the browser as a bodyless 500 (issue #138).
-            tee = _Tee(sys.stdout)
             try:
                 # See simulate(): CA's stiffness check is a warning, not a print.
-                with _warnings.catch_warnings(record=True) as caught:
+                with _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
                     _force_solver_warnings()
-                    with contextlib.redirect_stdout(tee):
-                        # CA's own executor rather than run_protocols: it is what
-                        # paramID scores from, and it keeps the subexperiments
-                        # apart instead of joining them (#181).
-                        results_by_sub, t_list, time_by_sub, evaluated = _run_protocol_evaluating(
-                            runner, protocol_info, names, vals, evaluate
+                    # CA's own executor rather than run_protocols: it is what
+                    # paramID scores from, and it keeps the subexperiments
+                    # apart instead of joining them (#181).
+                    results_by_sub, t_list, time_by_sub, evaluated = _run_protocol_evaluating(
+                        runner, protocol_info, names, vals, evaluate
+                    )
+                    if results_by_sub is None:
+                        t_list, res_list, _sim_times = runner.run_protocols(
+                            str(model_path),
+                            protocol_info=protocol_info,
+                            id_param_names=names,
+                            id_param_vals=vals,
                         )
-                        if results_by_sub is None:
-                            t_list, res_list, _sim_times = runner.run_protocols(
-                                str(model_path),
-                                protocol_info=protocol_info,
-                                id_param_names=names,
-                                id_param_vals=vals,
-                            )
-                        else:
-                            res_list = join_subexperiments(
-                                results_by_sub, t_list, protocol_info,
-                                self.dt_for(model_id)
-                            )
+                    else:
+                        res_list = join_subexperiments(
+                            results_by_sub, t_list, protocol_info,
+                            self.dt_for(model_id)
+                        )
             except Exception as exc:  # noqa: BLE001 - re-raised with context below
                 raise SimulationError(
                     self.describe_exception(

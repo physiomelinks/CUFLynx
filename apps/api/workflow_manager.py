@@ -63,6 +63,7 @@ from calibration import (
 )
 from runtime_paths import runner_command, runner_launch_env, runner_path
 import working_dir
+import workflow_derivations
 
 RUNNER_PATH = str(runner_path("workflow_runner.py"))
 WORKFLOW_FILE_NAME = "calibration_workflow.json"
@@ -177,11 +178,6 @@ def _number(text) -> float | None:
         return None
 
 
-#: The workflow keys a study manifest's ``system`` copies, so CA can generate the target again
-#: from the archive alone (``cuflynx_study.generation_inputs``).
-SYSTEM_MODULE_KEYS = ("module_library_dirs", "external_modules_dir", "use_builtin_modules")
-
-
 def sent_system(packed_workflow: bytes, module_array: str, parameters: str,
                 pack_dir: str) -> dict:
     """The study manifest's ``system`` for a sent target: its ``module_array`` and
@@ -196,8 +192,6 @@ def sent_system(packed_workflow: bytes, module_array: str, parameters: str,
         system["module_library_dirs"] = [f"{pack_dir}{d}" for d in dirs]
     if isinstance(raw.get("external_modules_dir"), str):
         system["external_modules_dir"] = f"{pack_dir}{raw['external_modules_dir']}"
-    if "use_builtin_modules" in raw:
-        system["use_builtin_modules"] = raw["use_builtin_modules"]
     return system
 
 
@@ -529,6 +523,7 @@ class WorkflowManager:
         except (ImportError, AttributeError):
             out["link_kinds"] = {}
         out["fixed_parameters"] = workflow_layout.fixed_parameters_supported()
+        out["fixed_all"] = workflow_layout.fixed_all_supported()
         out["step_kinds"] = workflow_layout.step_kinds()
         out["manual_reduction"] = workflow_layout.manual_reduction_supported()
         if out["workflow"].get("steps") == []:
@@ -611,15 +606,31 @@ class WorkflowManager:
         states = saved.get("step_states") or {}
         errors = saved.get("step_errors") or {}
         warns = saved.get("step_warnings") or {}
+        failed_at = saved.get("failed_at") or {}
         for step, row in rows.items():
             if not isinstance(row, dict):
                 continue
-            if step in states and row.get("status") != "done":
+            if step in states and (row.get("status") != "done" or self._failed_run_wrote(
+                    output_dir, step, failed_at.get(step))):
                 row["status"] = states[step]
             if step in errors:
                 row["error"] = errors[step]
             if step in warns:
                 row["warning"] = warns[step]
+
+    @staticmethod
+    def _failed_run_wrote(output_dir: str | None, step: str, since: float | None) -> bool:
+        """Whether the result CA has for ``step`` is the run's that failed it (started at
+        ``since``) rather than an earlier run's: one copy of the runner can finish a step
+        the run failed, as several singletons racing on it do. Then it is not done."""
+        if not output_dir or since is None:
+            return False
+        try:
+            written = os.path.getmtime(
+                os.path.join(output_dir, step, ca_run_history.STEP_RESULT_FILE))
+        except OSError:
+            return False
+        return written >= since - 1
 
     def view(self, view: str, work_dir: str) -> dict:
         """The model, obs_data and params_for_id one tab shows (CA's workflow_model)."""
@@ -717,6 +728,40 @@ class WorkflowManager:
                         output_dir=os.path.join(work_dir, "no_run"),
                         work_dir=os.path.join(work_dir, "model"),
                         module_library_dirs=self.module_library_dirs)
+
+    def target_modules(self) -> list[dict]:
+        """Each module version the open workflow's module-array target uses, once for each
+        parameterisation it has (its default first), as the model of a step that analyses it
+        alone (#632): ``{model: {module_type, version, parameterisation}, instances}``, in the
+        order the target first uses them. None for any other target; a supermodule's
+        submodules are not listed."""
+        with self._lock:
+            path, libs = self.path, self.module_library_dirs
+        if path is None:
+            raise WorkflowError("no workflow is open")
+        with warnings.catch_warnings():
+            # the view shows CA's warnings about the workflow already (describe's problems)
+            warnings.simplefilter("ignore", UserWarning)
+            resolved = _ca_call("resolve_workflow", _ca_call("load_workflow", path, libs))
+        if getattr(resolved.target, "kind", None) != "array":
+            return []
+        available = ca_from("utilities.parameterisations", "available_parameterisations")
+        instances: dict[tuple, list[str]] = {}
+        for record in resolved.target.records:
+            instances.setdefault((record["module_type"], record["module_subtype"]), []
+                                 ).append(record["name"])
+        out = []
+        for (module_type, version), names in instances.items():
+            entry = (resolved.components or {}).get((module_type, version))
+            if not entry or not entry.get("config_path"):
+                continue
+            default = entry.get("default_parameterisation")
+            found = available(entry["config_path"])
+            for name in [default] * (default in found) + [n for n in found if n != default]:
+                out.append({"model": {"module_type": module_type, "version": version,
+                                      "parameterisation": name},
+                            "instances": names})
+        return out
 
     # -- a step's inputs -----------------------------------------------------
 
@@ -862,6 +907,46 @@ class WorkflowManager:
         return self._edit(lambda: self._write_value_origin(name, origin or None,
                                                            data_reference, reason, value))
 
+    def python_derivation(self, name: str) -> dict | None:
+        """The target's own Python derivation ``name``, for its form
+        (``workflow_derivations.read``); None for a CellML or a module library's one."""
+        _, _, path, _, _ = self._target_parameters(give=False)
+        return self._derivations(workflow_derivations.read, path, name) if path else None
+
+    def set_python_derivation(self, output: str, derivation: dict) -> str:
+        """Set the target's value ``output`` by the Python derivation ``derivation`` (the
+        form's; ``workflow_derivations.write``), written beside the target's parameters file.
+        Returns the derivations file's path."""
+        if self.busy:
+            raise RuntimeError("a workflow is running; its inputs change after it")
+
+        def write():
+            _, plan, path, kind, row = self._target_parameters(output)
+            names = {v.get("name") for v in plan.get("target_values") or []}
+            return self._derivations(workflow_derivations.write, path, kind, row, derivation,
+                                     names)
+        return self._edit(write)
+
+    def remove_python_derivation(self, name: str) -> str:
+        """Remove the target's own Python derivation ``name`` (``workflow_derivations.remove``):
+        the values it set keep their value, with no origin recorded."""
+        if self.busy:
+            raise RuntimeError("a workflow is running; its inputs change after it")
+
+        def write():
+            _, _, path, kind, _ = self._target_parameters()
+            return self._derivations(workflow_derivations.remove, path, kind, name)
+        return self._edit(write)
+
+    @staticmethod
+    def _derivations(fn, *args):
+        try:
+            return fn(*args)
+        except workflow_derivations.DerivationsUnavailable as exc:
+            raise WorkflowUnavailable(str(exc)) from exc
+        except workflow_derivations.DerivationEditError as exc:
+            raise WorkflowError(str(exc)) from exc
+
     #: Where a CellML target's own parameters file goes, relative to the workflow file.
     TARGET_PARAMETERS = "data/target_parameters.json"
 
@@ -901,21 +986,30 @@ class WorkflowManager:
                 fh.write(json.dumps(raw, indent=2) + "\n")
         return path
 
-    def _write_value_origin(self, name, origin, data_reference, reason, value=None) -> str:
+    def _target_parameters(self, name: str | None = None, give: bool = True):
+        """The target's parameters file, for an edit: ``(pf, plan, path, kind, row)`` with
+        libcuflynx's parameters_file, CA's plan, the file's path, its kind (MODEL or MODULE)
+        and the plan's ``target_values`` row ``name`` (None without ``name``). A CellML target
+        with no file is given one (``give``; else ``path`` is None). Refused for an external
+        Python target and a version stored in a working dir."""
         ensure_ca_path()
         try:
             pf = ca_import("utilities.parameters_file")
         except CaImportError as exc:
             raise WorkflowUnavailable(NEEDS_CA) from exc
-        if origin is not None and origin not in pf.ORIGINS:
-            raise WorkflowError(f'"{origin}" is not an origin: one of {", ".join(pf.ORIGINS)}')
         plan = _ca_call("plan_workflow", self.path, self.module_library_dirs)
-        row = next((v for v in plan.get("target_values") or [] if v.get("name") == name), None)
-        if row is None:
-            raise WorkflowError(f'the target has no parameter "{name}"')
+        row = None
+        if name is not None:
+            row = next((v for v in plan.get("target_values") or [] if v.get("name") == name),
+                       None)
+            if row is None:
+                raise WorkflowError(f'the target has no parameter "{name}"')
         path = plan.get("target_parameters")
         target = plan.get("target") or {}
+        kind = pf.MODULE if "module_type" in target else pf.MODEL
         if not path and target.get("cellml_model_path"):
+            if not give:
+                return pf, plan, None, kind, row
             path = self._give_target_parameters()
         if not path:
             raise WorkflowError(
@@ -928,7 +1022,12 @@ class WorkflowManager:
             raise WorkflowError(
                 f"{path} is a version stored in a working dir, which is never rewritten: store "
                 "an edited copy as a new version and point the workflow at that")
-        kind = pf.MODULE if "module_type" in target else pf.MODEL
+        return pf, plan, path, kind, row
+
+    def _write_value_origin(self, name, origin, data_reference, reason, value=None) -> str:
+        pf, _, path, kind, row = self._target_parameters(name)
+        if origin is not None and origin not in pf.ORIGINS:
+            raise WorkflowError(f'"{origin}" is not an origin: one of {", ".join(pf.ORIGINS)}')
         doc = pf.read_parameters_file(path, kind=kind) if os.path.isfile(path) else pf.new_document()
         where = pf.name_path(name, kind)
         leaf = dict(pf.get_leaf(doc, where) or {
@@ -939,6 +1038,11 @@ class WorkflowManager:
                 leaf["value"] = str(float(value))
             except (TypeError, ValueError) as exc:
                 raise WorkflowError(f"{name}: {value!r} is not a number") from exc
+        if leaf.get("value") is None:
+            # a derivation's obs_data input: each step's obs_data gives its value until the
+            # parameters file has one of its own
+            raise WorkflowError(f"{name}: each step's obs_data gives its value; give it a value "
+                                "to set it by hand")
         for key, text in (("origin", origin), ("reason", str(reason or "").strip())):
             if text:
                 leaf[key] = text
@@ -1057,18 +1161,21 @@ class WorkflowManager:
         if num_cores > 1:
             mpiexec = resolve_mpiexec(python)
             if mpiexec is None:
-                _warn_no_mpiexec(num_cores)
+                _warn_no_mpiexec(num_cores, python)
                 return base
             return [mpiexec, "-n", str(num_cores), *base]
         return base
 
     def start(self, from_step: str | None = None, only: str | None = None,
               num_cores: int = 1, python: str | None = None,
-              write_calibrated: bool = False, to_step: str | None = None) -> str:
+              write_calibrated: bool = False, to_step: str | None = None,
+              stale_only: bool = False) -> str:
         """Run the open workflow: all of it, ``from_step`` and every step after it, ``only``
-        that step, or ``to_step`` and every step it takes from (each alone, in CA's order)."""
-        if len([s for s in (from_step, only, to_step) if s]) > 1:
-            raise WorkflowError("give one of from_step, only and to_step")
+        that step, or ``to_step`` and every step it takes from (each alone, in CA's order).
+        ``stale_only``: all of it but the steps already run and still current (Run what's
+        left)."""
+        if len([s for s in (from_step, only, to_step, stale_only) if s]) > 1:
+            raise WorkflowError("give one of from_step, only, to_step and stale_only")
         with self._lock:
             if not self.loaded:
                 raise WorkflowError("no workflow is open")
@@ -1089,6 +1196,7 @@ class WorkflowManager:
                 "workflow": self.path, "output_dir": self.output_dir, "run_steps": run_steps,
                 "module_library_dirs": self.module_library_dirs,
                 "from_step": from_step or None, "only": only or None,
+                "stale_only": bool(stale_only),
                 "num_cores": num_cores, "python": python,
                 "write_calibrated": bool(write_calibrated),
             }
@@ -1195,8 +1303,29 @@ class WorkflowManager:
                         failure = next((ln[len(FAIL_MARKER):].strip() for ln in reversed(job.lines)
                                         if ln.startswith(FAIL_MARKER)), "")
                         job.error = failure or f"workflow runner exited with code {code}"
-                    self._attribute_failure(job)
+                    self._fail_steps(job)
             self._save_step_status(job)
+
+    @staticmethod
+    def _fail_steps(job: WorkflowJob) -> None:
+        """The steps of a run that failed: each a ``step_failed`` named, or that started
+        more often than it ended, is failed though a ``step_finished`` also came. Only
+        rank 0 reports a step, so in a sound run they pair up; several copies of the
+        runner each reporting it (an mpiexec of another MPI than mpi4py's starts N
+        singletons) is a run where one copy finishing the step says nothing of the rest.
+        Then :meth:`_attribute_failure` for a failure no step event names."""
+        started: dict[str, int] = {}
+        for event in job.events:
+            step = event.get("step")
+            if event.get("event") == "step_started":
+                started[step] = started.get(step, 0) + 1
+            elif event.get("event") in ("step_finished", "step_failed"):
+                started[step] = started.get(step, 0) - 1
+        for step, unended in started.items():
+            if step in job.step_errors or (unended > 0 and job.step_states.get(step) == "done"):
+                job.step_states[step] = "failed"
+                job.step_errors.setdefault(step, job.error or "failed")
+        WorkflowManager._attribute_failure(job)
 
     @staticmethod
     def _attribute_failure(job: WorkflowJob) -> None:
@@ -1242,8 +1371,13 @@ class WorkflowManager:
         states = dict(saved.get("step_states") or {})
         errors = dict(saved.get("step_errors") or {})
         warns = dict(saved.get("step_warnings") or {})
+        failed_at = dict(saved.get("failed_at") or {})
         new_warnings = self.step_warnings(job)
         for step, state in job.step_states.items():
+            if state == "failed":
+                failed_at[step] = job.started_at
+            elif state in ("cancelled", "done"):
+                failed_at.pop(step, None)
             if state in ("failed", "cancelled"):
                 states[step] = state
                 if step in job.step_errors:
@@ -1264,7 +1398,7 @@ class WorkflowManager:
             if states or errors or warns:
                 with open(path, "w") as fh:
                     json.dump({"step_states": states, "step_errors": errors,
-                               "step_warnings": warns,
+                               "step_warnings": warns, "failed_at": failed_at,
                                "finished": time.strftime("%Y-%m-%dT%H:%M:%S")}, fh, indent=2)
             elif os.path.exists(path):
                 os.remove(path)
@@ -1305,6 +1439,17 @@ class WorkflowManager:
             return None
         return {"step": step, **progress} if progress.get("cost_history") else None
 
+    def wait_stopped(self, timeout: float) -> None:
+        """Wait up to ``timeout`` seconds for a cancelled run's runner to exit (cancel only asks
+        it to); a run still going is not waited for."""
+        job = self._job
+        if job is None or job.state == "running" or job.proc is None:
+            return
+        try:
+            job.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            pass
+
     def cancel(self, job_id: str) -> bool:
         job = self._job
         if job is None or job.id != job_id:
@@ -1318,6 +1463,35 @@ class WorkflowManager:
                 if job.proc and job.proc.poll() is None:
                     _stop(job.proc)
         return True
+
+
+def record_study_step(step: dict | None, lines: list[str], code: int,
+                      started_at: float) -> None:
+    """A panel's run of a study-workflow step (``study_step``), kept in the run directory's
+    :data:`STEP_STATUS_FILE` as a Workflow-tab run of it is: failed when the runner failed
+    (not a teardown after it finished), else the entry dropped. Never raises: the panel's
+    own result stands whatever happens here."""
+    if not step:
+        return
+    try:
+        from workflow_runner import DONE_MARKER, EVENT_MARKER, FAIL_MARKER  # noqa: PLC0415
+
+        job = WorkflowJob("panel", step["run_dir"])
+        job.first_step, job.started_at = step["step"], started_at
+        for line in lines:
+            if line.startswith(EVENT_MARKER):
+                try:
+                    WorkflowManager._apply_event(job, json.loads(line[len(EVENT_MARKER):]))
+                except ValueError:
+                    pass
+        if code != 0 and not finished_before_exiting(lines, DONE_MARKER, FAIL_MARKER):
+            job.error = job.error or next(
+                (ln[len(FAIL_MARKER):].strip() for ln in reversed(lines)
+                 if ln.startswith(FAIL_MARKER)), "") or f"runner exited with code {code}"
+            WorkflowManager._fail_steps(job)
+        workflow._save_step_status(job)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _stop(proc: subprocess.Popen) -> None:

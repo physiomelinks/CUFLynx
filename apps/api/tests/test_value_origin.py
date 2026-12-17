@@ -131,6 +131,25 @@ def test_an_unknown_origin_or_parameter_is_refused(monkeypatch, tmp_path):
     assert json.loads(params.read_text()) == {"schema_version": 1}
 
 
+def test_a_derivations_obs_input_is_set_by_hand_only_with_a_value(monkeypatch, tmp_path):
+    """Q-0379: a derivation's own parameter the parameters file does not hold yet is added to
+    it; an obs_data input has no value of its own (each step's obs_data gives it), so one is
+    needed to set it by hand."""
+    _pf()
+    params = tmp_path / "lv_parameters.json"
+    _write(params, {})
+    row = {"name": "derivation_e_a/MAP", "value": None, "units": "mmHg", "origin": "measured",
+           "data_reference": "obs_data input_item MAP", "reason": "", "calibrated_by": [],
+           "constant_of": "e_a"}
+    m = _manager(monkeypatch, tmp_path, _plan(params, values=[row]))
+    with pytest.raises(wm.WorkflowError, match="obs_data gives its value"):
+        m.set_value_origin("derivation_e_a/MAP", "set_by_hand", "", "a round number")
+    assert json.loads(params.read_text()) == {"schema_version": 1}
+    m.set_value_origin("derivation_e_a/MAP", "set_by_hand", "", "a round number", value=93)
+    leaf = _pf().read_parameters_file(str(params))["derivation_e_a"]["MAP"]
+    assert (leaf["value"], leaf["units"], leaf["origin"]) == ("93.0", "mmHg", "set_by_hand")
+
+
 def test_no_edit_while_the_workflow_runs(monkeypatch, tmp_path):
     m = _manager(monkeypatch, tmp_path, _plan(tmp_path / "p.json"))
     monkeypatch.setattr(wm.WorkflowManager, "busy", property(lambda self: True))

@@ -200,9 +200,11 @@ describe('WorkflowDiagram', () => {
     // another box clicked moves the outline
     await c.find('[data-testid="workflow-node-sobol-1"]').trigger('click')
     expect(node.classes()).not.toContain('picked')
-    // the help (WorkflowKey) and the tooltips say so
-    const help = fs.readFileSync('src/components/WorkflowKey.vue', 'utf8').replace(/\s+/g, ' ')
-    expect(help).toContain('click a step to select it')
+    // the help behind "?" and the tooltips say so
+    expect(c.find('[data-testid="workflow-help"]').exists()).toBe(false)
+    await c.find('[data-testid="workflow-help-toggle"]').trigger('click')
+    const help = c.find('[data-testid="workflow-help"]').text().replace(/\s+/g, ' ')
+    expect(help).toContain('Click a step to select it')
     expect(help).not.toContain('change its settings ·')
     expect(node.attributes('title')).toContain('Click: select it. Double-click: open it')
   })
@@ -294,7 +296,7 @@ describe('WorkflowDiagram', () => {
       return el
     }
 
-    it('Fit shows the whole chart in the pane, and never enlarges a small one', async () => {
+    it('Fit shows the whole chart in the pane, as large as the pane allows', async () => {
       const c = chart()
       const style = c.find('[data-testid="workflow-chart"]').attributes('style')
       const [w, h] = [px(style, 'width'), px(style, 'height')]
@@ -302,12 +304,49 @@ describe('WorkflowDiagram', () => {
       await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
       expect(scaleOf(c)).toBeCloseTo(0.5)
       expect(c.find('[data-testid="workflow-zoom-reset"]').text()).toBe('50%')
-      // the scrolled area is the drawn size, so the scroll bars cover exactly the chart
+      // the scrolled area is the drawn size, so the pane scrolls over exactly the chart
       const sizer = c.find('.wf-sizer').attributes('style')
       expect(px(sizer, 'width')).toBeCloseTo(w / 2)
-      sized(c, w * 3, h * 3)
+      // the height counts too: a tall chart fits to the pane's height, not its width
+      sized(c, w * 3, h / 4)
       await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
-      expect(scaleOf(c)).toBe(1)
+      expect(scaleOf(c)).toBeCloseTo(0.3)
+      // a pane larger than the chart: Fit zooms in to fill it, whatever the zoom was
+      sized(c, w * 1.5, h * 3)
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      expect(scaleOf(c)).toBeCloseTo(1.5)
+      await c.find('[data-testid="workflow-zoom-out"]').trigger('click')
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      expect(scaleOf(c)).toBeCloseTo(1.5)
+      // and no further than the zoom's limit
+      sized(c, w * 5, h * 5)
+      await c.find('[data-testid="workflow-zoom-fit"]').trigger('click')
+      expect(scaleOf(c)).toBe(2)
+    })
+
+    it('zooming keeps the point under the pointer still, from a chart centred in the pane', async () => {
+      const c = chart()
+      const style = c.find('[data-testid="workflow-chart"]').attributes('style')
+      const [w, h] = [px(style, 'width'), px(style, 'height')]
+      const el = sized(c, w / 2, h / 2)
+      const pinch = async (factor, x, y) => {
+        el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true,
+          deltaY: -Math.log(factor) / 0.002, clientX: x, clientY: y }))
+        await c.vm.$nextTick()
+      }
+      // let the fit on opening settle, then start from actual size
+      await c.vm.$nextTick()
+      await c.find('[data-testid="workflow-zoom-reset"]').trigger('click')
+      await pinch(0.4, 0, 0)
+      expect(scaleOf(c)).toBeCloseTo(0.4)
+      // drawn at 0.4 the chart is smaller than the pane, so it is centred and not scrolled
+      el.scrollLeft = 0
+      el.scrollTop = 0
+      // 0.3 of the pane in is 0.25 of it into the chart, (0.3 - 0.05) / 0.4 = 0.625 of the chart
+      await pinch(2, 0.3 * w, 0.3 * h)
+      expect(scaleOf(c)).toBeCloseTo(0.8)
+      expect(el.scrollLeft).toBeCloseTo(0.625 * w * 0.8 - 0.3 * w)
+      expect(el.scrollTop).toBeCloseTo(0.625 * h * 0.8 - 0.3 * h)
     })
 
     it('the buttons zoom in, out and back to actual size, within limits', async () => {
@@ -320,7 +359,7 @@ describe('WorkflowDiagram', () => {
       expect(scaleOf(c)).toBe(0.3)
     })
 
-    it('Ctrl/⌘ + wheel zooms; a plain wheel scrolls as before', async () => {
+    it('Ctrl/⌘ + wheel zooms; a plain wheel or trackpad pans the chart, both ways', async () => {
       const c = chart()
       const el = c.find('[data-testid="workflow-pan"]').element
       const wheel = async (init) => {
@@ -329,8 +368,16 @@ describe('WorkflowDiagram', () => {
         await c.vm.$nextTick()
         return e
       }
-      expect((await wheel({ deltaY: -100 })).defaultPrevented).toBe(false)
+      el.scrollLeft = 200
+      el.scrollTop = 200
+      // the chart's, not the page's: jsdom has no layout, so the scroll takes what it is set to
+      expect((await wheel({ deltaX: 30, deltaY: -100 })).defaultPrevented).toBe(true)
       expect(scaleOf(c)).toBe(1)
+      expect([el.scrollLeft, el.scrollTop]).toEqual([230, 100])
+      await wheel({ deltaY: 50, shiftKey: true }) // a mouse wheel with Shift goes sideways
+      expect([el.scrollLeft, el.scrollTop]).toEqual([280, 100])
+      await wheel({ deltaY: 2, deltaMode: 1 }) // lines, as Firefox gives for a mouse wheel
+      expect(el.scrollTop).toBe(132)
       expect((await wheel({ deltaY: -100, ctrlKey: true })).defaultPrevented).toBe(true)
       expect(scaleOf(c)).toBeGreaterThan(1)
       await wheel({ deltaY: 400, metaKey: true })
@@ -392,11 +439,16 @@ describe('WorkflowDiagram', () => {
 
   it('shows new steps and the arrows waiting for them dashed; double-click edits an arrow', async () => {
     const c = chart({ layout: { positions: {}, drafts: [{ id: 'new-1' }],
-      links: [{ source: 'calibration-1', target: 'new-1', key: 'fixed_from' }] }, editing: 'new-1' })
+      links: [{ source: 'calibration-1', target: 'new-1', key: 'fixed_from' }] }, editing: 'new-1',
+      runTab: 'Sensitivity' })
     const draft = c.find('[data-testid="workflow-node-new-1"]')
     expect(draft.classes()).toContain('draft')
     expect(draft.text()).toContain('run a panel to make it')
-    expect(draft.text()).toContain('next run')
+    // the new step the open tab's run makes is that box: no second placeholder
+    const label = c.find('[data-testid="workflow-next-run-label"]')
+    expect(label.text()).toBe('+')
+    expect(label.attributes('title')).toBe('Running from the Sensitivity tab makes this new step.')
+    expect(c.find('[data-testid="workflow-node-__next_run__"]').exists()).toBe(false)
     expect(c.findAll('.wf-edge.pending')).toHaveLength(1)
     await draft.trigger('click')
     expect(c.emitted('select-draft')).toEqual([['new-1']])
@@ -429,9 +481,26 @@ describe('WorkflowDiagram', () => {
     expect(pan.element.scrollLeft).toBe(0)
   })
 
-  it('leaves the colour key to the bottom of the window (WorkflowKey), not the chart', () => {
+  it('draws no colour key itself; the host\'s (WorkflowKey) goes in a corner overlay beside the pane', () => {
+    expect(chart().find('.wf-overlay').exists()).toBe(false)
+    const c = mount(WorkflowDiagram, { props: { steps },
+      slots: { overlay: '<div data-testid="the-key">key</div>' } })
+    const overlay = c.find('.wf-overlay')
+    expect(overlay.find('[data-testid="the-key"]').exists()).toBe(true)
+    // not in the scrolled pane, so it neither pans nor starts a pan
+    expect(c.find('[data-testid="workflow-pan"]').find('[data-testid="the-key"]').exists()).toBe(false)
+    expect(overlay.element.parentElement).toBe(c.find('[data-testid="workflow-pan"]').element.parentElement)
+  })
+
+  it('tells the key which categories it draws, failed among them', async () => {
     const c = chart()
-    expect(c.find('.wf-key').exists()).toBe(false)
+    const last = () => c.emitted('key').at(-1)[0]
+    expect(last()).toContain('cal')
+    expect(last()).toContain('inherited')
+    expect(last()).not.toContain('failed')
+    expect(last()).not.toContain('surrogate')
+    await c.setProps({ states: { 'calibration-1': 'failed' } })
+    expect(last()).toContain('failed')
   })
 
   it('clicking the target opens it', async () => {
@@ -576,12 +645,13 @@ describe('WorkflowDiagram', () => {
     pan.element.setPointerCapture = () => { throw new Error('should not pan') }
     const hit = c.find('[data-testid="workflow-edge-calibration-1-mcmc-1"]')
     await hit.trigger('pointerdown', { button: 0, pointerId: 1 })
-    // an arrow between steps: a click or a double-click opens the arrow dialog (what passes,
-    // change it, pass more)
+    // an arrow between steps: a click selects it (lit); a double-click opens the arrow
+    // dialog (what passes, change it, pass more)
     await hit.trigger('click')
+    expect(c.emitted('edit-edge')).toBeUndefined()
+    expect(c.find('.wf-edge.lit').exists()).toBe(true)
     await hit.trigger('dblclick')
     expect(c.emitted('edit-edge')).toEqual([
-      [{ source: 'calibration-1', target: 'mcmc-1', key: 'result_from', pending: false }],
       [{ source: 'calibration-1', target: 'mcmc-1', key: 'result_from', pending: false }],
     ])
     // one from the model shows what passes, with nothing to change
@@ -822,6 +892,19 @@ describe('WorkflowDiagram', () => {
     expect(box.text()).toContain('alpha, beta')
   })
 
+  it('an orange box offers Calibrate these, on the box and in its right-click menu', async () => {
+    const steps = [{ id: 'keep', kind: 'reduction', params_for_id: 'data/keep_params_for_id.json',
+      settings: { param_reduction_options: { method: 'manual', parameters: ['m/alpha'], reason: 'x' } } },
+    { id: 'calibration-1', model: { cellml_model_path: 'm.cellml' } }]
+    const c = chart({ steps, details: {}, states: {}, results: {} })
+    expect(c.find('[data-testid="workflow-calibrate-calibration-1"]').exists()).toBe(false)
+    await c.find('[data-testid="workflow-calibrate-keep"]').trigger('click')
+    expect(c.emitted('calibrate-reduction')).toEqual([['keep']])
+    await c.find('[data-testid="workflow-node-keep"]').trigger('contextmenu')
+    await c.find('[data-testid="workflow-menu-calibrate"]').trigger('click')
+    expect(c.emitted('calibrate-reduction')).toEqual([['keep'], ['keep']])
+  })
+
   it('a Draw figures box goes after the target; dropped in a column or a gap it is put there, saying so', async () => {
     const c = chart()
     const pan = c.find('[data-testid="workflow-pan"]')
@@ -951,15 +1034,22 @@ describe('WorkflowDiagram', () => {
     const c = chart({ origins: { model_counts: {}, boxes: [
       { id: 'measured', title: 'Values from literature', mark: 'measured', to: ['model'], values: [
         { name: 'm/K', value: 1, units: 'mM', note: 'smith2001', calibrated_by: ['calibration-1'] },
-        { name: 'm/V', value: 2, units: 'mM', note: 'smith2001', calibrated_by: [] }] },
+        { name: 'm/V', value: 2, units: 'mM', note: 'smith2001', calibrated_by: [], estimated_by: ['uq-1'] }] },
       { id: 'to_calibrate', title: 'Values to be calibrated', mark: 'to_calibrate',
         to: ['calibration-1'], values: [{ name: 'm/k', value: 3, units: '', note: '', calibrated_by: ['calibration-1'] }] },
       { id: 'unrecorded', title: 'Origin not recorded', mark: 'unclassified', to: ['model'],
         values: [{ name: 'm/x', value: 4, units: '', note: '', calibrated_by: [] }] },
     ] } })
     const lit = c.find('[data-testid="workflow-origin-measured"]')
-    expect(lit.text()).toContain('cited · 2 values · 1 calibrated')
+    expect(lit.text()).toContain('cited · 2 values · 1 calibrated · 1 estimated')
     expect(lit.attributes('title')).toContain('m/K = 1: smith2001 (calibrated in calibration-1)')
+    expect(lit.attributes('title')).toContain('m/V = 2: smith2001 (estimated in uq-1)')
+    const used = chart({ origins: { model_counts: {}, boxes: [
+      { id: 'measured', title: 'Values from literature', mark: 'measured', to: ['model'], values: [
+        { name: 'C/x', value: 1, units: '', note: '', calibrated_by: [],
+          use: 'used in c-alone but replaced in the final model' }] }] } })
+    expect(used.find('[data-testid="workflow-origin-measured"]').attributes('title'))
+      .toBe('C/x = 1 (used in c-alone but replaced in the final model)')
     const toCal = c.find('[data-testid="workflow-origin-to_calibrate"]')
     expect(toCal.classes()).toContain('tocal')
     expect(toCal.text()).toContain('a step fits them · 1 value')
@@ -969,6 +1059,40 @@ describe('WorkflowDiagram', () => {
     // the values are in the model; those to be calibrated go to the step that fits them
     expect(c.find('[data-testid="workflow-edge-origin:measured-model"]').exists()).toBe(true)
     expect(c.find('[data-testid="workflow-edge-origin:to_calibrate-calibration-1"]').exists()).toBe(true)
+  })
+
+  it("names the open tab on the step its Run changes; the chip's menu makes a new step or opens settings", async () => {
+    const c = mount(WorkflowDiagram, {
+      props: { steps, editing: 'calibration-1', runTab: 'Calibration' }, attachTo: document.body })
+    const chip = c.find('[data-testid="workflow-tab-chip-calibration-1"]')
+    expect(chip.text()).toBe('✎')
+    expect(chip.attributes('title'))
+      .toBe('Running from the Calibration tab updates this step and reruns what follows it.')
+    expect(c.text()).not.toContain('next run')
+    expect(c.emitted('key').at(-1)[0]).toContain('tab')
+    await chip.trigger('click')
+    // the click opens the menu; it does not pick the box
+    expect(c.emitted('pick')).toBeUndefined()
+    expect(c.find('[data-testid="workflow-menu-new-step-instead"]').text()).toContain('Make a new step instead')
+    await c.find('[data-testid="workflow-menu-new-step-instead"]').trigger('click')
+    expect(c.emitted('new-step-instead')).toHaveLength(1)
+    await c.find('[data-testid="workflow-tab-chip-calibration-1"]').trigger('click')
+    await c.find('[data-testid="workflow-menu-open-settings"]').trigger('click')
+    expect(c.emitted('select')).toEqual([['calibration-1']])
+    c.unmount()
+  })
+
+  it("draws a dashed placeholder where the open tab's Run puts a new step", async () => {
+    const c = chart({ runTab: 'Sensitivity', nextRunNew: true })
+    const box = c.find('[data-testid="workflow-node-__next_run__"]')
+    expect(box.classes()).toContain('draft')
+    expect(c.find('[data-testid="workflow-next-run-label"]').text()).toBe('+')
+    expect(box.text()).toBe('New step')
+    expect(c.emitted('key').at(-1)[0]).toContain('next')
+    expect(c.find('[data-testid="workflow-port-__next_run__"]').exists()).toBe(false)
+    await box.trigger('click')
+    expect(c.emitted('select-draft')).toBeUndefined()
+    expect(c.find('[data-testid="workflow-tab-chip-calibration-1"]').exists()).toBe(false)
   })
 
   it('marks the step the next run changes and the steps a delete would take', () => {
@@ -1006,7 +1130,7 @@ describe('WorkflowDiagram', () => {
     expect(src).toMatch(/\.wf-box\.tocal \.wf-tag \{ color: var\(--inherited\); \}/)
     const key = fs.readFileSync('src/components/WorkflowKey.vue', 'utf8')
     expect(key).toMatch(/\.wf-key \.tocal::before \{ border-color: var\(--inherited\); \}/)
-    expect(key).toContain('<span class="k tocal">to be calibrated</span>')
+    expect(key).toContain("['tocal', 'to be calibrated']")
   })
 
   it('labels every column: inputs, model, each stage by its kinds, target, outputs', () => {
@@ -1465,6 +1589,80 @@ describe('WorkflowDiagram: the right-click menu', () => {
     const c = chart({ canRename: false })
     await c.find('[data-testid="workflow-node-sobol-1"]').trigger('contextmenu')
     expect(labels(c)).not.toContain('Rename')
+    c.unmount()
+  })
+
+  it('on an arrow drawn between steps: Edit… opens its dialog, Remove asks to remove all it passes', async () => {
+    const both = [...steps, { id: 'uq-2', kind: 'uq', result_from: 'calibration-1', fixed_from: ['calibration-1'] }]
+    const c = chart({ steps: both, layout: { drafts: [{ id: 'new-1' }],
+      links: [{ source: 'calibration-1', target: 'new-1', key: 'priors_from' }] } })
+    const hit = c.find('[data-testid="workflow-edge-calibration-1-uq-2"]')
+    await hit.trigger('contextmenu')
+    expect(labels(c)).toEqual(['Edit…', 'Remove'])
+    expect(c.find('[data-testid="workflow-menu-remove-arrow"]').classes()).toContain('danger')
+    // the arrow right-clicked is lit, as a selected one is
+    expect(c.findAll('.wf-edge.lit').length).toBeGreaterThan(0)
+    await c.find('[data-testid="workflow-menu-edit-arrow"]').trigger('click')
+    expect(c.emitted('edit-edge')).toEqual([
+      [{ source: 'calibration-1', target: 'uq-2', key: expect.any(String), pending: false }],
+    ])
+    await hit.trigger('contextmenu')
+    await c.find('[data-testid="workflow-menu-remove-arrow"]').trigger('click')
+    // every key along the arrow, for the host to confirm
+    const [[removed]] = c.emitted('remove-edge')
+    expect(removed.source).toBe('calibration-1')
+    expect(removed.target).toBe('uq-2')
+    expect([...removed.keys].sort()).toEqual(['fixed_from', 'result_from'])
+    // an arrow waiting for a new step is removed the same way
+    await c.find('[data-testid="workflow-edge-calibration-1-new-1"]').trigger('contextmenu')
+    await c.find('[data-testid="workflow-menu-remove-arrow"]').trigger('click')
+    expect(c.emitted('remove-edge')[1]).toEqual([{ source: 'calibration-1', target: 'new-1', keys: ['priors_from'] }])
+    c.unmount()
+  })
+
+  it('offers no menu on arrows that are not drawn links, and no Remove while busy', async () => {
+    const c = chart()
+    for (const id of ['model-sliders-1', 'calibration-1-target']) {
+      await c.find(`[data-testid="workflow-edge-${id}"]`).trigger('contextmenu')
+      expect(c.find('[data-testid="workflow-context-menu"]').exists(), id).toBe(false)
+    }
+    c.unmount()
+    const busy = chart({ busy: true })
+    await busy.find('[data-testid="workflow-edge-calibration-1-mcmc-1"]').trigger('contextmenu')
+    expect(busy.find('[data-testid="workflow-menu-remove-arrow"]').attributes('disabled')).toBeDefined()
+    await busy.find('[data-testid="workflow-menu-remove-arrow"]').trigger('click')
+    expect(busy.emitted('remove-edge')).toBeUndefined()
+    busy.unmount()
+  })
+
+  it('Delete or Backspace removes the selected arrow; a click on a box lets it go', async () => {
+    const c = chart()
+    const key = (k, target = document.body) => target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }))
+    // nothing selected: nothing happens
+    key('Delete')
+    expect(c.emitted('remove-edge')).toBeUndefined()
+    await c.find('[data-testid="workflow-edge-calibration-1-mcmc-1"]').trigger('click')
+    key('Delete')
+    key('Backspace')
+    expect(c.emitted('remove-edge')).toEqual([
+      [{ source: 'calibration-1', target: 'mcmc-1', keys: ['result_from'] }],
+      [{ source: 'calibration-1', target: 'mcmc-1', keys: ['result_from'] }],
+    ])
+    // not while typing
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    key('Backspace', input)
+    input.remove()
+    expect(c.emitted('remove-edge')).toHaveLength(2)
+    // a step clicked: no arrow is selected
+    await c.find('[data-testid="workflow-node-sobol-1"]').trigger('click')
+    key('Delete')
+    expect(c.emitted('remove-edge')).toHaveLength(2)
+    // an arrow that is not a drawn link is never selected
+    await c.find('[data-testid="workflow-edge-model-sliders-1"]').trigger('click')
+    key('Delete')
+    expect(c.emitted('remove-edge')).toHaveLength(2)
     c.unmount()
   })
 

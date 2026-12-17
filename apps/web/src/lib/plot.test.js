@@ -35,6 +35,14 @@ import {
   SEPARATE_VS_PARAMS_TO_CHANGE,
   subexpInput,
   featureInput,
+  phaseLabel,
+  phaseSpans,
+  controlledSummary,
+  isFitted,
+  isPlaceholderStd,
+  targetSource,
+  phaseLabelShown,
+  dataTitle,
 } from './plot'
 
 // Mirrors the SN_simple obs_data shape (3 experiments, predictions + overlays).
@@ -72,6 +80,17 @@ describe('obs plot helpers', () => {
     const vars = derivePlotVariables(obs)
     expect(vars.map((v) => v.qname)).toEqual(['var_SN/Cai', 'soma_SN/V'])
     expect(vars.find((v) => v.qname === 'var_SN/Cai').label).toBe('Ca_{ter}')
+  })
+
+  it('derivePlotVariables keeps a scored item\'s label over a prediction item\'s on one operand (#600)', () => {
+    const vars = derivePlotVariables({
+      prediction_items: [{ operands: ['heart/q_lv'], trace_name_for_plotting: 'q_{pred}' }],
+      data_items: [
+        { data_item_name: 'sv', operands: ['heart/q_lv'], plot_type: 'horizontal', trace_name_for_plotting: 'q_{LV}' },
+      ],
+    })
+    expect(vars).toHaveLength(1)
+    expect(vars[0].label).toBe('q_{LV}')
   })
 
   it('overlayItemsFor filters by experiment + variable, skipping None', () => {
@@ -1602,5 +1621,125 @@ describe('modelFeatureFor', () => {
 
   it('takes an explicit window', () => {
     expect(modelFeatureFor({ operation: 'min' }, { time, values, window: { lo: 2, hi: 4 } }).value).toBe(2)
+  })
+})
+
+// T-1065: the slide-35 rules, shared with libcuflynx's static trace plots (T-1070).
+describe('trace plot rules (slide 35)', () => {
+  // The enterocyte whole-cell protocol: rest, a 1 s glucose inflow, then glucose in the lumen.
+  const pi = {
+    pre_times: [300000],
+    sim_times: [[200, 1, 900]],
+    params_to_change: {
+      'lumen/v_Glc': [[0, 15000, 0]],
+      'enterocyte/c_Na_init': [[12, 12, 12]],
+    },
+  }
+  const units = { 'lumen/v_Glc': 'fmol_per_s', 'enterocyte/c_Na_init': 'mM' }
+
+  it('labels a phase from the inputs that change and are not 0 there, else rest', () => {
+    expect([0, 1, 2].map((k) => phaseLabel(pi, 0, k, units))).toEqual(['rest', 'v_Glc 1.5e4 fmol_per_s', 'rest'])
+  })
+
+  it('takes protocol_info.subexperiment_labels when given', () => {
+    const labelled = { ...pi, subexperiment_labels: [['rest', 'glucose inflow', 'lumen glucose 15 mM']] }
+    expect(phaseLabel(labelled, 0, 2, units)).toBe('lumen glucose 15 mM')
+    // a blank label falls back to the rule
+    expect(phaseLabel({ ...pi, subexperiment_labels: [['', ' ', '']] }, 0, 1, units)).toBe('v_Glc 1.5e4 fmol_per_s')
+  })
+
+  it('names a trace or shape input by its name', () => {
+    const traced = { sim_times: [[1, 1]], params_to_change: { 'm/I': [[0, 'ramp']] } }
+    expect(phaseLabel(traced, 0, 1)).toBe('I: ramp')
+  })
+
+  it('spans the phases from the trace start, shading every other one', () => {
+    expect(phaseSpans(pi, 0, { units, x0: -200 })).toEqual([
+      { lo: -200, hi: 0, label: 'rest', shaded: true },
+      { lo: 0, hi: 1, label: 'v_Glc 1.5e4 fmol_per_s', shaded: false },
+      { lo: 1, hi: 901, label: 'rest', shaded: true },
+    ])
+  })
+
+  it('merges neighbouring phases with the same label', () => {
+    const p = { sim_times: [[1, 2, 3]], params_to_change: { 'm/u': [[0, 5, 5]] } }
+    expect(phaseSpans(p, 0).map((s) => [s.lo, s.hi, s.label])).toEqual([[0, 1, 'rest'], [1, 6, 'u 5']])
+  })
+
+  it('labels a phase only when it is 8% of the axis and the label fits', () => {
+    expect(phaseLabelShown(100, 1000, 60)).toBe(true)
+    expect(phaseLabelShown(70, 1000, 20)).toBe(false)
+    expect(phaseLabelShown(100, 1000, 97)).toBe(false)
+  })
+
+  it('has no phases for one sub-experiment, or one label throughout', () => {
+    expect(phaseSpans({ sim_times: [[10]] }, 0)).toEqual([])
+    expect(phaseSpans({ sim_times: [[1, 1]], params_to_change: { 'm/u': [[2, 2]] } }, 0)).toEqual([])
+  })
+
+  it('summarises the inputs in one line, the changing ones first', () => {
+    expect(controlledSummary(pi, 0, { units })).toBe('v_Glc 0 → 1.5e4 → 0 fmol_per_s at t = 200, 201; held: c_Na_init 12 mM')
+  })
+
+  it('shortens an input with more than three values', () => {
+    const p = { sim_times: [[1, 1, 1, 1, 1]], params_to_change: { 'm/c': [[0, 5, 10, 15, 20]] } }
+    expect(controlledSummary(p, 0, { units: { 'm/c': 'mM' } })).toBe('c 4 steps, 0–20 mM')
+  })
+
+  it('counts a pulse train in steps by its values in turn, and names a trace input', () => {
+    const p = { sim_times: [[1, 1, 1, 1]], params_to_change: { 'm/u': [[0, 1, 0, 1]], 'm/f': [['rest', 'ramp', 'ramp', 'rest']] } }
+    expect(controlledSummary(p, 0)).toBe('u 3 steps, 0–1; f: rest → ramp')
+  })
+
+  it('reads weight 0 or a placeholder std as not fitted', () => {
+    expect(isFitted({ value: 1, std: 0.1 })).toBe(true)
+    expect(isFitted({ value: 1, std: 0.1, weight: 0 })).toBe(false)
+    expect(isFitted({ value: 0, std: 1e15, weight: 1 })).toBe(false)
+    expect(isPlaceholderStd({ std: 1e15 })).toBe(true)
+    expect(isPlaceholderStd({ std: 4 })).toBe(false)
+  })
+
+  it('takes a source from data_reference before any ;, and nothing else', () => {
+    expect(targetSource({ data_reference: 'rabbit ileum (Rose & Schultz 1971); p. 648' })).toBe('rabbit ileum (Rose & Schultz 1971)')
+    expect(targetSource({ reference_key: 'rose1971' })).toBe('')
+  })
+
+  it('titles the data with its distinct sources', () => {
+    const items = [{ data_reference: 'rabbit ileum' }, { data_reference: 'Necturus' }, { data_reference: 'rabbit ileum' }]
+    expect(dataTitle('Experiment 0: whole cell', items)).toBe('Experiment 0: whole cell against rabbit ileum; Necturus')
+    expect(dataTitle('Experiment 0', [])).toBe('Experiment 0')
+  })
+
+  it('offsets the controlled inputs to the trace start', () => {
+    const vglc = controlledSeries(pi, 0, -200).find((s) => s.qname === 'lumen/v_Glc')
+    expect(vglc.time).toEqual([-200, 0, 0, 1, 1, 901])
+  })
+
+  describe('target bands', () => {
+    const sim = { time: [0, 1, 2, 3], outputs: { 'm/x': [1, 2, 3, 4] } }
+    const item = (extra) => ({ data_item_name: 'x_rest', variable: 'm/x', data_type: 'constant', operation: 'mean', value: 2, std: 0.5, ...extra })
+
+    it('draws ±1 std over the target window, the measurement through it', () => {
+      const { datasets } = buildChartData(sim, { dataItems: [item({ data_reference: 'rabbit' })], subexpTimes: [1, 2] })
+      const band = datasets.filter((d) => d.kind === 'obs-band')
+      expect(band.map((d) => d.data)).toEqual([
+        [{ x: 0, y: 1.5 }, { x: 1, y: 1.5 }],
+        [{ x: 0, y: 2.5 }, { x: 1, y: 2.5 }],
+      ])
+      expect(band[1].fill).toBe('-1')
+      expect(band.every((d) => d.decoration)).toBe(true)
+      const obsLine = datasets.find((d) => d.kind === 'obs-constant')
+      expect(obsLine).toMatchObject({ legendStyle: 'band', suffix: 'obs mean, rabbit, fitted' })
+    })
+
+    it('says not fitted, with no source when the item names none', () => {
+      const { datasets } = buildChartData(sim, { dataItems: [item({ weight: 0 })] })
+      expect(datasets.find((d) => d.kind === 'obs-constant').suffix).toBe('obs mean, not fitted')
+    })
+
+    it('draws no band or measurement for a placeholder std, only the model value', () => {
+      const { datasets } = buildChartData(sim, { dataItems: [item({ value: 0, std: 1e15, weight: 0 })] })
+      expect(datasets.map((d) => d.kind)).toEqual(['simulation', 'calc-constant'])
+    })
   })
 })

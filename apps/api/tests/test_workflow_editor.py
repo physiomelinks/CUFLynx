@@ -211,6 +211,38 @@ def test_renaming_or_deleting_a_step_carries_its_place_and_arrows(client, fake_r
     assert r.json()["layout"]["drafts"] == [] and r.json()["layout"]["links"] == []
 
 
+def test_the_workflows_description_is_set_changed_and_cleared(
+        client, fake_runs, tmp_path, monkeypatch):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    steps = _steps(work)
+
+    r = client.post("/api/workflow/description", json={"description": "  First fit.  "})
+    assert r.status_code == 200, r.text
+    assert _workflow(work)["description"] == "First fit."
+    assert r.json()["workflow"]["description"] == "First fit."
+
+    r = client.post("/api/workflow/description", json={"description": "Fit a, then b."})
+    assert r.status_code == 200, r.text
+    assert _workflow(work)["description"] == "Fit a, then b."
+
+    # empty removes the key; the steps are untouched throughout
+    r = client.post("/api/workflow/description", json={"description": "  "})
+    assert r.status_code == 200, r.text
+    assert "description" not in _workflow(work)
+    assert "description" not in r.json()["workflow"]
+    assert _steps(work) == steps
+
+    # not while a step runs
+    import main  # noqa: PLC0415
+
+    monkeypatch.setattr(main, "_study_running_step", lambda: "calibration-1")
+    r = client.post("/api/workflow/description", json={"description": "late"})
+    assert r.status_code == 409
+    assert "description" not in _workflow(work)
+
+
 def test_a_calibration_steps_settings_are_changed_without_running_it(
         client, fake_runs, tmp_path):
     work = tmp_path / "w"
@@ -610,6 +642,26 @@ def test_a_model_box_keeps_parameters_chosen_by_hand(client, fake_runs, tmp_path
         "reason": "the data only constrain alpha"}
     assert (_workflow_dir(work) / step["params_for_id"]).is_file()
     assert r.json()["layout"]["drafts"] == []
+
+    # Calibrate these: a model box on the same model right of it, the arrow already drawn
+    assert client.post("/api/workflow/calibrate_reduction",
+                       json={"step_id": "calibration-1"}).status_code == 422
+    r = client.post("/api/workflow/calibrate_reduction", json={"step_id": draft})
+    assert r.status_code == 200, r.text
+    box = r.json()["draft"]
+    layout = r.json()["layout"]
+    assert next(d for d in layout["drafts"] if d["id"] == box)["model"] == model
+    assert {"source": draft, "target": box, "key": "params_for_id_from"} in layout["links"]
+    # the study takes the kept parameters, so the Calibration tab shows (and runs with) them
+    r = client.post("/api/workflow/reduction/adopt", json={"model_id": model_id, "step_id": draft})
+    assert r.status_code == 200, r.text
+    assert len(r.json()["params"]) == 1 and "alpha" in json.dumps(r.json()["params"])
+    # a calibration run makes the box the step taking the kept parameters
+    status = _calibrate(client, model_id, work,
+                        workflow_target={"mode": "new_step", "draft": box})
+    assert status["state"] == "done", status["lines"]
+    made = next(s for s in _steps(work).values() if s.get("params_for_id_from") == draft)
+    assert "params_for_id" not in made   # CA takes one or the other
 
 
 def _wait(client, kind, job_id, seconds=420) -> dict:

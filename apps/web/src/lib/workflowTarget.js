@@ -13,6 +13,13 @@
  * So a second calibration is never made by accident: it has to be asked for.
  */
 
+/** What an arrow drawn on the chart passes, by its key, in the words of its dialog and its
+ * Remove's confirmation. */
+export const LINK_LABELS = { fixed_from: 'fixed values', priors_from: 'a prior',
+  start_from: 'a start point', result_from: 'the point it is analysed at',
+  emulator_from: 'its emulator', sensitivity_from: 'its sensitivity indices',
+  params_for_id_from: 'the parameters it chose', combine_from: 'a parameter set to choose from' }
+
 /** CA's step kind each left tab's panel makes, by the tab's id. */
 export const PANEL_KINDS = {
   calibration: 'calibration',
@@ -105,6 +112,31 @@ function without(obj, keys) {
 const REF_KEYS = ['result_from', 'start_from', 'sensitivity_from', 'emulator_from',
   'params_for_id_from']
 
+/** A `fixed_from` that names every earlier step whose values reach the target (CA #856). */
+export const FIXED_FROM_ALL = 'all'
+// CA's VALUE_KINDS: the kinds whose values pass on to later steps and reach the target
+const VALUE_KINDS = ['calibration', 'set', 'combine']
+
+/**
+ * The ids `"fixed_from": "all"` names for `step` among the workflow file's `steps`, as CA
+ * reads it: every calibration, set and combine step listed before it, not a point step, nor
+ * one an earlier combine step takes in. New boxes on the chart (`draft`) are not steps yet.
+ */
+export function fixedFromAll(step, steps) {
+  const at = steps.findIndex((s) => s.id === step.id)
+  const earlier = steps.slice(0, Math.max(at, 0))
+    .filter((s) => !s.draft && VALUE_KINDS.includes(kindOf(s)) && !s.point)
+  const combined = new Set(earlier.flatMap((s) => s.combine_from ?? []))
+  return earlier.map((s) => s.id).filter((id) => !combined.has(id))
+}
+
+/** `step`'s `fixed_from` entries, `"all"` read as the ids it names in `steps` (none without). */
+export function fixedFromEntries(step, steps = null) {
+  const value = step?.fixed_from
+  if (value === FIXED_FROM_ALL) return steps ? fixedFromAll(step, steps) : []
+  return Array.isArray(value) ? value : []
+}
+
 /**
  * `[[key, step id]]`: every step `step` takes something from (CA's keys; a set entry's `of`).
  * With the workflow's `steps`, an `emulator_dir` that is an emulation step's emulator
@@ -119,7 +151,7 @@ export function referencesOf(step, steps = null) {
     if (source) refs.push(['emulator_dir', source.id])
   }
   for (const key of ['fixed_from', 'priors_from', 'combine_from']) {
-    for (const f of step[key] ?? []) {
+    for (const f of key === 'fixed_from' ? fixedFromEntries(step, steps) : step[key] ?? []) {
       refs.push([key, typeof f === 'string' ? f : (f?.step ?? f?.from_step)])
     }
   }
@@ -358,9 +390,26 @@ const ACTION_KINDS = ['set', 'combine', 'figure']
  * What an arrow from `source` to `target` can pass, by CA's rules (describe's link_kinds:
  * {key: {sources, users}}): the keys whose sources include the source's kind and whose users
  * include the target's. An action box is the kind of step it makes; any other new step (a
- * draft) has no kind yet, so any key a panel run's step can take.
+ * draft) has no kind yet, so any key a panel run's step can take. A prior comes only from a
+ * uq step or a calibration with `store_distribution`, as CA requires.
  */
 export function linkChoices(linkKinds, source, target) {
+  return kindChoices(linkKinds, source, target)
+    .filter((key) => key !== 'priors_from' || !storesPointOnly(source))
+}
+
+/** Whether linkChoices leaves out `priors_from` only because the source is a calibration
+ * that stores no distribution, so the dialog can say why. */
+export function priorRefused(linkKinds, source, target) {
+  return storesPointOnly(source) && kindChoices(linkKinds, source, target).includes('priors_from')
+}
+
+/** Whether `step` is a calibration keeping only its best fit (no `store_distribution`). */
+function storesPointOnly(step) {
+  return !!step && !step.draft && kindOf(step) === 'calibration' && !step.store_distribution
+}
+
+function kindChoices(linkKinds, source, target) {
   const kind = (s) => (s?.draft ? (s.action ?? null) : s ? kindOf(s) : null)
   const actionOnly = (k) => k.users.length && k.users.every((u) => ACTION_KINDS.includes(u))
   return Object.entries(linkKinds ?? {})
@@ -383,9 +432,15 @@ export function modelShort(model) {
   return 'its model'
 }
 
-/** An arrow's entry in its target step (a list key's object with its options), or null. */
-export function linkEntry(step, source, key) {
+/**
+ * An arrow's entry in its target step (a list key's object with its options), or null. A
+ * `"fixed_from": "all"` that names `source` among the workflow's `steps` is `{all: true}`.
+ */
+export function linkEntry(step, source, key, steps = null) {
   const value = step?.[key]
+  if (key === 'fixed_from' && value === FIXED_FROM_ALL) {
+    return fixedFromEntries(step, steps).includes(source) ? { all: true } : null
+  }
   if (typeof value === 'string') return value === source ? {} : null
   for (const e of Array.isArray(value) ? value : []) {
     if (e === source) return {}

@@ -4,7 +4,7 @@ Agent reference, linked from `CLAUDE.md`. Read the section you need.
 
 ## Key files
 
-- `apps/web/src/App.vue` — main UI (tabs: Parameters · Surrogate · Identifiability · Sensitivity · Calibration · UQ; center: Output plots · Progress · Analysis)
+- `apps/web/src/App.vue` — main UI (left tabs: Parameters and the Step tab, whose menu picks Surrogate · Identifiability · Sensitivity · Calibration · UQ; `leftTab` is the panel shown; center: Output plots · Progress · Analysis)
 - `apps/web/src/components/TourOverlay.vue` + `lib/tourSteps.js` — the **Tutorial**
   button's guided tour. **Every anchor is a `data-testid`** and nothing else:
   renaming one breaks a tour step silently in the app, which is why
@@ -30,6 +30,13 @@ Agent reference, linked from `CLAUDE.md`. Read the section you need.
   obs_data rather than in the CellML. `/api/models/upload` returns it as
   `protocol_obs_data`; `FileImport.vue` adopts it only when the user has no
   obs_data of their own, so a hand-written one is never replaced by a derived one
+- **Trace plots** (`lib/plot.js` block "slide-35 trace plots", `PlotPanel.vue`,
+  `App.vue` `plotGroups`): each experiment's trace cell carries a collapsible
+  controlled strip (one small chart per changing input), grey phase shading from
+  the sub-experiment windows (labels from `protocol_info.subexperiment_labels`,
+  else the varying inputs), ±1 std bands, and legend/heading sources from
+  `data_reference`. The same rules live in CA's
+  `libcuflynx/param_id/trace_plot_rules.py` for its static plots: change both together
 - `scripts/package.py` — build the desktop app, a folder per OS (see below)
 - `apps/desktop/app.py` — pywebview shell; `packaging/cuflynx.spec` — PyInstaller spec
 - `README.md` — user-facing quick start
@@ -110,15 +117,24 @@ ordinary study. The workflow is the level **above** a step (`workflowLevel` in `
 #467): `'chart'` gives the centre column to the chart (no plots tabs); double-clicking a box
 (or a `WorkflowMiniMap.vue` dot) goes into the step (`'step'`: `WorkflowBar`'s breadcrumb +
 Details, the mini map, and its Output plots / Progress / Analysis, whose tabs stay inside the
-step); `null` is the plain study. A click on a box only selects it; opening a step
-(`onOpenWorkflowStep`) loads it once, to look at: it never calls `wf.editStep` (only the
-details' "Change its settings", `onSelectWorkflowStep`, does), and a step that has run is
+step); `null` is the plain study. In the column (`workflowOpen`) the left Step tab (named Step when none is selected) has no
+menu: it is the kind of the step selected (`stepTab`: the box clicked, `onPickWorkflowStep`,
+else the step or draft a panel Run makes), and with none it says to select one. A click on a
+box of a kind a panel makes, opening a step (`onOpenWorkflowStep`) and the details' "Change its
+settings" (`onSelectWorkflowStep`) all load it once and mark it "Editing" with its panel filled
+with its settings (`editWorkflowStep`). That panel's Run is then a
+split button (`RunSplitButton.vue`, `panelStepProps`): "Run only <step>" and the Workflow
+view's runs, each writing the panel's settings to the step first (`writeStepSettings`, a
+configure_only start) and then running the workflow (`runOpenStep`); the Workflow view's
+own Run also writes them first when they changed since the panel was filled (`noteFilled`,
+`onRunWorkflow`), and a refused write runs nothing. A step that has run is
 held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output
 plots' Simulate is pressed, which shows its saved results meanwhile. A workflow loaded does
 not open the column by itself: a tab's run makes and reloads the study workflow, and someone
 working from the tabs (how CUFLynx is taught) is never taken to it. The column goes to
 `'chart'` when asked (the bar's entry, opening a workflow or its run directory, a study that
-carries one), and only the bar's Exit workflows (`wf.close()`) leaves.
+carries one), and only the bar's Exit workflows (`wf.close()`) leaves. With a workflow loaded
+behind the plain study, the bar's way in reads "View workflow".
 The way in and out is one button at the bar's right end, one fixed width, two labels:
 "Workflows" on the plain study (to the chart's open/new controls) and "Exit workflows" in the
 workflows (leaves, closing a loaded workflow). That is on purpose: kept apart from the

@@ -11,20 +11,22 @@
  * changed from its details);
  * drag it to move it (to another row, or further right: never left of what it takes from,
  * so every arrow still points right); drag from the handle on its right edge onto another
- * box to draw an arrow (`connect`), and double-click an arrow to change what it passes
- * (`edit-edge`); the bin deletes it. New steps not yet run (`drafts`) are dashed boxes,
+ * box to draw an arrow (`connect`); click an arrow to select it, double-click it to change
+ * what it passes (`edit-edge`), and right-click it or press Delete on it selected to remove it
+ * (`remove-edge`: everything it passes, after a confirmation); the bin deletes a box. New steps not yet run (`drafts`) are dashed boxes,
  * and arrows to or from them dashed until a run makes them steps. The step the next run
  * changes or makes is outlined, and the steps a delete would take with it (`doomed`) are
  * marked until it is confirmed or cancelled. A right-click opens a menu: on a step, its
  * settings, a run of it alone or from it (`run-only`, `run-from`), inspect, copy, rename,
  * delete;
- * on a new step, configure or delete; on empty space, a new step there, as a drop makes.
+ * on a new step, configure or delete; on an arrow drawn between steps, edit or remove it; on
+ * empty space, a new step there, as a drop makes.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { figureFunction } from '../lib/workflowFigures'
 
-import { figureInputs, figureReads, layoutSteps, modelShort, referencesOf, stepsAfterTarget } from '../lib/workflowTarget'
+import { figureInputs, figureReads, fixedFromEntries, layoutSteps, modelShort, referencesOf, stepsAfterTarget } from '../lib/workflowTarget'
 import { routeEdges } from '../lib/workflowRoutes'
 import { STATE_ICONS } from '../lib/workflowRunState'
 import { planDrop, stageName } from '../lib/workflowDrop'
@@ -46,8 +48,12 @@ const props = defineProps({
   target: { type: Object, default: null },
   // The workflow's external figures (`external_figures`: {id, from, command, reads, writes}).
   figures: { type: Array, default: () => [] },
-  // The step the next run changes, or null.
+  // The step the open left tab's Run changes (or the new step it makes), or null.
   editing: { type: String, default: null },
+  // The open left tab's name ("Calibration"), for the chip on that step and the placeholder.
+  runTab: { type: String, default: null },
+  // Whether that tab's Run makes a new step no box stands for yet: a dashed placeholder.
+  nextRunNew: { type: Boolean, default: false },
   // The arrow whose detail is open ({source, target, key}), lit until it closes.
   active: { type: Object, default: null },
   // Where the model's values come from, as CA's provenance graph boxes them
@@ -67,10 +73,12 @@ const props = defineProps({
   // Whether a step can be renamed (the right-click menu's Rename).
   canRename: { type: Boolean, default: false },
 })
-const emit = defineEmits(['select', 'open', 'pick', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
+const emit = defineEmits(['select', 'open', 'pick', 'key', 'new-step-instead', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
   'name-column', 'shift-columns',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
-  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename'])
+  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction',
+  // an arrow's Remove (its menu, or Delete on it selected): {source, target, keys}
+  'remove-edge'])
 
 const W = 250
 const H = 78
@@ -166,7 +174,9 @@ watch(runningStep, async (id) => {
     ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
 })
 
-const STATE_WORDS = { stale: 'stale', not_run: 'not run', queued: 'queued', running: 'running',
+// a step that has not run is set up: the workflow's Run runs it (a box not yet set up is a
+// draft, which has no state)
+const STATE_WORDS = { stale: 'stale', not_run: 'set up · not run', queued: 'queued', running: 'running',
   failed: 'failed', cancelled: 'cancelled' }
 
 function tag(step) {
@@ -263,9 +273,18 @@ function data(step) {
 // after what it reads.
 const positions = computed(() => props.layout?.positions ?? {})
 const pendingLinks = computed(() => props.layout?.links ?? [])
-const drafts = computed(() => (props.layout?.drafts ?? []).map((d) =>
-  ({ id: d.id, draft: true, ...(d.on_target ? { on_target: true } : {}),
-     ...(d.model ? { draftModel: d.model } : {}), ...(d.action ? { action: d.action } : {}) })))
+// the placeholder for the open tab's next run, when it makes a step no box stands for yet
+const NEXT_RUN = '__next_run__'
+const drafts = computed(() => [
+  ...(props.layout?.drafts ?? []).map((d) =>
+    ({ id: d.id, draft: true, ...(d.on_target ? { on_target: true } : {}),
+       ...(d.model ? { draftModel: d.model } : {}), ...(d.action ? { action: d.action } : {}) })),
+  ...(props.nextRunNew && props.runTab ? [{ id: NEXT_RUN, draft: true, placeholder: true }] : []),
+])
+/** The "+" chip's tooltip: where the open tab's Run puts a new step. */
+const nextRunWords = computed(() => `Running from the ${props.runTab} tab makes this new step.`)
+const chipTitle = computed(() =>
+  `Running from the ${props.runTab} tab updates this step and reruns what follows it.`)
 
 /** A new step's second line and tag, by what it came from: a model box, an action box,
  * after the target, or a plain new step. */
@@ -310,7 +329,7 @@ function carriedOn(s) {
     if (d.id === s.id) continue
     // a combine step's values replace its inputs' in the target
     if ((d.combine_from ?? []).includes(s.id)) return true
-    for (const e of [...(d.fixed_from ?? []), ...(d.priors_from ?? [])]) {
+    for (const e of [...fixedFromEntries(d, props.steps), ...(d.priors_from ?? [])]) {
       const from = typeof e === 'string' ? e : (e?.step ?? e?.from_step)
       if (from !== s.id) continue
       if (typeof e === 'string' || !Array.isArray(e.parameters)) all = true
@@ -593,11 +612,15 @@ const ORIGIN_CLASS = { set_by_hand: 'hand', measured: 'measured', derived: 'deri
 const ORIGIN_WORDS = { set_by_hand: 'set by hand', measured: 'cited', derived: 'from data',
   calibrated: 'calibrated before', to_calibrate: 'a step fits them', inherited: 'from the model',
   unclassified: 'not recorded' }
-/** A box's tag: its origin, how many values, and how many of them a step calibrates. */
+/** A box's tag: its origin, how many values, and how many of them a step calibrates or a uq
+ * step estimates. */
 function originTag(origin) {
   const n = origin.values.length
-  const fitted = origin.mark === 'to_calibrate' ? 0 : origin.values.filter((v) => v.calibrated_by?.length).length
-  return `${ORIGIN_WORDS[origin.mark] ?? origin.mark} · ${n} value${n === 1 ? '' : 's'}${fitted ? ` · ${fitted} calibrated` : ''}`
+  const count = (key) => (origin.mark === 'to_calibrate' ? 0 : origin.values.filter((v) => v[key]?.length).length)
+  const fitted = count('calibrated_by')
+  const estimated = count('estimated_by')
+  return `${ORIGIN_WORDS[origin.mark] ?? origin.mark} · ${n} value${n === 1 ? '' : 's'}${
+    fitted ? ` · ${fitted} calibrated` : ''}${estimated ? ` · ${estimated} estimated` : ''}`
 }
 const modelCounts = computed(() =>
   Object.entries(props.origins?.model_counts ?? {}).map(([mark, n]) => `${n} ${mark.replace(/_/g, ' ')}`).join(' · '),
@@ -701,9 +724,11 @@ const edges = computed(() =>
   }),
 )
 
-// The arrow lit: the one under the pointer, else the one whose detail is open (`active`).
+// The arrow lit: the one under the pointer, else the one whose detail is open (`active`);
+// the arrow selected (a click on one drawn between steps) stays lit.
 const hovered = ref(null)
 function isLit(e) {
+  if (isSelected(e)) return true
   if (hovered.value) return hovered.value === e.id
   const a = props.active
   return !!a && a.source === e.from && a.target === e.to && a.key === e.key
@@ -726,17 +751,63 @@ function editable(e) {
   return DRAWN.includes(e.key) && (e.kind === 'step' || e.kind === 'pending')
 }
 
+// The arrow drawn between steps last clicked ({from, to}), lit: Delete removes it. Picking
+// a box or the chart's empty space lets it go.
+const selectedArrow = ref(null)
+function isSelected(e) {
+  const a = selectedArrow.value
+  return !!a && !e.folded && editable(e) && a.from === e.from && a.to === e.to
+}
+/** What the arrow from -> to passes that was drawn on the chart: its keys, pending or not. */
+function arrowKeys(from, to) {
+  const keys = links.value.filter((e) => e.from === from && e.to === to && !e.folded && editable(e))
+    .map((e) => e.key)
+  return [...new Set(keys)]
+}
+// an arrow taken away (removed, or a step at an end deleted) is no longer selected
+watch(links, () => {
+  const a = selectedArrow.value
+  if (a && !arrowKeys(a.from, a.to).length) selectedArrow.value = null
+})
+
+function editEdge(e) {
+  emit('edit-edge', { source: e.from, target: e.to, key: e.key, pending: e.kind === 'pending' })
+}
+/** Remove the arrow from -> to: everything drawn along it, once confirmed (the host asks). */
+function removeArrow(from, to) {
+  const keys = arrowKeys(from, to)
+  if (!keys.length || props.busy) return
+  emit('remove-edge', { source: from, target: to, keys })
+}
+
 function onEdgeClick(e) {
   // an arrow to or from a folded column stands for several: show the steps to choose one
   if (e.folded) return
-  if (editable(e)) emit('edit-edge', { source: e.from, target: e.to, key: e.key, pending: e.kind === 'pending' })
-  else if (e.kind === 'origin') emit('origin', e.from.replace(/^origin:/, ''))
+  if (editable(e)) {
+    selectedArrow.value = { from: e.from, to: e.to }
+    return
+  }
+  selectedArrow.value = null
+  if (e.kind === 'origin') emit('origin', e.from.replace(/^origin:/, ''))
   else emit('edge', { source: e.from, target: e.to, key: e.key, files: e.files ?? null })
 }
 
 function onEdgeDblclick(e) {
-  onEdgeClick(e)
+  if (!e.folded && editable(e)) editEdge(e)
+  else onEdgeClick(e)
 }
+
+/** Delete or Backspace on the selected arrow removes it (not while typing, nor in a dialog). */
+function onArrowKey(event) {
+  if (!selectedArrow.value || menu.value || (event.key !== 'Delete' && event.key !== 'Backspace')) return
+  const el = event.target
+  if (el?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el?.tagName)
+      || el?.closest?.('[role="dialog"]')) return
+  event.preventDefault()
+  removeArrow(selectedArrow.value.from, selectedArrow.value.to)
+}
+onMounted(() => window.addEventListener('keydown', onArrowKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onArrowKey))
 
 // -- moving a box: drag it; it goes to the column and row it is dropped in ---------------
 const chart = ref(null)
@@ -750,7 +821,8 @@ function chartPoint(event) {
 }
 
 function onBoxDown(event, id) {
-  if (event.button !== 0 || props.busy || event.target.closest('.wf-delete, .wf-port')) return
+  if (event.button !== 0 || props.busy || id === NEXT_RUN
+      || event.target.closest('.wf-delete, .wf-calibrate, .wf-port, .wf-tab-chip')) return
   const p = chartPoint(event)
   // the pointer is captured only once the box moves: captured at once, a plain click would
   // go to the chart rather than the box
@@ -906,12 +978,42 @@ function onDropNew(event) {
 // also fires two clicks) is what loads a step, so a click loads nothing.
 const picked = ref(null)
 
+// "?" beside the zoom: how to use the chart, until a click elsewhere
+const helpOpen = ref(false)
+const helpButton = ref(null)
+const helpPanel = ref(null)
+function onHelpOutside(event) {
+  if (helpOpen.value && !helpPanel.value?.contains(event.target)
+      && !helpButton.value?.contains(event.target)) helpOpen.value = false
+}
+onMounted(() => document.addEventListener('pointerdown', onHelpOutside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onHelpOutside))
+
+// The colour key's categories this chart draws (WorkflowKey shows only these): the boxes'
+// colours, folded or not, the origin boxes', the model's, and a failed step's mark.
+const keyCategories = computed(() => {
+  const on = new Set()
+  for (const b of boxes.value) {
+    on.add(classOf(b.step))
+    if (isFailed(b.step)) on.add('failed')
+  }
+  for (const ob of originBoxes.value) on.add(ORIGIN_CLASS[ob.origin.mark] ?? 'analysis')
+  if (modelBox.value) on.add('inherited')
+  if (props.runTab && props.steps.some((st) => st.id === props.editing)) on.add('tab')
+  if (props.runTab && boxes.value.some((b) => b.step.placeholder
+      || (b.step.draft && b.step.id === props.editing))) on.add('next')
+  return [...on].sort()
+})
+watch(keyCategories, (ks) => emit('key', ks), { immediate: true })
+
 /** A click on a box selects it, unless the box was just moved. */
 function onBoxClick(step) {
   if (justMoved) {
     justMoved = false
     return
   }
+  if (step.placeholder) return
+  selectedArrow.value = null
   if (step.draft) {
     openBox(step)
   } else {
@@ -943,6 +1045,12 @@ function boxStyle(b) {
 /** Whether a step failed: its state, or an error kept from its last run. */
 function isFailed(step) {
   return !step.draft && (props.states[step.id] === 'failed' || !!props.results[step.id]?.error)
+}
+
+/** The open tab's chip: in the box's bottom-right corner, moving with it. */
+function chipStyle(b) {
+  const st = boxStyle(b)
+  return { left: `${parseFloat(st.left) + W}px`, top: `${parseFloat(st.top) + H}px` }
 }
 
 /** A failed step's badge: centred on its box's top-right corner (outside the box, which clips). */
@@ -977,7 +1085,8 @@ function onPortDown(event, id) {
 
 function nodeUnder(event) {
   const el = document.elementFromPoint?.(event.clientX, event.clientY)
-  return el?.closest?.('[data-node]')?.getAttribute('data-node') ?? null
+  const id = el?.closest?.('[data-node]')?.getAttribute('data-node') ?? null
+  return id === NEXT_RUN ? null : id
 }
 
 /** An arrow goes left to right only: into a box in a column right of its source's. */
@@ -1006,6 +1115,7 @@ const panning = ref(null) // {x, y, left, top, id} while the chart is held
 
 function onPanStart(event) {
   if (event.button !== 0 || event.target.closest('.wf-node, .wf-hit, .wf-figure, .wf-origin, .wf-port, .wf-summary, .wf-fold')) return
+  selectedArrow.value = null
   const el = pan.value
   panning.value = { x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop,
                     id: event.pointerId }
@@ -1056,6 +1166,12 @@ const far = computed(() => scale.value < FAR_SCALE)
 function clampScale(s) {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s))
 }
+/** Where the chart drawn at `s` starts in the pane: centred (by .wf-sizer's auto margins)
+    along an axis it is shorter than the pane on, else at 0. */
+function inset(el, s) {
+  return { x: Math.max(0, (el.clientWidth - width.value * s) / 2),
+           y: Math.max(0, (el.clientHeight - height.value * s) / 2) }
+}
 /** Zoom to `next`, keeping the chart point under (cx, cy) -- pan-relative pixels -- in place. */
 function zoomTo(next, cx, cy) {
   const el = pan.value
@@ -1066,29 +1182,49 @@ function zoomTo(next, cx, cy) {
   }
   const x = cx ?? el.clientWidth / 2
   const y = cy ?? el.clientHeight / 2
-  const px = (el.scrollLeft + x) / scale.value
-  const py = (el.scrollTop + y) / scale.value
+  const from = inset(el, scale.value)
+  const px = (el.scrollLeft + x - from.x) / scale.value
+  const py = (el.scrollTop + y - from.y) / scale.value
   scale.value = s
-  el.scrollLeft = px * s - x
-  el.scrollTop = py * s - y
+  const to = inset(el, s)
+  const scroll = () => {
+    el.scrollLeft = px * s + to.x - x
+    el.scrollTop = py * s + to.y - y
+  }
+  scroll()
+  // once the sizer has its new size: zooming in, the old one would clamp the scroll
+  nextTick(scroll)
 }
-/** Fit: the whole chart in view, never drawn larger than life. */
+/** Fit: the whole chart in view and centred, as large as the pane allows (within the zoom's
+    limits), so a small chart is zoomed in to fill the pane. */
 function fit() {
   const el = pan.value
   if (!el?.clientWidth || !el?.clientHeight) return // not laid out (hidden, or jsdom)
-  scale.value = clampScale(Math.min(1, el.clientWidth / width.value, el.clientHeight / height.value))
-  el.scrollLeft = 0
-  el.scrollTop = 0
+  scale.value = clampScale(Math.min(el.clientWidth / width.value, el.clientHeight / height.value))
+  const home = () => {
+    el.scrollLeft = 0
+    el.scrollTop = 0
+  }
+  home()
+  nextTick(home)
 }
 function zoomBy(factor) {
   zoomTo(scale.value * factor)
 }
-/** Ctrl/⌘ + wheel (and a trackpad pinch, which arrives as one) zooms about the pointer. */
+/** Ctrl/⌘ + wheel (and a trackpad pinch, which arrives as one) zooms about the pointer; a
+    plain wheel or two-finger scroll pans the chart, both ways (Shift turns a wheel sideways). */
 function onWheel(event) {
-  if (!event.ctrlKey && !event.metaKey) return
   event.preventDefault()
-  const r = pan.value.getBoundingClientRect()
-  zoomTo(scale.value * Math.exp(-event.deltaY * 0.002), event.clientX - r.left, event.clientY - r.top)
+  const el = pan.value
+  if (event.ctrlKey || event.metaKey) {
+    const r = el.getBoundingClientRect()
+    zoomTo(scale.value * Math.exp(-event.deltaY * 0.002), event.clientX - r.left, event.clientY - r.top)
+    return
+  }
+  const k = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientHeight : 1
+  const [dx, dy] = event.shiftKey && !event.deltaX ? [event.deltaY, 0] : [event.deltaX, event.deltaY]
+  el.scrollLeft += dx * k
+  el.scrollTop += dy * k
 }
 onMounted(() => nextTick(fit))
 watch(
@@ -1122,6 +1258,7 @@ const ADD_WORDS = { cell: 'Add a step to this column', gap: 'Add a step in a new
 function menuItems(event) {
   const id = event.target.closest?.('[data-node]')?.getAttribute('data-node')
   const step = id ? byId.value[id]?.step : null
+  if (step?.placeholder) return []
   if (step?.draft) {
     return [
       { id: 'configure', label: 'Configure', icon: 'pi pi-cog', act: () => openBox(step) },
@@ -1133,6 +1270,10 @@ function menuItems(event) {
     const noRun = props.busy || !props.canRun
     return [
       { id: 'edit', label: 'Edit settings', icon: 'pi pi-pencil', act: () => openBox(step) },
+      ...(kindOf(step) === 'reduction' ? [{ id: 'calibrate', label: 'Calibrate these',
+        icon: 'pi pi-arrow-right', disabled: props.busy,
+        title: 'A calibration box right of it, fitting only the parameters it keeps',
+        act: () => emit('calibrate-reduction', step.id) }] : []),
       { id: 'run-only', label: 'Run only this step', icon: 'pi pi-play', disabled: noRun,
         act: () => emit('run-only', step.id) },
       { id: 'run-from', label: 'Run from here', icon: 'pi pi-forward', disabled: noRun,
@@ -1147,7 +1288,19 @@ function menuItems(event) {
         act: () => emit('delete', step.id) },
     ]
   }
-  // another box or an arrow has its own clicks; empty space adds a step where a drop would
+  // an arrow drawn between steps: change it, or remove it (it is selected, so it is lit)
+  const hit = event.target.closest?.('.wf-hit')
+  const edge = hit ? edges.value.find((e) => e.id === hit.getAttribute('data-edge')) : null
+  if (edge) {
+    if (edge.folded || !editable(edge)) return []
+    selectedArrow.value = { from: edge.from, to: edge.to }
+    return [
+      { id: 'edit-arrow', label: 'Edit…', icon: 'pi pi-pencil', act: () => editEdge(edge) },
+      { id: 'remove-arrow', label: 'Remove', icon: 'pi pi-trash', danger: true, disabled: props.busy,
+        title: 'Stop passing everything along this arrow', act: () => removeArrow(edge.from, edge.to) },
+    ]
+  }
+  // another box has its own clicks; empty space adds a step where a drop would
   if (event.target.closest?.('.wf-box, .wf-hit, .wf-port')) return []
   const p = chartPoint(event)
   const zone = zoneAt(p.x, p.y)
@@ -1182,6 +1335,20 @@ function onMenuKey(event) {
   if (event.key === 'Escape') closeMenu()
 }
 
+/** The chip's menu, under the chip: a new step instead, or the step's settings. */
+function onChip(event, step) {
+  const r = wrap.value.getBoundingClientRect()
+  const c = event.currentTarget.getBoundingClientRect()
+  menu.value = { x: c.left - r.left, y: c.bottom - r.top + 2, items: [
+    { id: 'new-step-instead', label: 'Make a new step instead', icon: 'pi pi-plus',
+      disabled: props.busy, act: () => emit('new-step-instead') },
+    { id: 'open-settings', label: 'Open its settings', icon: 'pi pi-cog', act: () => openBox(step) },
+  ] }
+  window.addEventListener('pointerdown', onAwayDown, true)
+  window.addEventListener('keydown', onMenuKey, true)
+  nextTick(() => menuEl.value?.querySelector('button:not([disabled])')?.focus())
+}
+
 function choose(item) {
   if (item.disabled) return
   closeMenu()
@@ -1193,32 +1360,59 @@ onBeforeUnmount(closeMenu)
 
 <template>
   <div ref="wrap" class="wf-chart-wrap" data-testid="workflow-diagram">
-    <!-- above the chart, not in its header row: there they covered the last column's header,
-         and were scaled with the chart -->
-    <div v-if="Object.keys(foldKeys).length" class="wf-fold-all">
-      <button type="button" class="wf-fold" data-testid="workflow-fold-all"
-              title="Fold every column of two boxes or more into one box" @click.stop="foldAll">Collapse all</button>
-      ·
-      <button type="button" class="wf-fold" data-testid="workflow-unfold-all"
-              title="Show every folded column's boxes" @click.stop="unfoldAll">Expand all</button>
+    <!-- one row above the chart, not in its header row (there they covered the last column's
+         header, and were scaled with the chart): the host's tools for the picked step on the
+         left; folding, zoom and how to use the chart on the right -->
+    <div class="wf-chart-bar">
+      <div class="wf-chart-bar-host"><slot name="bar" /></div>
+      <div v-if="Object.keys(foldKeys).length" class="wf-fold-all">
+        <button type="button" class="wf-fold" data-testid="workflow-fold-all"
+                title="Fold every column of two boxes or more into one box" @click.stop="foldAll">Collapse all</button>
+        ·
+        <button type="button" class="wf-fold" data-testid="workflow-unfold-all"
+                title="Show every folded column's boxes" @click.stop="unfoldAll">Expand all</button>
+      </div>
+      <div class="wf-zoom" role="toolbar" aria-label="Zoom">
+        <button type="button" title="Zoom out" aria-label="Zoom out"
+          data-testid="workflow-zoom-out" @click="zoomBy(1 / 1.2)"><i class="pi pi-minus" /></button>
+        <button type="button" class="wf-zoom-pct" title="Actual size" data-testid="workflow-zoom-reset"
+          @click="zoomTo(1)">{{ zoomPercent }}</button>
+        <button type="button" title="Zoom in" aria-label="Zoom in"
+          data-testid="workflow-zoom-in" @click="zoomBy(1.2)"><i class="pi pi-plus" /></button>
+        <button type="button" class="wf-zoom-fit" title="Show the whole workflow" data-testid="workflow-zoom-fit"
+          @click="fit"><svg class="wf-fit-icon" width="14" height="14" viewBox="0 0 14 14" fill="none"
+            stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M1 5V1h4M9 1h4v4M13 9v4H9M5 13H1V9" /></svg> Fit</button>
+        <button
+          ref="helpButton"
+          type="button"
+          class="wf-help-toggle"
+          title="How to use the workflow"
+          aria-label="How to use the workflow"
+          :aria-expanded="helpOpen"
+          data-testid="workflow-help-toggle"
+          @click="helpOpen = !helpOpen"
+        ><i class="pi pi-question-circle" /></button>
+      </div>
+      <div v-if="helpOpen" ref="helpPanel" class="wf-help-pop" role="note" data-testid="workflow-help">
+        <ul>
+          <li>Drag or scroll the workflow to move along it; Ctrl/⌘ + scroll, a pinch or the buttons zoom.</li>
+          <li>Click a step to select it; double-click to open it and see its results (Details there changes its settings).</li>
+          <li>Drag a step to move it; drag from its right-hand handle onto another to draw an arrow.</li>
+          <li>Click an arrow to select it, double-click it to change what it passes; right-click it, or press Delete on it selected, to remove it.</li>
+          <li>Right-click a step to run, copy, rename or delete it, or empty space in a column to add a step.</li>
+          <li>Double-click a stage's name to rename it.</li>
+        </ul>
+      </div>
     </div>
-    <div class="wf-zoom" role="toolbar" aria-label="Zoom">
-      <button type="button" title="Zoom out" aria-label="Zoom out"
-        data-testid="workflow-zoom-out" @click="zoomBy(1 / 1.2)"><i class="pi pi-minus" /></button>
-      <button type="button" class="wf-zoom-pct" title="Actual size" data-testid="workflow-zoom-reset"
-        @click="zoomTo(1)">{{ zoomPercent }}</button>
-      <button type="button" title="Zoom in" aria-label="Zoom in"
-        data-testid="workflow-zoom-in" @click="zoomBy(1.2)"><i class="pi pi-plus" /></button>
-      <button type="button" class="wf-zoom-fit" title="Show the whole workflow" data-testid="workflow-zoom-fit"
-        @click="fit"><svg class="wf-fit-icon" width="14" height="14" viewBox="0 0 14 14" fill="none"
-          stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-          <path d="M1 5V1h4M9 1h4v4M13 9v4H9M5 13H1V9" /></svg> Fit</button>
-    </div>
+    <!-- the chart's canvas: it fills the room left, and the host's overlay (the colour key)
+         sits in its corner rather than over a strip of the chart -->
+    <div class="wf-stage">
     <div
       ref="pan"
       class="wf-pan"
       :class="{ panning: !!panning }"
-      title="Drag to move along the chart"
+      title="Drag to move along the workflow"
       data-testid="workflow-pan"
       @pointerdown="onPanStart"
       @pointermove="onPanMove"
@@ -1314,13 +1508,14 @@ onBeforeUnmount(closeMenu)
             :d="e.d"
             class="wf-hit"
             :data-testid="`workflow-edge-${e.from}-${e.to}`"
+            :data-edge="e.id"
             @mouseenter="hovered = e.id"
             @mouseleave="hovered = null"
             @click.stop="onEdgeClick(e)"
             @dblclick.stop="onEdgeDblclick(e)"
           >
             <title v-if="e.folded">{{ e.from }} → {{ e.to }}: arrows to or from a folded stage. Click its box to show them.</title>
-            <title v-else>{{ e.from }} → {{ e.to }}: {{ LONG_WORDS[e.key] ?? e.key }}.{{ e.kind === 'pending' ? ' Waiting for the new step to run.' : ' Click to see what passes.' }}{{ DRAWN.includes(e.key) && (e.kind === 'step' || e.kind === 'pending') ? ' Double-click to change it.' : '' }}</title>
+            <title v-else>{{ e.from }} → {{ e.to }}: {{ LONG_WORDS[e.key] ?? e.key }}.{{ e.kind === 'pending' ? ' Waiting for the new step to run.' : '' }}{{ editable(e) ? ' Click to select it, double-click to change it; right-click or Delete removes it.' : (e.kind === 'pending' ? '' : ' Click to see what passes.') }}</title>
           </path>
         </g>
       </svg>
@@ -1344,7 +1539,9 @@ onBeforeUnmount(closeMenu)
         :class="ORIGIN_CLASS[ob.origin.mark] ?? 'analysis'"
         :style="{ left: `${ob.x}px`, top: `${ob.y}px`, width: `${W}px`, height: `${H}px` }"
         :title="ob.origin.values.map((v) => `${v.name} = ${v.value}${v.note ? `: ${v.note}` : ''}${
-          v.calibrated_by?.length ? ` (calibrated in ${v.calibrated_by.join(', ')})` : ''}`).join('\n')"
+          v.use ? ` (${v.use})` : `${
+            v.calibrated_by?.length ? ` (calibrated in ${v.calibrated_by.join(', ')})` : ''}${
+            v.estimated_by?.length ? ` (estimated in ${v.estimated_by.join(', ')})` : ''}`}`).join('\n')"
         :data-testid="`workflow-origin-${ob.origin.mark}`"
         @click="emit('origin', ob.origin.id)"
       >
@@ -1400,13 +1597,16 @@ onBeforeUnmount(closeMenu)
         @click="onBoxClick(b.step)"
         @dblclick="b.step.draft ? (b.step.on_target && !b.step.action && emit('setup-sweep', b.step.id)) : emit('open', b.step.id)"
       >
-        <template v-if="b.step.draft">
+        <template v-if="b.step.placeholder">
+          <div class="wf-row1"><strong class="wf-id">New step</strong></div>
+        </template>
+        <template v-else-if="b.step.draft">
           <div class="wf-row1">
             <strong class="wf-id">{{ b.step.id }}</strong>
             <button
               class="wf-delete pi pi-trash"
               type="button"
-              title="Take this new step off the chart"
+              title="Take this new step off the workflow"
               :disabled="busy"
               :data-testid="`workflow-delete-${b.step.id}`"
               @click.stop="emit('delete-draft', b.step.id)"
@@ -1418,7 +1618,6 @@ onBeforeUnmount(closeMenu)
           </div>
           <div class="wf-tag">
             {{ draftWords(b.step)[1] }}
-            <span v-if="b.step.id === editing" class="wf-badge" title="the next run makes this step">next run</span>
           </div>
         </template>
         <template v-else>
@@ -1447,7 +1646,17 @@ onBeforeUnmount(closeMenu)
             :title="results[b.step.id].warning"
             :data-testid="`workflow-step-warning-${b.step.id}`"
           >⚠ {{ results[b.step.id].warning.split(' ')[0] }}</span>
-          <span v-if="b.step.id === editing" class="wf-badge" title="the next run changes this step">next run</span>
+          <button
+            v-if="kindOf(b.step) === 'reduction'"
+            class="wf-calibrate"
+            type="button"
+            title="A calibration box right of it, fitting only the parameters it keeps"
+            :disabled="busy"
+            :data-testid="`workflow-calibrate-${b.step.id}`"
+            @pointerdown.stop
+            @click.stop="emit('calibrate-reduction', b.step.id)"
+            @dblclick.stop
+          >Calibrate these →</button>
           <span v-if="doomed.includes(b.step.id)" class="wf-badge danger" title="a delete waiting for a confirmation would delete it">deleted?</span>
         </div>
         <div
@@ -1459,7 +1668,31 @@ onBeforeUnmount(closeMenu)
         </template>
       </div>
       <!-- beside the box, not in it: the box clips its text, and the handle sits on its edge -->
+      <!-- over the box's bottom-right corner, inside it so it touches no neighbour (the box
+           itself clips, and hides its tag zoomed out): ✎ the step the open tab's Run changes,
+           + the new step it makes; the tab is named in the tooltip -->
+      <button
+        v-if="b.step.id === editing && runTab && !b.step.draft"
+        type="button"
+        class="wf-tab-chip"
+        :style="chipStyle(b)"
+        :title="chipTitle"
+        aria-haspopup="menu"
+        :data-testid="`workflow-tab-chip-${b.step.id}`"
+        @pointerdown.stop
+        @click.stop="onChip($event, b.step)"
+        @dblclick.stop
+      >✎</button>
       <span
+        v-else-if="runTab && (b.step.placeholder || b.step.id === editing)"
+        class="wf-tab-chip wf-tab-label"
+        :style="chipStyle(b)"
+        :title="nextRunWords"
+        aria-label="New step"
+        data-testid="workflow-next-run-label"
+      >+</span>
+      <span
+        v-if="!b.step.placeholder"
         class="wf-port"
         title="Drag to another step to pass results"
         :style="portStyle(b)"
@@ -1575,6 +1808,8 @@ onBeforeUnmount(closeMenu)
     </div>
     </div>
     </div>
+    <div v-if="$slots.overlay" class="wf-overlay"><slot name="overlay" /></div>
+    </div>
     <ul
       v-if="menu"
       ref="menuEl"
@@ -1652,29 +1887,88 @@ onBeforeUnmount(closeMenu)
 .wf-menu button.danger {
   color: var(--p-red-600, #c8372d);
 }
-/* the chart moves by dragging it (and by a trackpad or wheel), with thin scroll bars to say
-   there is more; its height is capped so the key, help and run controls stay in view */
+/* a canvas: the chart takes the room left below the controls (a host in a flex column gives
+   the wrap its height), moves by dragging it or by a wheel or trackpad, and has no scroll
+   bars (still scrollable, so panning, zoom and scrollIntoView keep working) */
+.wf-chart-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.wf-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 16rem;
+}
 .wf-pan {
+  position: absolute;
+  inset: 0;
+  /* a flex box, so the chart's auto margins centre it while it is smaller than the pane */
+  display: flex;
   overflow: auto;
-  max-height: 65vh;
-  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
+.wf-pan::-webkit-scrollbar {
+  display: none;
+}
 .wf-sizer {
   position: relative;
+  flex: none;
+  margin: auto;
+}
+/* the host's overlay (the colour key): a card in the canvas's bottom-left corner */
+.wf-overlay {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 6;
+  max-width: min(34rem, calc(100% - 16px));
 }
 .wf-chart {
   transform-origin: 0 0;
 }
 /* a row of its own above the chart, so it covers nothing */
+.wf-chart-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  /* the height of the picked step's tools, so picking one does not move the chart */
+  min-height: 2.25rem;
+  margin-bottom: 2px;
+}
+.wf-chart-bar-host {
+  flex: 1;
+  min-width: 0;
+}
+.wf-help-pop {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 20;
+  max-width: 26rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--p-content-border-color, #444);
+  border-radius: 6px;
+  background: var(--p-content-background, #1e1e1e);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 25%);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+.wf-help-pop ul {
+  margin: 0;
+  padding-left: 1rem;
+}
 .wf-zoom {
   display: flex;
   justify-content: flex-end;
   align-items: center;
   gap: 2px;
-  margin-bottom: 4px;
   font-size: 0.75rem;
 }
 .wf-zoom button {
@@ -1707,6 +2001,7 @@ onBeforeUnmount(closeMenu)
 .wf-far .wf-tag,
 .wf-far .wf-num,
 .wf-far .wf-delete,
+.wf-far .wf-calibrate,
 .wf-far .wf-edge-label {
   display: none;
 }
@@ -2127,6 +2422,36 @@ onBeforeUnmount(closeMenu)
   color: var(--p-text-color, #ddd);
   background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 30%, transparent);
 }
+.wf-tab-chip {
+  --wf-chip-k: max(var(--wf-scale, 1), 0.5);
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  width: calc(18px / var(--wf-chip-k));
+  height: calc(18px / var(--wf-chip-k));
+  transform: translate(calc(-100% - 5px), calc(-100% - 5px));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 35%, var(--p-content-background, #1e1e1e));
+  color: var(--p-text-color, #ddd);
+  font: inherit;
+  font-size: calc(11px / var(--wf-chip-k));
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wf-tab-label {
+  cursor: default;
+  pointer-events: none;
+}
+.wf-tab-chip:hover {
+  background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 50%, transparent);
+}
 .wf-badge.warn {
   background: color-mix(in srgb, #d29922 40%, transparent);
 }
@@ -2180,6 +2505,21 @@ onBeforeUnmount(closeMenu)
   opacity: 1;
   color: var(--hand);
 }
+.wf-calibrate {
+  border: 1px solid var(--chosen);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9em;
+  padding: 0 0.35rem;
+  margin-left: 0.3rem;
+  cursor: pointer;
+}
+.wf-calibrate:hover:not(:disabled) {
+  background: var(--chosen);
+  color: #fff;
+}
 .wf-dot {
   width: 8px;
   height: 8px;
@@ -2214,7 +2554,6 @@ onBeforeUnmount(closeMenu)
   display: flex;
   justify-content: flex-end;
   gap: 0.3rem;
-  margin-bottom: 0.2rem;
   color: var(--p-text-muted-color, #888);
   font-size: 0.72rem;
 }

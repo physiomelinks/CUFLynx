@@ -135,6 +135,20 @@ describe('EditObsDataDialog', () => {
     expect(editor(wrapper).props('getValue')('m/k')).toBe(2)
   })
 
+  it('keeps an alias the document names as the variable it is connected to (#355)', async () => {
+    const study = structuredClone(STUDY_OBS)
+    study.protocol_info.params_to_change = { 'c/k': [[3]] }
+    getObsDataDocument.mockResolvedValue(study)
+    const wrapper = mountDialog({
+      modelVariables: { ...MODEL_VARIABLES, aliases: { 'c/k': 'm/k', 'unused/x': 'm/x' } },
+    })
+    await flushPromises()
+    const variables = Object.fromEntries(editor(wrapper).props('variables').map((v) => [v.name, v]))
+    expect(variables['c/k']).toEqual({ name: 'c/k', kind: 'constant', unit: 'per_second', value: 2 })
+    expect(variables['unused/x']).toBeUndefined()
+    expect(editor(wrapper).props('getValue')('c/k')).toBe(2)
+  })
+
   it('saves the edited document whole, as a dated copy, and says so', async () => {
     const wrapper = mountDialog()
     await flushPromises()
@@ -218,6 +232,22 @@ describe('EditObsDataDialog', () => {
       ...STUDY_OBS,
       data_items: [{ ...STUDY_OBS.data_items[0], data_reference: 'Smith et al. 2020, Fig. 3' }],
       prediction_items: [{ variable: 'm/y', unit: 'dimensionless', experiment_idx: 0, data_reference: 'doi:10.1000/xyz' }],
+    })
+    const wrapper = mountDialog()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="eo-problems"]').exists()).toBe(false)
+    expect(saveButton(wrapper).attributes('disabled')).toBeUndefined()
+  })
+
+  it('saves a series whose values are in files, as Add from dataset writes it', async () => {
+    getObsDataDocument.mockResolvedValue({
+      ...STUDY_OBS,
+      data_items: [{
+        data_item_name: 'x_trace', data_type: 'series', operands: ['environment/time', 'm/x'],
+        unit: 'dimensionless', weight: 1, std: 0.5, obs_dt: 0.1,
+        t_path: '/out/series/case_sw0_t.npy', value_path: '/out/series/case_sw0_v.npy',
+        experiment_idx: 0, subexperiment_idx: 0, plot_type: 'series',
+      }],
     })
     const wrapper = mountDialog()
     await flushPromises()

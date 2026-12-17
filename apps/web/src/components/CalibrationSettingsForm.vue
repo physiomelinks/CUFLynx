@@ -22,6 +22,8 @@ const props = defineProps({
   // False when no MPI launcher is available: cores>1 would silently run on one
   // core, so mark the Cores field invalid.
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores: what a run uses when this form's Cores is left blank.
+  globalCores: { type: Number, default: 1 },
   // The settings of a workflow step rather than of a run: no start point and no cores.
   forStep: { type: Boolean, default: false },
   // Settings to start from (applySettings), applied before the form first renders.
@@ -45,7 +47,8 @@ const settings = reactive({
   // 'current' (the user's current slider values, #65), or 'best_fit' (the previous
   // completed calibration's best fit, so a stopped run can be continued, #83).
   start_from: 'model',
-  num_cores: 1,
+  // Cores override (mpiexec -n N); null: the top bar's Cores (the server resolves it).
+  num_cores: null,
   // No dt: a run that names none is given the engine's (Settings, or a study's
   // user_inputs), server-side. A literal here overrode both with 0.01.
   DEBUG: false,
@@ -120,7 +123,7 @@ const settingItems = computed(() => [
 
 /** Whether a setting differs from its default (a CA option's, its DEBUG one when on). */
 function settingChanged(item) {
-  if (item.own) return false
+  if (item.own) return item.name === 'num_cores' && settings.num_cores != null
   return differs(optionValues[item.name], currentDefault(item, settings.DEBUG))
 }
 // Multi-start methods draw their own starting points by sampling (schema signal:
@@ -238,7 +241,7 @@ function applySettings(values) {
 
 // cores>1 only runs with an MPI launcher available; otherwise invalid (the panel blocks).
 const coresInvalid = computed(
-  () => !props.forStep && !props.mpiexecAvailable && Number(settings.num_cores) > 1,
+  () => !props.forStep && !props.mpiexecAvailable && Number(settings.num_cores ?? props.globalCores) > 1,
 )
 
 watch([settings, optionValues], () => emit('change', buildSettings()), {
@@ -300,6 +303,7 @@ defineExpose({ applySettings, buildSettings, coresInvalid, settings, optionValue
               :min="1"
               :max="64"
               size="small"
+              :placeholder="`${globalCores} (top bar)`"
               :invalid="coresInvalid"
               data-testid="calib-cores"
             />

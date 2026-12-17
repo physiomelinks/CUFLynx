@@ -27,6 +27,29 @@ const workflow = {
 }
 
 describe('WorkflowStepPrep', () => {
+  it("offers the target's module versions no step uses, after the workflow's models (#632)", async () => {
+    const KATP = { module_type: 'Katp_SS', version: 'Katp', parameterisation: 'Katp_SS' }
+    const targetModules = [
+      // a step's model, its keys in another order: one box, still used by the steps
+      { model: { parameterisation: 'krapivinsky1998', module_type: 'i_K1', version: 'v1' }, instances: ['Kir'] },
+      { model: KATP, instances: ['Katp'] },
+    ]
+    const prep = mount(WorkflowStepPrep, { props: { workflow, stepKinds: ['calibration'], targetModules },
+      attachTo: document.body })
+    const models = prep.find('[data-testid="workflow-prep-models"]')
+    await models.trigger('click')
+    const options = prep.findAll('[data-testid="workflow-prep-models-list"] .sp-option')
+    expect(options.map((o) => o.find('.sp-title').text())).toEqual(
+      ['enterocyte_module_array.csv', 'i_K1 · krapivinsky1998', 'Katp_SS · Katp_SS'])
+    expect(options[1].text()).toContain('used by kir, kir_again')
+    expect(options[2].text()).toContain('in the target as Katp · no step yet')
+    await options[2].trigger('click')
+    const data = { setData: vi.fn(), effectAllowed: '' }
+    await models.trigger('dragstart', { dataTransfer: data })
+    expect(data.setData).toHaveBeenCalledWith('application/x-cuflynx-new-step', JSON.stringify({ model: KATP }))
+    prep.unmount()
+  })
+
   it('drop-downs drawn as the boxes they give; the chosen box drags from the drop-down', async () => {
     const prep = mount(WorkflowStepPrep, { props: { workflow, stepKinds: ['calibration', 'set'] },
       attachTo: document.body })
@@ -112,7 +135,7 @@ describe('WorkflowStepPrep', () => {
     expect(combine.attributes('title')).toContain(reason)
     const sweep = prep.find('[data-testid="workflow-prep-option-action:sweep"]')
     expect(sweep.find('.sp-reason').exists()).toBe(false)
-    expect(sweep.attributes('title')).toContain('drag it straight onto the chart')
+    expect(sweep.attributes('title')).toContain('drag it straight onto the workflow')
     // the chosen action's box shows what it does
     await sweep.trigger('click')
     expect(prep.find('[data-testid="workflow-prep-actions"]').text()).toContain('over ranges of parameters')
@@ -156,7 +179,7 @@ describe('WorkflowStepPrep', () => {
 })
 
 describe('WorkflowDraftChoice', () => {
-  it("offers the tabs that make steps, a simulation, and choosing parameters (waiting for CA)", async () => {
+  it('offers the tabs that make steps and a simulation', async () => {
     const c = mount(WorkflowDraftChoice, { props: { draft: { id: 'new-1', model: KIR },
       panels: ['calibration', 'uq', 'nope'], modelWords: 'i_K1 · krapivinsky1998' }, global: { stubs } })
     expect(c.text()).toContain('What should new-1 do?')
@@ -164,7 +187,7 @@ describe('WorkflowDraftChoice', () => {
     await c.find('[data-testid="workflow-draft-choice-uq"]').trigger('click')
     await c.find('[data-testid="workflow-draft-choice-simulation"]').trigger('click')
     expect(c.emitted('choose')).toEqual([[{ panel: 'uq' }], [{ simulation: true }]])
-    expect(c.find('.dc-item.hand').attributes('disabled')).toBeDefined()
+    expect(c.find('.dc-item.hand').exists()).toBe(false)
   })
 })
 

@@ -70,6 +70,34 @@ def test_flattened_metadata_matches_the_reference_flat_model(requires_simulation
     assert sorted(flat_meta.params) == sorted(ref_meta.params)
 
 
+def test_flatten_clears_the_ids_two_imported_files_share(requires_simulation, tmp_path):
+    """#635: modules annotated alike (PhLynx gives each file's variables b4da55, b4da56, …)
+    flatten to one model that Myokit can read, with no duplicated id."""
+    module = """<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.cellml.org/cellml/2.0#" name="{name}_modules">
+  <component name="{name}">
+    <variable name="x" units="dimensionless" initial_value="1" interface="public" id="b4da55"/>
+  </component>
+</model>
+"""
+    main = """<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.cellml.org/cellml/2.0#" xmlns:xlink="http://www.w3.org/1999/xlink" name="main">
+  <import xlink:href="a.cellml"><component component_ref="a" name="a"/></import>
+  <import xlink:href="b.cellml"><component component_ref="b" name="b"/></import>
+</model>
+"""
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.cellml").write_text(module.format(name=name))
+    (tmp_path / "main.cellml").write_text(main)
+    flat = cf.flatten_cellml(str(tmp_path / "main.cellml"))
+    assert 'id="' not in flat
+    from myokit.formats.cellml import CellMLImporter
+
+    flat_path = tmp_path / "flat.cellml"
+    flat_path.write_text(flat)
+    assert CellMLImporter().model(str(flat_path)).has_variable("a.x")
+
+
 def test_flatten_reports_missing_sister_files(requires_simulation):
     """Uploading the main model without its sisters is a clear error, not a crash
     or a silently-broken model."""
@@ -89,8 +117,13 @@ def test_upload_unflattened_bundle_flattens_and_registers(client, requires_simul
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["name"] == "CardiovascularSystem"
-    assert data["variable_count"] == 456
+    # 456 variables in 171 connected sets, each listed once (#355).
+    assert data["variable_count"] == 171
     assert len(data["odes"]) == 27
+    variables = client.get(f"/api/models/{data['model_id']}/variables").json()
+    assert len(variables["all_names"]) + len(variables["aliases"]) == 456
+    assert variables["aliases"]["aortic_root/u"] == "aortic_root_module/u"
+    assert variables["aliases"]["heart/rho"] == "parameters_global/rho"
     # what was persisted is the flattened, self-contained CellML 2.0.
     import main
     saved = (Path(main.UPLOAD_DIR) / f"{data['model_id']}.cellml").read_text()

@@ -1,7 +1,8 @@
 import { ref, computed, watch } from 'vue'
 import { figureFunction } from '../lib/workflowFigures'
-import { runTargetFor, targetAfterRun } from '../lib/workflowTarget'
+import { fixedFromEntries, runTargetFor, targetAfterRun } from '../lib/workflowTarget'
 import {
+  updateWorkflowFromArchive,
   cancelWorkflow,
   closeWorkflow,
   copyWorkflowStep,
@@ -14,14 +15,18 @@ import {
   placeWorkflowNode,
   placeWorkflowNodes,
   nameWorkflowColumn,
+  setWorkflowDescription,
   shiftWorkflowColumnNames,
   makeWorkflowSweep,
   setWorkflowValues,
   setWorkflowValueOrigin,
   calibrateWorkflowValue,
+  removeWorkflowPythonDerivation,
+  setWorkflowPythonDerivation,
   combineWorkflowSteps,
   makeWorkflowFigure,
   chooseWorkflowParameters,
+  calibrateWorkflowReduction,
   addWorkflowDraft,
   buildWorkflowTabs,
   deleteWorkflowDraft,
@@ -227,7 +232,7 @@ export function workflowTabs(described) {
     calibrates: s.calibrates ?? [],
     // CA's plan names every value a step is given ({from_step, model_name, in_step});
     // the file alone only names the steps.
-    fixedFrom: (s.fixed_from ?? []).map((f) => (typeof f === 'string' ? { from_step: f } : f)),
+    fixedFrom: fixedFromEntries(s, fileSteps).map((f) => (typeof f === 'string' ? { from_step: f } : f)),
     priorsFrom: (s.priors_from ?? []).map((p) =>
       typeof p === 'string' ? { step: p, kind: 'mvnormal' } : p,
     ),
@@ -310,15 +315,36 @@ export function anyRunEnded(now, before) {
 }
 
 /** Drives the open calibration workflow: load, tabs, run and poll. */
+/**
+ * What a workflow being opened is called: the workflow listed for its path, else its file's
+ * folder (a workflow file is always calibration_workflow.json, or <name>_calibration_workflow.json),
+ * the run directory's name, or the uploaded file's.
+ */
+export function openingName({ path = '', runDir = '', file = null }, listed = []) {
+  const found = path && listed.find((w) => w.path === path)
+  if (found?.name) return found.name
+  if (file?.name) return file.name
+  const parts = (path || runDir).split(/[\\/]/).filter(Boolean)
+  const last = parts.at(-1) ?? ''
+  if (!path) return last || 'the workflow'
+  const stem = last.replace(/_?calibration_workflow\.json$/, '')
+  return stem || parts.at(-2) || 'the workflow'
+}
+
 export function useWorkflow(options = {}) {
   const intervalMs = options.intervalMs ?? 1000
   const described = ref({ loaded: false })
   const busy = ref(false)
+  // The workflow being opened, named for the user ('enterocyte'), or '' (#585): an open takes
+  // seconds, and without a word the app looks frozen.
+  const opening = ref('')
   const error = ref('')
   const selected = ref(null)
   const view = ref(null) // the open tab's workflow_view from the server
-  // A calibration_workflow.json an imported archive carried ({filename, path}).
+  // A calibration_workflow.json an imported archive carried ({filename, path, origin?}).
   const offered = ref(null)
+  // What updating the workflow an archive was sent from did (#640), until another opens.
+  const updated = ref(null)
   // A step whose model has parameters nothing gives a value ({step_id, names}), from
   // opening its tab or from a run: a protocol in its obs_data sets them.
   const unset = ref(null)
@@ -391,19 +417,40 @@ export function useWorkflow(options = {}) {
   }
 
   async function open({ path = '', runDir = '', file = null, workingDir = '' }) {
-    const d = await guarded(() =>
-      file ? uploadWorkflow(file, workingDir) : loadWorkflow({ path, runDir, workingDir }),
-    )
+    opening.value = openingName({ path, runDir, file }, workflows.value)
+    let d
+    try {
+      d = await guarded(() =>
+        file ? uploadWorkflow(file, workingDir) : loadWorkflow({ path, runDir, workingDir }),
+      )
+    } finally {
+      opening.value = ''
+    }
     if (d) {
       described.value = d
       selected.value = null
       view.value = null
       offered.value = null
+      updated.value = null
       unset.value = null
       resetJob()
       // another workflow opened: show it, rather than the blank chart of a new one
       if (target.value.mode === 'new_workflow') target.value = { mode: 'default' }
     }
+    return d
+  }
+
+  /**
+   * Update the workflow the offered archive was sent from with the archive's changes, then
+   * open it (#640). Its description, or null (`error` says why).
+   */
+  async function updateFromOffered(workingDir) {
+    const archive = offered.value?.path
+    if (!archive) return null
+    const report = await guarded(() => updateWorkflowFromArchive(archive, workingDir))
+    if (!report) return null
+    const d = await open({ path: report.origin, workingDir })
+    if (d) updated.value = report
     return d
   }
 
@@ -427,7 +474,14 @@ export function useWorkflow(options = {}) {
   /** The working dir changed: show its study workflow, not another folder's. */
   async function followWorkingDir(dir) {
     const before = described.value?.path ?? null
-    const d = await guarded(() => postWorkingDir(dir))
+    // the server opens the folder's workflow, which takes as long as any open
+    opening.value = "the working dir's workflow"
+    let d
+    try {
+      d = await guarded(() => postWorkingDir(dir))
+    } finally {
+      opening.value = ''
+    }
     if (!d) return
     if ((d.path ?? null) !== before) {
       selected.value = null
@@ -495,12 +549,13 @@ export function useWorkflow(options = {}) {
     jobError.value = ''
   }
 
-  async function run({ fromStep = '', only = '', toStep = '', numCores = 1,
-    writeCalibrated = false } = {}) {
+  async function run({ fromStep = '', only = '', toStep = '', staleOnly = false,
+    numCores = null, writeCalibrated = false } = {}) {
     resetJob()
     jobState.value = 'running'
     try {
-      const { job_id } = await runWorkflow({ fromStep, only, toStep, numCores, writeCalibrated })
+      const { job_id } = await runWorkflow({ fromStep, only, toStep, staleOnly, numCores,
+        writeCalibrated })
       jobId = job_id
       await poll()
     } catch (e) {
@@ -537,6 +592,27 @@ export function useWorkflow(options = {}) {
       jobError.value = errorMessage(e)
     }
   }
+
+  /**
+   * Follow the run the server reports as going, when it is not the one this view follows
+   * (#612): a reload mid-run, or a run started from another tab or client. A run this view
+   * is starting (running, no job id yet) is left to run().
+   *
+   * @param {Object|null} job - The described workflow's `job` ({job_id, state, step_states,
+   *   current_step}).
+   * @returns {void}
+   */
+  function followRunning(job) {
+    if (job?.state !== 'running' || job.job_id === jobId) return
+    if (jobState.value === 'running' && !jobId) return
+    resetJob()
+    jobId = job.job_id
+    jobState.value = 'running'
+    jobStates.value = job.step_states ?? {}
+    currentStep.value = job.current_step ?? null
+    poll()
+  }
+  watch(() => described.value?.job, followRunning)
 
   // The background build of the tabs (GET /api/workflow/warm-up), polled while it builds.
   // Paused: the rest would take longer than the server builds unasked (buildTabs).
@@ -730,6 +806,8 @@ export function useWorkflow(options = {}) {
   const place = (node, col, row) => layoutEdit(() => placeWorkflowNode(node, col, row))
   const placeMany = (positions) => layoutEdit(() => placeWorkflowNodes(positions))
   const nameColumn = (col, name) => layoutEdit(() => nameWorkflowColumn(col, name))
+  // the workflow's description (its file's `description`; '' removes it)
+  const setDescription = (text) => layoutEdit(() => setWorkflowDescription(text))
   const shiftColumnNames = (fromCol) => layoutEdit(() => shiftWorkflowColumnNames(fromCol))
   const makeSweep = (form) => layoutEdit(() => makeWorkflowSweep(form))
   const setValues = (form) => layoutEdit(() => setWorkflowValues(form))
@@ -737,9 +815,26 @@ export function useWorkflow(options = {}) {
   const setValueOrigin = (form) => layoutEdit(() => setWorkflowValueOrigin(form))
   // a value of the target sent to be calibrated, from its origin box (#517)
   const calibrateValue = (form) => layoutEdit(() => calibrateWorkflowValue(form))
+  // a value of the target set by a Python derivation the user writes (Q-0337)
+  const setPythonDerivation = (form) => layoutEdit(() => setWorkflowPythonDerivation(form))
+  const removePythonDerivation = (name) => layoutEdit(() => removeWorkflowPythonDerivation(name))
   const combine = (form) => layoutEdit(() => combineWorkflowSteps(form))
   const makeFigure = (form) => layoutEdit(() => makeWorkflowFigure(form))
   const chooseParameters = (form) => layoutEdit(() => chooseWorkflowParameters(form))
+  /**
+   * An orange box's Calibrate these: a model box right of the reduction `stepId`, taking the
+   * parameters it keeps. Returns {draft, model}, or {why} when refused.
+   */
+  async function calibrateReduction(stepId) {
+    try {
+      const d = await calibrateWorkflowReduction(stepId)
+      described.value = d
+      const box = (d.layout?.drafts ?? []).find((x) => x.id === d.draft)
+      return { draft: d.draft, model: box?.model ?? null }
+    } catch (e) {
+      return { why: errorMessage(e) }
+    }
+  }
 
   async function moveStep(stepId, index) {
     const d = await guarded(() => moveWorkflowStep(stepId, index))
@@ -774,26 +869,33 @@ export function useWorkflow(options = {}) {
     place,
     placeMany,
     nameColumn,
+    setDescription,
     shiftColumnNames,
     makeSweep,
     setValues,
     setValueOrigin,
     calibrateValue,
+    setPythonDerivation,
+    removePythonDerivation,
     combine,
     makeFigure,
     chooseParameters,
+    calibrateReduction,
     described,
     loaded,
     tabs,
     name,
     provenance,
     warmUp,
+    opening,
     buildTabs,
     busy,
     error,
     selected,
     view,
     offered,
+    updated,
+    updateFromOffered,
     unset,
     jobState,
     jobStates,

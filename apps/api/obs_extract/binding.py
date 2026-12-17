@@ -49,6 +49,14 @@ _PATTERNS: dict[str, tuple[str, ...]] = {
                                   r"^i_sensed$"),
 }
 
+#: The units a patch-clamp amplifier records each measured quantity in: of two
+#: otherwise equal candidates (``I_tot`` in nA, ``I_tot_pA`` in pA) the one
+#: comparable with the recording wins.
+_RECORDED_UNITS: dict[str, tuple[str, ...]] = {
+    "measured_voltage_variable": ("millivolt", "milliv", "mv"),
+    "measured_current_variable": ("picoampere", "picoa", "pa"),
+}
+
 #: Which category each role must come from. ``params`` for anything the protocol
 #: writes to, states/algebraic for anything it reads.
 _CATEGORIES: dict[str, tuple[str, ...]] = {
@@ -112,6 +120,14 @@ class ModelBinding:
     def to_dict(self) -> dict:
         return asdict(self)
 
+    def to_config(self) -> dict:
+        """The config's ``model_binding``: the clamp switch nests its two values."""
+        data = self.to_dict()
+        data["clamp_mode_param"] = {"qname": data.pop("clamp_mode_param"),
+                                    "voltage_value": data.pop("clamp_voltage_value"),
+                                    "current_value": data.pop("clamp_current_value")}
+        return data
+
     @classmethod
     def from_dict(cls, data: dict | None) -> ModelBinding:
         data = dict(data or {})
@@ -132,9 +148,9 @@ def suggest(variables: dict | None) -> dict:
     """Ranked candidates per role, from the model's own variables.
 
     ``variables`` is the payload of ``GET /api/models/{id}/variables``:
-    ``params``, ``odes``, ``algebraic``, ``all_names``, ``units``.
+    ``params``, ``odes``, ``algebraic``, ``all_names``, ``aliases``, ``units``.
 
-    Returns ``{role: [{"qname", "score", "category"}, ...]}``, best first, so the
+    Returns ``{role: [{"qname", "score", "category", "units"}, ...]}``, best first, so the
     GUI can preselect the top candidate and still offer the rest in order. A role
     with no candidate gets an empty list rather than a guess -- there is no
     sensible default for "which variable is the membrane potential" in a model
@@ -146,18 +162,34 @@ def suggest(variables: dict | None) -> dict:
         "odes": list(variables.get("odes") or []),
         "algebraic": list(variables.get("algebraic") or []),
     }
+    units = variables.get("units") or {}
+    # A variable connected across components has several names; the one whose
+    # leaf is the variable's own name (``SN_soma_membrane/set_V``) is the one CA
+    # reads, where a flattened model's defining name may carry a suffix
+    # (``parameters/set_V_SN_soma_membrane``) that no pattern matches.
+    names_of: dict[str, list[str]] = {}
+    for alias, target in (variables.get("aliases") or {}).items():
+        names_of.setdefault(target, []).append(alias)
     out: dict[str, list[dict]] = {}
     for role, patterns in _PATTERNS.items():
         scored: list[dict] = []
         for category in _CATEGORIES[role]:
             for qname in by_category.get(category, []):
-                score = _score(qname, patterns)
-                if score is not None:
-                    scored.append({"qname": qname, "score": score,
-                                   "category": category})
-        # Best pattern first; ties broken by the shorter name, which is almost
-        # always the primary variable rather than a derived one.
-        scored.sort(key=lambda c: (c["score"], len(c["qname"])))
+                ranked = sorted(
+                    (score, len(name), name)
+                    for name in (qname, *names_of.get(qname, []))
+                    if (score := _score(name, patterns)) is not None)
+                if ranked:
+                    score, _, name = ranked[0]
+                    scored.append({"qname": name, "score": score, "category": category,
+                                   "units": units.get(name) or units.get(qname)})
+        # Best pattern first, then a variable in the units the rig records, then
+        # the shorter name, which is almost always the primary variable rather
+        # than a derived one.
+        preferred = _RECORDED_UNITS.get(role, ())
+        scored.sort(key=lambda c: (c["score"],
+                                   str(c["units"] or "").lower() not in preferred,
+                                   len(c["qname"])))
         out[role] = scored
     return out
 
@@ -193,6 +225,7 @@ def validate(binding: ModelBinding, variables: dict | None, *, stimulus_kinds=()
     """
     variables = variables or {}
     all_names = set(variables.get("all_names") or [])
+    aliases = variables.get("aliases") or {}
     params = set(variables.get("params") or [])
     states = set(variables.get("odes") or []) | set(variables.get("algebraic") or [])
     warnings: list[str] = []
@@ -201,6 +234,8 @@ def validate(binding: ModelBinding, variables: dict | None, *, stimulus_kinds=()
         qname = getattr(binding, role, None)
         if not qname:
             continue
+        # A name connected to another is checked as the one that defines it.
+        qname = aliases.get(qname, qname)
         if all_names and qname not in all_names:
             raise ObsExtractError(
                 f"{role} is bound to {qname!r}, which this model does not have.")

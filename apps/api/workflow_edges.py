@@ -138,10 +138,10 @@ def value_origins(graph_path: str | None) -> dict:
     return {"boxes": boxes, "model_counts": model_counts}
 
 
-#: the boxes ``parameter_origins`` puts the target's values in, in the chart's order: ``(id,
+#: the boxes ``parameter_origins`` puts the target's values in, in the workflow's order: ``(id,
 #: title, mark)``. A value with an origin its parameters file records is in that origin's box,
-#: calibrated by a step or not; one with none, or ``inherited``, that a step calibrates is "to
-#: be calibrated".
+#: calibrated by a step or not; one with none, or ``inherited``, that a step calibrates or a uq
+#: step estimates is "to be calibrated".
 ORIGIN_BOXES = (
     ("set_by_hand", "Values set by hand", "set_by_hand"),
     ("derived", "Values from data", "derived"),
@@ -168,16 +168,48 @@ def _set_by_steps(steps) -> dict:
     return out
 
 
+def _use(set_in, used_by, in_target, replaced_by) -> str:
+    """Where a value is set, used and replaced, in words: ``set in hand; used in fit, uq;
+    replaced by calibration in fit, estimation in uq``; ``used in c-alone but replaced in the
+    final model`` for a value the target's model does not keep (a port connection supplies it
+    there). '' where nothing is known."""
+    parts = [f"set in {', '.join(set_in)}"] if set_in else []
+    if used_by:
+        parts.append(f"used in {', '.join(used_by)}"
+                     + (" but replaced in the final model" if in_target is False else ""))
+    elif used_by is not None:
+        parts.append("used in no step" + (", and not in the final model"
+                                          if in_target is False else ""))
+    hows = {}
+    for r in replaced_by:
+        hows.setdefault(r["how"], []).append(r["step"])
+    if hows:
+        parts.append("replaced by " + ", ".join(f"{how} in {', '.join(steps)}"
+                                                 for how, steps in hows.items()))
+    return "; ".join(parts)
+
+
 def parameter_origins(plan: dict | None, steps: list | None = None) -> dict | None:
     """Every value of the target in a box by where it comes from, before any step runs, from
     CA's plan (``plan_workflow``'s ``target_values``, a module array's library values included,
     each by the origin its parameterisation records): ``{"boxes": [{id, title, mark, values:
-    [{name, value, units, note, calibrated_by, origin, data_reference, reason, source}], to}],
+    [{name, value, units, note, calibrated_by, estimated_by, origin, data_reference, reason,
+    source, set_in, used_by, in_target, replaced_by, use, derivation, constant_of}], to}],
     "model_counts": {}, "editable"}``, the shape of ``value_origins``; ``editable``: the target
     has a parameters file to record each value's origin in, or is a CellML model, which is
-    given one at its first edit (``set_value_origin``). ``to`` is the chart's model box, whose parameters hold the values, or
-    for "to be calibrated" the steps that calibrate them. None when the plan has no
-    ``target_values`` (a libcuflynx before it)."""
+    given one at its first edit (``set_value_origin``). ``derivation``: the derivation
+    whose output the value is (CA's, '' for none): its value comes from the derivation, so it
+    is in "Values from data" whatever origin its leaf records. ``constant_of``: the derivation
+    whose own parameter the value is (``derivation_<name>/<symbol>``, CA's, '' for none): it
+    can vary and be calibrated, and the derivation's outputs follow it; one with no value is an
+    obs_data input (each step's obs_data gives it), in "Values from data". ``to`` is the chart's model box, whose parameters hold the values, or
+    for "to be calibrated" the steps that calibrate or estimate them (``estimated_by``: the uq
+    steps, a libcuflynx before it has none). ``used_by``: the steps whose model uses the value,
+    ``in_target``: whether the target's model keeps it (CA's; None where it is not known, or a
+    libcuflynx before them); ``replaced_by``: ``[{step, how}]``, the steps that replace the
+    value by ``calibration``, ``estimation`` or a ``reset`` (a set step other than ``set_in``);
+    ``use`` says both in words (:func:`_use`). None when the plan has no ``target_values`` (a
+    libcuflynx before it)."""
     values = (plan or {}).get("target_values")
     if values is None:
         return None
@@ -187,35 +219,56 @@ def parameter_origins(plan: dict | None, steps: list | None = None) -> dict | No
     # it stayed "origin not recorded", at the parameters file's value, while the step set it
     set_by = _set_by_steps(steps)
     for v in values:
+        fitted_by = list(v.get("calibrated_by") or []) + list(v.get("estimated_by") or [])
         hand = set_by.get(v.get("name")) if not v.get("calibrated_by") else None
         if hand:
             v = {**v, "value": hand["value"], "origin": "set_by_hand", "reason": hand["reason"],
                  "data_reference": ""}
         origin = v.get("origin")
-        if origin in ("set_by_hand", "derived", "measured", "calibrated"):
+        # a value a derivation sets (CA names it unless the value is kept: calibrated, or set
+        # by hand where CA keeps that) takes the derivation's value, whatever its leaf records
+        derivation = (v.get("derivation") or "") if not hand else ""
+        constant_of = v.get("constant_of") or ""
+        if derivation or (constant_of and v.get("value") is None):
+            box = "derived"
+        elif origin in ("set_by_hand", "derived", "measured", "calibrated"):
             box = origin
-        elif v.get("calibrated_by"):
+        elif fitted_by:
             box = "to_calibrate"
         else:
             box = "inherited" if origin == "inherited" else "unrecorded"
         note = v.get("reason") if origin == "set_by_hand" else v.get("data_reference")
         note = note or v.get("reason") or v.get("data_reference") or ""
+        if derivation:
+            note = f"from derivation {derivation}" + (f": {note}" if note else "")
+        elif constant_of:
+            note = f"constant of derivation {constant_of}" + (f": {note}" if note else "")
         source = v.get("source") or ""
         if source:
             # a module array's value from its library: the note names the parameterisation,
             # as libcuflynx's calibrated parameters file writes it
             note = f"from {source}" + (f": {note}" if note else "")
         row = _row(v.get("name"), v.get("value"), v.get("units"), note)
+        set_in = [hand["step"]] if hand else []
+        replaced_by = ([{"step": s, "how": "calibration"} for s in v.get("calibrated_by") or []]
+                       + [{"step": s, "how": "estimation"} for s in v.get("estimated_by") or []]
+                       + [{"step": s, "how": "reset"} for s in v.get("set_by") or []
+                          if s not in set_in])
         by_box.setdefault(box, []).append(dict(
-            row, calibrated_by=list(v.get("calibrated_by") or []), origin=origin,
+            row, calibrated_by=list(v.get("calibrated_by") or []),
+            estimated_by=list(v.get("estimated_by") or []), origin=origin,
             data_reference=v.get("data_reference") or "", reason=v.get("reason") or "",
-            source=source, set_in=[hand["step"]] if hand else []))
+            source=source, set_in=set_in, used_by=v.get("used_by"),
+            in_target=v.get("in_target"), replaced_by=replaced_by,
+            use=_use(set_in, v.get("used_by"), v.get("in_target"), replaced_by),
+            derivation=derivation, constant_of=constant_of))
     boxes = []
     for box_id, title, mark in ORIGIN_BOXES:
         rows = by_box.get(box_id)
         if not rows:
             continue
-        to = ([s for s in dict.fromkeys(s for r in rows for s in r["calibrated_by"])]
+        to = ([s for s in dict.fromkeys(s for r in rows
+                                        for s in r["calibrated_by"] + r["estimated_by"])]
               if box_id == "to_calibrate" else [MODEL])
         boxes.append({"id": box_id, "title": title, "mark": mark, "values": rows, "to": to})
     # a CellML target with no parameters file is given one at its first edit (#517)

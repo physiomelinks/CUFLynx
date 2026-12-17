@@ -11,7 +11,8 @@
  * to move it,
  * delete it. "New step" puts a new box on the chart, to place and draw arrows to; the next
  * run, of whatever kind, makes it a step of that kind. Arrows are drawn from a box's handle
- * and changed by double-clicking them (WorkflowLinkEditor). Right-clicking a step runs it
+ * and changed by double-clicking them (WorkflowLinkEditor); an arrow's Remove (its right-click
+ * menu, or Delete on it selected) stops all it passes once confirmed. Right-clicking a step runs it
  * (alone or from it, through the panel's own run), changes its settings, inspects, renames (in
  * its details window)
  * or deletes it; right-clicking empty space in a column adds a step there.
@@ -37,8 +38,9 @@ import WorkflowSweepForm from './WorkflowSweepForm.vue'
 import WorkflowChooseParamsForm from './WorkflowChooseParamsForm.vue'
 import { deleteLines, revertWords } from '../lib/workflowDelete.js'
 import WorkflowDraftChoice from './WorkflowDraftChoice.vue'
-import { modelShort } from '../lib/workflowTarget'
+import { LINK_LABELS, modelShort } from '../lib/workflowTarget'
 import { stepValueNotes } from '../lib/workflowOverwrites'
+import { getWorkflowTargetModules } from '../lib/api'
 
 defineOptions({ inheritAttrs: false })
 
@@ -71,6 +73,8 @@ const props = defineProps({
   layout: { type: Object, default: null },
   linkKinds: { type: Object, default: () => ({}) },
   fixedParameters: { type: Boolean, default: false },
+  // Whether this CA takes `"fixed_from": "all"`.
+  fixedAll: { type: Boolean, default: false },
   // The chart's edits (useWorkflow): {link, unlink, place, placeMany, addDraft, makeSweep,
   // makeFigure, chooseDraft, deleteDraft, ...}, each async; '' when done, else why not
   // (addDraft: the id); figureFunctions: what a figure box can draw; openFigureScript,
@@ -93,14 +97,24 @@ const props = defineProps({
   draftPanels: { type: Array, default: () => [] },
   // The step the next run of the open panel changes (modeSummary), or null.
   editing: { type: String, default: null },
+  // the open left tab's name ("Calibration"): its chip on the step it changes
+  runTab: { type: String, default: null },
+  // whether that tab's Run makes a new step no box stands for yet (a dashed placeholder)
+  nextRunNew: { type: Boolean, default: false },
   // A delete waiting for a confirmation ({step, deleted, rewired, dropped}), or null.
   pendingDelete: { type: Object, default: null },
   busy: { type: Boolean, default: false },
+  // What the view is waiting on ("Opening enterocyte…"), shown over the chart (#585), and
+  // whether it is a workflow opening (the chart shown is the one being replaced, so it dims).
+  activity: { type: String, default: '' },
+  opening: { type: Boolean, default: false },
   running: { type: Boolean, default: false },
   // Saves a calibration step's settings from its dialog: async (step, settings) => '' when
   // done, else why not; and what the Calibration panel is given, for that dialog's form.
   saveStepSettings: { type: Function, default: null },
   calibrationDefaults: { type: Object, default: () => ({}) },
+  // async (stepId, role) => {path, content}: a step's own obs_data or params_for_id
+  readStepInput: { type: Function, default: null },
   gradientSources: { type: Array, default: () => [] },
   adAvailable: { type: Boolean, default: false },
   // A step whose details (WorkflowStepDetail) to show: a step's Details in the Workflow bar.
@@ -117,7 +131,12 @@ const emit = defineEmits([
   // New workflow put off: the open workflow is shown again
   'cancel-new-workflow',
   'new-step',
+  'new-step-instead',
   'select-step',
+  // a box clicked in the workflow: the step the left Step tab shows (App)
+  'pick',
+  // an analysis step's settings, in the Configure dialog (App)
+  'configure-step',
   'delete-step',
   'confirm-delete',
   'cancel-delete',
@@ -207,11 +226,44 @@ async function onEdit(action, ...args) {
   editError.value = props.editor ? await props.editor[action](...args) : 'editing is not available'
 }
 
+// An arrow's Remove waiting for a confirmation ({source, target, keys}), and whether it is
+// being carried out.
+const removingArrow = ref(null)
+const unlinking = ref(false)
+const removingWords = computed(() => (removingArrow.value?.keys ?? [])
+  .map((k) => LINK_LABELS[k] ?? k).join(', '))
+/** Remove the confirmed arrow: each thing it passes in turn (pending ones too), through the
+ * arrow dialog's own Stop passing this; the first refusal stops it and is shown. */
+async function confirmUnlink() {
+  const a = removingArrow.value
+  if (!a) return
+  unlinking.value = true
+  let why = props.editor ? '' : 'editing is not available'
+  for (const key of a.keys) {
+    if (why) break
+    why = await props.editor.unlink({ source: a.source, target: a.target, key })
+  }
+  unlinking.value = false
+  removingArrow.value = null
+  editError.value = why
+}
+
 // The step prep box (New step), the model box whose choice is open, and the Set values by
 // hand box whose form is open.
 const prepOpen = ref(false)
 watch(blank, (now) => {
   if (now) prepOpen.value = false
+})
+// the target's module versions, offered in the box as models to analyse alone (#632);
+// fetched each time it opens, as the target may have changed; none when CA can't say
+const targetModules = ref([])
+watch(prepOpen, async (open) => {
+  if (!open || blank.value) return
+  try {
+    targetModules.value = await getWorkflowTargetModules()
+  } catch {
+    targetModules.value = []
+  }
 })
 const choosing = ref(null)
 const setDraft = ref(null)
@@ -219,6 +271,30 @@ const setDraft = ref(null)
 const combineDraft = ref(null)
 const combineInputs = computed(() => (props.layout?.links ?? [])
   .filter((l) => l.target === combineDraft.value && l.key === 'combine_from').map((l) => l.source))
+// the combine box whose form waits for the arrow editor to close
+let pendingCombine = null
+/** How many steps are drawn into each Choose a parameter set by cost box, by id. */
+function combineInputCounts() {
+  const counts = Object.fromEntries((props.layout?.drafts ?? [])
+    .filter((d) => d.action === 'combine').map((d) => [d.id, 0]))
+  for (const l of props.layout?.links ?? []) {
+    if (l.key === 'combine_from' && l.target in counts) counts[l.target] += 1
+  }
+  return counts
+}
+// Its form opens by itself when its second input is drawn: with fewer it has nothing to
+// choose between. A box that arrives with two already (a workflow opened) does not open.
+watch(combineInputCounts, (now, before = {}) => {
+  const fresh = Object.keys(now).find((id) => now[id] >= 2 && id in before && before[id] < 2)
+  if (!fresh) return
+  if (editedArrow.value) pendingCombine = fresh
+  else combineDraft.value = fresh
+}, { immediate: true })
+watch(editedArrow, (now) => {
+  if (now || !pendingCombine) return
+  combineDraft.value = pendingCombine
+  pendingCombine = null
+})
 // the Draw figures box whose form is open
 const figureDraft = ref(null)
 // the Sweep box whose form is open
@@ -238,11 +314,17 @@ const stepById = (id) => (id ? props.steps.find((s) => s.id === id) ?? null : nu
 const editedFigureStep = computed(() => stepById(editedFigure.value))
 const editedSweepStep = computed(() => stepById(editedSweep.value))
 
+// The step kinds whose settings the Configure dialog (App) changes: the analyses a left-hand
+// tab runs. A manual reduction, set, sweep and figure step have their own forms here.
+const CONFIGURED = ['calibration', 'sensitivity', 'uq', 'emulation', 'identifiability',
+  'reduction']
+
 /**
  * Edit the settings of the step `id`: the one entry for "change this step's settings" (a
  * click on its box, and a chart menu's Edit settings). An output step opens its own form here
- * and the form's Save rewrites it in place; any other step is selected, so its panel on the
- * left opens on it (`select-step`). Returns which form opened ('figure', 'sweep') or null.
+ * and the form's Save rewrites it in place; an analysis step opens the Configure dialog
+ * (`configure-step`, App); any other step is selected, so its panel on the left opens on it
+ * (`select-step`). Returns which form opened ('figure', 'sweep') or null.
  */
 function editStep(id) {
   const step = stepById(id)
@@ -252,6 +334,7 @@ function editStep(id) {
   else if (form === 'sweep') editedSweep.value = id
   else if (form === 'set') editedSet.value = step
   else if (form === 'reduction') editedReduction.value = step
+  else if (CONFIGURED.includes(step?.kind ?? 'calibration')) emit('configure-step', id)
   else emit('select-step', id)
   return form
 }
@@ -274,6 +357,12 @@ async function onAddDraft({ col = null, row = null, shift = null, onTarget = fal
   if (shift && Object.keys(shift).length) editError.value = await props.editor.placeMany(shift)
   if (onTarget && (!action || action === 'simulate')) simulate({ id: draft })
   else if (action === 'sweep') openSweep(draft)
+  // a box with a form of its own opens it, as a click on it would; a Choose a parameter set
+  // by cost box waits for the steps drawn into it (below)
+  else if (action === 'set') setDraft.value = draft
+  else if (action === 'figure') figureDraft.value = draft
+  // a model box asks straight away what it does, as a click on it would
+  else if (model && !action) choosing.value = { id: draft, model }
   prepOpen.value = false
 }
 
@@ -293,6 +382,29 @@ function onSelectDraft(id) {
 
 // the Choose parameters form, open on the waiting box
 const choosingParams = ref(null)
+// The form opens by itself once on a box waiting for it, as soon as the study has the
+// params_for_id it chooses from; closed, the waiting message's button opens it again.
+let paramsOpenedFor = null
+watch(() => [props.reductionDraft, props.studyHasParams], ([draft, hasParams]) => {
+  if (!draft || !hasParams || draft === paramsOpenedFor) return
+  paramsOpenedFor = draft
+  choosingParams.value = draft
+}, { immediate: true })
+/** An orange box's Calibrate these: a calibration box right of it, fitting only what it keeps,
+ * opened in the Calibration tab. */
+async function calibrateReduction(stepId) {
+  editError.value = props.editor?.calibrateReduction
+    ? await props.editor.calibrateReduction(stepId) : 'editing is not available'
+}
+/** The Choose parameters form's save: the reduction made or changed, then (its Save and
+ * calibrate) a calibration of it. */
+async function saveChosenParams(form) {
+  const why = props.editor ? await props.editor.chooseParameters(form) : 'editing is not available'
+  if (why) return why
+  if (form.draft) onParamsChosen()
+  if (form.calibrate) await calibrateReduction(form.draft ?? form.stepId)
+  return ''
+}
 function onParamsChosen() {
   choosingParams.value = null
   emit('reduction-made')
@@ -304,7 +416,8 @@ function onChoose({ panel, simulation, chooseParams }) {
   if (!d) return
   if (chooseParams) emit('draft-action', { draft: d.id, model: d.model ?? null, chooseParams: true })
   else if (simulation) simulate(d)
-  else emit('draft-action', { draft: d.id, model: d.model, panel })
+  // an analysis is set up in the Configure dialog, run with the workflow or at once
+  else emit('draft-action', { draft: d.id, model: d.model, panel, configure: true })
 }
 
 /** "New step" dragged from its button onto the chart. */
@@ -336,6 +449,43 @@ const options = computed(() => {
   return listed
 })
 
+// What the picker offers below the workflows: start one, or open one from elsewhere. Picking
+// one does it and leaves the picker on the open workflow.
+const FILE_ACTIONS = [
+  { value: 'action:new', label: 'New workflow…', icon: 'pi pi-plus', testid: 'workflow-new', first: true, action: true },
+]
+// the Open ▾ menu beside the picker: a workflow from elsewhere; `act` names the panel's own
+const OPEN_ACTIONS = [
+  { act: 'openFile', label: 'Open file…', icon: 'pi pi-folder-open', testid: 'workflow-open-path' },
+  { act: 'upload', label: 'Upload…', icon: 'pi pi-upload', testid: 'workflow-upload-pick' },
+  { act: 'history', label: 'Reopen a run…', icon: 'pi pi-history', testid: 'workflow-reopen-run' },
+]
+const openMenu = ref(false)
+const openWrap = ref(null)
+function onOpenOutside(event) {
+  if (openMenu.value && !openWrap.value?.contains(event.target)) openMenu.value = false
+}
+onMounted(() => document.addEventListener('pointerdown', onOpenOutside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onOpenOutside))
+function onOpenAction(file, act) {
+  openMenu.value = false
+  file[act]()
+}
+// bumped after an action, so the picker shows the open workflow again rather than the action
+const pickKey = ref(0)
+// the colour key's categories the chart draws (WorkflowDiagram's `key`)
+const keyCategories = ref([])
+/** A pick in the picker: open that workflow, or start a new one. */
+function onPick(value) {
+  if (!value || value === props.openPath) return
+  if (!value.startsWith('action:')) {
+    emit('open-workflow', value)
+    return
+  }
+  pickKey.value++
+  if (value === 'action:new') emit('new-workflow')
+}
+
 const doomed = computed(() => props.pendingDelete?.deleted ?? [])
 const deleting = computed(() => deleteLines(props.pendingDelete))
 
@@ -344,6 +494,21 @@ const deleting = computed(() => deleteLines(props.pendingDelete))
 // pastes it (not while typing).
 const clipboard = ref(null)
 const picked = ref(null)
+
+// The step picked on the chart (a click on its box), and where it can be looked at: an
+// analysis a left-hand tab runs has its Output plots, Progress and Analysis (each opening the
+// step on that tab); every step has its details. Shown only while a step is picked, in the
+// chart's own row above it, so it takes no room.
+const VIEWS = [
+  { tab: 'plots', label: 'Output plots', icon: 'pi pi-chart-line' },
+  { tab: 'progress', label: 'Progress', icon: 'pi pi-history' },
+  { tab: 'analysis', label: 'Analysis', icon: 'pi pi-chart-bar' },
+]
+const ANALYSIS_KINDS = ['calibration', 'sensitivity', 'uq', 'emulation', 'identifiability']
+const pickedStep = computed(() => stepById(picked.value))
+// whether the picked step has plots of its own (an analysis): a step without shows only Details
+const pickedHasViews = computed(() =>
+  !!pickedStep.value && ANALYSIS_KINDS.includes(pickedStep.value.kind ?? 'calibration'))
 async function onCopy(id) {
   editError.value = props.copyStep ? await props.copyStep(id) : 'copying is not available'
 }
@@ -372,33 +537,63 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       :busy="busy"
       :run-blocked="blank || empty"
       :blank="blank"
+      :picked="pickedStep?.id ?? null"
+      :save-description="editor?.setDescription ?? null"
       @edit-input="(p) => emit('edit-input', p)"
       @pick-input="(p) => emit('pick-input', p)"
     >
-      <template #header>
-        <div class="wv-pick">
-          <Select
-            v-if="options.length"
-            :model-value="openPath"
-            :options="options"
-            option-label="label"
-            option-value="value"
-            size="small"
-            placeholder="Workflows in the working dir"
-            :disabled="busy || running"
-            data-testid="workflow-pick"
-            @update:model-value="(p) => p && p !== openPath && emit('open-workflow', p)"
-          />
+      <template #header="file">
+        <Select
+          :key="pickKey"
+          :model-value="openPath"
+          :options="[...options, ...FILE_ACTIONS]"
+          option-label="label"
+          option-value="value"
+          size="small"
+          scroll-height="24rem"
+          class="wv-pick"
+          placeholder="Open or start a workflow"
+          :disabled="busy || running"
+          data-testid="workflow-pick"
+          @update:model-value="onPick"
+        >
+          <template #option="{ option }">
+            <span
+              :class="{ 'wv-pick-action': option.action, 'wv-pick-first': option.first }"
+              :data-testid="option.testid"
+            >
+              <i v-if="option.icon" :class="option.icon" aria-hidden="true" />
+              {{ option.label }}
+            </span>
+          </template>
+        </Select>
+        <div ref="openWrap" class="wv-open">
           <Button
-            label="New workflow"
-            icon="pi pi-plus"
+            label="Open"
+            icon="pi pi-folder-open"
             size="small"
-            :outlined="target.mode !== 'new_workflow'"
+            text
+            aria-haspopup="menu"
+            :aria-expanded="openMenu"
             :disabled="running"
-            title="The next run from a panel starts a new workflow of this model"
-            data-testid="workflow-new"
-            @click="emit('new-workflow')"
-          />
+            title="Open a workflow file, upload one, or reopen a run"
+            aria-label="Open"
+            data-testid="workflow-open-menu"
+            @click="openMenu = !openMenu"
+          ><i class="pi pi-folder-open" aria-hidden="true" /> <span class="wv-label">Open</span> <i class="pi pi-chevron-down wv-caret" aria-hidden="true" /></Button>
+          <div v-if="openMenu" class="wv-open-menu" role="menu">
+            <Button
+              v-for="a in OPEN_ACTIONS"
+              :key="a.act"
+              :label="a.label"
+              :icon="a.icon"
+              size="small"
+              text
+              role="menuitem"
+              :data-testid="a.testid"
+              @click="onOpenAction(file, a.act)"
+            />
+          </div>
         </div>
       </template>
       <template #toolbar>
@@ -407,25 +602,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             label="New step"
             icon="pi pi-plus"
             size="small"
-            :outlined="target.mode !== 'new_step'"
+            outlined
             :disabled="running"
-            title="Click: choose a model box or an action box to drag onto the chart. Drag this button: a plain new step (after the target: a simulation)."
+            title="Click: choose a model box or an action box to drag onto the workflow. Drag this button: a plain new step (after the target: a simulation)."
+            aria-label="New step"
             draggable="true"
             class="wv-new-step"
             data-testid="workflow-new-step"
             @dragstart="onNewStepDragStart"
             @click="prepOpen = !prepOpen"
           />
-          <span
+          <!-- the chart's dashed box shows where the next run lands; this only says it -->
+          <i
             v-if="!blank && target.mode === 'new_step'"
-            class="wv-hint"
+            class="pi pi-hourglass wv-hint-icon"
+            :title="target.draft ? `Waiting: whatever you run next becomes ${target.draft}.`
+              : 'Waiting: whatever you run next is added as a new step.'"
             data-testid="workflow-waiting"
-          >
-            <template v-if="target.draft">
-              Waiting: whatever you run next becomes <strong>{{ target.draft }}</strong>.
-            </template>
-            <template v-else>Waiting: whatever you run next is added as a new step.</template>
-          </span>
+          />
           <i
             v-else-if="!blank"
             class="pi pi-info-circle wv-hint-icon"
@@ -457,6 +651,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           v-if="prepOpen"
           :workflow="blank ? blankWorkflow : ($attrs.described?.workflow ?? null)"
           :step-kinds="stepKinds"
+          :target-modules="blank ? [] : targetModules"
           @place="(box) => onAddDraft(box)"
           @close="prepOpen = false"
         />
@@ -482,6 +677,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               :label="deleting.also.length ? 'Delete them' : 'Delete'"
               size="small"
               severity="danger"
+              outlined
               data-testid="workflow-confirm-delete-yes"
               @click="emit('confirm-delete')"
             />
@@ -491,6 +687,36 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               text
               data-testid="workflow-confirm-delete-no"
               @click="emit('cancel-delete')"
+            />
+          </div>
+        </Message>
+        <Message
+          v-if="removingArrow"
+          severity="warn"
+          :closable="false"
+          data-testid="workflow-confirm-unlink"
+        >
+          Remove the arrow <strong>{{ removingArrow.source }} → {{ removingArrow.target }}</strong>?
+          {{ removingArrow.target }} stops taking
+          <span data-testid="workflow-unlink-keys">{{ removingWords }}</span> from
+          {{ removingArrow.source }}.
+          <div class="wv-confirm">
+            <Button
+              label="Remove"
+              size="small"
+              severity="danger"
+              outlined
+              :disabled="busy || running || unlinking"
+              data-testid="workflow-confirm-unlink-yes"
+              @click="confirmUnlink"
+            />
+            <Button
+              label="Cancel"
+              size="small"
+              text
+              :disabled="unlinking"
+              data-testid="workflow-confirm-unlink-no"
+              @click="removingArrow = null"
             />
           </div>
         </Message>
@@ -526,6 +752,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               label="Add simulation"
               size="small"
               :disabled="!studyHasObs || busy || running"
+              outlined
               data-testid="workflow-simulation-add"
               @click="addSimulation"
             />
@@ -546,6 +773,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               label="Choose parameters"
               size="small"
               :disabled="!studyHasParams || busy || running"
+              outlined
               data-testid="workflow-reduction-choose"
               @click="choosingParams = reductionDraft"
             />
@@ -561,7 +789,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         >
           {{ editNotice }}
         </Message>
+        <div
+          v-if="activity"
+          class="wv-activity"
+          role="status"
+          aria-live="polite"
+          data-testid="workflow-activity"
+        >
+          <i class="pi pi-spin pi-spinner" aria-hidden="true" /> {{ activity }}
+        </div>
         <WorkflowDiagram
+          :class="{ 'wv-dimmed': opening }"
           :steps="blank ? [] : steps"
           :details="blank ? {} : details"
           :states="blank ? {} : states"
@@ -573,11 +811,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :active="clickedEdge"
           :origins="blank ? null : origins"
           :editing="blank ? null : editing"
+          :run-tab="runTab"
+          :next-run-new="blank || nextRunNew"
           :doomed="blank ? [] : doomed"
           :layout="blank ? null : layout"
           :busy="busy || running"
           @open="(id) => emit('open-step', id)"
-          @pick="(id) => (picked = id)"
+          @pick="(id) => { picked = id; emit('pick', id) }"
           :can-run="!!run.canRun && !blank && !empty"
           :can-rename="!!renameStep"
           @select="editStep"
@@ -591,6 +831,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @place="({ node, col, row }) => onEdit('place', node, col, row)"
           @connect="onConnect"
           @edit-edge="onEditEdge"
+          @remove-edge="(a) => (removingArrow = a)"
           @select-draft="onSelectDraft"
           @refused="(why) => (editError = why)"
           @notice="(what) => (editNotice = what)"
@@ -599,12 +840,46 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @name-column="({ col, name }) => onEdit('nameColumn', col, name)"
           @shift-columns="(from) => onEdit('shiftColumnNames', from)"
           @add-draft="onAddDraft"
+          @calibrate-reduction="calibrateReduction"
           @setup-sweep="(id) => simulate({ id })"
           @open-target="emit('open-step-view', 'target')"
           @edge="(e) => (clickedEdge = e)"
           @figure="(id) => (clickedFigure = figures.find((f) => f.id === id) ?? null)"
           @origin="onOrigin"
-        />
+          @new-step-instead="emit('new-step-instead')"
+          @key="(ks) => (keyCategories = ks)"
+        >
+          <!-- the colour key, a card in the chart's corner, covering no strip of it -->
+          <template #overlay>
+            <WorkflowKey v-if="$attrs.described?.loaded && !blank" :present="keyCategories" />
+          </template>
+          <!-- only for a picked step, in the row above the chart (it takes no room of its own):
+               the picked box is marked on the chart, with its state, so this only acts on it -->
+          <template #bar>
+            <div v-if="pickedStep && !blank" class="wv-picked" data-testid="workflow-picked-bar">
+              <template v-if="pickedHasViews">
+                <Button
+                  v-for="v in VIEWS"
+                  :key="v.tab"
+                  :label="v.label"
+                  :icon="v.icon"
+                  size="small"
+                  text
+                  :data-testid="`workflow-picked-${v.tab}`"
+                  @click="emit('open-step', pickedStep.id, v.tab)"
+                />
+              </template>
+              <Button
+                label="Details"
+                icon="pi pi-info-circle"
+                size="small"
+                text
+                data-testid="workflow-picked-details"
+                @click="inspected = pickedStep.id"
+              />
+            </div>
+          </template>
+        </WorkflowDiagram>
         <WorkflowEdgeDetail
           :edge="clickedEdge"
           :figure="clickedFigure"
@@ -613,6 +888,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :origin-kinds="origins?.editable && editor ? (origins.origins ?? []) : []"
           :save-origin="(form) => editor ? editor.setValueOrigin(form) : Promise.resolve('editing is not available')"
           :calibrate-value="(form) => editor?.calibrateValue ? editor.calibrateValue(form) : Promise.resolve('editing is not available')"
+          :python-derivations="editor?.setPythonDerivation ? { read: editor.pythonDerivation, save: editor.setPythonDerivation, remove: editor.removePythonDerivation } : null"
           :calibrations="steps.filter((s) => (s.kind ?? 'calibration') === 'calibration').map((s) => s.id)"
           @close="clickedEdge = null; clickedFigure = null; clickedOrigin = null"
           @step="(id) => { clickedOrigin = null; emit('open-step', id) }"
@@ -639,7 +915,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :draft="choosingParams"
           :step="choosingParams ? null : editedReduction"
           :load="(stepId) => editor ? editor.reductionCandidates(stepId) : Promise.reject(new Error('editing is not available'))"
-          :save="async (form) => { const why = editor ? await editor.chooseParameters(form) : 'editing is not available'; if (!why && form.draft) onParamsChosen(); return why }"
+          :save="saveChosenParams"
           :busy="busy || running"
           @close="choosingParams = null; editedReduction = null"
         />
@@ -680,6 +956,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :link-kinds="linkKinds"
           :pending-links="layout?.links ?? []"
           :fixed-parameters="fixedParameters"
+          :fixed-all="fixedAll"
           :save="(a) => editor ? editor.link(a) : Promise.resolve('editing is not available')"
           :remove="(a) => editor ? editor.unlink(a) : Promise.resolve('editing is not available')"
           :busy="busy || running"
@@ -698,6 +975,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :calibration-defaults="calibrationDefaults"
           :gradient-sources="gradientSources"
           :ad-available="adAvailable"
+          :read-input="readStepInput"
           @edit-input="(p) => fromDetail('edit-input', p)"
           @pick-input="(p) => emit('pick-input', p)"
           :can-run="run.canRun"
@@ -712,31 +990,114 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         />
       </template>
     </WorkflowPanel>
-    <WorkflowKey v-if="$attrs.described?.loaded || blank" />
   </div>
 </template>
 
 <style scoped>
+.wv-picked {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+  max-width: 100%;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
+  padding: 0 0.2rem;
+  border: 1px solid var(--p-content-border-color, #555);
+  border-radius: 6px;
+}
 .workflow-view {
   padding: 0.5rem 0.75rem 0;
   overflow: auto;
   flex: 1;
   min-height: 0;
-  /* a column, so the key (WorkflowKey) sits at the bottom of the window */
+  /* a column whose panel fills it, so the chart (WorkflowDiagram) takes the room left below
+     the controls and messages and the view itself need not scroll */
   display: flex;
   flex-direction: column;
 }
 .workflow-view > * {
   flex-shrink: 0;
 }
+.workflow-view > .workflow-panel {
+  flex: 1 0 auto;
+}
+/* the picker shrinks first as the bar narrows (WorkflowPanel's wf-bar container), its
+   text ellipsised; the buttons keep their width until they drop their labels */
 .wv-pick {
+  flex: 0 1 auto;
+  min-width: 14rem;
+  max-width: 24rem;
+}
+.wv-open {
+  position: relative;
+  flex-shrink: 0;
+}
+@container wf-bar (max-width: 52rem) {
+  .wv-pick {
+    min-width: 9rem;
+  }
+}
+@container wf-bar (max-width: 48rem) {
+  .wv-label,
+  .wv-new-step :deep(.p-button-label) {
+    display: none;
+  }
+}
+@container wf-bar (max-width: 28rem) {
+  .wv-pick {
+    min-width: 6rem;
+  }
+}
+.wv-caret {
+  font-size: 0.65rem;
+}
+.wv-activity {
   display: flex;
-  gap: 0.4rem;
   align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8rem;
+  border-radius: 4px;
+  color: var(--p-primary-color, #10b981);
+  background: color-mix(in srgb, var(--p-primary-color, #10b981) 10%, transparent);
+}
+.wv-dimmed {
+  opacity: 0.4;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+.wv-open-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 11rem;
+  padding: 0.3rem;
+  border: 1px solid var(--p-content-border-color, #444);
+  border-radius: 6px;
+  background: var(--p-content-background, #1e1e1e);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 25%);
+  white-space: nowrap;
+}
+.wv-open-menu :deep(.p-button) {
+  justify-content: flex-start;
+}
+/* the picker's actions, below the workflows */
+.wv-pick-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.wv-pick-action i {
+  font-size: 0.8rem;
+  opacity: 0.75;
 }
 .wv-new-steps {
   display: flex;
-  flex-wrap: wrap;
   gap: 0.3rem;
   align-items: center;
 }

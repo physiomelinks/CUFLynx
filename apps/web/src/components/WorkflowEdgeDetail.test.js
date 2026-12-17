@@ -55,9 +55,42 @@ describe('WorkflowEdgeDetail', () => {
       { name: 'm/K', value: 1, units: 'mM', note: 'smith2001', calibrated_by: ['fit-a', 'fit-b'] },
       { name: 'm/V', value: 2, units: 'mM', note: 'smith2001', calibrated_by: [] }] } })
     const rows = d.find('[data-testid="workflow-origin-values"]')
-    expect(rows.text()).toContain('calibrated or set in')
+    expect(rows.text()).toContain('used in, then replaced by')
     await d.find('[data-testid="workflow-origin-step-fit-b"]').trigger('click')
     expect(d.emitted('step')).toEqual([['fit-b']])
+  })
+
+  it('names the uq step that estimates a value, and opens it', async () => {
+    const d = mountIt({ origin: { title: 'Values to be calibrated', mark: 'to_calibrate', values: [
+      { name: 'm/C', value: 2, units: 'pF', note: '', calibrated_by: [], estimated_by: ['ox1', 'cpvt'] }] } })
+    const link = d.find('[data-testid="workflow-origin-estimated-in-cpvt"]')
+    expect(link.text()).toBe('cpvt')
+    expect(d.find('[data-testid="workflow-origin-estimated-in-ox1"]').exists()).toBe(true)
+    await link.trigger('click')
+    expect(d.emitted('step')).toEqual([['cpvt']])
+  })
+
+  it('names the steps that use a value and those that replace it (R-0395)', async () => {
+    const d = mountIt({ origin: { title: 'Values from literature', mark: 'measured', values: [
+      { name: 'm/K', value: 1, units: 'mM', note: '', calibrated_by: ['fit'], estimated_by: ['uq'],
+        used_by: ['fit', 'uq'], in_target: true, set_in: [],
+        replaced_by: [{ step: 'fit', how: 'calibration' }, { step: 'uq', how: 'estimation' },
+          { step: 'hand', how: 'reset' }],
+        use: 'used in fit, uq; replaced by calibration in fit, estimation in uq, reset in hand' },
+      { name: 'C/x', value: 0.5, units: '', note: '', calibrated_by: [], used_by: ['c-alone'],
+        in_target: false, replaced_by: [], use: 'used in c-alone but replaced in the final model' }] } })
+    const rows = d.find('[data-testid="workflow-origin-values"]')
+    expect(rows.text()).toContain('used in')
+    expect(rows.text()).toContain('calibrated')
+    expect(rows.text()).toContain('estimated')
+    expect(d.find('[data-testid="workflow-origin-not-kept-C/x"]').text()).toBe('replaced in the final model')
+    expect(d.find('[data-testid="workflow-origin-not-kept-m/K"]').exists()).toBe(false)
+    const cell = d.find('[data-testid="workflow-origin-used-in-c-alone"]').element.closest('td')
+    expect(cell.getAttribute('title')).toBe('used in c-alone but replaced in the final model')
+    await d.find('[data-testid="workflow-origin-used-in-uq"]').trigger('click')
+    expect(d.emitted('step')).toEqual([['uq']])
+    await d.find('[data-testid="workflow-origin-reset-in-hand"]').trigger('click')
+    expect(d.emitted('edit-step')).toEqual([['hand']])
   })
 
   const KINDS = ['measured', 'inherited', 'set_by_hand', 'derived', 'calibrated']
@@ -119,6 +152,121 @@ describe('WorkflowEdgeDetail', () => {
     await d.find('[data-testid="workflow-origin-form"]').trigger('submit')
     await flushPromises()
     expect(calibrateValue).toHaveBeenCalledWith({ name: 'm/delta', min: 0.02, max: 2, step: null })
+  })
+
+  it('keeps a derived value only by setting it by hand or calibrating it (Q-0358)', async () => {
+    const DERIVED = { id: 'derived', title: 'Values from data', mark: 'derived', values: [
+      { name: 'heart/E_ratio', value: 0.8, units: '', note: 'from derivation lv_e', origin: 'derived',
+        data_reference: '', reason: '', calibrated_by: [], derivation: 'lv_e' },
+      { name: 'm/k', value: 2, units: '', note: '', origin: 'derived', data_reference: 'k.csv',
+        reason: '', calibrated_by: [], derivation: '' }] }
+    const saveOrigin = vi.fn().mockResolvedValue('')
+    const d = mountIt({ origin: DERIVED, boxes: [DERIVED], originKinds: KINDS, saveOrigin,
+      calibrateValue: vi.fn() })
+    // only values no derivation sets are ticked for several at once
+    expect(d.find('[data-testid="workflow-origin-tick-heart/E_ratio"]').exists()).toBe(false)
+    expect(d.find('[data-testid="workflow-origin-tick-m/k"]').exists()).toBe(true)
+    await d.find('[data-testid="workflow-origin-edit-heart/E_ratio"]').trigger('click')
+    expect(d.find('[data-testid="workflow-origin-derived"]').text()).toContain('lv_e')
+    const options = d.findAll('[data-testid="workflow-origin-kind"] option').map((o) => o.element.value)
+    expect(options).toEqual(['set_by_hand', 'calibrate'])
+    await d.find('[data-testid="workflow-origin-reason"]').setValue('a measured ratio')
+    await d.find('[data-testid="workflow-origin-form"]').trigger('submit')
+    await flushPromises()
+    expect(saveOrigin).toHaveBeenCalledWith({ name: 'heart/E_ratio', origin: 'set_by_hand',
+      dataReference: '', reason: 'a measured ratio', value: null })
+    // a value from data that no derivation sets keeps every way of being set
+    await d.find('[data-testid="workflow-origin-edit-m/k"]').trigger('click')
+    expect(d.findAll('[data-testid="workflow-origin-kind"] option').length).toBeGreaterThan(2)
+  })
+
+  it("names a derivation's own parameters; an obs_data input is kept only by hand or calibrated (Q-0379)", async () => {
+    const DATA = { id: 'derived', title: 'Values from data', mark: 'derived', values: [
+      { name: 'derivation_e_a/MAP', value: null, units: 'mmHg', note: 'constant of derivation e_a',
+        origin: 'measured', data_reference: 'obs_data input_item MAP', reason: '', calibrated_by: [],
+        derivation: '', constant_of: 'e_a' },
+      { name: 'derivation_e_a/frac', value: 0.02, units: '', note: 'constant of derivation e_a',
+        origin: 'measured', data_reference: 'Smith 2001', reason: '', calibrated_by: [],
+        derivation: '', constant_of: 'e_a' }] }
+    const saveOrigin = vi.fn().mockResolvedValue('')
+    const d = mountIt({ origin: DATA, boxes: [DATA], originKinds: KINDS, saveOrigin,
+      calibrateValue: vi.fn() })
+    // a fixed constant is ticked with the rest; an obs_data input is kept one at a time
+    expect(d.find('[data-testid="workflow-origin-tick-derivation_e_a/MAP"]').exists()).toBe(false)
+    expect(d.find('[data-testid="workflow-origin-tick-derivation_e_a/frac"]').exists()).toBe(true)
+    await d.find('[data-testid="workflow-origin-edit-derivation_e_a/MAP"]').trigger('click')
+    const hint = d.find('[data-testid="workflow-origin-constant-of"]').text()
+    expect(hint).toContain('e_a')
+    expect(hint).toContain("obs_data gives its value")
+    const options = d.findAll('[data-testid="workflow-origin-kind"] option').map((o) => o.element.value)
+    expect(options).toEqual(['set_by_hand', 'calibrate'])
+    await d.find('[data-testid="workflow-origin-value"]').setValue('93')
+    await d.find('[data-testid="workflow-origin-reason"]').setValue('a typical MAP')
+    await d.find('[data-testid="workflow-origin-form"]').trigger('submit')
+    await flushPromises()
+    expect(saveOrigin).toHaveBeenCalledWith({ name: 'derivation_e_a/MAP', origin: 'set_by_hand',
+      dataReference: '', reason: 'a typical MAP', value: 93 })
+    // a fixed constant keeps every way of being set, and names its derivation
+    await d.find('[data-testid="workflow-origin-edit-derivation_e_a/frac"]').trigger('click')
+    expect(d.find('[data-testid="workflow-origin-constant-of"]').text()).not.toContain('obs_data')
+    expect(d.findAll('[data-testid="workflow-origin-kind"] option').length).toBeGreaterThan(2)
+  })
+
+  it('offers a Python derivation only for a value no derivation, or its own Python one, sets (Q-0337)', async () => {
+    const BOX = { id: 'derived', title: 'Values from data', mark: 'derived', values: [
+      { name: 'm/free', value: 1, units: '', note: '', origin: null, data_reference: '', reason: '',
+        calibrated_by: [], derivation: '' },
+      { name: 'm/cellml', value: 2, units: '', note: '', origin: 'derived', data_reference: '', reason: '',
+        calibrated_by: [], derivation: 'scale' },
+      { name: 'm/py', value: 3, units: '', note: '', origin: 'derived', data_reference: '', reason: '',
+        calibrated_by: ['fit'], derivation: 'py_d' },
+      { name: 'derivation_py_d/frac', value: 0.02, units: '', note: '', origin: 'set_by_hand',
+        data_reference: '', reason: 'typical', calibrated_by: [], derivation: '', constant_of: 'py_d' }] }
+    const PY = { name: 'py_d', outputs: { y: 'm/py' }, inputs: { x: { parameter: 'm/free' } },
+                 fixed_constants: [], source: 'def derive(inputs, units):\n    return {"y": 1}\n' }
+    const pythonDerivations = {
+      read: vi.fn(async (name) => (name === 'py_d' ? PY : null)),
+      save: vi.fn().mockResolvedValue(''),
+      remove: vi.fn().mockResolvedValue(''),
+    }
+    const d = mountIt({ origin: BOX, boxes: [BOX], originKinds: KINDS, saveOrigin: vi.fn(),
+      calibrateValue: vi.fn(), pythonDerivations })
+    const options = () => d.findAll('[data-testid="workflow-origin-kind"] option').map((o) => o.element.value)
+    const edit = async (name) => {
+      await d.find(`[data-testid="workflow-origin-edit-${name}"]`).trigger('click')
+      await flushPromises()
+    }
+    // a value no derivation sets: chosen, the form opens with the target's other values as inputs
+    await edit('m/free')
+    expect(options()).toContain('python')
+    expect(d.find('[data-testid="python-derivation-form"]').exists()).toBe(false)
+    await d.find('[data-testid="workflow-origin-kind"]').setValue('python')
+    expect(d.find('[data-testid="workflow-origin-save"]').exists()).toBe(false)
+    const inputs = d.findAll('[data-testid="python-derivation-input-target-0"] option').map((o) => o.element.value)
+    expect(inputs).toEqual(['', 'm/cellml', 'm/py'])
+    // a CellML derivation's value, and a derivation's own constant, cannot take one
+    await edit('m/cellml')
+    expect(pythonDerivations.read).toHaveBeenCalledWith('scale')
+    expect(options()).toEqual(['set_by_hand', 'calibrate'])
+    await edit('derivation_py_d/frac')
+    expect(options()).not.toContain('python')
+    // a value its own Python derivation sets opens on it (calibrated in a step too), filled in,
+    // and can remove it
+    await edit('m/py')
+    expect(options()).toEqual(['set_by_hand', 'python', 'calibrate'])
+    expect(d.find('[data-testid="workflow-origin-kind"]').element.value).toBe('python')
+    expect(d.find('[data-testid="python-derivation-name"]').element.value).toBe('py_d')
+    await d.find('[data-testid="python-derivation-remove"]').trigger('click')
+    await flushPromises()
+    expect(pythonDerivations.remove).toHaveBeenCalledWith('py_d')
+    expect(d.find('[data-testid="python-derivation-form"]').exists()).toBe(false)
+  })
+
+  it('offers no Python derivation when none can be written', async () => {
+    const d = mountIt({ origin: UNRECORDED, boxes: [UNRECORDED], originKinds: KINDS, saveOrigin: vi.fn() })
+    await d.find('[data-testid="workflow-origin-edit-m/delta"]').trigger('click')
+    const options = d.findAll('[data-testid="workflow-origin-kind"] option').map((o) => o.element.value)
+    expect(options).not.toContain('python')
   })
 
   it("offers Faraday's constant as one, with its CODATA value and reference (#517)", async () => {

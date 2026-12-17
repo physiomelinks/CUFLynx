@@ -37,6 +37,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A nightly and on-demand round trip against PhLynx checks the exchange in both directions. (#427)
 
 ### Studies and working directories
+- A calibration run saves no figures in the working dir, only its data: the app draws the fits itself, and a study of many runs held thousands of image files. Needs a libcuflynx with `run_calibration_workflow(trace_plots=)`.
 - The Working dir holds every input and output of a study; each input version is stored under a dated folder and `inputs/index.json` lists them. (#397)
 - A study opens from libcuflynx's study manifest, which the OMEX also carries. (#385)
 - A dropped `.zip` of a working dir is extracted where the user says and loaded. (#401, #402)
@@ -70,6 +71,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 
 ### Desktop app and packaging
 - The desktop bundle excludes the proprietary AADC and aadc-ode packages. (#392)
+- Each macOS release also has a disk image (`CUFLynx-macos-<arch>.dmg`): open it and drag `CUFLynx.app` onto Applications. It is not signed yet (#71), so the quarantine flag still needs clearing. (#341)
 
 ### CI and tests
 - The workflows use actions/checkout, setup-node and setup-python v7 (Node 24). (#454)

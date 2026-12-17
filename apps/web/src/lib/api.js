@@ -89,6 +89,8 @@ export async function setConfig(opts = {}) {
     if (opts.pythonPath != null) body.python_path = opts.pythonPath
     // Global random seed: a number sets it, '' clears it; omit to leave unchanged.
     if (opts.seed !== undefined) body.seed = opts.seed
+    // Cores runs use unless a panel overrides them (top bar).
+    if (opts.numCores != null) body.num_cores = opts.numCores
     // Where "Edit" sends a study: a URL sets it, '' restores production PhLynx.
     if (opts.phlynxUrl != null) body.phlynx_url = opts.phlynxUrl
     // Module libraries a calibration workflow's library modules are found in; [] clears.
@@ -562,6 +564,17 @@ export async function saveObsExtractConfig(config, { workingDir = '', filename }
     config,
     working_dir: workingDir,
     ...(filename ? { filename } : {}),
+  })
+  return data
+}
+
+// One recording drawn as the config would extract it: { png (base64), window,
+// ranges, sweeps, notes }. The whole config is sent so the picture reflects
+// unsaved edits (modifiers, ranges, time window, sweep limit).
+export async function previewObsExtract(config, caseName) {
+  const { data } = await axios.post(url('/api/obs_extract/preview'), {
+    config,
+    case_name: caseName,
   })
   return data
 }
@@ -1045,6 +1058,32 @@ export async function setWorkflowValueOrigin({ name, origin = '', dataReference 
 }
 
 /**
+ * The target's own Python derivation `name`, for its form ({name, symbol?, inputs, outputs,
+ * fixed_constants, function, source, comment}); null for a CellML or a module library's one.
+ */
+export async function getWorkflowPythonDerivation(name) {
+  const { data } = await axios.get(url('/api/workflow/python_derivation'), { params: { name } })
+  return data.derivation
+}
+
+/**
+ * Set the target's value `output` by a Python derivation the user writes (Q-0337: CellML
+ * derivations stay the default): `derivation` is {name, symbol, source, function, inputs:
+ * {symbol: {parameter|input_item|data_item: name}}, fixed_constants: [{name, value, units,
+ * origin, reason, data_reference}], comment}. Returns the workflow described again.
+ */
+export async function setWorkflowPythonDerivation({ output, derivation }) {
+  const { data } = await axios.post(url('/api/workflow/python_derivation'), { output, derivation })
+  return data
+}
+
+/** Remove the target's own Python derivation `name`. Returns the workflow described again. */
+export async function removeWorkflowPythonDerivation(name) {
+  const { data } = await axios.post(url('/api/workflow/python_derivation/remove'), { name })
+  return data
+}
+
+/**
  * Calibrate a value of the target between `min` and `max` (#517): added to the calibration
  * step `step`'s params_for_id, or, with no step, a new calibration step on the study's
  * (`modelId`) obs_data. Returns the workflow described again.
@@ -1118,6 +1157,21 @@ export async function chooseWorkflowParameters({ draft = null, stepId = null, mo
   return data
 }
 
+/** An orange box's Calibrate these: a model box right of the reduction `stepId`, taking the
+ * parameters it keeps; `draft` in the response is its id. */
+export async function calibrateWorkflowReduction(stepId) {
+  const { data } = await axios.post(url('/api/workflow/calibrate_reduction'), { step_id: stepId })
+  return data
+}
+
+/** Make the parameters the reduction `stepId` keeps the study's params_for_id (an upload's
+ * shape back). */
+export async function adoptWorkflowReduction(modelId, stepId) {
+  const { data } = await axios.post(url('/api/workflow/reduction/adopt'),
+    { model_id: modelId, step_id: stepId })
+  return data
+}
+
 /** Several boxes placed at once ({id: {col, row}}): a new column made in a gap. */
 export async function placeWorkflowNodes(positions) {
   const { data } = await axios.post(url('/api/workflow/positions'), { positions })
@@ -1130,10 +1184,25 @@ export async function nameWorkflowColumn(col, name) {
   return data
 }
 
+/** Set the open workflow's description; '' removes it. Returns the workflow's description. */
+export async function setWorkflowDescription(description) {
+  const { data } = await axios.post(url('/api/workflow/description'), { description })
+  return data
+}
+
 /** A new stage at `fromCol`: the column names from there on move one column on. */
 export async function shiftWorkflowColumnNames(fromCol) {
   const { data } = await axios.post(url('/api/workflow/column/shift'), { from_col: fromCol })
   return data
+}
+
+/**
+ * The module versions the open workflow's target uses, each a model a new step can analyse
+ * alone (#632): `[{model: {module_type, version, parameterisation}, instances}]`.
+ */
+export async function getWorkflowTargetModules() {
+  const { data } = await axios.get(url('/api/workflow/target_modules'))
+  return data.modules ?? []
 }
 
 /**
@@ -1161,6 +1230,17 @@ export async function moveWorkflowStep(step, index) {
 }
 
 /** Open a calibration_workflow.json by path, or reopen a workflow run directory. */
+/**
+ * Bring the workflow a returning archive was sent from up to date with the archive's
+ * (#640): `archiveWorkflow` is the import's `calibration_workflow.path`. Returns
+ * `{origin, written, added, conflicts, backup}`.
+ */
+export async function updateWorkflowFromArchive(archiveWorkflow, workingDir) {
+  const { data } = await axios.post(url('/api/workflow/update_from_archive'),
+    { archive_workflow: archiveWorkflow, working_dir: workingDir })
+  return data
+}
+
 export async function loadWorkflow({ path = '', runDir = '', workingDir = '' } = {}) {
   const { data } = await axios.post(url('/api/workflow/load'), {
     path,
@@ -1252,14 +1332,18 @@ export async function runWorkflow({
   fromStep = '',
   only = '',
   toStep = '',
-  numCores = 1,
+  // Run what's left: the steps not run, or whose inputs changed since
+  staleOnly = false,
+  // null: the top bar's Cores (the server's num_cores)
+  numCores = null,
   writeCalibrated = false,
 } = {}) {
   const { data } = await axios.post(url('/api/workflow/run'), {
+    stale_only: staleOnly,
     from_step: fromStep,
     only,
     to_step: toStep,
-    num_cores: numCores,
+    ...(numCores != null ? { num_cores: numCores } : {}),
     write_calibrated: writeCalibrated,
   })
   return data

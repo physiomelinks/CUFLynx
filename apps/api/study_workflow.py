@@ -354,9 +354,11 @@ def _abs(path: str, directory: str) -> str:
 
 
 def _model_file(model: dict | str | None, directory: str) -> str | None:
+    """The file a workflow model is identified by (absolute, against ``directory``): its
+    CellML, external model or module array; None for a library module or no model."""
     if not isinstance(model, dict):
         return None
-    for key in ("cellml_model_path", "external_model_path"):
+    for key in ("cellml_model_path", "external_model_path", "module_array"):
         if isinstance(model.get(key), str):
             return _abs(model[key], directory)
     return None
@@ -414,19 +416,24 @@ def is_empty(raw: dict) -> bool:
 
 
 def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
-                  new: bool = False):
+                  new: bool = False, step: str | None = None):
     """``(builder, note)``: the workflow a run of ``target`` goes to, and a note for the run
     log when it is not the one asked for (None when it is).
 
     ``new``: a new workflow. Else ``path`` (the workflow the user has open) when it is one
-    of this working dir's and of this model; else the working dir's latest workflow of this
-    model; else a new one.
+    of this working dir's and either has ``step`` (the step the run changes, whatever its
+    model: a library module's or a module array's step has no CellML of the study's) or is
+    of this model; else the working dir's latest workflow of this model; else a new one.
     """
     (Builder,) = _ca("WorkflowBuilder")
     if new:
         return new_workflow(working_dir, target), None
     files = [w["path"] for w in list_workflows(working_dir)]
     asked = os.path.abspath(path) if path else None
+    if step and asked in files:
+        builder = Builder.load(asked)
+        if any(s["id"] == step for s in file_steps(builder)):
+            return builder, None
     if asked in files:
         files.remove(asked)
         files.insert(0, asked)
@@ -450,7 +457,7 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
 
 
 #: The keys of a step's model that are file paths, relative to the workflow's folder.
-_MODEL_PATH_KEYS = ("cellml_model_path", "external_model_path", "module_array")
+_MODEL_PATH_KEYS = ("cellml_model_path", "external_model_path", "module_array", "parameters")
 
 
 def resolved_model(model, directory: str):
@@ -465,6 +472,19 @@ def resolved_model(model, directory: str):
         if isinstance(out.get(key), str):
             out[key] = os.path.normpath(os.path.join(directory, out[key]))
     return out
+
+
+#: The settings of a step that name its user funcs files, relative to the workflow's folder.
+_FUNC_KEYS = ("operation_funcs_external_path", "cost_funcs_external_path")
+
+
+def step_funcs(step: dict, directory: str) -> dict:
+    """The user funcs files ``step``'s settings name, made absolute against the workflow's
+    folder ``directory``: what a run that changes the step keeps, rather than the working
+    dir's latest files (#616)."""
+    settings = step.get("settings") or {}
+    return {k: _abs(settings[k], directory) for k in _FUNC_KEYS
+            if isinstance(settings.get(k), str) and settings[k]}
 
 
 def model_words(model) -> str:
@@ -685,8 +705,9 @@ class Plan:
         old = self.edit and self.before.get(self.edit, {}).get(key)
         was = self.before.get(old) or {}
         if old and was.get("description") == first_description(for_step):
-            others = (s for i, s in self.before.items() if i not in (self.edit, old))
-            if not any(r == old for s in others for _, r in references(s)):
+            before = list(self.before.values())
+            others = (s for s in before if s["id"] not in (self.edit, old))
+            if not any(r == old for s in others for _, r in references(s, steps=before)):
                 return old
         return self.new_id(label)
 
@@ -772,6 +793,9 @@ class Plan:
     #: drawn on the chart and what goes with them.
     KEPT_KEYS = ("fixed_from", "priors_from", "emulator_from", "params_for_id_from",
                  "sensitivity_from", "store_distribution")
+    #: Kept too when the step is only set up (the Workflow view's Configure dialog): its
+    #: point is the arrow drawn to it, since no best fit is known before the workflow runs.
+    POINT_KEYS = ("start_from", "result_from")
 
     def _keep_drawn(self, path: str) -> None:
         """The changed step keeps the arrows drawn to it in the Workflow view (and a prior's
@@ -783,10 +807,14 @@ class Plan:
             return
         ids = {s["id"] for s in raw["steps"]}
         changed = False
-        for key in self.KEPT_KEYS:
+        keys = self.KEPT_KEYS + (self.POINT_KEYS if getattr(self, "configure_only", False)
+                                 else ())
+        for key in keys:
             if key in old and key not in step:
                 value = old[key]
-                if key in ("fixed_from", "priors_from"):
+                if value == FIXED_FROM_ALL and key == "fixed_from":
+                    pass  # names no step: CA reads it against the steps as they are now
+                elif key in ("fixed_from", "priors_from"):
                     value = [e for e in value if _list_ref(e) in ids]
                     if not value:
                         continue
@@ -800,6 +828,11 @@ class Plan:
             if "objective_function" not in opts:
                 opts["objective_function"] = objective
                 changed = True
+        if step.get("params_for_id_from") and "params_for_id" in step:
+            # the run named the study's params_for_id, but the step fits what the reduction
+            # keeps: CA takes one or the other
+            step.pop("params_for_id")
+            changed = True
         if changed:
             _checked(raw, path)
             _write_raw(path, raw)
@@ -866,6 +899,32 @@ _STRUCTURAL = ("sensitivity_from", "params_for_id_from")
 INHERITED = "inherited"
 
 
+#: A ``fixed_from`` that names every earlier step whose values reach the target (CA #856).
+FIXED_FROM_ALL = "all"
+#: CA's ``VALUE_KINDS``: the kinds whose values pass on to later steps and reach the target.
+VALUE_KINDS = ("calibration", "set", "combine")
+
+
+def fixed_from_all(steps: list[dict], step_id: str) -> list[str]:
+    """The ids ``"fixed_from": "all"`` names for step ``step_id`` of ``steps`` (in file order),
+    as CA reads it (``spec.fixed_from_entries``): every calibration, set and combine step
+    listed before it, not a point step, nor one an earlier combine step takes in."""
+    ids = [s["id"] for s in steps]
+    earlier = [s for s in steps[:ids.index(step_id)] if step_id in ids
+               and s.get("kind", "calibration") in VALUE_KINDS and not s.get("point")]
+    combined = {i for s in earlier for i in s.get("combine_from") or []}
+    return [s["id"] for s in earlier if s["id"] not in combined]
+
+
+def fixed_from_entries(step: dict, steps: list[dict] | None = None) -> list:
+    """``step``'s ``fixed_from`` entries, ``"all"`` read as the ids it names in ``steps``
+    (none without them)."""
+    value = step.get("fixed_from")
+    if value == FIXED_FROM_ALL:
+        return fixed_from_all(steps, step["id"]) if steps else []
+    return value if isinstance(value, list) else [value] if value else []
+
+
 def _list_ref(entry) -> str | None:
     if isinstance(entry, str):
         return entry
@@ -874,13 +933,17 @@ def _list_ref(entry) -> str | None:
     return None
 
 
-def references(step: dict, ids=None) -> list[tuple[str, str]]:
+def references(step: dict, ids=None, steps: list[dict] | None = None) -> list[tuple[str, str]]:
     """``[(key, step id)]``: every step ``step`` takes something from, by CA's key
-    (``scale_from`` for a set entry's ``of``). With ``ids``, only references to those."""
+    (``scale_from`` for a set entry's ``of``). With ``ids``, only references to those. A
+    ``"fixed_from": "all"`` names the steps it reads as in the workflow's ``steps``, and none
+    without them."""
     out = [(k, step[k]) for k in _SINGLE_KEYS if isinstance(step.get(k), str)]
     for key in ("fixed_from", "priors_from", "combine_from"):
         value = step.get(key)
-        for entry in (value if isinstance(value, list) else [value] if value else []):
+        entries = (fixed_from_entries(step, steps) if key == "fixed_from"
+                   else value if isinstance(value, list) else [value] if value else [])
+        for entry in entries:
             if _list_ref(entry):
                 out.append((key, _list_ref(entry)))
     for entry in step.get("set") or []:
@@ -903,6 +966,8 @@ def _replace_ref(step: dict, key: str, old: str, new: str | None) -> None:
                 entry["of"] = INHERITED if new is None else new
         return
     value = step.get(key)
+    if value == FIXED_FROM_ALL and key == "fixed_from":
+        return  # names no step: a renamed step stays in it, a deleted one drops out
     entries = value if isinstance(value, list) else [value]
     have = {_list_ref(e) for e in entries}
     kept = []
@@ -952,7 +1017,7 @@ def _order_problem(steps: list[dict]) -> str | None:
     run's only when no step comes before its sources."""
     ids = [s["id"] for s in steps]
     for i, step in enumerate(steps):
-        for key, source in references(step, set(ids)):
+        for key, source in references(step, set(ids), steps):
             if ids.index(source) > i:
                 return (f'step "{step["id"]}" takes from "{source}" ({key}), so it has to '
                         f'stay below it')
@@ -1015,7 +1080,7 @@ def delete_plan(raw: dict, step_id: str) -> dict:
         for step in steps:
             if step["id"] in doomed:
                 continue
-            refs = references(step, doomed)
+            refs = references(step, doomed, steps)
             combined = [s for k, s in references(step) if k == "combine_from"]
             if any(k in _STRUCTURAL for k, _ in refs) or (
                     combined and all(s in doomed for s in combined)):
@@ -1048,6 +1113,9 @@ def delete_step(path: str, step_id: str, *, confirm: bool = False) -> dict:
     by_id = {s["id"]: s for s in steps}
     for change in plan["dropped"]:
         _replace_ref(by_id[change["step"]], change["key"], change["from"], None)
+    for step in steps:
+        if step.get("fixed_from") == FIXED_FROM_ALL and not fixed_from_all(steps, step["id"]):
+            step.pop("fixed_from")  # CA refuses an "all" that names no step
     raw = dict(raw, steps=steps)
     _checked(raw, path)
     _write_raw(path, raw)
@@ -1133,6 +1201,24 @@ def set_step_settings(path: str, step_id: str, changes: dict) -> dict:
     return step
 
 
+def set_description(path: str, text: str) -> dict:
+    """Set the workflow's ``description`` in its file; an empty one removes the key. CA
+    checks the workflow before it is written. Returns the new file.
+
+    Raises:
+        StudyWorkflowError: CA refuses the result (the file is unchanged).
+    """
+    raw = copy.deepcopy(read_raw(path))
+    text = (text or "").strip()
+    if text:
+        raw["description"] = text
+    else:
+        raw.pop("description", None)
+    _checked(raw, path)
+    _write_raw(path, raw)
+    return raw
+
+
 #: A step's own data files, which a copy gets copies of (its model is shared).
 _DATA_KEYS = ("obs_data", "params_for_id")
 
@@ -1193,7 +1279,7 @@ def descendants(raw: dict, step_id: str) -> set[str]:
     while changed:
         changed = False
         for step in steps:
-            if step["id"] not in found and any(s in found for _, s in references(step, ids)):
+            if step["id"] not in found and any(s in found for _, s in references(step, ids, steps)):
                 found.add(step["id"])
                 changed = True
     return found - {step_id}

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('../lib/api', () => ({
+  updateWorkflowFromArchive: vi.fn(),
   getWorkflow: vi.fn(),
   loadWorkflow: vi.fn(),
   newWorkflowFile: vi.fn(),
@@ -49,8 +50,10 @@ import {
   openWorkflowView,
   runWorkflow,
   saveWorkflowStepInput,
+  updateWorkflowFromArchive,
 } from '../lib/api'
 import {
+  openingName,
   KIND_WORDS,
   anyRunEnded,
   TARGET_VIEW,
@@ -97,6 +100,12 @@ beforeEach(() => {
 })
 
 describe('workflowTabs', () => {
+  it('lists the steps a "fixed_from": "all" names when only the file is read', () => {
+    const tabs = workflowTabs({ loaded: true, workflow: { steps: [
+      { id: 'a' }, { id: 'b', kind: 'set' }, { id: 't', fixed_from: 'all' }] } })
+    expect(tabs.find((x) => x.id === 't').fixedFrom).toEqual([{ from_step: 'a' }, { from_step: 'b' }])
+  })
+
   it('marks each step\'s kind and what it takes, and gives a reduction no model tab', () => {
     const tabs = workflowTabs({
       loaded: true,
@@ -315,7 +324,64 @@ describe('stepResults', () => {
   })
 })
 
+describe('openingName', () => {
+  it('names a workflow being opened as the user knows it (#585)', () => {
+    const listed = [{ path: '/w/a/x_calibration_workflow.json', name: 'enterocyte' }]
+    expect(openingName({ path: '/w/a/x_calibration_workflow.json' }, listed)).toBe('enterocyte')
+    expect(openingName({ path: '/w/b/kir_calibration_workflow.json' })).toBe('kir')
+    expect(openingName({ path: '/w/study/calibration_workflow.json' })).toBe('study')
+    expect(openingName({ runDir: '/w/workflows/enterocyte/' })).toBe('enterocyte')
+    expect(openingName({ file: { name: 'mine.json' } })).toBe('mine.json')
+  })
+})
+
 describe('useWorkflow', () => {
+  it('updates the workflow an archive was sent from, then opens it and says what it did (#640)', async () => {
+    const report = { origin: '/w/wf.json', written: ['/w/a.json'], added: [], conflicts: [], backup: '/w/b' }
+    updateWorkflowFromArchive.mockResolvedValueOnce(report)
+    loadWorkflow.mockResolvedValueOnce(DESCRIBED)
+    const wf = useWorkflow()
+    wf.offered.value = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json',
+      origin: { path: '/w/wf.json', name: 'wf.json' } }
+    await wf.updateFromOffered('/w')
+    expect(updateWorkflowFromArchive).toHaveBeenCalledWith('/up/calibration_workflow.json', '/w')
+    expect(loadWorkflow).toHaveBeenLastCalledWith({ path: '/w/wf.json', runDir: '', workingDir: '/w' })
+    expect(wf.offered.value).toBe(null)
+    expect(wf.updated.value).toEqual(report)
+
+    // a refusal is the store's error, and nothing is opened
+    updateWorkflowFromArchive.mockRejectedValueOnce(new Error('not in the working dir'))
+    wf.offered.value = { path: '/up/calibration_workflow.json', origin: { path: '/x', name: 'x' } }
+    expect(await wf.updateFromOffered('/w')).toBe(null)
+    expect(wf.error.value).toContain('not in the working dir')
+  })
+
+  it('says which workflow is opening while it opens, and nothing once it has', async () => {
+    let answer
+    loadWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const wf = useWorkflow()
+    const opened = wf.open({ path: '/w/study/calibration_workflow.json' })
+    expect(wf.opening.value).toBe('study')
+    answer(DESCRIBED)
+    await opened
+    expect(wf.opening.value).toBe('')
+
+    loadWorkflow.mockRejectedValueOnce(new Error('no'))
+    await wf.open({ path: '/bad/calibration_workflow.json' })
+    expect(wf.opening.value).toBe('')
+  })
+
+  it("says the working dir's workflow is opening while the server opens it", async () => {
+    let answer
+    followWorkingDir.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const wf = useWorkflow()
+    const following = wf.followWorkingDir('/w')
+    expect(wf.opening.value).toBe("the working dir's workflow")
+    answer(DESCRIBED)
+    await following
+    expect(wf.opening.value).toBe('')
+  })
+
   it('opens a workflow and reports CA\'s refusal verbatim', async () => {
     loadWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow()
@@ -385,7 +451,7 @@ describe('useWorkflow', () => {
     getWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow({ intervalMs: 10 })
     await wf.run({ fromStep: 'fit_a', numCores: 2 })
-    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: 'fit_a', only: '', toStep: '',
+    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: 'fit_a', only: '', toStep: '', staleOnly: false,
                                                numCores: 2, writeCalibrated: false })
     expect(wf.running.value).toBe(true)
     expect(wf.currentStep.value).toBe('fit_a')
@@ -401,6 +467,30 @@ describe('useWorkflow', () => {
     vi.useRealTimers()
   })
 
+  it('follows a run it did not start, once the workflow it reads says one is going (#612)', async () => {
+    vi.useFakeTimers()
+    getWorkflowStatus
+      .mockResolvedValueOnce({ state: 'running', lines: ['a'], next_offset: 1,
+                               step_states: { fit_a: 'running' }, current_step: 'fit_a' })
+      .mockResolvedValueOnce({ state: 'done', lines: ['b'], next_offset: 2,
+                               step_states: { fit_a: 'done' }, current_step: null })
+    getWorkflow
+      .mockResolvedValueOnce({ ...DESCRIBED, job: { job_id: 'elsewhere', state: 'running',
+                                                    step_states: { fit_a: 'running' },
+                                                    current_step: 'fit_a' } })
+      .mockResolvedValueOnce(DESCRIBED)
+    const wf = useWorkflow({ intervalMs: 10 })
+    await wf.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getWorkflowStatus).toHaveBeenCalledWith('elsewhere', 0)
+    expect(wf.running.value).toBe(true)
+    expect(wf.currentStep.value).toBe('fit_a')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(wf.jobState.value).toBe('done')
+    expect(wf.lines.value).toEqual(['a', 'b'])
+    vi.useRealTimers()
+  })
+
   it('runs up to a step', async () => {
     runWorkflow.mockResolvedValueOnce({ job_id: 'j2' })
     getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
@@ -408,8 +498,8 @@ describe('useWorkflow', () => {
     getWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow({ intervalMs: 10 })
     await wf.run({ toStep: 'rest' })
-    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: '', only: '', toStep: 'rest',
-                                               numCores: 1, writeCalibrated: false })
+    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: '', only: '', toStep: 'rest', staleOnly: false,
+                                               numCores: null, writeCalibrated: false })
   })
 
   it('follows the tabs\' build until it pauses, then builds all when asked', async () => {
