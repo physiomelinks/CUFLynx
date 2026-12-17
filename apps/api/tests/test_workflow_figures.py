@@ -170,3 +170,12 @@ def test_a_figure_step_is_drawn_shown_and_drawn_again_alone(client, requires_sim
     assert status["state"] == "done", status
     assert (out / "traces" / "figure" / "traces_exp_0.png").stat().st_mtime_ns > drawn
     assert (out / "run" / "step_result.json").stat().st_mtime_ns == sim
+
+
+def test_a_joint_steps_tabs_are_its_parts(tmp_path):
+    path = tmp_path / "wf.json"
+    path.write_text(json.dumps({"workflow_name": "w", "target": {"cellml_model_path": "m.cellml"},
+                                "steps": [{"id": "a"}, {"id": "b"},
+                                          {"id": "both", "kind": "joint",
+                                           "joint_from": ["a", "b"]}]}))
+    assert main._tab_views(str(path)) == ["a", "b", "both/a", "both/b", "target"]

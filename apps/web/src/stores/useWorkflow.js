@@ -24,6 +24,7 @@ import {
   removeWorkflowPythonDerivation,
   setWorkflowPythonDerivation,
   combineWorkflowSteps,
+  saveJointStep,
   makeWorkflowFigure,
   chooseWorkflowParameters,
   calibrateWorkflowReduction,
@@ -819,6 +820,8 @@ export function useWorkflow(options = {}) {
   const setPythonDerivation = (form) => layoutEdit(() => setWorkflowPythonDerivation(form))
   const removePythonDerivation = (name) => layoutEdit(() => removeWorkflowPythonDerivation(name))
   const combine = (form) => layoutEdit(() => combineWorkflowSteps(form))
+  /** Save a joint step's ties and optimiser; '' when done, else the server's reason. */
+  const saveJoint = (form) => layoutEdit(() => saveJointStep(form))
   const makeFigure = (form) => layoutEdit(() => makeWorkflowFigure(form))
   const chooseParameters = (form) => layoutEdit(() => chooseWorkflowParameters(form))
   /**
@@ -878,6 +881,7 @@ export function useWorkflow(options = {}) {
     setPythonDerivation,
     removePythonDerivation,
     combine,
+    saveJoint,
     makeFigure,
     chooseParameters,
     calibrateReduction,

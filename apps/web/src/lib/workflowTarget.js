@@ -18,7 +18,8 @@
 export const LINK_LABELS = { fixed_from: 'fixed values', priors_from: 'a prior',
   start_from: 'a start point', result_from: 'the point it is analysed at',
   emulator_from: 'its emulator', sensitivity_from: 'its sensitivity indices',
-  params_for_id_from: 'the parameters it chose', combine_from: 'a parameter set to choose from' }
+  params_for_id_from: 'the parameters it chose', combine_from: 'a parameter set to choose from',
+  joint_from: 'a calibration to refit with the others' }
 
 /** CA's step kind each left tab's panel makes, by the tab's id. */
 export const PANEL_KINDS = {
@@ -150,7 +151,7 @@ export function referencesOf(step, steps = null) {
     const source = at > 0 ? steps.find((s) => s.id === parts[at - 1] && kindOf(s) === 'emulation') : null
     if (source) refs.push(['emulator_dir', source.id])
   }
-  for (const key of ['fixed_from', 'priors_from', 'combine_from']) {
+  for (const key of ['fixed_from', 'priors_from', 'combine_from', 'joint_from']) {
     for (const f of key === 'fixed_from' ? fixedFromEntries(step, steps) : step[key] ?? []) {
       refs.push([key, typeof f === 'string' ? f : (f?.step ?? f?.from_step)])
     }
@@ -312,7 +313,7 @@ export function stepsAfterTarget(steps, pending = []) {
   const byId = Object.fromEntries(steps.map((s) => [s.id, s]))
   const sources = (s) => [...(s.draft ? [] : referencesOf(s, steps).map(([, id]) => id)),
     ...pending.filter((l) => l.target === s.id).map((l) => l.source)].filter((id) => id in byId)
-  const isMerged = (s) => !s.draft && (['calibration', 'combine'].includes(kindOf(s))
+  const isMerged = (s) => !s.draft && (['calibration', 'combine', 'joint'].includes(kindOf(s))
     || (kindOf(s) === 'set' && !s.point))
   const before = new Set()
   const todo = steps.filter(isMerged)
@@ -384,7 +385,7 @@ export function layoutSteps(steps, positions = {}, pending = []) {
 }
 
 // The kinds of step only an action box makes (by its own form, never by a panel run).
-const ACTION_KINDS = ['set', 'combine', 'figure']
+const ACTION_KINDS = ['set', 'combine', 'joint', 'figure']
 
 /**
  * What an arrow from `source` to `target` can pass, by CA's rules (describe's link_kinds:
