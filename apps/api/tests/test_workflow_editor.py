@@ -692,8 +692,8 @@ def _modifier(steps, raw):
     step = steps["calibration-1"]
     path = Path(raw["_dir"]) / step["params_for_id"]
     doc = json.loads(path.read_text())
-    doc["params"].append({"name": "scale_both", "modifies": [f"{MODULE}/beta", f"{MODULE}/delta"],
-                          "modifier": "scale", "min": 0.5, "max": 2.0})
+    doc["params"] = [{"name": "scale_both", "modifies": [f"{MODULE}/beta", f"{MODULE}/delta"],
+                      "modifier": "scale", "min": 0.5, "max": 2.0}]
     path.write_text(json.dumps(doc))
 
 
