@@ -1321,6 +1321,9 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       filename: opened.params_for_id.filename,
     })
   }
+  // Before the results are read, which changes no slider: one moved meanwhile is the user's.
+  await nextTick()
+  if (mine === selectSeq) openTab = { tabId, options, params: studyParams(), obs: obs.obsData.value }
   // The step's calibration, and its MCMC run beside it, from CA's param_id dir.
   const runDir = opened.workflow_view?.param_id_output_dir
   if (runDir) {
@@ -1336,9 +1339,6 @@ async function onSelectWorkflowTab(tabId, options = {}) {
   // A sensitivity, emulation or identifiability step's own results (read with the tab).
   const stepOutputs = opened.workflow_view?.step_outputs
   if (stepOutputs) applyLoadedOutputs(stepOutputs)
-  // what the load set off has changed the sliders by the next tick
-  await nextTick()
-  if (mine === selectSeq) openTab = { tabId, options, params: studyParams(), obs: obs.obsData.value }
   return true
 }
 

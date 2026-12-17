@@ -4534,6 +4534,23 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
       expect(openWorkflowView).not.toHaveBeenCalled()
     })
 
+    it('leaves a study whose sliders were moved while the tab was still opening', async () => {
+      const { wrapper, run } = await waitingTarget()
+      let resultsRead
+      loadWorkingDir.mockReturnValueOnce(new Promise((resolve) => { resultsRead = resolve }))
+      openWorkflowView.mockResolvedValueOnce({
+        ...study('target'), workflow_view: { view: 'target', param_id_output_dir: '/run' } })
+      const opening = wrapper.vm.onSelectWorkflowTab('target')
+      await flushPromises()
+      wrapper.vm.sliders.setValue('m/a', 1.5)
+      resultsRead({ found: [], missing: [] })
+      await opening
+      openWorkflowView.mockClear()
+      await run()
+      expect(openWorkflowView).not.toHaveBeenCalled()
+      expect(wrapper.vm.sliders.paramDict.value['m/a']).toBe(1.5)
+    })
+
     it('inside a step, waits for the return to the chart', async () => {
       const { wrapper, run } = await waitingTarget()
       wrapper.vm.workflowLevel = 'step'
