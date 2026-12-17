@@ -68,6 +68,10 @@ import workflow_derivations
 RUNNER_PATH = str(runner_path("workflow_runner.py"))
 WORKFLOW_FILE_NAME = "calibration_workflow.json"
 TARGET_VIEW = "target"
+#: The start of a tab's name for a library module no step uses yet (#649), built alone.
+MODULE_VIEW_PREFIX = "module-"
+#: The keys of a library module model, in the order its tab's name joins them.
+MODULE_KEYS = ("module_type", "version", "parameterisation")
 #: The provenance CA writes into a workflow run directory (``reporting.provenance``).
 PROVENANCE_FILES = {"svg": "provenance.svg", "graph": "provenance_graph.json"}
 #: A step's own input files, and the suffix a new one is named with (``<step><suffix>``).
@@ -403,6 +407,8 @@ class WorkflowManager:
         # model_id -> the tab it was loaded for, so the target's variable mapping can be
         # kept where CA's methods writer looks for it (beside the target's parameters file).
         self.view_models: dict[str, str] = {}
+        # a library module's tab (module_view) -> its model {module_type, version, parameterisation}
+        self.module_views: dict[str, dict] = {}
         # an uploaded workflow's files named relative to its folder and not there (UPLOAD_HINT)
         self.upload_missing: list[str] = []
         # the copy of a stored version ``_edit`` is writing into, while it does
@@ -420,6 +426,7 @@ class WorkflowManager:
             self.path = self.output_dir = None
             self.module_library_dirs = []
             self.view_models = {}
+            self.module_views = {}
             self.upload_missing = []
         if job and job.proc and job.proc.poll() is None:
             job.proc.terminate()
@@ -632,12 +639,51 @@ class WorkflowManager:
             return False
         return written >= since - 1
 
+    def module_view(self, model: dict) -> str:
+        """The tab of a library module no step uses yet (a box for a new step on it), which
+        :meth:`view` builds alone: its name, ``module-<type>-<version>-<parameterisation>``."""
+        if not isinstance(model, dict) or not all(isinstance(model.get(k), str) and model[k]
+                                                  for k in MODULE_KEYS):
+            raise WorkflowError("a module's tab needs its module_type, version and parameterisation")
+        spec = {key: model[key] for key in MODULE_KEYS}
+        name = MODULE_VIEW_PREFIX + "-".join(
+            "".join(c if c.isalnum() or c in "._" else "_" for c in spec[key]) for key in MODULE_KEYS)
+        with self._lock:
+            self.module_views[name] = spec
+        return name
+
+    def _module_model(self, view: str, model: dict, work_dir: str) -> dict:
+        """A library module's tab: the module alone, generated as CA generates a step's library
+        model, with the workflow's libraries and settings, and no obs_data or params_for_id."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            resolved = _ca_call("resolve_workflow",
+                                _ca_call("load_workflow", self.path, self.module_library_dirs))
+        settings = self._read_raw().get("settings") or {}
+        library_inputs = {**dict(resolved.library_inputs), "validate_generated_model": False}
+        extra = {key: settings[key] for key in ("model_type", "solver") if settings.get(key)}
+        generated = _ca_call("generate_model", ca_workflow("Target")(**model),
+                             os.path.join(work_dir, view), view,
+                             library_inputs=library_inputs, **extra)
+        return {"view": view, "kind": "module", "model": dict(model), "step_id": None,
+                "place": None, "model_path": generated["model_path"],
+                "flat_model_path": generated.get("flat_model_path"),
+                "parameters_path": generated.get("parameters_path"),
+                "obs_data_path": None, "params_for_id_path": None, "fixed": [],
+                "calibrated": [], "waiting_for": [], "stale": [], "result": None,
+                "param_id_output_dir": None}
+
     def view(self, view: str, work_dir: str) -> dict:
-        """The model, obs_data and params_for_id one tab shows (CA's workflow_model)."""
+        """The model, obs_data and params_for_id one tab shows (CA's workflow_model), or a
+        library module's alone (:meth:`module_view`)."""
         if not self.loaded:
             raise WorkflowError("no workflow is open")
         if not self.output_dir:
             raise WorkflowError("the workflow has no run directory; set a working dir")
+        with self._lock:
+            module = self.module_views.get(view)
+        if module:
+            return self._module_model(view, module, work_dir)
         # a tab's model needs no trial run: the live simulation compiles it straight after,
         # so CA's validation compile (seconds) is skipped where CA can (CA #693)
         extra = {"validate": False} if _takes(ca_workflow("workflow_model"), "validate") else {}

@@ -5306,6 +5306,9 @@ class WorkflowViewRequest(BaseModel):
     # A step whose obs_data and params_for_id the view is opened with instead of its own:
     # a step run on the target (`view` "target"), which has no model of its own.
     inputs_from: str = ""
+    # A library module no step uses yet ({module_type, version, parameterisation}): its model
+    # alone, as a new step on it would run it (#649); ``view`` is then ignored.
+    module: dict | None = None
 
 
 class WorkflowRunRequest(BaseModel):
@@ -6204,8 +6207,10 @@ def workflow_step_move(req: WorkflowStepMoveRequest) -> dict:
 
 @app.post("/api/workflow/view")
 def workflow_view(req: WorkflowViewRequest) -> dict:
-    """Load one tab of the workflow -- a step, or the target -- as the current study (see
-    :func:`_workflow_view`)."""
+    """Load one tab of the workflow -- a step, the target, or a library module no step uses
+    yet -- as the current study (see :func:`_workflow_view`)."""
+    if req.module is not None:
+        req.view = _workflow_http(workflow.module_view, req.module)
     result = _workflow_view(req)
     _drop_superseded(result["model_id"])
     return result
@@ -6507,7 +6512,8 @@ def _view_inputs(view: dict, prefix: str) -> tuple:
 
 def _view_model_name(view: dict, step: str) -> str:
     """The study's name for a workflow view: the step and its model, ``kir: i_K1 ·
-    krapivinsky1998`` (a generated model's own name is the same for every step)."""
+    krapivinsky1998`` (a generated model's own name is the same for every step); a library
+    module's tab, which has no step, by its model alone."""
     model = view.get("model") or {}
     if model.get("module_type"):
         label = f"{model['module_type']} · {model.get('parameterisation') or ''}".strip(" ·")
@@ -6517,6 +6523,9 @@ def _view_model_name(view: dict, step: str) -> str:
         label = Path(str(model["module_array"])).stem
     else:
         label = ""
+    if view.get("kind") == "module":
+        # a library module no step uses yet: no step to name, only the module
+        return label or step
     return f"{step}: {label}" if label else step
 
 
