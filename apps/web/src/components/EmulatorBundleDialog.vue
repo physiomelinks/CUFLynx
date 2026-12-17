@@ -118,8 +118,7 @@ function onUse() {
         emulator family, not the simulations.
       </template>
       <template v-else-if="designsKnown">
-        They were fitted to different designs (samples: {{ sampleCounts }}), so they
-        differ in their simulations as well as their family.
+        They were fitted to different designs (samples: {{ sampleCounts }}).
       </template>
       <template v-else-if="choices.length > 1">Samples: {{ sampleCounts }}.</template>
     </p>
