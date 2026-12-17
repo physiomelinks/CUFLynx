@@ -605,31 +605,157 @@ def test_an_action_box_combines_the_calibrations_drawn_into_it(client, fake_runs
     assert described["layout"]["drafts"] == []
 
 
-def test_an_action_box_refits_the_calibrations_drawn_into_it_together(
-        client, fake_runs, tmp_path):
-    """A Fit calibrations together box becomes a joint step of the calibrations drawn into
-    it, once it has two; its ties and optimiser are set afterwards, as a joint step's are."""
-    work = tmp_path / "w"
+def _box_of_two_calibrations(client, work):
+    """Two calibrations drawn into a Fit calibrations together box: its id."""
     model_id = _setup(client)
     assert _calibrate(client, model_id, work)["state"] == "done"
-    r = client.post("/api/workflow/draft", json={"action": "joint"})
+    r = client.post("/api/workflow/draft", json={"action": "shared_fit"})
     assert r.status_code == 200, r.text
-    if "joint" not in r.json()["step_kinds"]:
-        pytest.skip("this CA has no joint step")
+    if "shared_fit" not in r.json()["step_kinds"]:
+        pytest.skip("this CA has no shared fit step")
     draft = r.json()["draft"]
     assert _calibrate(client, model_id, work, workflow_target=NEW_STEP)["state"] == "done"
-    assert _link(client, "calibration-1", draft, "joint_from").status_code == 200
-    r = client.post("/api/workflow/joint/make", json={"draft": draft})
-    assert r.status_code == 422 and "two or more" in r.json()["detail"]
-    assert _link(client, "calibration-2", draft, "joint_from").status_code == 200
-    r = client.post("/api/workflow/joint/make", json={"draft": draft})
+    assert _link(client, "calibration-1", draft, "parts").status_code == 200
+    assert _link(client, "calibration-2", draft, "parts").status_code == 200
+    return draft
+
+
+def _edit_file(client, work, change):
+    """The workflow file changed by hand (``change(steps by id, raw)``) and opened again."""
+    path = study_workflow.workflow_path(str(work))
+    raw = study_workflow.read_raw(path)
+    change({s["id"]: s for s in raw["steps"]}, raw)
+    study_workflow._write_raw(path, raw)
+    r = client.post("/api/workflow/load", json={"path": path})
     assert r.status_code == 200, r.text
-    assert _steps(work)[draft] == {"id": draft, "kind": "joint",
-                                   "joint_from": ["calibration-1", "calibration-2"]}
-    described = r.json()
-    assert not described.get("plan_error"), described.get("plan_error")
-    assert described["layout"]["links"] == [] and described["layout"]["drafts"] == []
-    assert client.post("/api/workflow/joint/make", json={"draft": "new-99"}).status_code == 422
+
+
+def _make(client, draft):
+    return client.post("/api/workflow/shared_fit/make", json={"draft": draft})
+
+
+def test_a_box_makes_the_calibrations_drawn_into_it_one_shared_fit(client, fake_runs, tmp_path):
+    """The calibrations leave the workflow and become the parts of one shared fit, each with its
+    model, files and settings; the fit's own settings are the first one's, and the steps and
+    waiting arrows that read a calibration read the shared fit."""
+    work = tmp_path / "w"
+    draft = _box_of_two_calibrations(client, work)
+
+    def readers(steps, raw):
+        steps["calibration-1"]["settings"] = {
+            "dt": 0.5, "param_id_method": "CMA-ES",
+            "optimiser_options": {"num_calls_to_function": 9}}
+        steps["calibration-2"]["settings"] = {"dt": 0.25, "param_id_method": "genetic_algorithm"}
+        files = {k: steps["calibration-1"][k] for k in ("model", "obs_data", "params_for_id")}
+        raw["steps"] += [{"id": "after", **files, "fixed_from": ["calibration-1", "calibration-2"]},
+                         {"id": "all", **files, "fixed_from": "all"},
+                         {"id": "point", **files, "start_from": "calibration-2"}]
+    _edit_file(client, work, readers)
+    before = _steps(work)
+    waiting = _draft(client)
+    assert _link(client, "calibration-1", waiting, "fixed_from").status_code == 200
+
+    r = _make(client, draft)
+    assert r.status_code == 200, r.text
+    steps = _steps(work)
+    assert list(steps) == [draft, "after", "all", "point"]
+    files = ("model", "obs_data", "params_for_id")
+    made = steps[draft]
+    assert made["kind"] == "shared_fit" and "tie" not in made
+    assert made["settings"] == {"param_id_method": "CMA-ES",
+                                "optimiser_options": {"num_calls_to_function": 9}}
+    for part, dt in zip(made["parts"], (0.5, 0.25)):
+        assert {k: part[k] for k in files} == {k: before[part["id"]][k] for k in files}
+        assert part["settings"] == {"dt": dt}
+    assert [p["id"] for p in made["parts"]] == ["calibration-1", "calibration-2"]
+    assert steps["after"]["fixed_from"] == [draft]
+    assert steps["all"]["fixed_from"] == "all"
+    assert steps["point"]["start_from"] == draft
+    layout = r.json()["layout"]
+    assert [d["id"] for d in layout["drafts"]] == [waiting]
+    assert layout["links"] == [{"source": draft, "target": waiting, "key": "fixed_from"}]
+    assert not {"calibration-1", "calibration-2"} & set(layout["positions"])
+
+
+def test_a_made_shared_fit_is_one_ca_can_plan(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    draft = _box_of_two_calibrations(client, work)
+    r = _make(client, draft)
+    assert r.status_code == 200, r.text
+    assert not r.json().get("plan_error"), r.json().get("plan_error")
+    assert list(_steps(work)) == [draft]
+    # made once: the box is a step now
+    assert _make(client, draft).status_code == 422
+
+
+def _modifier(steps, raw):
+    step = steps["calibration-1"]
+    path = Path(raw["_dir"]) / step["params_for_id"]
+    doc = json.loads(path.read_text())
+    doc["params"].append({"name": "scale_both", "modifies": [f"{MODULE}/beta", f"{MODULE}/delta"],
+                          "modifier": "scale", "min": 0.5, "max": 2.0})
+    path.write_text(json.dumps(doc))
+
+
+def _add(step_id, **keys):
+    """A change that adds a step with ``calibration-1``'s files where ``keys`` name no kind."""
+    def change(steps, raw):
+        files = {} if "kind" in keys else {
+            k: steps["calibration-1"][k] for k in ("model", "obs_data", "params_for_id")}
+        raw["steps"].append({"id": step_id, **files, **keys})
+    return change
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda s, raw: s["calibration-2"].update(fixed_from=["calibration-1"]),
+     "calibration-2 takes from calibration-1 (fixed_from)"),
+    (lambda s, raw: s["calibration-2"].update(start_from="calibration-1"),
+     "calibration-2 takes from calibration-1 (start_from)"),
+    (lambda s, raw: s["calibration-1"].update(
+        store_distribution=True, settings={"UQ_options": {"num_steps": 9, "num_walkers": 8}}),
+     "calibration-1 has store_distribution"),
+    (_modifier, "calibration-1 calibrates modifier entries"),
+    (lambda s, raw: s["calibration-2"].update(
+        settings={"optimiser_options": {"cost_type": "AE"}}), "different cost functions"),
+    (_add("best", kind="combine", combine_from=["calibration-1", "calibration-2"],
+          combine={"method": "best_fit"}), "best chooses between calibrations by their cost"),
+    (_add("mean", kind="combine", combine_from=["calibration-1", "calibration-2"],
+          combine={"method": "mean"}), "mean combines only these calibrations"),
+    (_add("some", fixed_from=[{"step": "calibration-1", "parameters": [f"{MODULE}/alpha"]}]),
+     "some fixes only some of the values of calibration-1"),
+    (_add("draw", kind="figure", function="figures/f.py:draw",
+          inputs={"fit": {"best_fit": "calibration-1"}}), "draw draws the best_fit of calibration-1"),
+])
+def test_a_box_says_why_its_calibrations_cannot_be_one_shared_fit(
+        client, fake_runs, tmp_path, change, why):
+    work = tmp_path / "w"
+    draft = _box_of_two_calibrations(client, work)
+    where = os.path.dirname(study_workflow.workflow_path(str(work)))
+
+    def edit(steps, raw):
+        change(steps, {**raw, "_dir": where})
+    _edit_file(client, work, edit)
+    before = _steps(work)
+    r = _make(client, draft)
+    assert r.status_code == 422 and why in r.json()["detail"], r.text
+    assert _steps(work) == before
+    layout = client.get("/api/workflow").json()["layout"]
+    assert [d["id"] for d in layout["drafts"]] == [draft] and len(layout["links"]) == 2
+
+
+def test_a_part_is_drawn_only_from_a_calibration_into_its_box(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    draft = _box_of_two_calibrations(client, work)
+    for source, target in (("calibration-1", "calibration-2"), ("calibration-1", _draft(client)),
+                           (_draft(client), draft)):
+        r = _link(client, source, target, "parts")
+        assert r.status_code == 422 and "Fit calibrations together" in r.json()["detail"]
+    r = client.post("/api/workflow/link/delete", json={
+        "source": "calibration-1", "target": draft, "key": "parts"})
+    assert r.status_code == 200, r.text
+    r = _make(client, draft)
+    assert r.status_code == 422 and "two or more" in r.json()["detail"]
+    assert _make(client, "new-99").status_code == 422
 
 
 def _shared_fit_of_two_calibrations(client, work):
@@ -660,8 +786,10 @@ def test_a_shared_fit_steps_ties_and_optimiser_are_set(client, fake_runs, tmp_pa
     path, described, names = _shared_fit_of_two_calibrations(client, work)
     assert [p["id"] for p in {s["id"]: s for s in described["plan"]["steps"]}["together"]["parts"]] \
         == ["part-1", "part-2"]
-    # its parts are inside it: no arrow kind names them
-    assert not any("joint" in k or "part" in k for k in described["link_kinds"])
+    # its parts are inside it: the only arrow to a part is drawn into a box not made yet
+    assert "joint_from" not in described["link_kinds"]
+    r = _link(client, "together", "together", "parts")
+    assert r.status_code == 422
     assert len(names) >= 2
 
     r = client.post("/api/workflow/shared_fit", json={

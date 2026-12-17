@@ -1150,10 +1150,10 @@ export async function saveSharedFitStep({ stepId, tie, paramIdMethod = null, opt
   return data
 }
 
-/** Make a Fit calibrations together box a joint step of the calibrations drawn into it, with
- * no ties yet (saveJointStep sets them). */
-export async function makeJointStep({ draft }) {
-  const { data } = await axios.post(url('/api/workflow/joint/make'), { draft })
+/** Make a Fit calibrations together box one shared fit step, the calibrations drawn into it its
+ * parts, with no ties yet (saveSharedFitStep sets them). */
+export async function makeSharedFitStep({ draft }) {
+  const { data } = await axios.post(url('/api/workflow/shared_fit/make'), { draft })
   return data
 }
 

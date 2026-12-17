@@ -6057,7 +6057,7 @@ class WorkflowCombineRequest(BaseModel):
     method: str = "best_fit"
 
 
-class WorkflowJointMakeRequest(BaseModel):
+class WorkflowSharedFitMakeRequest(BaseModel):
     draft: str
 
 
@@ -6289,12 +6289,12 @@ def workflow_combine(req: WorkflowCombineRequest) -> dict:
     return _layout_edit("make_combine", req.draft, req.method)
 
 
-@app.post("/api/workflow/joint/make")
-def workflow_joint_make(req: WorkflowJointMakeRequest) -> dict:
-    """Make a Fit calibrations together action box a joint step of the calibrations drawn
-    into it (CA's ``kind: joint``), checked by CA; its ties and optimiser are then set as an
-    existing joint step's are (``/api/workflow/joint``)."""
-    return _layout_edit("make_joint", req.draft)
+@app.post("/api/workflow/shared_fit/make")
+def workflow_shared_fit_make(req: WorkflowSharedFitMakeRequest) -> dict:
+    """Make a Fit calibrations together action box one shared fit step, the calibrations drawn
+    into it its parts (``workflow_layout.make_shared_fit``); its ties and optimiser are then set
+    with ``/api/workflow/shared_fit``."""
+    return _layout_edit("make_shared_fit", req.draft)
 
 
 @app.post("/api/workflow/shared_fit")

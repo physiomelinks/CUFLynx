@@ -1257,7 +1257,7 @@ const workflowEditor = {
   setPythonDerivation: (form) => wf.setPythonDerivation(form),
   removePythonDerivation: (name) => wf.removePythonDerivation(name),
   combine: (form) => wf.combine(form),
-  makeJoint: (form) => wf.makeJoint(form),
+  makeSharedFit: (form) => wf.makeSharedFit(form),
   makeFigure: (form) => wf.makeFigure(form),
   figureFunctions: () => workflowFigureFunctions(),
   // Create your own: a script beside the workflow, opened, saved and plotted

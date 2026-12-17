@@ -25,7 +25,7 @@ const stubs = {
   WorkflowSweepForm: true,
   WorkflowFigureForm: true,
   WorkflowCombineForm: true,
-  WorkflowJointMakeForm: true,
+  WorkflowSharedFitMakeForm: true,
   WorkflowStepPrep: true,
   Select: true,
   Message: { template: '<div v-bind="$attrs"><slot /></div>' },
@@ -631,26 +631,26 @@ describe('WorkflowView: action boxes open their forms', () => {
 })
 
 describe('WorkflowView: Fit calibrations together', () => {
-  const joint = (source) => ({ source, target: 'new-5', key: 'joint_from' })
-  const layout = (links = []) => ({ positions: {}, links, drafts: [{ id: 'new-5', action: 'joint' }] })
+  const part = (source) => ({ source, target: 'new-5', key: 'parts' })
+  const layout = (links = []) => ({ positions: {}, links, drafts: [{ id: 'new-5', action: 'shared_fit' }] })
 
   it('opens its form when its second calibration is drawn, and makes the step through the editor', async () => {
-    const form = (v) => v.findComponent({ name: 'WorkflowJointMakeForm' })
-    const makeJoint = vi.fn().mockResolvedValue('')
-    const v = view({ layout: layout(), editor: { makeJoint } })
-    await v.setProps({ layout: layout([joint('kir')]) })
+    const form = (v) => v.findComponent({ name: 'WorkflowSharedFitMakeForm' })
+    const makeSharedFit = vi.fn().mockResolvedValue('')
+    const v = view({ layout: layout(), editor: { makeSharedFit } })
+    await v.setProps({ layout: layout([part('kir')]) })
     expect(form(v).props('draft')).toBe(null)
-    await v.setProps({ layout: layout([joint('kir'), joint('katp')]) })
+    await v.setProps({ layout: layout([part('kir'), part('katp')]) })
     expect(form(v).props('draft')).toBe('new-5')
     expect(form(v).props('inputs')).toEqual(['kir', 'katp'])
     expect(await form(v).props('save')({ draft: 'new-5' })).toBe('')
-    expect(makeJoint).toHaveBeenCalledWith({ draft: 'new-5' })
+    expect(makeSharedFit).toHaveBeenCalledWith({ draft: 'new-5' })
   })
 
-  it("tells the arrow editor the box is one, so it offers 'refitted'", () => {
+  it("tells the arrow editor the box is one, so it offers 'a part of one shared fit'", () => {
     const v = view({ layout: layout() })
     const steps = v.findComponent({ name: 'WorkflowLinkEditor' }).props('steps')
-    expect(steps.find((s) => s.id === 'new-5')).toMatchObject({ draft: true, action: 'joint' })
+    expect(steps.find((s) => s.id === 'new-5')).toMatchObject({ draft: true, action: 'shared_fit' })
   })
 })
 

@@ -95,13 +95,13 @@ const HEAD_H = 24
 const KEY_WORDS = { result_from: 'at fit', start_from: 'start', fixed_from: 'fixed',
   priors_from: 'prior', scale_from: 'scale', emulator_from: 'emulator', emulator_dir: 'emulator',
   sensitivity_from: 'ranks', params_for_id_from: 'params', on_target: 'merged', reads: 'reads',
-  given: 'given', combine_from: 'combined' }
+  given: 'given', combine_from: 'combined', parts: 'part' }
 // the keys an arrow drawn on the chart can be, so the ones that can be changed there
 const DRAWN = ['fixed_from', 'priors_from', 'start_from', 'result_from', 'emulator_from',
-  'sensitivity_from', 'params_for_id_from', 'combine_from']
+  'sensitivity_from', 'params_for_id_from', 'combine_from', 'parts']
 const LONG_WORDS = { ...SOURCE_WORDS, start_from: 'starts at', fixed_from: 'fixed from',
   priors_from: 'priors from', scale_from: 'scales', emulator_dir: 'on the emulator of',
-  combine_from: 'combined into' }
+  combine_from: 'combined into', parts: 'becomes a part of' }
 
 /** A reduction chosen by hand (CA's manual method): its parameters are named, not ranked. */
 function byHand(step) {
@@ -308,6 +308,7 @@ function draftWords(step) {
   if (step.draftModel) return [modelShort(step.draftModel), 'model box · click: choose what it does']
   if (step.action === 'set') return ['Set values by hand: click to give them', 'not set up · set by hand']
   if (step.action === 'combine') return ['Choose a parameter set by cost', 'not set up · draw calibrations to it']
+  if (step.action === 'shared_fit') return ['Fit calibrations together', 'not set up · draw calibrations to it']
   return ['New step: run a panel to make it', 'not run · its kind is what you run']
 }
 // the steps right of the target: run on it, or run after a fit and not merged (stepsAfterTarget)

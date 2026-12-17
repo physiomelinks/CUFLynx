@@ -33,7 +33,7 @@ import WorkflowStepPrep from './WorkflowStepPrep.vue'
 import WorkflowKey from './WorkflowKey.vue'
 import WorkflowSetValuesForm from './WorkflowSetValuesForm.vue'
 import WorkflowCombineForm from './WorkflowCombineForm.vue'
-import WorkflowJointMakeForm from './WorkflowJointMakeForm.vue'
+import WorkflowSharedFitMakeForm from './WorkflowSharedFitMakeForm.vue'
 import WorkflowFigureForm from './WorkflowFigureForm.vue'
 import WorkflowSweepForm from './WorkflowSweepForm.vue'
 import WorkflowChooseParamsForm from './WorkflowChooseParamsForm.vue'
@@ -275,19 +275,19 @@ const setDraft = ref(null)
 // likewise the Fit calibrations together box
 const combineDraft = ref(null)
 const combineInputs = computed(() => inputsOf(combineDraft.value, 'combine_from'))
-const jointDraft = ref(null)
-const jointInputs = computed(() => inputsOf(jointDraft.value, 'joint_from'))
+const sharedFitDraft = ref(null)
+const sharedFitInputs = computed(() => inputsOf(sharedFitDraft.value, 'parts'))
 /** The steps drawn into the action box `draft` by `key`. */
 function inputsOf(draft, key) {
   return (props.layout?.links ?? []).filter((l) => l.target === draft && l.key === key)
     .map((l) => l.source)
 }
 // The action boxes whose form opens by itself when their second input is drawn: with fewer
-// there is nothing to choose between, or to refit together. A box that arrives with two
+// there is nothing to choose between, or to fit together. A box that arrives with two
 // already (a workflow opened) does not open.
 const GATHERING = [
   { action: 'combine', key: 'combine_from', open: combineDraft },
-  { action: 'joint', key: 'joint_from', open: jointDraft },
+  { action: 'shared_fit', key: 'parts', open: sharedFitDraft },
 ]
 // the box whose form waits for the arrow editor to close
 let pendingGathered = null
@@ -400,7 +400,7 @@ function onSelectDraft(id) {
   if (d.model) choosing.value = d
   else if (d.action === 'set') setDraft.value = id
   else if (d.action === 'combine') combineDraft.value = id
-  else if (d.action === 'joint') jointDraft.value = id
+  else if (d.action === 'shared_fit') sharedFitDraft.value = id
   else if (d.action === 'figure') figureDraft.value = id
   else if (d.action === 'simulate') simulate(d)
   else if (d.action === 'sweep') openSweep(id)
@@ -953,12 +953,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :busy="busy || running"
           @close="combineDraft = null"
         />
-        <WorkflowJointMakeForm
-          :draft="jointDraft"
-          :inputs="jointInputs"
-          :save="(form) => editor ? editor.makeJoint(form) : Promise.resolve('editing is not available')"
+        <WorkflowSharedFitMakeForm
+          :draft="sharedFitDraft"
+          :inputs="sharedFitInputs"
+          :save="(form) => editor ? editor.makeSharedFit(form) : Promise.resolve('editing is not available')"
           :busy="busy || running"
-          @close="jointDraft = null"
+          @close="sharedFitDraft = null"
           @made="(id) => { inspected = id }"
         />
         <WorkflowFigureForm

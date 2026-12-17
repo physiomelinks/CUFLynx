@@ -24,7 +24,7 @@ import {
   removeWorkflowPythonDerivation,
   setWorkflowPythonDerivation,
   combineWorkflowSteps,
-  makeJointStep,
+  makeSharedFitStep,
   saveSharedFitStep,
   makeWorkflowFigure,
   chooseWorkflowParameters,
@@ -824,8 +824,8 @@ export function useWorkflow(options = {}) {
   const setPythonDerivation = (form) => layoutEdit(() => setWorkflowPythonDerivation(form))
   const removePythonDerivation = (name) => layoutEdit(() => removeWorkflowPythonDerivation(name))
   const combine = (form) => layoutEdit(() => combineWorkflowSteps(form))
-  /** Make a Fit calibrations together box a joint step; '' when done, else why not. */
-  const makeJoint = (form) => layoutEdit(() => makeJointStep(form))
+  /** Make a Fit calibrations together box one shared fit step; '' when done, else why not. */
+  const makeSharedFit = (form) => layoutEdit(() => makeSharedFitStep(form))
   /** Save a shared fit step's ties and optimiser; '' when done, else the server's reason. */
   const saveSharedFit = (form) => layoutEdit(() => saveSharedFitStep(form))
   const makeFigure = (form) => layoutEdit(() => makeWorkflowFigure(form))
@@ -887,7 +887,7 @@ export function useWorkflow(options = {}) {
     setPythonDerivation,
     removePythonDerivation,
     combine,
-    makeJoint,
+    makeSharedFit,
     saveSharedFit,
     makeFigure,
     chooseParameters,
