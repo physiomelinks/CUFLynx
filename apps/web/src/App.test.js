@@ -4551,7 +4551,14 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Sweep')
     expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
-      'A sweep step is set up in the workflow, not here.')
+      'A sweep step is set up in the workflow, not here.')    // a kind of two words is named in words
+    wrapper.vm.wf.described.value = { ...DESCRIBED, workflow: { ...DESCRIBED.workflow,
+      steps: [...DESCRIBED.workflow.steps, { id: 'both', kind: 'shared_fit', parts: [] }] } }
+    wrapper.vm.wf.editStep('both')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Shared fit')
+    expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
+      'A shared fit step is set up in the workflow, not here.')
   })
 
   it("a box clicked in the workflow is the tab's step: its panel, with its settings", async () => {

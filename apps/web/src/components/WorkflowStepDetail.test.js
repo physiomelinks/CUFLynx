@@ -31,16 +31,19 @@ function detail(step, extra = {}) {
 }
 
 describe('WorkflowStepDetail', () => {
-  it('says what a joint step does and edits its shared constants in place', () => {
-    const joint = { id: 'shared', kind: 'joint', joint_from: ['calibration-1', 'calibration-2'],
-                    tie: [['A/k', 'B/k']] }
-    const saveJoint = vi.fn(async () => '')
-    const d = detail(joint, { saveJoint, detail: { viewable: false },
-                              described: { plan: { steps: [] } } })
-    expect(d.text()).toContain('Refitted together')
-    expect(d.find('[data-testid="workflow-step-detail-joint"]').text())
-      .toBe('calibration-1, calibration-2, with 1 shared constant')
-    expect(d.find('[data-testid="workflow-joint"]').exists()).toBe(true)
+  it('lists a shared fit step\'s parts and edits its shared constants in place', () => {
+    const shared = { id: 'shared', kind: 'shared_fit', tie: [['A/k', 'B/k']],
+                     parts: [{ id: 'a', model: 'a.cellml', obs_data: 'a_obs.json', params_for_id: 'a_p.json' },
+                             { id: 'b', obs_data: 'b_obs.json', params_for_id: 'b_p.json' }] }
+    const saveSharedFit = vi.fn(async () => '')
+    const d = detail(shared, { saveSharedFit, detail: { viewable: false },
+                               described: { plan: { steps: [] } } })
+    expect(d.text()).toContain('one shared fit')
+    expect(d.find('.sd-origin').text()).toMatch(/· shared fit$/)
+    expect(d.find('[data-testid="workflow-step-detail-part-a"]').text()).toContain('a_obs.json')
+    expect(d.find('[data-testid="workflow-step-detail-part-b"]').text()).toContain('the target')
+    expect(d.find('[data-testid="workflow-step-detail-tie"]').text()).toBe('A/k = B/k')
+    expect(d.find('[data-testid="workflow-shared-fit"]').exists()).toBe(true)
     // no model or data of its own: its parts have them
     expect(d.findAll('dt').map((t) => t.text())).not.toContain('obs_data')
     expect(d.findAll('dt').map((t) => t.text())).not.toContain('Model')

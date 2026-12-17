@@ -845,8 +845,8 @@ function onSimulateSavedStep() {
  */
 async function loadWorkflowStep(step) {
   const stepId = step.id
-  // a joint step is viewed a part at a time (CA's "joint/part"): the part last open, else its first
-  const parts = step.kind === 'joint' ? (step.joint_from ?? []) : []
+  // a shared fit step is viewed a part at a time (CA's "step/part"): the part last open, else its first
+  const parts = sharedFitParts(step)
   if (parts.length && !parts.includes(workflowParts.value[stepId])) {
     workflowParts.value = { ...workflowParts.value, [stepId]: parts[0] }
   }
@@ -862,7 +862,7 @@ async function loadWorkflowStep(step) {
   } else releaseLiveHold()
   let loaded = false
   try {
-    // a step run on the target takes the target's model with its own inputs; a joint part has its own
+    // a step run on the target takes the target's model with its own inputs; a shared fit part has its own
     loaded = await onSelectWorkflowTab(view, view === 'target' ? { inputsFrom: stepId } : {})
   } finally {
     if (hold && mine === holdSeq) {
@@ -1811,15 +1811,24 @@ for (const [job, kind] of [[calib, 'calibration'], [sa, 'sensitivity'], [uq, 'uq
 // the column is always in it: only the bar's Exit workflows, which closes it, gets out.
 const workflowLevel = ref(null)
 const workflowStep = ref(null)
-// The part open of each joint step, by its id.
+// The part open of each shared fit step, by its id.
 const workflowParts = ref({})
-// The open step's joint parts, and the open one, for the bar's chips.
-const workflowStepParts = computed(() =>
-  (workflowFileSteps.value.find((s) => s.id === workflowStep.value && s.kind === 'joint')?.joint_from) ?? [])
 /**
- * Open another part of the open joint step.
+ * A shared fit step's part ids, in file order; none for any other step.
  *
- * @param {string} part - A calibration the joint step refits.
+ * @param {Object} step - A step as the workflow file has it.
+ * @returns {string[]} Its parts' ids.
+ */
+function sharedFitParts(step) {
+  return step?.kind === 'shared_fit' ? (step.parts ?? []).map((p) => p.id).filter(Boolean) : []
+}
+// The open step's shared fit parts, for the bar's chips.
+const workflowStepParts = computed(() =>
+  sharedFitParts(workflowFileSteps.value.find((s) => s.id === workflowStep.value)))
+/**
+ * Open another part of the open shared fit step.
+ *
+ * @param {string} part - One of the step's parts' ids.
  * @returns {Promise<void>}
  */
 async function onOpenWorkflowPart(part) {
@@ -1877,7 +1886,8 @@ const stepTab = computed(() => {
     if (step) {
       const kind = step.kind ?? 'calibration'
       const panel = stepPanel(kind)
-      return { panel, kind, name: panel ? WORKFLOW_TAB_NAMES[panel] : kind[0].toUpperCase() + kind.slice(1) }
+      const words = kind.replaceAll('_', ' ')
+      return { panel, kind, name: panel ? WORKFLOW_TAB_NAMES[panel] : words[0].toUpperCase() + words.slice(1) }
     }
   }
   if (t?.mode === 'new_step') {
@@ -4332,7 +4342,7 @@ watch(() => obs.obsData.value, scheduleRun)
           class="left-pane left-pane-empty"
           data-testid="tab-kind-empty"
         >
-          {{ stepTab.kind ? `A ${stepTab.kind} step is set up in the workflow, not here.`
+          {{ stepTab.kind ? `A ${stepTab.name.toLowerCase()} step is set up in the workflow, not here.`
             : 'Select a step in the workflow to see its settings.' }}
         </div>
         <div v-show="leftTab === 'params'" class="left-pane left-pane-scroll">
@@ -4466,7 +4476,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :step="workflowLevel === 'step' ? workflowStep : null"
           :parts="workflowLevel === 'step' ? workflowStepParts : []"
           :part="workflowParts[workflowStep] ?? null"
-          :joint-cost="wf.view.value?.joint?.best_cost ?? null"
+          :shared-cost="wf.view.value?.shared_fit?.best_cost ?? null"
           @part="onOpenWorkflowPart"
           @enter="workflowOpen = true"
           @leave="workflowOpen = false"
@@ -4498,7 +4508,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :origins="wf.described.value?.value_origins ?? null"
           :rename-step="(step, to) => wf.renameStep(step, to)"
           :save-step-settings="(step, s) => wf.saveStepSettings(step, s)"
-          :save-joint="(form) => wf.saveJoint(form)"
+          :save-shared-fit="(form) => wf.saveSharedFit(form)"
           :calibration-defaults="calibDefaults"
           :gradient-sources="gradientSources"
           :ad-available="adAvailable"

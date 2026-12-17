@@ -6042,7 +6042,7 @@ class WorkflowSetValuesRequest(BaseModel):
     point: bool = False
 
 
-class WorkflowJointRequest(BaseModel):
+class WorkflowSharedFitRequest(BaseModel):
     step_id: str
     #: groups of target values ("vessel/param") the step fits as one value each
     tie: list[list[str]] = []
@@ -6285,10 +6285,10 @@ def workflow_combine(req: WorkflowCombineRequest) -> dict:
     return _layout_edit("make_combine", req.draft, req.method)
 
 
-@app.post("/api/workflow/joint")
-def workflow_joint(req: WorkflowJointRequest) -> dict:
-    """Set a joint step's ties and its optimiser (its method, and options set over the step's
-    own), checked by CA (``study_workflow.set_joint``). Its parts are its arrows."""
+@app.post("/api/workflow/shared_fit")
+def workflow_shared_fit(req: WorkflowSharedFitRequest) -> dict:
+    """Set a shared fit step's ties and its optimiser (its method, and options set over the
+    step's own), checked by CA (``study_workflow.set_shared_fit``)."""
     path = _editable_workflow()
     with study_workflow.lock():
         try:
@@ -6305,7 +6305,7 @@ def workflow_joint(req: WorkflowJointRequest) -> dict:
         if req.param_id_method:
             changes["param_id_method"] = req.param_id_method
         try:
-            study_workflow.set_joint(path, req.step_id, req.tie, changes)
+            study_workflow.set_shared_fit(path, req.step_id, req.tie, changes)
         except study_workflow.UnknownStepError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
@@ -6521,8 +6521,7 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
         view = {**view, **_workflow_http(workflow.step_input_paths, req.inputs_from)}
     if not req.inputs:
         view = {**view, "obs_data_path": None, "params_for_id_path": None}
-    # a joint step's part ("joint/part") is packed under a name of its own, and runs as its
-    # own step does
+    # a shared fit step's part ("step/part") is packed under a name of its own
     prefix = req.view.replace("/", "__")
     try:
         if (view.get("model") or {}).get("external_model_path"):
@@ -6534,8 +6533,7 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
             shutil.rmtree(work_dir, ignore_errors=True)
     _workflow_view_models[result["model_id"]] = workflow.path
     workflow.view_models[result["model_id"]] = req.view
-    runs_as = view.get("step_id") if view.get("joint") else req.view
-    _adopt_step_settings(result["model_id"], req.inputs_from or runs_as)
+    _adopt_step_settings(result["model_id"], req.inputs_from or req.view)
     result["name"] = _view_model_name(view, req.view)
     # A step of a study workflow opened as the study (a block clicked in the workflow): its
     # model is a packed copy, so runs from it name the workflow's own target, or the next
@@ -6547,14 +6545,14 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
         key: view.get(key) for key in (
             "view", "kind", "model", "step_id", "place", "fixed", "calibrated",
             "waiting_for", "stale", "param_id_output_dir", "obs_data_path",
-            "params_for_id_path", "joint")
+            "params_for_id_path", "shared_fit")
     }
     # The calibration's run directory sits beside its MCMC run's (CA's param_id dir):
     # results are loaded from there, with the calibration's run chosen.
     case_dir = view.get("param_id_output_dir")
     result["workflow_view"]["results_dir"] = os.path.dirname(case_dir) if case_dir else None
-    # a joint step's part: its outputs at the joint fit, read as a calibration's
-    if case_dir and (view.get("result") or {}).get("kind") in ("calibration", "joint"):
+    # a shared fit step's part: its outputs at the shared fit, read as a calibration's
+    if case_dir and (view.get("result") or {}).get("kind") in ("calibration", "shared_fit"):
         _models[result["model_id"]].opened_calibration = {
             "results_dir": os.path.dirname(case_dir), "step": view.get("step_id"),
             "workflow": workflow.path}
@@ -6591,9 +6589,13 @@ def _tab_views(path: str) -> list[str]:
         if not isinstance(s, dict) or not s.get("id") or s.get("on_target"):
             continue
         kind = s.get("kind") or "calibration"
-        if kind == "joint":
-            # a joint step's tabs are its parts (CA's "joint/part" views)
-            views += [f"{s['id']}/{part}" for part in s.get("joint_from") or []]
+        if kind == "shared_fit":
+            # a shared fit step's tabs are its parts (CA's "step/part" views)
+            views += [f"{s['id']}/{part['id']}" for part in s.get("parts") or []
+                      if isinstance(part, dict) and part.get("id")]
+        elif kind == "uq" and not s.get("obs_data"):
+            # a uq step on a shared fit samples its parts together: no model of its own
+            continue
         elif kind not in _NO_TAB_KINDS:
             views.append(s["id"])
     return [*views, "target"]

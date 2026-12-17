@@ -40,7 +40,7 @@ const props = defineProps({
 const emit = defineEmits(['close'])
 
 const DRAWN = ['fixed_from', 'priors_from', 'start_from', 'result_from', 'emulator_from',
-  'sensitivity_from', 'params_for_id_from', 'combine_from', 'joint_from']
+  'sensitivity_from', 'params_for_id_from', 'combine_from']
 const LABELS = LINK_LABELS
 
 const byId = computed(() => Object.fromEntries(props.steps.map((s) => [s.id, s])))

@@ -112,8 +112,8 @@ const props = defineProps({
   // Saves a calibration step's settings from its dialog: async (step, settings) => '' when
   // done, else why not; and what the Calibration panel is given, for that dialog's form.
   saveStepSettings: { type: Function, default: null },
-  // Saves a joint step's ties and optimiser (WorkflowJointEditor's save).
-  saveJoint: { type: Function, default: null },
+  // Saves a shared fit step's ties and optimiser (WorkflowSharedFitEditor's save).
+  saveSharedFit: { type: Function, default: null },
   calibrationDefaults: { type: Object, default: () => ({}) },
   // async (stepId, role) => {path, content}: a step's own obs_data or params_for_id
   readStepInput: { type: Function, default: null },
@@ -324,7 +324,7 @@ const CONFIGURED = ['calibration', 'sensitivity', 'uq', 'emulation', 'identifiab
 /**
  * Edit the settings of the step `id`: the one entry for "change this step's settings" (a
  * click on its box, and a chart menu's Edit settings). An output step opens its own form here
- * and the form's Save rewrites it in place; a joint step opens its detail, which edits it; an
+ * and the form's Save rewrites it in place; a shared fit step opens its detail, which edits it; an
  * analysis step opens the Configure dialog
  * (`configure-step`, App); any other step is selected, so its panel on the left opens on it
  * (`select-step`). Returns which form opened ('figure', 'sweep') or null.
@@ -337,8 +337,8 @@ function editStep(id) {
   else if (form === 'sweep') editedSweep.value = id
   else if (form === 'set') editedSet.value = step
   else if (form === 'reduction') editedReduction.value = step
-  // a joint step has no model or panel: its ties and optimiser are edited in its detail
-  else if (step?.kind === 'joint') inspected.value = id
+  // a shared fit step has no model or panel: its ties and optimiser are edited in its detail
+  else if (step?.kind === 'shared_fit') inspected.value = id
   else if (CONFIGURED.includes(step?.kind ?? 'calibration')) emit('configure-step', id)
   else emit('select-step', id)
   return form
@@ -976,7 +976,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :busy="busy || running"
           :rename="renameStep ? onRename : null"
           :save-settings="saveStepSettings"
-          :save-joint="saveJoint"
+          :save-shared-fit="saveSharedFit"
           :described="$attrs.described ?? null"
           :calibration-defaults="calibrationDefaults"
           :gradient-sources="gradientSources"
