@@ -354,9 +354,11 @@ def _abs(path: str, directory: str) -> str:
 
 
 def _model_file(model: dict | str | None, directory: str) -> str | None:
+    """The file a workflow model is identified by (absolute, against ``directory``): its
+    CellML, external model or module array; None for a library module or no model."""
     if not isinstance(model, dict):
         return None
-    for key in ("cellml_model_path", "external_model_path"):
+    for key in ("cellml_model_path", "external_model_path", "module_array"):
         if isinstance(model.get(key), str):
             return _abs(model[key], directory)
     return None
