@@ -1804,7 +1804,7 @@ describe('App.vue trace plots, slide 35', () => {
     await drainAutoRun()
     wrapper.vm.sim.setExperiments([{ time: [-1, 0, 1, 2], outputs: { 'm/x': [5, 5, 6, 7] } }], [], 1, null)
     await nextTick()
-    const [group] = wrapper.vm.plotGroups
+    const group = wrapper.vm.plotGroups.find((g) => g.key === 'exp0')
     // the not-fitted term names no source
     expect(group.label).toBe('Experiment 0: whole cell against rabbit ileum')
     expect(group.cells.some((c) => c.key.includes(':ctrl:'))).toBe(false)
@@ -1847,85 +1847,74 @@ describe('App.vue off-scale feature cells', () => {
     return wrapper
   }
 
-  it('moves the ratio off the trace onto a cell of its own, after the variables', async () => {
+  const names = (items) => items.map((d) => d.data_item_name)
+  const groupOf = (wrapper, key) => wrapper.vm.plotGroups.find((g) => g.key === key)
+  const traceOf = (wrapper, e = 0) => groupOf(wrapper, `exp${e}`).cells.find((c) => c.key === `${e}:m/I`)
+
+  it('moves the ratio off the trace onto a pooled figure, before the experiments', async () => {
     const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }, { model: 0.85 }] })
-    const cells = wrapper.vm.plotGroups[0].cells
-    const trace = cells.find((c) => c.key === '0:m/I')
-    expect(trace.dataItems.map((d) => d.data_item_name)).toEqual(['I_max'])
+    const trace = traceOf(wrapper)
+    expect(names(trace.dataItems)).toEqual(['I_max'])
     expect(trace.dataItems[0].model_value).toBe(2)
-    const feature = cells[cells.indexOf(trace) + 1]
-    expect(feature).toMatchObject({ title: 'I (calculate_two_observable_division_series)', yUnit: 'dimensionless' })
-    expect(feature.featureItems).toEqual([{ ...RATIO, model_value: 0.85 }])
-    // Against the sub-experiment index, not the run's time.
-    expect(feature).toMatchObject({ xLabel: 'sub-experiment', xUnit: '' })
+    expect(wrapper.vm.plotGroups[0]).toMatchObject({ key: 'data-items', label: 'Data items', noAdd: true })
+    const [feature] = wrapper.vm.plotGroups[0].cells
+    expect(feature).toMatchObject({ title: 'I (calculate_two_observable_division_series)', yUnit: 'dimensionless', xLabel: 'experiment', xUnit: '' })
+    expect(feature.featureItems).toEqual([{ ...RATIO, plot_type: ['pooled'], model_value: 0.85 }])
     expect(feature.simResult.time).toEqual([])
   })
 
-  it('draws a feature against the params_to_change entry its sub-experiments vary', async () => {
-    const wrapper = await mountWith({ cost: 1, items: [{ model: 0.85 }, { model: 0.7 }, { model: 0.6 }] })
+  it("draws a figure against the input that varies, a null one at the slider's value, else the model's", async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 0.85 }, { model: 0.7 }] })
     wrapper.vm.model.variables.value = {
-      params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA', 'm/I_stim': 'pA' },
+      params: ['m/I_stim'], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I_stim': 'pA' }, initial_values: { 'm/I_stim': 7 },
     }
-    const ratios = [0, 1].map((s) => ({ ...RATIO, data_item_name: `r${s}`, experiment_idx: 0, subexperiment_idx: s }))
     wrapper.vm.obs.setObsData({
-      protocol_info: {
-        pre_times: [0], sim_times: [[1, 1]], params_to_change: { 'm/label': [['a', 'b']], 'm/I_stim': [[5, 10]] },
-      },
-      // The same ratio as separate_vs_subexp stays on the index.
-      data_items: [...ratios, { ...ratios[0], data_item_name: 'r_idx', item_name_for_plotting: 'idx', plot_type: 'separate_vs_subexp' }],
+      protocol_info: { pre_times: [0], sim_times: [[1, 1]], params_to_change: { 'm/label': [['a', 'b']], 'm/I_stim': [[5, null]] } },
+      data_items: [0, 1].map((s) => ({ ...RATIO, data_item_name: `r${s}`, experiment_idx: 0, subexperiment_idx: s })),
     })
     await nextTick()
-    const cells = wrapper.vm.plotGroups[0].cells.filter((c) => c.featureItems)
-    expect(cells.map((c) => [c.xLabel, c.xUnit])).toEqual([['m/I_stim', 'pA'], ['sub-experiment', '']])
-    expect(cells[0].featureInput).toEqual({ name: 'm/I_stim', values: [5, 10] })
-    expect(cells[1].featureInput).toBe(null)
+    const figure = () => groupOf(wrapper, 'data-items').cells[0]
+    expect(figure()).toMatchObject({ xLabel: 'm/I_stim', xUnit: 'pA', featureLayout: { xs: [5, 7], fromModel: [false, true] } })
+    wrapper.vm.sliders.addSlider('m/I_stim', { min: 0, max: 20, value: 9 })
+    await nextTick()
+    expect(figure().featureLayout.xs).toEqual([5, wrapper.vm.sliders.paramDict.value['m/I_stim']])
   })
 
-  it("moves a constant off the trace by its unit once the model's units are known", async () => {
-    const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }, { model: 0.85 }] })
-    wrapper.vm.model.variables.value = { params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA' } }
-    // A max in fA stays on the trace; the same max in pA, or plot_type separate_vs_subexp, moves.
-    wrapper.vm.obs.setObsData({
-      protocol_info: { pre_times: [0], sim_times: [[1]] },
-      data_items: [
-        { ...PEAK, unit: 'fA' },
-        { ...PEAK, data_item_name: 'I_max_pA', unit: 'pA' },
-        { ...PEAK, data_item_name: 'I_max_sep', unit: 'fA', plot_type: 'separate_vs_subexp', item_name_for_plotting: 'sep' },
-        { ...RATIO, unit: 'fA' },
-      ],
-    })
+  it("decides by the unit of the recorded trace, and drops a trace whose items are all pooled, as libcuflynx does", async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }] })
+    const trace = { data_item_name: 'I_trace', data_type: 'series', unit: 'fA', operands: ['m/I'], value: [1, 2], obs_dt: 0.5 }
+    const items = [
+      { ...PEAK, unit: 'fA' },
+      { ...PEAK, data_item_name: 'I_max_pA', unit: 'pA', item_name_for_plotting: 'pA' },
+      { ...PEAK, data_item_name: 'I_both', unit: 'pA', plot_type: ['pooled', 'horizontal'], item_name_for_plotting: 'both' },
+      { ...RATIO, unit: 'fA' },
+    ]
+    wrapper.vm.obs.setObsData({ protocol_info: { pre_times: [0], sim_times: [[1]] }, data_items: [...items, trace] })
     await nextTick()
-    const cells = wrapper.vm.plotGroups[0].cells
-    const onTrace = cells.find((c) => c.key === '0:m/I').dataItems.map((d) => d.data_item_name)
-    expect(onTrace).toEqual(['I_max', 'I_ratio'])
-    const moved = cells.filter((c) => c.featureItems).map((c) => c.featureItems.map((d) => d.data_item_name))
-    expect(moved).toEqual([['I_max_pA'], ['I_max_sep']])
+    expect(names(traceOf(wrapper).dataItems)).toEqual(['I_max', 'I_both', 'I_ratio', 'I_trace'])
+    expect(groupOf(wrapper, 'data-items').cells.map((c) => names(c.featureItems))).toEqual([['I_max_pA'], ['I_both']])
+    wrapper.vm.obs.setObsData({ protocol_info: { pre_times: [0], sim_times: [[1]] }, data_items: [RATIO] })
+    await nextTick()
+    expect(traceOf(wrapper)).toBeUndefined()
   })
 
-  it("moves a feature measured across experiments to Data items, out of each experiment's chart", async () => {
-    const wrapper = await mountWith({ cost: 1, items: [{ model: 0.85 }, { model: 0.7 }, { model: 0.6 }] })
-    const across = [0, 1].map((e) => ({ ...RATIO, data_item_name: `r${e}`, experiment_idx: e, item_name_for_plotting: 'ratio' }))
+  it('pools a feature measured across experiments, and keeps each on its trace in the trace\'s unit', async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }] })
     wrapper.vm.obs.setObsData({
-      protocol_info: { pre_times: [0, 0], sim_times: [[1], [1]] },
-      data_items: [...across, { ...RATIO, data_item_name: 'r_own', experiment_idx: 1 }],
+      protocol_info: { pre_times: [0, 0], sim_times: [[1], [1]], experiment_labels: ['WT', 'KO'] },
+      data_items: [0, 1].map((e) => ({ ...PEAK, data_item_name: `p${e}`, experiment_idx: e })),
     })
-    wrapper.vm.sim.setExperiments(
-      [0, 1].map(() => ({ time: [0, 1], outputs: { 'm/I': [1, 2] } })), [], 1,
-      { cost: 1, items: [{ model: 0.85 }, { model: 0.7 }, { model: 0.6 }] },
-    )
+    wrapper.vm.sim.setExperiments([0, 1].map(() => ({ time: [0, 1], outputs: { 'm/I': [1, 2] } })), [], 1, null)
     await nextTick()
-    const [items, exp0, exp1] = wrapper.vm.plotGroups
-    expect(items).toMatchObject({ label: 'Data items', noAdd: true })
-    expect(items.cells.map((c) => c.featureItems.map((d) => d.data_item_name))).toEqual([['r0', 'r1']])
-    const features = (g) => g.cells.filter((c) => c.featureItems).map((c) => c.featureItems.map((d) => d.data_item_name))
-    expect(features(exp0)).toEqual([])
-    expect(features(exp1)).toEqual([['r_own']])
+    const [figure] = groupOf(wrapper, 'data-items').cells
+    expect(names(figure.featureItems)).toEqual(['p0', 'p1'])
+    expect(figure.featureLayout.ticks.map((t) => t.label)).toEqual(['WT', 'KO'])
+    expect([0, 1].map((e) => names(traceOf(wrapper, e).dataItems))).toEqual([['p0'], ['p1']])
   })
 
   it('still draws the feature, without a model value, when the cost is of other items', async () => {
     const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }] })
-    const feature = wrapper.vm.plotGroups[0].cells.find((c) => c.featureItems)
-    expect(feature.featureItems[0].model_value).toBeUndefined()
+    expect(groupOf(wrapper, 'data-items').cells[0].featureItems[0].model_value).toBeUndefined()
   })
 })
 
@@ -3001,7 +2990,7 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.needsObsData).toBe(false)
   })
 
-  it("a box on a model no step uses starts without the study's obs_data and params_for_id (#647)", async () => {
+  it("a box on a library module no step uses opens it alone, without the study's obs_data and params_for_id", async () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await mountApp()
     const katp = { module_type: 'Katp_SS', version: 'Katp', parameterisation: 'Katp_SS' }
@@ -3014,7 +3003,8 @@ describe('analysis runs carry the protocol window', () => {
     wrapper.vm.loadedParamsFilename = 'enterocyte_params_for_id.json'
     openWorkflowView.mockClear()
     await wrapper.vm.onWorkflowDraftAction({ draft: 'new-1', model: katp, panel: 'calibration' })
-    expect(openWorkflowView).not.toHaveBeenCalled()
+    // the module's own model, alone (#649)
+    expect(openWorkflowView).toHaveBeenCalledWith('module', expect.anything(), { inputs: false, module: katp })
     expect(wrapper.vm.loadedObsFilename).toBe(null)
     expect(wrapper.vm.loadedParamsFilename).toBe(null)
     expect(wrapper.vm.needsObsData).toBe(true)

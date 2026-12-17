@@ -4642,6 +4642,25 @@ def _external_draft_plan(configured: str, config: dict):
         f"{plan.run_dir}.")]
 
 
+def _library_draft_model(path: str | None, wanted: dict) -> dict | None:
+    """The library module (``{module_type, version, parameterisation}``) of the new step a
+    run makes (``workflow_target`` ``wanted``) in the workflow ``path``, when its box is on
+    one; else None. Its study is that module's model alone (#649), not the workflow's target,
+    so the step goes into this workflow on the module rather than a workflow of the study."""
+    if wanted.get("mode") != "new_step" or not wanted.get("draft") or not path:
+        return None
+    import workflow_layout  # noqa: PLC0415
+
+    try:
+        drafts = workflow_layout.read(path)["drafts"]
+    except (OSError, ValueError):
+        return None
+    model = next((d.get("model") for d in drafts if d.get("id") == wanted["draft"]), None)
+    if not isinstance(model, dict) or not model.get("module_type"):
+        return None
+    return {key: model[key] for key in workflow_manager.MODULE_KEYS if key in model}
+
+
 def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavour: str,
                 held_out: bool = False, needs_point: bool = False, profile: bool = False):
     """``(plan, notes)``: the study workflow to add this run's steps to, or ``(None,
@@ -4696,9 +4715,17 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
         open_path = wanted.get("workflow") or (
             workflow.path if study_workflow.working_dir_of(workflow.path) else None)
         editing = wanted.get("step") if wanted.get("mode") == "edit" else None
+        module = _library_draft_model(open_path, wanted)
         builder, note = study_workflow.open_workflow(
             configured, target, path=open_path, new=wanted.get("mode") == "new_workflow",
-            step=editing)
+            step=editing, keep=module is not None)
+        if module is not None:
+            # the step is on the box's library module, not the study (its model, generated),
+            # and names its constants as CA's step on the module does
+            config["study_model"] = module
+            config["obs_path"], config["params_path"] = workflow_manager.module_step_inputs(
+                config.get("obs_path"), config.get("params_path"),
+                str(UPLOAD_DIR / "module_step_inputs" / uuid.uuid4().hex))
         if editing:
             # the step keeps its own model, not the study's (a packed copy of it): none when
             # it runs on the target
@@ -5475,6 +5502,9 @@ class WorkflowViewRequest(BaseModel):
     # A step whose obs_data and params_for_id the view is opened with instead of its own:
     # a step run on the target (`view` "target"), which has no model of its own.
     inputs_from: str = ""
+    # A library module no step uses yet ({module_type, version, parameterisation}): its model
+    # alone, as a new step on it would run it (#649); ``view`` is then ignored.
+    module: dict | None = None
 
 
 class WorkflowRunRequest(BaseModel):
@@ -6432,8 +6462,10 @@ def workflow_step_move(req: WorkflowStepMoveRequest) -> dict:
 
 @app.post("/api/workflow/view")
 def workflow_view(req: WorkflowViewRequest) -> dict:
-    """Load one tab of the workflow -- a step, or the target -- as the current study (see
-    :func:`_workflow_view`)."""
+    """Load one tab of the workflow -- a step, the target, or a library module no step uses
+    yet -- as the current study (see :func:`_workflow_view`)."""
+    if req.module is not None:
+        req.view = _workflow_http(workflow.module_view, req.module)
     result = _workflow_view(req)
     _drop_superseded(result["model_id"])
     return result
@@ -6743,7 +6775,8 @@ def _view_inputs(view: dict, prefix: str) -> tuple:
 
 def _view_model_name(view: dict, step: str) -> str:
     """The study's name for a workflow view: the step and its model, ``kir: i_K1 ·
-    krapivinsky1998`` (a generated model's own name is the same for every step)."""
+    krapivinsky1998`` (a generated model's own name is the same for every step); a library
+    module's tab, which has no step, by its model alone."""
     model = view.get("model") or {}
     if model.get("module_type"):
         label = f"{model['module_type']} · {model.get('parameterisation') or ''}".strip(" ·")
@@ -6753,6 +6786,9 @@ def _view_model_name(view: dict, step: str) -> str:
         label = Path(str(model["module_array"])).stem
     else:
         label = ""
+    if view.get("kind") == "module":
+        # a library module no step uses yet: no step to name, only the module
+        return label or step
     return f"{step}: {label}" if label else step
 
 

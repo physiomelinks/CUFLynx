@@ -1,186 +1,165 @@
 import { describe, it, expect } from 'vitest'
-import {
-  groupedItemFigures,
-  chooseInputAxis,
-  groupedItemCells,
-  keepsTimeCourse,
-} from './dataItemPlots'
+import { keepsTimeCourse, pooledCells, pooledGroups, pooledLayout } from './dataItemPlots'
 import { buildFeatureChartData } from './plot'
 
+const P = (exp, sub = 0) => ({ exp, sub })
+const noModel = () => null
+const layoutOf = (points, inputs, options, modelValue = noModel) => pooledLayout('pooled', points, inputs, modelValue, options)
+
 // Peak current at three holding potentials, one experiment each, plus a lone item.
-function ivStudy() {
-  const peak = (e, value) => ({
-    data_item_name: `peak_${e}`,
-    data_type: 'constant',
-    operands: ['membrane/i_Na'],
-    operation: 'min',
-    item_name_for_plotting: 'peak I_Na',
-    unit: 'nA',
-    value,
-    std: 0.1,
-    experiment_idx: e,
-    subexperiment_idx: 1,
-  })
-  return {
-    protocol_info: {
-      sim_times: [[1, 1], [1, 1], [1, 1]],
-      params_to_change: {
-        'membrane/V_hold': [[-80, -40], [-80, -20], [-80, 0]],
-        'membrane/g_scale': [[1, 1], [1, 1], [1, 1]],
-      },
-    },
-    data_items: [
-      peak(0, -1),
-      peak(1, -3),
-      peak(2, -2),
-      {
-        data_item_name: 'resting',
-        data_type: 'constant',
-        operands: ['membrane/V'],
-        operation: 'mean',
-        value: -80,
-        experiment_idx: 0,
-        subexperiment_idx: 0,
-      },
-    ],
-  }
-}
+const peak = (e, value, change = {}) => ({
+  data_item_name: `peak_${e}`, data_type: 'constant', operands: ['membrane/i_Na'], operation: 'min',
+  item_name_for_plotting: 'peak I_Na', unit: 'nA', value, std: 0.1, experiment_idx: e, subexperiment_idx: 1,
+  plot_type: ['horizontal', 'pooled'], ...change,
+})
+const ivStudy = (inputs = {}) => ({
+  protocol_info: {
+    sim_times: [[1, 1], [1, 1], [1, 1]],
+    params_to_change: { 'membrane/g_scale': [[1, 1], [1, 1], [1, 1]], 'membrane/V_hold': [[-80, -40], [-80, -20], [-80, 0]], ...inputs },
+  },
+  data_items: [
+    peak(0, -1), peak(1, -3), peak(2, -2),
+    { data_item_name: 'rest', data_type: 'constant', operands: ['membrane/V'], operation: 'mean', value: -80, plot_type: ['horizontal'] },
+  ],
+})
 
-describe('groupedItemFigures', () => {
-  it('groups items sharing item_name_for_plotting across experiments', () => {
-    const figures = groupedItemFigures(ivStudy())
-    expect(figures).toHaveLength(1)
-    expect(figures[0]).toMatchObject({ name: 'peak I_Na', unit: 'nA', indices: [0, 1, 2] })
+describe('pooledGroups', () => {
+  it('groups the constants of one label and pooled type, whatever their experiment', () => {
+    const items = [
+      peak(0, 1), peak(1, 1, { plot_type: 'horizontal' }), peak(2, 1, { plot_type: ['pooled', 'pooled_vs_exp_name'] }),
+      { ...peak(0, 1), item_name_for_plotting: undefined, plot_type: 'pooled' }, { ...peak(0, 1), data_type: 'series' },
+    ]
+    expect(pooledGroups(items).map((g) => [g.label, g.kind, g.items.map((it) => items.indexOf(it))])).toEqual([
+      ['peak I_Na', 'pooled', [0, 2]], ['peak I_Na', 'pooled_vs_exp_name', [2]], ['membrane/i_Na (min)', 'pooled', [3]],
+    ])
+  })
+})
+
+// The cases of libcuflynx's pooled_layout.
+describe('pooledLayout', () => {
+  it('takes the first input that differs across the points as x, skipping a constant one and a trace', () => {
+    const inputs = { 'm/same': [[1, 1], [1, 1]], 'm/wave': [['a', 2], [3, 4]], 'm/V': [[-80, -40], [-80, 0]] }
+    expect(layoutOf([P(0, 0), P(0, 1), P(1, 1)], inputs)).toMatchObject({ xs: [-80, -40, 0], xLabel: 'm/V', ticks: null, series: null, step: 40, note: '' })
   })
 
-  it('leaves out a group within one experiment', () => {
-    const study = ivStudy()
-    for (const item of study.data_items) item.experiment_idx = 0
-    study.data_items.forEach((item, i) => { item.subexperiment_idx = i % 2 })
-    study.protocol_info.params_to_change['membrane/V_hold'][0] = [-80, -80]
-    expect(groupedItemFigures(study)).toEqual([])
+  it('draws against plot_vs when given, and says so when it cannot', () => {
+    const inputs = { 'm/a': [[1], [2]], 'm/b': [[5], [7]], 'm/wave': [['ramp'], [3]] }
+    expect(layoutOf([P(0), P(1)], inputs, { plotVs: 'm/b' })).toMatchObject({ xs: [5, 7], xLabel: 'm/b' })
+    const fallback = layoutOf([P(0), P(1)], inputs, { plotVs: 'm/wave' })
+    expect(fallback.xLabel).toBe('m/a')
+    expect(fallback.note).toMatch(/^m\/wave \(plot_vs\) is a trace/)
   })
 
-  it("leaves one experiment's items to its own chart even when an input steps through them", () => {
-    // a ratio at each ATP concentration, one sub-experiment each, as in a K_ATP study
-    const ratio = (s, value) => ({
-      data_item_name: `atp_${s}`,
-      data_type: 'constant',
-      operands: ['Katp/I_Katp'],
-      operation: 'calculate_two_observable_division_series',
-      operation_kwargs: { denominator: 'ref' },
-      item_name_for_plotting: 'ATP_dependence',
-      plot_type: 'horizontal',
-      unit: 'dimensionless',
-      value,
-      std: 1,
-      experiment_idx: 0,
-      subexperiment_idx: s,
+  it('makes a series per value of another input that varies, in order of value, unless x fixes it', () => {
+    const inputs = { 'm/V': [[-40], [0], [-40], [0]], 'm/fixed': [[1], [2], [1], [2]], 'm/ATP': [[10], [10], [2], [2]] }
+    expect(layoutOf([0, 1, 2, 3].map((e) => P(e)), inputs)).toMatchObject({
+      xs: [-40, 0, -40, 0], series: ['m/ATP = 10', 'm/ATP = 10', 'm/ATP = 2', 'm/ATP = 2'], seriesOrder: ['m/ATP = 2', 'm/ATP = 10'],
     })
-    const study = {
-      protocol_info: {
-        sim_times: [[1, 1, 1, 1]],
-        params_to_change: { 'ip/ATP_conc': [[0.001, 0.01, 0.1, 1]], 'ip/K_i': [[140, 140, 140, 140]] },
-      },
-      data_items: [ratio(1, 0.9), ratio(2, 0.7), ratio(3, 0.1)],
-    }
-    expect(groupedItemFigures(study)).toEqual([])
   })
 
-  it('leaves out a group drawn with no marker', () => {
-    const study = ivStudy()
-    for (const item of study.data_items) item.plot_type = 'none'
-    expect(groupedItemFigures(study)).toEqual([])
-  })
-})
-
-describe('chooseInputAxis', () => {
-  it('picks the input that differs between the items, skipping a constant one', () => {
-    const study = ivStudy()
-    const axis = chooseInputAxis(study, study.data_items.slice(0, 3))
-    expect(axis).toEqual({ key: 'membrane/V_hold', xs: [-40, -20, 0] })
+  it("reads a null or absent input as the model's value, and marks it", () => {
+    const inputs = { 'm/ATP': [[null], [5]] }
+    const layout = layoutOf([P(0), P(1), P(2)], inputs, {}, (key) => (key === 'm/ATP' ? 2 : null))
+    expect(layout).toMatchObject({ xs: [2, 5, 2], fromModel: [true, false, true] })
   })
 
-  it('reads each item at its own sub-experiment', () => {
-    const study = ivStudy()
-    const items = study.data_items.slice(0, 3).map((it) => ({ ...it, subexperiment_idx: 0 }))
-    // Every item's sub-experiment 0 holds at -80: nothing varies.
-    expect(chooseInputAxis(study, items)).toBeNull()
+  it('leaves out a point whose model value is not known, and says so', () => {
+    const layout = layoutOf([P(0), P(1), P(2)], { 'm/ATP': [[null], [5], [6]] })
+    expect(layout.xs).toEqual([null, 5, 6])
+    expect(layout.note).toBe("1 point(s) left out: the model's value of m/ATP is not known.")
   })
 
-  it('returns null with no protocol inputs', () => {
-    const study = ivStudy()
-    delete study.protocol_info.params_to_change
-    expect(chooseInputAxis(study, study.data_items.slice(0, 3))).toBeNull()
+  it('draws against the experiment when asked, or when no input varies', () => {
+    const points = [P(1), P(0, 1), P(0, 0)]
+    const expected = { xs: [2, 1, 0], xLabel: 'experiment', series: null, ticks: [
+      { value: 0, label: 'WT / sub 0' }, { value: 1, label: 'WT / sub 1' }, { value: 2, label: 'experiment 1' },
+    ] }
+    expect(pooledLayout('pooled_vs_exp_name', points, { 'm/V': [[1, 2], [3]] }, noModel, { experimentLabels: ['WT'] })).toMatchObject(expected)
+    expect(layoutOf(points, {}, { experimentLabels: ['WT'] })).toMatchObject(expected)
+    expect(layoutOf(points, undefined, { experimentLabels: ['WT'] })).toMatchObject(expected)
   })
 })
 
-describe('groupedItemCells', () => {
+describe('pooledCells', () => {
   const experiments = [0, 1, 2].map((e) => ({
     time: [0, 0.5, 1, 1.5, 2],
     // Sub-experiment 1 is t in [1, 2]; its minimum is the model's peak.
     outputs: { 'membrane/i_Na': [0, -9, -1 - e, -2 - e, 0] },
   }))
 
-  it('makes one cell per group, plotted against the varying input', () => {
+  it('makes one cell per figure, against the varying input, its model values computed where the backend gave none', () => {
     const study = ivStudy()
-    const { cells, indices } = groupedItemCells(study, study.data_items, experiments, {
-      'membrane/V_hold': 'mV',
-    })
-    expect([...indices]).toEqual([0, 1, 2])
+    const items = study.data_items.map((it, i) => (i === 0 ? { ...it, model_value: 7 } : it))
+    const cells = pooledCells(study, items, experiments, { units: { 'membrane/V_hold': 'mV' } })
     expect(cells).toHaveLength(1)
-    const [cell] = cells
-    expect(cell).toMatchObject({ title: 'peak I_Na', yUnit: 'nA', xLabel: 'membrane/V_hold', xUnit: 'mV' })
-    expect(cell.featureItems.map((it) => it.input_x)).toEqual([-40, -20, 0])
-    // Computed over its own sub-experiment, not the -9 in the first.
-    expect(cell.featureItems.map((it) => it.model_value)).toEqual([-2, -3, -4])
+    expect(cells[0]).toMatchObject({ title: 'peak I_Na', yUnit: 'nA', xLabel: 'membrane/V_hold', xUnit: 'mV' })
+    expect(cells[0].featureLayout.xs).toEqual([-40, -20, 0])
+    // The backend's value is kept; the others are over their own sub-experiment, not the -9 in the first.
+    expect(cells[0].featureItems.map((it) => it.model_value)).toEqual([7, -3, -4])
   })
 
-  it("keeps the backend's model value", () => {
-    const study = ivStudy()
-    const items = study.data_items.map((it) => ({ ...it, model_value: 7 }))
-    const { cells } = groupedItemCells(study, items, experiments)
-    expect(cells[0].featureItems.map((it) => it.model_value)).toEqual([7, 7, 7])
-  })
-
-  it('falls back to the experiment index with no varying input', () => {
-    const study = ivStudy()
-    delete study.protocol_info.params_to_change['membrane/V_hold']
-    const { cells } = groupedItemCells(study, study.data_items, experiments)
-    expect(cells[0].xLabel).toBe('experiment')
-    expect(cells[0].featureItems.map((it) => it.input_x)).toEqual([0, 1, 2])
+  it("takes any item's plot_vs for its figure, and the model's value of a null input", () => {
+    const study = ivStudy({ 'membrane/ATP': [[1, null], [1, 5], [1, 9]] })
+    const items = study.data_items.map((it, i) => (i === 1 ? { ...it, plot_vs: 'membrane/ATP' } : it))
+    const [cell] = pooledCells(study, items, experiments, { modelValue: () => 3 })
+    expect(cell).toMatchObject({ xLabel: 'membrane/ATP', featureLayout: { xs: [3, 5, 9], fromModel: [true, false, false] } })
   })
 })
 
-describe('buildFeatureChartData against an input', () => {
-  it('places points at input_x, a tick on each, the model as rings with no line', () => {
-    const items = [
-      { data_item_name: 'a', value: 1, std: 0.5, model_value: 2, input_x: 10 },
-      { data_item_name: 'b', value: 3, model_value: 1, input_x: -10 },
-    ]
-    const { datasets, xRange, xTicks } = buildFeatureChartData(items)
-    const obs = datasets.find((d) => d.kind === 'obs-points')
-    const model = datasets.find((d) => d.kind === 'calc-points')
-    expect(obs.data.map((p) => p.x)).toEqual([10, -10])
-    expect(model.data.map((p) => p.x)).toEqual([10, -10])
-    expect(model.showLine).toBeFalsy()
-    expect(xTicks).toEqual([-10, 10])
+describe('buildFeatureChartData', () => {
+  const item = (value, change = {}) => ({ data_item_name: 'r', data_type: 'constant', operation: 'ratio', value, std: 0.1, ...change })
+  const of = (datasets, kind) => datasets.filter((d) => d.kind === kind)
+
+  it("draws each measurement with its std beside the model's value, with no lines, a tick on each x", () => {
+    const items = [item(1, { model_value: 2 }), item(3, { std: undefined })]
+    const { datasets, xTicks, xRange, yRange } = buildFeatureChartData(items, layoutOf([P(0), P(1)], { 'm/V': [[10], [-10]] }))
+    const [obs] = of(datasets, 'obs-points')
+    const [calc] = of(datasets, 'calc-points')
+    expect(obs.data).toEqual([{ x: 8, y: 1, name: 'r', at: 10, std: 0.1 }, { x: -12, y: 3, name: 'r', at: -10 }])
+    expect(calc.data).toEqual([{ x: 12, y: 2, name: 'r', at: 10 }])
+    expect([obs.legendStyle, calc.legendStyle]).toEqual(['point', 'ring'])
+    expect([obs.showLine, calc.showLine].some(Boolean)).toBe(false)
+    const [bars] = of(datasets, 'obs-error-bars')
+    expect(bars.decoration).toBe(true)
+    expect(bars.data.slice(0, 2)).toEqual([{ x: 8, y: 0.9 }, { x: 8, y: 1.1 }])
+    expect(xTicks).toEqual([{ value: -10 }, { value: 10 }])
     expect(xRange).toEqual({ min: -20, max: 20 })
+    // The bars are covered, not just the points.
+    expect(yRange.min).toBeLessThan(0.9)
   })
 
-  it('falls back to the sub-experiment index when an item has no input_x', () => {
-    const items = [
-      { data_item_name: 'a', value: 1, model_value: 2, input_x: 10, subexperiment_idx: 1 },
-      { data_item_name: 'b', value: 3, model_value: 1, subexperiment_idx: 0 },
-    ]
-    const { datasets, xTicks } = buildFeatureChartData(items)
-    expect(datasets.find((d) => d.kind === 'obs-points').data.map((p) => p.x)).toEqual([1, 0])
-    expect(xTicks).toEqual([0, 1])
+  it('draws the points that share an x side by side, each series in its own colour in order of value', () => {
+    const inputs = { 'm/V': [[0], [0], [1], [1]], 'm/ATP': [[10], [2], [10], [2]] }
+    const { datasets } = buildFeatureChartData([1, 2, 3, 4].map((v) => item(v)), layoutOf([0, 1, 2, 3].map((e) => P(e)), inputs))
+    const obs = of(datasets, 'obs-points')
+    expect(obs.map((d) => [d.mathLabel, d.data.map((p) => p.y)])).toEqual([['m/ATP = 2', [2, 4]], ['m/ATP = 10', [1, 3]]])
+    expect(obs[0].borderColor).not.toBe(obs[1].borderColor)
+    expect(obs[0].data[0].x).toBeLessThan(obs[1].data[0].x)
+    expect(obs.flatMap((d) => d.data.map((p) => p.at))).toEqual([0, 1, 0, 1])
+  })
+
+  it("marks a point at the model's value once, on the measurement when there is one", () => {
+    const layout = layoutOf([P(0), P(1), P(2)], { 'm/ATP': [[null], [null], [5]] }, {}, () => 2)
+    const { datasets } = buildFeatureChartData([item(1, { model_value: 1 }), item(null, { model_value: 3 }), item(2, { model_value: 2 })], layout)
+    const marked = (kind) => of(datasets, kind)[0].data.filter((p) => p.mark).map((p) => [p.y, p.mark])
+    expect(marked('obs-points')).toEqual([[1, 'model value']])
+    expect(marked('calc-points')).toEqual([[3, 'model value']])
+  })
+
+  it('names the experiment a point stands for, and draws no measurement for a placeholder std', () => {
+    const { datasets, xTicks } = buildFeatureChartData([item(0, { std: 1e15, model_value: 4 })], layoutOf([P(0)], {}))
+    expect(datasets.map((d) => d.kind)).toEqual(['calc-points'])
+    expect(datasets[0].data[0].at).toBe('experiment 0')
+    expect(xTicks).toEqual([{ value: 0, label: 'experiment 0' }])
+  })
+
+  it('draws nothing, with no axis range, when no point has an x', () => {
+    expect(buildFeatureChartData([item(1)], { ...layoutOf([P(0)], {}), xs: [null], ticks: null })).toMatchObject({ datasets: [], xRange: null, yRange: null })
   })
 })
 
 describe('keepsTimeCourse', () => {
-  it('drops a plot only when every item it drew was grouped', () => {
+  it('drops a plot only when every item of it is drawn elsewhere', () => {
     expect(keepsTimeCourse(1, 0, false)).toBe(false)
     expect(keepsTimeCourse(2, 1, false)).toBe(true)
     expect(keepsTimeCourse(0, 0, false)).toBe(true)

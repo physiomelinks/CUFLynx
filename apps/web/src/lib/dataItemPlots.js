@@ -1,138 +1,181 @@
 /**
- * One plot per group of data items measured across experiments.
- *
- * A group is the data items that share an item_name_for_plotting (protocol-kit's
- * `listDataFigures`), such as a peak current at each of five holding potentials.
- * Drawn per experiment, that is five time courses with one line each; drawn
- * together, it is the curve the points were read from: each item's value
- * against the protocol input that differs between its experiments.
+ * Pooled figures of constants, as libcuflynx draws them (`utilities/pooled_plots.py`): every constant of one label
+ * (item_name_for_plotting) whose plot_types hold a pooled type, in any experiment or sub-experiment, on one chart, such
+ * as a peak current at each of five holding potentials. `pooled` draws them against the params_to_change value that
+ * varies across them, `pooled_vs_exp_name` against each item's experiment.
  */
-import {
-  DATA_ITEM_VOCABULARY,
-  listDataFigures,
-  listInputPlaces,
-  listProtocolInputs,
-} from '@physiomelinks/protocol-kit'
-import { isPlottableOverlay, modelFeatureFor, obsModelVar, unitForVars } from './plot'
+import { nameDataItemForPlotting } from '@physiomelinks/protocol-kit'
+import { modelFeatureFor, obsModelVar, POOLED_PLOT_TYPES, POOLED_VS_EXP_NAME, overlayPlotTypes, unitForVars } from './plot'
+
+// A params_to_change value that is a trace or shape name: the key cannot be an x axis.
+const TRACE = Symbol('trace')
 
 /**
- * The kit's vocabulary with the obs_data's own operations too. The kit leaves an item with an
- * operation of the user's own out of every figure, as its editor cannot edit one; a plot only
- * needs the grouping, and its model value comes from the backend, which runs any operation.
+ * The pooled figures of data items carrying their plot_types: `[{ label, kind, items }]`, one per label and pooled
+ * type, in order of first appearance.
  */
-function plottingVocabulary(obsData) {
-  const known = new Set(DATA_ITEM_VOCABULARY.operations.map(({ name }) => name))
-  const own = [...new Set((obsData?.data_items ?? [])
-    .map((item) => item?.operation).filter((name) => name && !known.has(name)))]
-  if (!own.length) return DATA_ITEM_VOCABULARY
-  return { ...DATA_ITEM_VOCABULARY,
-    operations: [...DATA_ITEM_VOCABULARY.operations, ...own.map((name) => ({ name }))] }
-}
-
-const placeOf = (item) => `${Number(item.experiment_idx ?? 0)}:${Number(item.subexperiment_idx ?? 0)}`
-
-/**
- * The groups of `obsData`'s data items that span more than one experiment, as
- * `[{ name, unit, indices }]`, with `indices` the items' places in data_items. A
- * group within one experiment is left out: its time course draws it as points, or,
- * off its trace's scale, its experiment's own chart against the input its
- * sub-experiments step through (`featureCellsFor` in App.vue, by CA's rule).
- */
-export function groupedItemFigures(obsData) {
-  const items = obsData?.data_items ?? []
-  return listDataFigures(obsData, plottingVocabulary(obsData))
-    .filter((figure) => figure.kind === 'points')
-    .map((figure) => ({
-      name: figure.name,
-      unit: figure.shared.unit ?? '',
-      indices: figure.points.map((point) => point.index),
-    }))
-    .filter(({ indices }) =>
-      isPlottableOverlay(items[indices[0]] ?? {}) &&
-      new Set(indices.map((i) => Number(items[i]?.experiment_idx ?? 0))).size > 1)
-}
-
-/**
- * The params_to_change input to plot `items` against, and its value for each
- * item: `{ key, xs }`. An input qualifies when it has a number at every item's
- * (experiment, sub-experiment) and they are not all the same. One that differs
- * for every item is preferred. Returns null when no input qualifies.
- */
-export function chooseInputAxis(obsData, items) {
-  let fallback = null
-  for (const key of listProtocolInputs(obsData)) {
-    const byPlace = new Map(
-      listInputPlaces(obsData, key, 'any').map((p) => [`${p.experiment}:${p.subexperiment}`, p.input]),
-    )
-    const xs = items.map((item) => byPlace.get(placeOf(item)))
-    if (!xs.every(Number.isFinite)) continue
-    const distinct = new Set(xs).size
-    if (distinct === items.length) return { key, xs }
-    if (distinct > 1 && !fallback) fallback = { key, xs }
+export function pooledGroups(items) {
+  const groups = new Map()
+  for (const item of items ?? []) {
+    if (item?.data_type !== 'constant') continue
+    const label = nameDataItemForPlotting(item)
+    for (const kind of overlayPlotTypes(item).filter((type) => POOLED_PLOT_TYPES.has(type))) {
+      const key = `${kind}:${label}`
+      if (!groups.has(key)) groups.set(key, { label, kind, items: [] })
+      groups.get(key).items.push(item)
+    }
   }
-  return fallback
+  return [...groups.values()]
+}
+
+/** params_to_change[key] at a point: a number, null (null or absent: the model's value) or TRACE. */
+function rawInput(paramsToChange, key, { exp, sub }) {
+  let value = Array.isArray(paramsToChange[key]) ? paramsToChange[key][exp] : null
+  if (Array.isArray(value)) value = value[sub]
+  if (value == null || Number.isNaN(value)) return null
+  return typeof value === 'number' ? value : TRACE
+}
+
+/** The closest spacing of `xs`, 1 for a single x. */
+function stepOf(xs) {
+  const distinct = [...new Set(xs.filter((x) => x != null))].sort((a, b) => a - b)
+  return distinct.length > 1 ? Math.min(...distinct.slice(1).map((x, i) => x - distinct[i])) : 1
+}
+
+/** One tick per experiment, or per (experiment, sub-experiment) in an experiment with several points. */
+function experimentLayout(points, experimentLabels) {
+  const perExperiment = new Map()
+  for (const { exp } of points) perExperiment.set(exp, (perExperiment.get(exp) ?? 0) + 1)
+  const subOf = ({ exp, sub }) => (perExperiment.get(exp) > 1 ? sub : -1)
+  const ticks = new Map(points.map((p) => [`${p.exp}:${subOf(p)}`, { exp: p.exp, sub: subOf(p) }]))
+  const ordered = [...ticks].sort(([, a], [, b]) => a.exp - b.exp || a.sub - b.sub)
+  const place = new Map(ordered.map(([key], n) => [key, n]))
+  const name = (exp) => experimentLabels?.[exp] || `experiment ${exp}`
+  return {
+    xs: points.map((p) => place.get(`${p.exp}:${subOf(p)}`)),
+    xLabel: 'experiment',
+    ticks: ordered.map(([, { exp, sub }], n) => ({ value: n, label: sub < 0 ? name(exp) : `${name(exp)} / sub ${sub}` })),
+    series: null,
+    seriesOrder: null,
+    fromModel: points.map(() => false),
+    step: 1,
+    note: '',
+  }
 }
 
 /**
- * The plot cells for `obsData`'s grouped data items, and the data_items places
- * they take over: `{ cells, indices }`.
+ * Where each of a pooled figure's `points` (`{ exp, sub }`) goes, by libcuflynx's rule (`pooled_layout`).
  *
- * `items` are the data_items as the plots draw them (carrying the backend's
- * `model_value`), `experiments` the protocol run's per-experiment results. An
- * item the backend gave no model value is computed from its experiment's trace,
- * as its time course would. A cell's items carry `input_x`, which
- * `buildFeatureChartData` plots them at.
+ * For `pooled`, x is `plotVs`, else the first params_to_change entry that is a number or null (the model's value,
+ * `modelValue(key)`) at every point and differs between them, else the experiment. The other entries that vary and are
+ * not fixed by x make the series, labelled `k = v, ...`.
+ *
+ * @returns {{xs: Array<number|null>, xLabel: string, ticks: Array<{value: number, label: string}>|null,
+ *   series: string[]|null, seriesOrder: string[]|null, fromModel: boolean[], step: number, note: string}} An x of null
+ *   leaves its point out, `ticks` are a categorical axis's, `seriesOrder` the series in order of their values,
+ *   `fromModel` whether an x is the model's value, and `note` what the reader should know.
  */
-export function groupedItemCells(obsData, items, experiments, units = {}) {
-  const simTimes = obsData?.protocol_info?.sim_times ?? []
-  const cells = []
-  const indices = new Set()
-  for (const figure of groupedItemFigures(obsData)) {
-    const members = figure.indices.map((i) => items[i]).filter(Boolean)
-    if (members.length !== figure.indices.length) continue
-    const axis = chooseInputAxis(obsData, members)
-    const featureItems = members.map((item, k) => {
-      const e = Number(item.experiment_idx ?? 0)
-      const exp = experiments?.[e]
-      const feature = exp
-        ? modelFeatureFor(item, {
-            time: exp.time ?? [],
-            values: exp.outputs?.[obsModelVar(item)] ?? [],
-            subexpTimes: simTimes[e] ?? [],
-          })
-        : null
-      return {
-        ...item,
-        input_x: axis ? axis.xs[k] : e,
-        ...(feature && Number.isFinite(feature.value) ? { model_value: feature.value } : {}),
-      }
+export function pooledLayout(kind, points, paramsToChange, modelValue, { experimentLabels, plotVs } = {}) {
+  if (kind === POOLED_VS_EXP_NAME) return experimentLayout(points, experimentLabels)
+  const candidates = new Map()
+  for (const key of Object.keys(paramsToChange ?? {})) {
+    const raw = points.map((point) => rawInput(paramsToChange, key, point))
+    if (raw.includes(TRACE)) continue
+    const model = raw.includes(null) ? modelValue(key) : null
+    candidates.set(key, {
+      values: raw.map((v) => v ?? (Number.isFinite(model) ? model : null)),
+      fromModel: raw.map((v) => v == null),
     })
-    for (const i of figure.indices) indices.add(i)
-    cells.push({
-      key: `items:${figure.name}`,
-      title: figure.name,
-      varLabel: figure.name,
-      yUnit: figure.unit,
-      xLabel: axis ? axis.key : 'experiment',
-      xUnit: axis ? unitForVars(units, [axis.key]) : '',
-      controlled: false,
+  }
+  const varies = ({ values }) => new Set(values.filter((v) => v != null)).size > 1
+  const isUnusable = !!plotVs && !candidates.has(plotVs)
+  const xKey = plotVs && !isUnusable ? plotVs : [...candidates.keys()].find((key) => varies(candidates.get(key)))
+  const notes = isUnusable ? [`${plotVs} (plot_vs) is a trace in some of these items, so it cannot be the x axis.`] : []
+  if (xKey == null) return { ...experimentLayout(points, experimentLabels), note: notes.join(' ') }
+
+  const { values: xs, fromModel } = candidates.get(xKey)
+  const missing = xs.filter((x) => x == null).length
+  if (missing) notes.push(`${missing} point(s) left out: the model's value of ${xKey} is not known.`)
+  const isFixedByX = (values) => {
+    const seen = new Map()
+    return values.every((v, i) => {
+      if (!seen.has(xs[i])) seen.set(xs[i], v)
+      return seen.get(xs[i]) === v
+    })
+  }
+  const seriesKeys = [...candidates.keys()].filter((key) => {
+    const candidate = candidates.get(key)
+    return key !== xKey && varies(candidate) && !isFixedByX(candidate.values)
+  })
+  let series = null
+  let seriesOrder = null
+  if (seriesKeys.length) {
+    const valuesOf = points.map((_, i) => seriesKeys.map((key) => candidates.get(key).values[i]))
+    series = valuesOf.map((values) =>
+      seriesKeys.map((key, k) => `${key} = ${values[k] == null ? '?' : Number(values[k].toPrecision(6))}`).join(', '))
+    // In order of value, an unknown value last.
+    const byLabel = [...new Map(series.map((label, i) => [label, valuesOf[i]]))]
+    const compare = (a, b) => (a == null) - (b == null) || (a ?? 0) - (b ?? 0)
+    byLabel.sort(([, a], [, b]) => a.reduce((order, v, k) => order || compare(v, b[k]), 0))
+    seriesOrder = byLabel.map(([label]) => label)
+  }
+  return { xs, xLabel: xKey, ticks: null, series, seriesOrder, fromModel, step: stepOf(xs), note: notes.join(' ') }
+}
+
+/**
+ * The cells of `items`' pooled figures. `items` are the data_items as the plots draw them, carrying their plot_types
+ * and the backend's `model_value`; one the backend gave none is computed from its experiment's trace in `experiments`,
+ * as its time course would be. A cell's `featureLayout` places its `featureItems` (`buildFeatureChartData`).
+ *
+ * @param {Object} obsData
+ * @param {Object[]} items
+ * @param {Array<{time: number[], outputs: Object}>} experiments
+ * @param {Object} [options]
+ * @param {Object} [options.units] - Units by variable.
+ * @param {function(string): number} [options.modelValue] - The model's value of a parameter.
+ */
+export function pooledCells(obsData, items, experiments, { units = {}, modelValue = () => null } = {}) {
+  const protocol = obsData?.protocol_info ?? {}
+  return pooledGroups(items).map(({ label, kind, items: members }) => {
+    const points = members.map((item) => ({
+      exp: Number(item.experiment_idx ?? 0),
+      sub: Number(item.subexperiment_idx ?? 0),
+    }))
+    const featureLayout = pooledLayout(kind, points, protocol.params_to_change, modelValue, {
+      experimentLabels: protocol.experiment_labels,
+      plotVs: members.find((item) => item.plot_vs)?.plot_vs,
+    })
+    const featureItems = members.map((item, i) => {
+      const run = experiments?.[points[i].exp]
+      const feature = run && modelFeatureFor(item, {
+        time: run.time ?? [],
+        values: run.outputs?.[obsModelVar(item)] ?? [],
+        subexpTimes: protocol.sim_times?.[points[i].exp] ?? [],
+      })
+      return Number.isFinite(feature?.value) ? { ...item, model_value: feature.value } : item
+    })
+    return {
+      key: `${kind}:${label}`,
+      title: label,
+      varLabel: label,
+      yUnit: members[0].unit ?? '',
+      xLabel: featureLayout.xLabel,
+      xUnit: featureLayout.ticks ? '' : unitForVars(units, [featureLayout.xLabel]),
       simResult: { time: [], outputs: {} },
       featureItems,
+      featureLayout,
       dataItems: [],
-    })
-  }
-  return { cells, indices }
+    }
+  })
 }
 
 /**
- * Whether an experiment's time course of a variable still earns its place once
- * grouped items have moved to their own plots: it does unless every item it drew
- * was grouped. A variable with no items in the experiment keeps its plot, as
- * does a prediction variable, which is drawn for its trace.
+ * Whether an experiment's time course of a variable still earns its place: it does unless every item it would draw is
+ * drawn on pooled figures only, as libcuflynx leaves that page out. A variable with no items in the experiment keeps
+ * its plot, as does a prediction variable, which is drawn for its trace.
  *
- * @param {number} before - Items the plot drew before grouped ones were taken out.
- * @param {number} after - Items it draws now.
+ * @param {number} items - The variable's items in the experiment.
+ * @param {number} onTrace - Those drawn over the trace.
  * @param {boolean} isPrediction
  */
-export const keepsTimeCourse = (before, after, isPrediction) =>
-  isPrediction || before === 0 || after > 0
+export const keepsTimeCourse = (items, onTrace, isPrediction) => isPrediction || items === 0 || onTrace > 0
