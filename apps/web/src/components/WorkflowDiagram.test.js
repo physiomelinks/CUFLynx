@@ -882,20 +882,24 @@ describe('WorkflowDiagram', () => {
     expect(box).toContain('chose fit-b')
   })
 
-  it("a joint step takes its parts' place in the target, and says what it refits", () => {
+  it('a shared fit step is one box with its parts inside, and reaches the target', () => {
     const fits = [
-      { id: 'fit-a' }, { id: 'fit-b' },
-      { id: 'both', kind: 'joint', joint_from: ['fit-a', 'fit-b'], tie: [['A/k', 'B/k']],
-        settings: { param_id_method: 'CMA-ES' } },
+      { id: 'both', kind: 'shared_fit', tie: [['A/k', 'B/k']], settings: { param_id_method: 'CMA-ES' },
+        parts: [{ id: 'part-a', obs_data: 'a_obs.json', params_for_id: 'a_params.json' },
+                { id: 'part-b', obs_data: 'b_obs.json', params_for_id: 'b_params.json' }] },
     ]
     const c = chart({ steps: fits, details: {}, states: {}, results: {} })
+    // the parts are not boxes of their own, and no arrow comes from them
+    expect(c.findAll('.wf-node').map((n) => n.attributes('data-testid'))).toEqual(['workflow-node-both'])
     const hits = c.findAll('.wf-hit').map((h) => h.attributes('data-testid'))
-    expect(hits).toEqual(expect.arrayContaining(['workflow-edge-fit-a-both', 'workflow-edge-fit-b-both']))
-    expect(hits.filter((t) => t.endsWith('-target'))).toEqual(['workflow-edge-both-target'])
+    expect(hits.filter((t) => t.includes('part-'))).toEqual([])
+    expect(hits).toContain('workflow-edge-both-target')
     const box = c.find('[data-testid="workflow-node-both"]')
     expect(box.classes()).toContain('cal')
-    expect(box.text()).toContain('refitted together')
-    expect(box.text()).toContain('refits fit-a, fit-b · 1 shared · CMA-ES')
+    expect(box.text()).toContain('shared fit')
+    expect(box.findAll('.wf-part').map((p) => p.text())).toEqual(['part-a', 'part-b'])
+    expect(box.find('[data-testid="workflow-part-both-part-a"]').attributes('title')).toContain('a_obs.json')
+    expect(box.find('.wf-detail').text()).toBe('1 tied · CMA-ES')
   })
 
   it('a reduction chosen by hand is an orange box that names what it keeps', () => {
