@@ -98,8 +98,11 @@ def flatten_cellml(main_path: str, base_dir: str | None = None) -> str:
 
     ``base_dir`` (default: the main file's directory) is where the imported sister
     files are located. Mirrors circulatory_autogen's parse/resolve/flatten/print.
+    The flat model's ids are cleared: each imported file keeps its own, often numbered
+    alike (PhLynx's annotation ids, ``b4da55``, … in every module), which Myokit refuses
+    as duplicates, and nothing in a flat model points at them.
     """
-    from libcellml import Importer, Parser, Printer  # lazy: full env only
+    from libcellml import Annotator, Importer, Parser, Printer  # lazy: full env only
 
     base_dir = base_dir or os.path.dirname(os.path.abspath(main_path))
     parser = Parser(False)  # non-strict: accept CellML 1.1 as well as 2.0
@@ -118,6 +121,9 @@ def flatten_cellml(main_path: str, base_dir: str | None = None) -> str:
     flat = importer.flattenModel(model)
     if flat is None:
         raise CellMLFlattenError(_first_issue(importer, "flatten") or "flattening the model failed")
+    annotator = Annotator()
+    annotator.setModel(flat)
+    annotator.clearAllIds()
     return Printer().printModel(flat)
 
 

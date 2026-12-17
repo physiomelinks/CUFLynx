@@ -137,6 +137,7 @@ from user_funcs import (
 from sensitivity import param_reduction as param_reduction_jobs
 from sensitivity import sensitivity
 import workflow_manager
+import workflow_origin
 import symbol_mapping
 import working_dir
 import unit_options
@@ -2065,12 +2066,20 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
     if parts.get("workflow_pack"):
         wf_dir = _workflow_input_dir(model_id)
         unpacked = _unpack_workflow(parts["workflow_pack"], wf_dir)
+        # the workflow it was sent from, kept beside it, to update in its place (#640)
+        sent_from = workflow_origin.valid(
+            ((parts.get("study") or {}).get("manifest") or {}).get("workflow_origin"))
+        if sent_from:
+            workflow_origin.keep(unpacked.parent, sent_from)
         result["calibration_workflow"] = {
             "filename": omex_import.PACKED_WORKFLOW_NAME,
             "path": str(_keep_workflow(out_dir, _record_prefix(_models[model_id]), unpacked)),
             "packed": True,
             "files": len(parts["workflow_pack"]),
         }
+        origin = workflow_origin.origin_in(result["calibration_workflow"]["path"], out_dir or "")
+        if origin is not None:
+            result["calibration_workflow"]["origin"] = {"path": str(origin), "name": origin.name}
         result["calibration_workflow"]["select_steps"] = _select_steps(
             result["calibration_workflow"]["path"])
     elif parts.get("calibration_workflow"):
@@ -2251,6 +2260,8 @@ def phlynx_send(req: PhlynxSendRequest):
     workflow_values = None
     if workflow.loaded and _workflow_view_models.get(req.model_id) == workflow.path:
         workflow_files = _packed_workflow()
+        # where it came from, so the study returning from PhLynx can update it (#640)
+        study["workflow_origin"] = workflow_origin.record(workflow.path, workflow_files)
         # A completed workflow also sends back its target with the merged values and the
         # chosen ones over them, for PhLynx to open (Q-0263); otherwise the response says why not.
         returned, workflow_values = _calibrated_target(values)
@@ -2401,9 +2412,11 @@ def workflow_export(req: WorkflowExportRequest) -> dict:
         name = _workflow_http(workflow.describe).get("workflow", {}).get("workflow_name") \
             or "workflow"
         funcs, study = _study_for_archive(name, req.output_dir)
+        workflow_files = _packed_workflow()
+        study["workflow_origin"] = workflow_origin.record(workflow.path, workflow_files)
         blob, report = omex_export.build_archive(
             cellml_text=cellml, values={}, model_name=f"{name}.cellml", study=study,
-            funcs=funcs, workflow_files=_packed_workflow())
+            funcs=funcs, workflow_files=workflow_files)
     except omex_export.OmexExportError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
@@ -4530,8 +4543,22 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
         wanted = config.get("workflow_target") or {}
         open_path = wanted.get("workflow") or (
             workflow.path if study_workflow.working_dir_of(workflow.path) else None)
+        editing = wanted.get("step") if wanted.get("mode") == "edit" else None
         builder, note = study_workflow.open_workflow(
-            configured, target, path=open_path, new=wanted.get("mode") == "new_workflow")
+            configured, target, path=open_path, new=wanted.get("mode") == "new_workflow",
+            step=editing)
+        if editing:
+            # the step keeps its own model, not the study's (a packed copy of it): none when
+            # it runs on the target
+            found = next((s for s in study_workflow.file_steps(builder) if s["id"] == editing),
+                         None)
+            if found is not None:
+                own_model = found.get("model")
+                config["study_model"] = study_workflow.resolved_model(
+                    own_model, os.path.dirname(os.fspath(builder.path))) if own_model else None
+                # and its own funcs files, not the working dir's latest (#616)
+                config["step_funcs"] = study_workflow.step_funcs(
+                    found, os.path.dirname(os.fspath(builder.path)))
         # a CellML target given its own parameters file (#517): CA needs every step on that
         # model to name the same file, so this run's step takes the target's model
         own = builder.target
@@ -4570,7 +4597,8 @@ def _study_settings(config: dict, settings: dict, extra: dict) -> dict:
     out = study_workflow.step_settings(
         model_type=config["model_type"], solver=config["solver"],
         solver_info=_solver_info_from_config(config, settings), dt=settings.get("dt"),
-        funcs=user_func_paths(config["output_dir"], include_modules=False),
+        funcs={**user_func_paths(config["output_dir"], include_modules=False),
+               **config.get("step_funcs", {})},
         debug=bool(settings.get("DEBUG")), extra=extra)
     for key in ("pre_time", "sim_time"):
         if settings.get(key) not in (None, ""):
@@ -5552,6 +5580,30 @@ def workflow_working_dir(req: WorkflowWorkingDirRequest) -> dict:
     return _workflow_http(workflow.describe)
 
 
+class WorkflowUpdateRequest(BaseModel):
+    #: The archive's workflow, as the import offered it (``calibration_workflow.path``).
+    archive_workflow: str
+    #: The working dir: the workflow updated must be in it, and its backup goes there.
+    working_dir: str
+
+
+@app.post("/api/workflow/update_from_archive")
+def workflow_update_from_archive(req: WorkflowUpdateRequest) -> dict:
+    """Bring the workflow a returning archive was sent from up to date with it (#640):
+    the files the archive changed since the send, where that workflow keeps them, the
+    ones replaced backed up (``workflow_origin.update``). The workflow is then opened."""
+    if workflow.busy:
+        raise HTTPException(status_code=409, detail="a workflow is running; wait for it to finish")
+    directory = _working_dir_arg(req.working_dir)
+    try:
+        report = workflow_origin.update(
+            req.archive_workflow, working_dir=directory or "",
+            fallback_libraries=settings_store.load().get("module_library_dirs") or [])
+    except workflow_origin.WorkflowOriginError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return report
+
+
 @app.get("/api/workflow/list")
 def workflow_list(config_outputs_dir: str = "") -> dict:
     """The working dir's workflows (``study_workflow.list_workflows``), the most recently
@@ -5596,6 +5648,18 @@ def workflow_edge(source: str, target: str, key: str = "") -> dict:
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"cannot read {workflow.path}: {exc}") from exc
     return workflow_edges.edge_detail(workflow.output_dir or "", raw, source, target, key)
+
+
+@app.get("/api/workflow/target_modules")
+def workflow_target_modules() -> dict:
+    """The module versions the open workflow's target uses, each a model a new step can
+    analyse alone (``WorkflowManager.target_modules``)."""
+    if not workflow.loaded:
+        raise HTTPException(status_code=422, detail="no workflow is open")
+    try:
+        return {"modules": workflow.target_modules()}
+    except (workflow_manager.WorkflowError, workflow_manager.WorkflowUnavailable) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/workflow/step/delete")
@@ -6259,7 +6323,7 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     workflow.view_models[result["model_id"]] = req.view
     _adopt_step_settings(result["model_id"], req.inputs_from or req.view)
     result["name"] = _view_model_name(view, req.view)
-    # A step of a study workflow opened as the study (a block clicked in the chart): its
+    # A step of a study workflow opened as the study (a block clicked in the workflow): its
     # model is a packed copy, so runs from it name the workflow's own target, or the next
     # run would see another model and start a new workflow instead of changing the step.
     if study_workflow.working_dir_of(workflow.path):

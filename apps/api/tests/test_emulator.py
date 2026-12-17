@@ -966,6 +966,7 @@ def _family(directory, model_name, r2, samples=True):
         "feature_r2": r2,
         "feature_labels": [f"f{i}" for i in range(len(r2))],
         "design": {"num_used": 12000, "num_stages": 3},
+        "param_entry_labels": ["heart/E_lv", "heart/R_av"],
     }))
     if samples:
         (directory / "training_data.npz").write_bytes(b"not really an npz")
@@ -1008,6 +1009,7 @@ def test_a_summary_carries_what_a_chooser_needs(tmp_path):
     assert row["median_r2"] == 0.7
     assert row["num_features"] == 3
     assert row["num_samples"] == 12000
+    assert row["param_names"] == ["heart/E_lv", "heart/R_av"]
     assert row["reusable"] is True
 
 

@@ -24,6 +24,7 @@ const CHOICES = [
     num_features: 36,
     num_samples: 12000,
     num_stages: 3,
+    param_names: ['heart/E_lv', 'heart/R_av'],
     reusable: true,
   },
   {
@@ -35,6 +36,7 @@ const CHOICES = [
     num_features: 36,
     num_samples: 12000,
     num_stages: 3,
+    param_names: ['heart/E_lv', 'heart/R_av'],
     reusable: true,
   },
 ]
@@ -47,6 +49,30 @@ function mountDialog(props = {}) {
 }
 
 describe('EmulatorBundleDialog', () => {
+  it('says the emulators share one design when sample counts and parameters match (#601)', () => {
+    expect(mountDialog().find('[data-testid="emulator-design-note"]').text()).toContain('fitted to the same design')
+  })
+
+  it('shows each bundle\'s sample count when the designs differ (#601)', () => {
+    const choices = [{ ...CHOICES[0], num_samples: 64 }, { ...CHOICES[1], num_samples: 128 }]
+    const note = mountDialog({ choices }).find('[data-testid="emulator-design-note"]').text()
+    expect(note).not.toContain('fitted to the same design')
+    expect(note).toContain('RadialBasisFunctions: 64')
+    expect(note).toContain('MLP: 128')
+  })
+
+  it('does not claim one design when the parameters differ (#601)', () => {
+    const choices = [CHOICES[0], { ...CHOICES[1], param_names: ['heart/E_lv'] }]
+    expect(mountDialog({ choices }).find('[data-testid="emulator-design-note"]').text()).not.toContain('same design')
+  })
+
+  it('lists sample counts without a verdict when a bundle records no parameters (#601)', () => {
+    const choices = [CHOICES[0], { ...CHOICES[1], param_names: [] }]
+    const note = mountDialog({ choices }).find('[data-testid="emulator-design-note"]').text()
+    expect(note).not.toContain('design')
+    expect(note).toContain('MLP: 12000')
+  })
+
   it('lists every emulator the study could be read with', () => {
     const text = mountDialog().text()
     expect(text).toContain('RadialBasisFunctions')

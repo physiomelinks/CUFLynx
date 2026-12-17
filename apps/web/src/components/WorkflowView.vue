@@ -40,6 +40,7 @@ import { deleteLines, revertWords } from '../lib/workflowDelete.js'
 import WorkflowDraftChoice from './WorkflowDraftChoice.vue'
 import { LINK_LABELS, modelShort } from '../lib/workflowTarget'
 import { stepValueNotes } from '../lib/workflowOverwrites'
+import { getWorkflowTargetModules } from '../lib/api'
 
 defineOptions({ inheritAttrs: false })
 
@@ -72,6 +73,8 @@ const props = defineProps({
   layout: { type: Object, default: null },
   linkKinds: { type: Object, default: () => ({}) },
   fixedParameters: { type: Boolean, default: false },
+  // Whether this CA takes `"fixed_from": "all"`.
+  fixedAll: { type: Boolean, default: false },
   // The chart's edits (useWorkflow): {link, unlink, place, placeMany, addDraft, makeSweep,
   // makeFigure, chooseDraft, deleteDraft, ...}, each async; '' when done, else why not
   // (addDraft: the id); figureFunctions: what a figure box can draw; openFigureScript,
@@ -130,6 +133,8 @@ const emit = defineEmits([
   'new-step',
   'new-step-instead',
   'select-step',
+  // a box clicked in the workflow: the step the left Step tab shows (App)
+  'pick',
   // an analysis step's settings, in the Configure dialog (App)
   'configure-step',
   'delete-step',
@@ -248,6 +253,17 @@ async function confirmUnlink() {
 const prepOpen = ref(false)
 watch(blank, (now) => {
   if (now) prepOpen.value = false
+})
+// the target's module versions, offered in the box as models to analyse alone (#632);
+// fetched each time it opens, as the target may have changed; none when CA can't say
+const targetModules = ref([])
+watch(prepOpen, async (open) => {
+  if (!open || blank.value) return
+  try {
+    targetModules.value = await getWorkflowTargetModules()
+  } catch {
+    targetModules.value = []
+  }
 })
 const choosing = ref(null)
 const setDraft = ref(null)
@@ -588,7 +604,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             size="small"
             outlined
             :disabled="running"
-            title="Click: choose a model box or an action box to drag onto the chart. Drag this button: a plain new step (after the target: a simulation)."
+            title="Click: choose a model box or an action box to drag onto the workflow. Drag this button: a plain new step (after the target: a simulation)."
             aria-label="New step"
             draggable="true"
             class="wv-new-step"
@@ -635,6 +651,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           v-if="prepOpen"
           :workflow="blank ? blankWorkflow : ($attrs.described?.workflow ?? null)"
           :step-kinds="stepKinds"
+          :target-modules="blank ? [] : targetModules"
           @place="(box) => onAddDraft(box)"
           @close="prepOpen = false"
         />
@@ -800,7 +817,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :layout="blank ? null : layout"
           :busy="busy || running"
           @open="(id) => emit('open-step', id)"
-          @pick="(id) => (picked = id)"
+          @pick="(id) => { picked = id; emit('pick', id) }"
           :can-run="!!run.canRun && !blank && !empty"
           :can-rename="!!renameStep"
           @select="editStep"
@@ -939,6 +956,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :link-kinds="linkKinds"
           :pending-links="layout?.links ?? []"
           :fixed-parameters="fixedParameters"
+          :fixed-all="fixedAll"
           :save="(a) => editor ? editor.link(a) : Promise.resolve('editing is not available')"
           :remove="(a) => editor ? editor.unlink(a) : Promise.resolve('editing is not available')"
           :busy="busy || running"

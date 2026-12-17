@@ -27,6 +27,7 @@ beside this runner's own.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import sys
@@ -120,6 +121,10 @@ def run(config: dict) -> dict:
     common = dict(output_dir=config.get("workflow_output_dir") or config["output_dir"],
                   module_library_dirs=config.get("module_library_dirs") or [],
                   progress=lambda event: print(event_line(event), flush=True))
+    # The app draws the fits itself, so CA saves no figure for a calibration step (a study of
+    # many runs held thousands). An older libcuflynx has no such option.
+    if "trace_plots" in inspect.signature(run_workflow).parameters:
+        common["trace_plots"] = False
     steps = config.get("run_steps")
     if steps:
         # a changed step, then each step that takes from it: each alone, in this order, so

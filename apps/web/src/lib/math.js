@@ -40,6 +40,16 @@ export function renderOutputLabel(s) {
   return `${renderMath(m[1])} <span class="op-label">[${escapeHtml(m[2])}]</span>`
 }
 
+/** Render a chart title `subject (operation)`: the subject is typeset as math,
+ * but a trailing `(operation)` of plain words is kept as plain text (its
+ * underscores, as in `ratio_to`, are not LaTeX subscripts). */
+export function renderChartTitle(s) {
+  if (!s) return ''
+  const m = String(s).match(/^(.*\S)\s+\(([\w ]+)\)\s*$/)
+  if (!m) return renderMath(s)
+  return `${renderMath(m[1])} <span class="op-label">(${escapeHtml(m[2])})</span>`
+}
+
 /** A variable's LaTeX symbol (always math, even a bare `V`), or '' when it is empty.
  * An invalid symbol renders KaTeX's own red error text rather than throwing. */
 export function renderSymbol(s) {

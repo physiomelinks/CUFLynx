@@ -73,6 +73,17 @@ describe('obs plot helpers', () => {
     expect(vars.find((v) => v.qname === 'var_SN/Cai').label).toBe('Ca_{ter}')
   })
 
+  it('derivePlotVariables keeps a scored item\'s label over a prediction item\'s on one operand (#600)', () => {
+    const vars = derivePlotVariables({
+      prediction_items: [{ operands: ['heart/q_lv'], trace_name_for_plotting: 'q_{pred}' }],
+      data_items: [
+        { data_item_name: 'sv', operands: ['heart/q_lv'], plot_type: 'horizontal', trace_name_for_plotting: 'q_{LV}' },
+      ],
+    })
+    expect(vars).toHaveLength(1)
+    expect(vars[0].label).toBe('q_{LV}')
+  })
+
   it('overlayItemsFor filters by experiment + variable, skipping None', () => {
     const e0 = overlayItemsFor(obs, 0, 'soma_SN/V')
     expect(e0).toHaveLength(1)
