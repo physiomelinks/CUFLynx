@@ -4150,6 +4150,125 @@ def _finest_scored_obs_dt(obs_data_path) -> float | None:
     return finest
 
 
+def _prepared_working_dir(directory: str) -> str:
+    """The working dir an export prepares: an existing absolute folder, else a 422."""
+    path = os.path.abspath(os.path.expanduser((directory or "").strip()))
+    if not directory or not os.path.isdir(path):
+        raise HTTPException(status_code=422, detail=f"{directory!r} is not a folder.")
+    return path
+
+
+def _runs_in_use(directory: str) -> dict[str, str]:
+    """``{folder: reason}``: the run folder each of the working dir's workflows uses, and
+    the open workflow's, which an export never deletes."""
+    used = {}
+    for found in study_workflow.list_workflows(directory):
+        folder = study_workflow.run_dir(found["path"], found["name"], directory)
+        used[folder] = f"workflow {found['name']} keeps its results here"
+    if workflow.output_dir:
+        used.setdefault(os.path.abspath(workflow.output_dir), "the open workflow's results")
+    return used
+
+
+def _busy_runs() -> list[str]:
+    """The kinds of run going now, which an export must not delete under."""
+    managers = {"workflow": workflow, "calibration": calibration, "sensitivity": sensitivity,
+                "UQ": uq, "emulator": emulator, "parameter reduction": param_reduction_jobs}
+    return [name for name, manager in managers.items() if getattr(manager, "busy", False)]
+
+
+def _zip_path(directory: str) -> str:
+    """``<study>_<yyyy-mm-dd>.zip`` beside the working dir, numbered if that name is taken."""
+    stem = f"{os.path.basename(directory.rstrip(os.sep))}_{time.strftime('%Y-%m-%d')}"
+    parent = os.path.dirname(directory.rstrip(os.sep))
+    path, n = os.path.join(parent, f"{stem}.zip"), 2
+    while os.path.exists(path):
+        path, n = os.path.join(parent, f"{stem}_{n}.zip"), n + 1
+    return path
+
+
+@app.get("/api/working-dir/export-plan")
+def working_dir_export_plan(dir: str = Query(...)) -> dict:
+    """The runs a working dir holds, for "Prepare working dir for export" (#399).
+
+    ``keep`` ticks the newest run that no workflow run holds, the runs inside it and every
+    locked run. ``zip_path`` is where the zip goes unless the user names another place.
+    """
+    directory = _prepared_working_dir(dir)
+    runs = working_dir.runs(directory, _runs_in_use(directory))
+    newest = next((run["id"] for run in runs if run["within"] is None), None)
+    keep = [run["id"] for run in runs
+            if run["locked"] or run["id"] == newest or (newest and run["within"] == newest)]
+    return {"dir": directory, "runs": runs, "keep": keep, "zip_path": _zip_path(directory),
+            "busy": _busy_runs()}
+
+
+#: What an export can leave out of its zip (libcuflynx's ``cuflynx_study.LEAVE_OUT``).
+LEAVE_OUT = ("nothing", "traces", "results")
+
+
+class PrepareExportRequest(BaseModel):
+    dir: str
+    #: The ids of the runs to keep; the rest that are not locked are deleted.
+    keep: list[str] = Field(default_factory=list)
+    #: Say what would be deleted and change nothing.
+    dry_run: bool = False
+    #: Where the zip goes; default ``<study>_<yyyy-mm-dd>.zip`` beside the working dir.
+    zip_path: str | None = None
+    #: What the zip leaves out: ``nothing``, ``traces`` (sweep and simulate steps' time
+    #: traces, which a rerun makes again) or ``results`` (every run: the inputs only).
+    leave_out: str = "traces"
+
+
+@app.post("/api/working-dir/prepare-export")
+def prepare_working_dir_export(req: PrepareExportRequest) -> dict:
+    """Delete the runs not kept, with the input versions only they used, then zip the
+    working dir (#399). A dry run says what would go and the bytes it frees.
+
+    Refused (409) while any run is going, since a run writes into the working dir.
+    """
+    directory = _prepared_working_dir(req.dir)
+    if req.leave_out not in LEAVE_OUT:
+        raise HTTPException(status_code=422,
+                            detail=f"leave_out is one of {', '.join(LEAVE_OUT)}.")
+    in_use = _runs_in_use(directory)
+    try:
+        if req.dry_run:
+            return {"deleted": working_dir.prune(directory, req.keep, in_use, dry_run=True)}
+        busy = _busy_runs()
+        if busy:
+            raise HTTPException(status_code=409, detail=(
+                f"A {busy[0]} run is going: prepare the export once it has finished."))
+        zip_path = os.path.abspath(os.path.expanduser(req.zip_path or _zip_path(directory)))
+        if not zip_path.endswith(".zip"):
+            zip_path += ".zip"
+        if os.path.normpath(zip_path).startswith(directory.rstrip(os.sep) + os.sep):
+            raise HTTPException(status_code=422,
+                                detail="Save the zip outside the working dir it holds.")
+        if not os.path.isdir(os.path.dirname(zip_path)):
+            raise HTTPException(status_code=422,
+                                detail=f"{os.path.dirname(zip_path)} is not a folder.")
+        deleted = working_dir.prune(directory, req.keep, in_use)
+        left_behind = working_dir.export(directory, zip_path, req.leave_out)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"deleted": deleted, "zip": zip_path, "left_behind": left_behind}
+
+
+class RevealRequest(BaseModel):
+    path: str
+
+
+@app.post("/api/reveal")
+def reveal_file(req: RevealRequest) -> dict:
+    """Show a file the app wrote (an export's zip) in the platform's file manager."""
+    if not os.path.isfile(req.path):
+        raise HTTPException(status_code=404, detail=f"{req.path} is not a file.")
+    return editor_launch.reveal(req.path)
+
+
 @app.post("/api/working-dir/study")
 def open_study_from_outputs(req: OpenStudyRequest) -> dict:
     """Load the model, obs_data and params_for_id a finished run was made from.
@@ -5923,7 +6042,7 @@ class WorkflowSetValuesRequest(BaseModel):
     point: bool = False
 
 
-class WorkflowJointRequest(BaseModel):
+class WorkflowSharedFitRequest(BaseModel):
     step_id: str
     #: groups of target values ("vessel/param") the step fits as one value each
     tie: list[list[str]] = []
@@ -6178,10 +6297,10 @@ def workflow_joint_make(req: WorkflowJointMakeRequest) -> dict:
     return _layout_edit("make_joint", req.draft)
 
 
-@app.post("/api/workflow/joint")
-def workflow_joint(req: WorkflowJointRequest) -> dict:
-    """Set a joint step's ties and its optimiser (its method, and options set over the step's
-    own), checked by CA (``study_workflow.set_joint``). Its parts are its arrows."""
+@app.post("/api/workflow/shared_fit")
+def workflow_shared_fit(req: WorkflowSharedFitRequest) -> dict:
+    """Set a shared fit step's ties and its optimiser (its method, and options set over the
+    step's own), checked by CA (``study_workflow.set_shared_fit``)."""
     path = _editable_workflow()
     with study_workflow.lock():
         try:
@@ -6198,7 +6317,7 @@ def workflow_joint(req: WorkflowJointRequest) -> dict:
         if req.param_id_method:
             changes["param_id_method"] = req.param_id_method
         try:
-            study_workflow.set_joint(path, req.step_id, req.tie, changes)
+            study_workflow.set_shared_fit(path, req.step_id, req.tie, changes)
         except study_workflow.UnknownStepError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
@@ -6414,8 +6533,7 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
         view = {**view, **_workflow_http(workflow.step_input_paths, req.inputs_from)}
     if not req.inputs:
         view = {**view, "obs_data_path": None, "params_for_id_path": None}
-    # a joint step's part ("joint/part") is packed under a name of its own, and runs as its
-    # own step does
+    # a shared fit step's part ("step/part") is packed under a name of its own
     prefix = req.view.replace("/", "__")
     try:
         if (view.get("model") or {}).get("external_model_path"):
@@ -6427,8 +6545,7 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
             shutil.rmtree(work_dir, ignore_errors=True)
     _workflow_view_models[result["model_id"]] = workflow.path
     workflow.view_models[result["model_id"]] = req.view
-    runs_as = view.get("step_id") if view.get("joint") else req.view
-    _adopt_step_settings(result["model_id"], req.inputs_from or runs_as)
+    _adopt_step_settings(result["model_id"], req.inputs_from or req.view)
     result["name"] = _view_model_name(view, req.view)
     # A step of a study workflow opened as the study (a block clicked in the workflow): its
     # model is a packed copy, so runs from it name the workflow's own target, or the next
@@ -6440,14 +6557,14 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
         key: view.get(key) for key in (
             "view", "kind", "model", "step_id", "place", "fixed", "calibrated",
             "waiting_for", "stale", "param_id_output_dir", "obs_data_path",
-            "params_for_id_path", "joint")
+            "params_for_id_path", "shared_fit")
     }
     # The calibration's run directory sits beside its MCMC run's (CA's param_id dir):
     # results are loaded from there, with the calibration's run chosen.
     case_dir = view.get("param_id_output_dir")
     result["workflow_view"]["results_dir"] = os.path.dirname(case_dir) if case_dir else None
-    # a joint step's part: its outputs at the joint fit, read as a calibration's
-    if case_dir and (view.get("result") or {}).get("kind") in ("calibration", "joint"):
+    # a shared fit step's part: its outputs at the shared fit, read as a calibration's
+    if case_dir and (view.get("result") or {}).get("kind") in ("calibration", "shared_fit"):
         _models[result["model_id"]].opened_calibration = {
             "results_dir": os.path.dirname(case_dir), "step": view.get("step_id"),
             "workflow": workflow.path}
@@ -6484,9 +6601,13 @@ def _tab_views(path: str) -> list[str]:
         if not isinstance(s, dict) or not s.get("id") or s.get("on_target"):
             continue
         kind = s.get("kind") or "calibration"
-        if kind == "joint":
-            # a joint step's tabs are its parts (CA's "joint/part" views)
-            views += [f"{s['id']}/{part}" for part in s.get("joint_from") or []]
+        if kind == "shared_fit":
+            # a shared fit step's tabs are its parts (CA's "step/part" views)
+            views += [f"{s['id']}/{part['id']}" for part in s.get("parts") or []
+                      if isinstance(part, dict) and part.get("id")]
+        elif kind == "uq" and not s.get("obs_data"):
+            # a uq step on a shared fit samples its parts together: no model of its own
+            continue
         elif kind not in _NO_TAB_KINDS:
             views.append(s["id"])
     return [*views, "target"]

@@ -56,13 +56,13 @@ describe('WorkflowBar', () => {
     expect(bar.find('[data-testid="workflow-enter"]').exists()).toBe(false)
   })
 
-  it("inside a joint step, names its parts, marks the open one and opens another", async () => {
+  it("inside a shared fit step, names its parts, marks the open one and opens another", async () => {
     const bar = mount(WorkflowBar, { props: { name: 'study', loaded: true, level: 'step',
-      step: 'shared', parts: ['sglt1', 'nka'], part: 'nka', jointCost: 3.874982 } })
+      step: 'shared', parts: ['sglt1', 'nka'], part: 'nka', sharedCost: 3.874982 } })
     const chips = bar.find('[data-testid="workflow-crumb-parts"]')
-    expect(chips.text()).toContain('refits')
+    expect(chips.text()).toContain('parts')
     expect(bar.find('[data-testid="workflow-crumb-part-nka"]').attributes('aria-selected')).toBe('true')
-    expect(bar.find('[data-testid="workflow-crumb-joint-cost"]').text()).toBe('joint cost 3.875')
+    expect(bar.find('[data-testid="workflow-crumb-shared-cost"]').text()).toBe('shared fit cost 3.875')
     await bar.find('[data-testid="workflow-crumb-part-nka"]').trigger('click')
     expect(bar.emitted('part')).toBeUndefined()
     await bar.find('[data-testid="workflow-crumb-part-sglt1"]').trigger('click')

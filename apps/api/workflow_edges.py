@@ -289,7 +289,6 @@ WORDS = {
     "sensitivity_from": "the Sobol indices the reduction ranks",
     "params_for_id_from": "the parameters the reduction kept",
     "combine_from": "values the combine step chooses from",
-    "joint_from": "a calibration the joint step refits with the others",
 }
 
 
@@ -405,15 +404,6 @@ def edge_detail(run_dir: str, workflow: dict, source: str, target: str, key: str
         else:
             out["note"] = (f"{target} has not run yet: it will take the values of whichever "
                            "input has the lowest cost.")
-        return out
-
-    if key == "joint_from":
-        out["rows"], out["recorded"] = _values_of(run_dir, sending)
-        ties = (steps.get(target) or {}).get("tie") or []
-        shared = [" = ".join(group) for group in ties]
-        out["note"] = (f"{target} refits {source} with the other calibrations it names, starting "
-                       f"from these values, and its values replace them"
-                       + (f"; one value each for {'; '.join(shared)}." if shared else "."))
         return out
 
     if key == "sensitivity_from":

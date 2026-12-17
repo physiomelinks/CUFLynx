@@ -45,7 +45,6 @@ const WORDS = {
   sensitivity_from: ['Sensitivity', 'its sensitivity indices, to choose parameters by'],
   params_for_id_from: ['Parameters', 'the parameters it chose, calibrated here'],
   combine_from: ['Combined', 'its values, one of the sets this step chooses from'],
-  joint_from: ['Refitted together', 'its model, data and fit, refitted here with the others; this step’s values replace its own'],
 }
 const PRIOR_KINDS = [
   ['mvnormal', 'multivariate normal'],

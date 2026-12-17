@@ -103,6 +103,10 @@ import {
   offScaleGroups,
   featureInput,
   controlledSeries,
+  controlledSummary,
+  phaseSpans,
+  dataTitle,
+  isFitted,
   buildExtraPlotCells,
   unitForVars,
   hasMixedUnits,
@@ -841,8 +845,8 @@ function onSimulateSavedStep() {
  */
 async function loadWorkflowStep(step) {
   const stepId = step.id
-  // a joint step is viewed a part at a time (CA's "joint/part"): the part last open, else its first
-  const parts = step.kind === 'joint' ? (step.joint_from ?? []) : []
+  // a shared fit step is viewed a part at a time (CA's "step/part"): the part last open, else its first
+  const parts = sharedFitParts(step)
   if (parts.length && !parts.includes(workflowParts.value[stepId])) {
     workflowParts.value = { ...workflowParts.value, [stepId]: parts[0] }
   }
@@ -858,7 +862,7 @@ async function loadWorkflowStep(step) {
   } else releaseLiveHold()
   let loaded = false
   try {
-    // a step run on the target takes the target's model with its own inputs; a joint part has its own
+    // a step run on the target takes the target's model with its own inputs; a shared fit part has its own
     loaded = await onSelectWorkflowTab(view, view === 'target' ? { inputsFrom: stepId } : {})
   } finally {
     if (hold && mine === holdSeq) {
@@ -1808,15 +1812,24 @@ for (const [job, kind] of [[calib, 'calibration'], [sa, 'sensitivity'], [uq, 'uq
 // the column is always in it: only the bar's Exit workflows, which closes it, gets out.
 const workflowLevel = ref(null)
 const workflowStep = ref(null)
-// The part open of each joint step, by its id.
+// The part open of each shared fit step, by its id.
 const workflowParts = ref({})
-// The open step's joint parts, and the open one, for the bar's chips.
-const workflowStepParts = computed(() =>
-  (workflowFileSteps.value.find((s) => s.id === workflowStep.value && s.kind === 'joint')?.joint_from) ?? [])
 /**
- * Open another part of the open joint step.
+ * A shared fit step's part ids, in file order; none for any other step.
  *
- * @param {string} part - A calibration the joint step refits.
+ * @param {Object} step - A step as the workflow file has it.
+ * @returns {string[]} Its parts' ids.
+ */
+function sharedFitParts(step) {
+  return step?.kind === 'shared_fit' ? (step.parts ?? []).map((p) => p.id).filter(Boolean) : []
+}
+// The open step's shared fit parts, for the bar's chips.
+const workflowStepParts = computed(() =>
+  sharedFitParts(workflowFileSteps.value.find((s) => s.id === workflowStep.value)))
+/**
+ * Open another part of the open shared fit step.
+ *
+ * @param {string} part - One of the step's parts' ids.
  * @returns {Promise<void>}
  */
 async function onOpenWorkflowPart(part) {
@@ -1874,7 +1887,8 @@ const stepTab = computed(() => {
     if (step) {
       const kind = step.kind ?? 'calibration'
       const panel = stepPanel(kind)
-      return { panel, kind, name: panel ? WORKFLOW_TAB_NAMES[panel] : kind[0].toUpperCase() + kind.slice(1) }
+      const words = kind.replaceAll('_', ' ')
+      return { panel, kind, name: panel ? WORKFLOW_TAB_NAMES[panel] : words[0].toUpperCase() + words.slice(1) }
     }
   }
   if (t?.mode === 'new_step') {
@@ -2683,16 +2697,13 @@ function extraCellsFor(groupKey, time, outputs, expIdx = null) {
  *
  * Every cell goes through this on its way out of `plotGroups`, so the "+"
  * affordance means the same thing on an obs-derived plot as on an added one.
- * The one exception is a `controlled` cell: it draws a params_to_change input
- * on its own synthesised time base, not the run's, so a model variable dropped
- * onto it would be plotted against the wrong x.
  *
  * An overlaid variable brings its saved-run traces (#126) with it — otherwise
  * ticking a saved run would redraw only half of a two-variable comparison.
  */
 function withUserVars(cell, outputs, expIdx = null) {
   // A feature cell plots values, not a model variable over time: nothing to add.
-  if (cell.controlled || cell.featureItems) return cell
+  if (cell.featureItems) return cell
   const added = plotVars.value[cell.key]
   const merged = withOverlayVars(cell, added, outputs, modelUnits.value)
   if (merged === cell) return { ...cell, addable: true }
@@ -3955,7 +3966,6 @@ function featureCellsFor(keyPrefix, e) {
       yUnit: g.unit,
       xLabel: input ? input.name : 'sub-experiment',
       xUnit: input ? (modelUnits.value[input.name] ?? '') : '',
-      controlled: false,
       simResult: { time: [], outputs: {} },
       featureItems: g.items,
       featureInput: input,
@@ -3964,9 +3974,10 @@ function featureCellsFor(keyPrefix, e) {
   })
 }
 
-// Plots grouped by experiment: each group has a heading and its plot cells.
-// A protocol run shows every experiment, prefixing each with the controlled
-// (params_to_change) inputs, then one plot per (experiment, variable).
+// Plots grouped by experiment: each group has a heading naming its data and its
+// plot cells. A protocol run shows every experiment, one plot per (experiment,
+// variable); each trace carries the experiment's controlled (params_to_change)
+// inputs as a collapsed strip and its phases as shading (T-1065).
 const plotGroups = computed(() => {
   if (obs.hasProtocol.value && sim.experiments.value.length) {
     const vars = obs.plotVariables.value
@@ -3974,18 +3985,11 @@ const plotGroups = computed(() => {
     const pi = obs.obsData.value?.protocol_info
     const groups = sim.experiments.value.map((exp, e) => {
       const cells = []
-      // Controlled inputs first, flagged so they get a "controlled" label.
-      for (const c of controlledSeries(pi, e)) {
-        cells.push({
-          key: `${e}:ctrl:${c.qname}`,
-          title: c.label,
-          varLabel: c.label,
-          yUnit: unitForVars(modelUnits.value, [c.qname]),
-          controlled: true,
-          simResult: { time: c.time, outputs: { [c.qname]: c.values } },
-          dataItems: [],
-        })
-      }
+      // On the trace's own time axis, which need not start at 0.
+      const x0 = exp.time?.[0] ?? 0
+      const controls = controlledSeries(pi, e, x0)
+      const controlSummary = controlledSummary(pi, e, { units: modelUnits.value, x0 })
+      const phases = phaseSpans(pi, e, { units: modelUnits.value, x0 })
       const allItems = plotDataItems.value
       for (const v of vars) {
         cells.push({
@@ -3993,9 +3997,11 @@ const plotGroups = computed(() => {
           title: v.label,
           varLabel: v.label,
           yUnit: unitForVars(modelUnits.value, [v.qname]),
-          controlled: false,
           simResult: { time: exp.time, outputs: { [v.qname]: exp.outputs?.[v.qname] ?? [] } },
           savedSeries: savedRuns.seriesFor(v.qname, e),
+          controls,
+          controlSummary,
+          phases,
           // This experiment's sub-experiment durations, so a constant's line is
           // drawn only across the one its operation reduced (#347).
           subexpTimes: (pi?.sim_times ?? [])[e] ?? [],
@@ -4009,9 +4015,11 @@ const plotGroups = computed(() => {
       }
       cells.push(...featureCellsFor(`${e}:`, e))
       cells.push(...extraCellsFor(`exp${e}`, exp.time, exp.outputs, e))
-      const label = labels[e]
-        ? `Experiment ${e}: ${labels[e]}`
-        : `Experiment ${e}`
+      const named = labels[e] ? `Experiment ${e}: ${labels[e]}` : `Experiment ${e}`
+      // The fitted targets' sources: a not-fitted term (sigma 1e15) names no data.
+      const fitted = (obs.obsData.value?.data_items ?? [])
+        .filter((d) => Number(d.experiment_idx ?? 0) === e && isFitted(d))
+      const label = dataTitle(named, fitted)
       return {
         key: `exp${e}`,
         expIdx: e,
@@ -4035,7 +4043,6 @@ const plotGroups = computed(() => {
       title: v.label,
       varLabel: v.label,
       yUnit: unitForVars(modelUnits.value, [v.qname]),
-      controlled: false,
       simResult: { time: sim.result.value.time, outputs: { [v.qname]: out[v.qname] ?? [] } },
       savedSeries: savedRuns.seriesFor(v.qname),
       dataItems: attachOutputSeries(
@@ -4072,7 +4079,6 @@ const plotGroups = computed(() => {
         varLabel: '',
         // Combined plot: only annotated when every trace shares one unit.
         yUnit: unitForVars(modelUnits.value, Object.keys(mainOutputs)),
-        controlled: false,
         simResult: { time: sim.result.value.time, outputs: mainOutputs },
         // The combined cell draws several variables, so it takes each shown
         // run's trace for every one of them.
@@ -4337,7 +4343,7 @@ watch(() => obs.obsData.value, scheduleRun)
           class="left-pane left-pane-empty"
           data-testid="tab-kind-empty"
         >
-          {{ stepTab.kind ? `A ${stepTab.kind} step is set up in the workflow, not here.`
+          {{ stepTab.kind ? `A ${stepTab.name.toLowerCase()} step is set up in the workflow, not here.`
             : 'Select a step in the workflow to see its settings.' }}
         </div>
         <div v-show="leftTab === 'params'" class="left-pane left-pane-scroll">
@@ -4471,7 +4477,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :step="workflowLevel === 'step' ? workflowStep : null"
           :parts="workflowLevel === 'step' ? workflowStepParts : []"
           :part="workflowParts[workflowStep] ?? null"
-          :joint-cost="wf.view.value?.joint?.best_cost ?? null"
+          :shared-cost="wf.view.value?.shared_fit?.best_cost ?? null"
           @part="onOpenWorkflowPart"
           @enter="workflowOpen = true"
           @leave="workflowOpen = false"
@@ -4503,7 +4509,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :origins="wf.described.value?.value_origins ?? null"
           :rename-step="(step, to) => wf.renameStep(step, to)"
           :save-step-settings="(step, s) => wf.saveStepSettings(step, s)"
-          :save-joint="(form) => wf.saveJoint(form)"
+          :save-shared-fit="(form) => wf.saveSharedFit(form)"
           :calibration-defaults="calibDefaults"
           :gradient-sources="gradientSources"
           :ad-available="adAvailable"
@@ -4757,6 +4763,7 @@ watch(() => obs.obsData.value, scheduleRun)
             <template v-if="currentCost.incomplete">
               — not comparable with the calibration cost
             </template>
+            <span v-if="currentCost.ca_why" data-testid="cost-ca-why">({{ currentCost.ca_why }})</span>
           </span>
           <!--
             Opt-in, and priced in the tooltip: a gradient is 2M+1 simulations
@@ -4843,8 +4850,9 @@ watch(() => obs.obsData.value, scheduleRun)
                 :y-unit="cell.yUnit ?? ''"
                 :x-label="cell.xLabel || 'time'"
                 :x-unit="cell.xUnit ?? timeUnitLabel"
-                :tag="cell.controlled ? 'controlled' : ''"
-                :stepped="cell.controlled"
+                :controls="cell.controls ?? []"
+                :control-summary="cell.controlSummary ?? ''"
+                :phases="cell.phases ?? []"
                 :sim-result="cell.simResult"
                 :data-items="cell.dataItems"
                 :feature-items="cell.featureItems ?? null"

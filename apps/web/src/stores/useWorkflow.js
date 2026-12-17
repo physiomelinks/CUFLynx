@@ -24,8 +24,8 @@ import {
   removeWorkflowPythonDerivation,
   setWorkflowPythonDerivation,
   combineWorkflowSteps,
-  saveJointStep,
   makeJointStep,
+  saveSharedFitStep,
   makeWorkflowFigure,
   chooseWorkflowParameters,
   calibrateWorkflowReduction,
@@ -113,6 +113,9 @@ export function noViewReason(kind, fileStep) {
   if (kind === 'reduction') return 'a reduction has no model to show'
   if (kind === 'set') return 'a set step gives values to the target and has no model to show'
   if (kind === 'figure') return 'a figure step draws from other steps and has no model: its figures are in Analysis'
+  if (kind === 'uq' && fileStep && !fileStep.obs_data) {
+    return 'a uq step on a shared fit samples its parts together and has no model of its own: open its parts'
+  }
   if ((kind === 'sweep' || kind === 'simulate') && fileStep?.on_target) {
     return `a ${kind === 'sweep' ? 'sweep' : 'simulation'} on the target has no model of its own: open the target`
   }
@@ -821,10 +824,10 @@ export function useWorkflow(options = {}) {
   const setPythonDerivation = (form) => layoutEdit(() => setWorkflowPythonDerivation(form))
   const removePythonDerivation = (name) => layoutEdit(() => removeWorkflowPythonDerivation(name))
   const combine = (form) => layoutEdit(() => combineWorkflowSteps(form))
-  /** Save a joint step's ties and optimiser; '' when done, else the server's reason. */
-  const saveJoint = (form) => layoutEdit(() => saveJointStep(form))
   /** Make a Fit calibrations together box a joint step; '' when done, else why not. */
   const makeJoint = (form) => layoutEdit(() => makeJointStep(form))
+  /** Save a shared fit step's ties and optimiser; '' when done, else the server's reason. */
+  const saveSharedFit = (form) => layoutEdit(() => saveSharedFitStep(form))
   const makeFigure = (form) => layoutEdit(() => makeWorkflowFigure(form))
   const chooseParameters = (form) => layoutEdit(() => chooseWorkflowParameters(form))
   /**
@@ -884,8 +887,8 @@ export function useWorkflow(options = {}) {
     setPythonDerivation,
     removePythonDerivation,
     combine,
-    saveJoint,
     makeJoint,
+    saveSharedFit,
     makeFigure,
     chooseParameters,
     calibrateReduction,

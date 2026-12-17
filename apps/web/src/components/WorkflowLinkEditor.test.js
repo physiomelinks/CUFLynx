@@ -78,18 +78,6 @@ describe('linkChoices / linkEntry', () => {
 })
 
 describe('WorkflowLinkEditor', () => {
-  it("shows a calibration refitted in a joint step as passing, once it is drawn", async () => {
-    const kinds = { ...LINK_KINDS, joint_from: { sources: ['calibration'], users: ['joint'] } }
-    const joined = [...steps, { id: 'both', kind: 'joint', joint_from: ['fit_a', 'fit_s'] }]
-    const e = editor({ source: 'fit_a', target: 'both' }, { steps: joined, linkKinds: kinds })
-    await flushPromises()
-    expect(e.text()).not.toContain('Nothing passes')
-    expect(e.find('[data-testid="workflow-arrow-key-joint_from"]').text()).toContain('Refitted together')
-    // a plain new step is never offered it: only a joint step takes it
-    const byId = Object.fromEntries(joined.map((s) => [s.id, s]))
-    expect(linkChoices(kinds, byId.fit_a, byId['new-1'])).not.toContain('joint_from')
-  })
-
   it('shows what passes now, read from the run, and offers to pass more', async () => {
     const save = vi.fn().mockResolvedValue('')
     const e = editor({ source: 'fit_a', target: 'fit_b' }, { save })

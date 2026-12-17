@@ -13,7 +13,7 @@ import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { modelLabel } from '../stores/useWorkflow'
 import CalibrationSettingsForm from './CalibrationSettingsForm.vue'
-import WorkflowJointEditor from './WorkflowJointEditor.vue'
+import WorkflowSharedFitEditor from './WorkflowSharedFitEditor.vue'
 import { figureInputs, panelSettings, referencesOf, stepPanel } from '../lib/workflowTarget'
 import { workflowFigures } from '../lib/workflowFigures'
 
@@ -35,9 +35,9 @@ const props = defineProps({
   // Saves a calibration step's settings: async (step, settings) => '' when done, else why
   // not. Without it the settings are shown as the file has them.
   saveSettings: { type: Function, default: null },
-  // Saves a joint step's ties and optimiser: async ({stepId, tie, paramIdMethod,
+  // Saves a shared fit step's ties and optimiser: async ({stepId, tie, paramIdMethod,
   // optimiserOptions}) => '' when done, else why not.
-  saveJoint: { type: Function, default: null },
+  saveSharedFit: { type: Function, default: null },
   // The workflow's description (useWorkflow.described), which panelSettings reads.
   described: { type: Object, default: null },
   // What the Calibration panel is given: CA's methods and their options, and the gradient
@@ -80,7 +80,7 @@ const ORIGIN = { calibration: 'Calibrated: an optimiser fits these values',
   identifiability: 'An analysis', sensitivity: 'An analysis',
   uq: 'An analysis', reduction: 'An analysis',
   combine: 'Chosen by cost: one value per parameter from the steps it combines',
-  joint: 'Refitted together: one optimiser fits several calibrations at once, with shared constants' }
+  shared_fit: 'Calibrated in one shared fit: one optimiser fits every part\'s model to its data at once' }
 const COMBINE_WORDS = { best_fit: 'the input with the lowest cost', mean: "each parameter's mean over its inputs" }
 const refs = computed(() => (props.step ? referencesOf(props.step, props.steps) : []))
 const panel = computed(() => stepPanel(kind.value))
@@ -199,7 +199,7 @@ function num(value) {
         />
       </form>
       <p v-if="renameError" class="sd-error" data-testid="workflow-step-rename-error">{{ renameError }}</p>
-      <p class="sd-origin" :data-kind="kind">{{ ORIGIN[kind] ?? kind }} · {{ kind }}</p>
+      <p class="sd-origin" :data-kind="kind">{{ ORIGIN[kind] ?? kind }} · {{ kind.replaceAll('_', ' ') }}</p>
       <p v-if="step.description" class="sd-hint">{{ step.description }}</p>
       <div class="sd-run" data-testid="workflow-step-detail-run">
         <Button
@@ -240,7 +240,7 @@ function num(value) {
         />
       </div>
       <dl class="sd-kv">
-        <template v-if="kind !== 'figure' && kind !== 'joint'">
+        <template v-if="kind !== 'figure' && kind !== 'shared_fit'">
           <dt>Model</dt>
           <dd>{{ step.model ? modelLabel(step.model, true) : (detail?.detail || '—') }}</dd>
         </template>
@@ -262,11 +262,18 @@ function num(value) {
             </div>
           </dd>
         </template>
-        <template v-else-if="kind === 'joint'">
-          <dt>Refits</dt>
-          <dd data-testid="workflow-step-detail-joint">
-            {{ (step.joint_from ?? []).join(', ') }}<template v-if="step.tie?.length">, with
-              {{ step.tie.length }} shared constant{{ step.tie.length === 1 ? '' : 's' }}</template>
+        <template v-else-if="kind === 'shared_fit'">
+          <dt>Parts</dt>
+          <dd data-testid="workflow-step-detail-parts">
+            <div v-for="p in step.parts ?? []" :key="p.id" class="sd-part" :data-testid="`workflow-step-detail-part-${p.id}`">
+              <b>{{ p.id }}</b>: {{ p.model ? modelLabel(p.model, true) : 'the target' }};
+              <code>{{ path(p.obs_data) }}</code>, <code>{{ path(p.params_for_id) }}</code>
+            </div>
+          </dd>
+          <dt>Shared</dt>
+          <dd data-testid="workflow-step-detail-tie">
+            <template v-if="step.tie?.length">{{ step.tie.map((g) => g.join(' = ')).join('; ') }}</template>
+            <template v-else>only values two parts both fit</template>
           </dd>
         </template>
         <template v-else-if="kind !== 'set'">
@@ -398,12 +405,12 @@ function num(value) {
         </div>
         <p v-if="saveError" class="sd-error" data-testid="workflow-step-save-error">{{ saveError }}</p>
       </section>
-      <section v-else-if="kind === 'joint'" class="sd-config" data-testid="workflow-step-joint">
-        <WorkflowJointEditor
+      <section v-else-if="kind === 'shared_fit'" class="sd-config" data-testid="workflow-step-shared-fit">
+        <WorkflowSharedFitEditor
           :step="step"
           :plan-steps="described?.plan?.steps ?? []"
           :methods="calibrationDefaults?.methods ?? []"
-          :save="saveJoint"
+          :save="saveSharedFit"
           :busy="busy"
         />
       </section>

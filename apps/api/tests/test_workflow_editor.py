@@ -11,6 +11,7 @@ earlier ones found.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import time
 
@@ -631,35 +632,39 @@ def test_an_action_box_refits_the_calibrations_drawn_into_it_together(
     assert client.post("/api/workflow/joint/make", json={"draft": "new-99"}).status_code == 422
 
 
-def _joint_of_two_calibrations(client, work):
-    """Two calibrations of the model, and a joint step refitting them, written by hand: the
-    workflow path, the joint step's id and the target names the first calibration fits."""
+def _shared_fit_of_two_calibrations(client, work):
+    """Two calibrations of the model, written by hand as the two parts of one shared fit step
+    in their place: the workflow path, the described workflow and the target names the
+    parts fit."""
     model_id = _setup(client)
     assert _calibrate(client, model_id, work)["state"] == "done"
     assert _calibrate(client, model_id, work, workflow_target=NEW_STEP)["state"] == "done"
     path = study_workflow.workflow_path(str(work))
     raw = study_workflow.read_raw(path)
-    raw["steps"].append({"id": "together", "kind": "joint",
-                         "joint_from": ["calibration-1", "calibration-2"]})
+    parts = [{"id": f"part-{i}", "model": s["model"], "obs_data": s["obs_data"],
+              "params_for_id": s["params_for_id"]} for i, s in enumerate(raw["steps"][:2], 1)]
+    raw["steps"] = [{"id": "together", "kind": "shared_fit", "parts": parts}]
     study_workflow._write_raw(path, raw)
     described = client.post("/api/workflow/load", json={"path": path}).json()
-    if "joint" not in described["step_kinds"]:
-        pytest.skip("this CA has no joint step")
+    if "shared_fit" not in described["step_kinds"]:
+        pytest.skip("this CA has no shared fit step")
     assert not described.get("plan_error"), described.get("plan_error")
     plan = {s["id"]: s for s in described["plan"]["steps"]}
     names = [c["target_parameterisation_name"] or c["target_model_name"]
-             for c in plan["calibration-1"]["calibrates"]]
+             for c in plan["together"]["calibrates"]]
     return path, described, names
 
 
-def test_a_joint_steps_parts_are_its_arrows_and_its_ties_and_optimiser_are_set(
-        client, fake_runs, tmp_path):
+def test_a_shared_fit_steps_ties_and_optimiser_are_set(client, fake_runs, tmp_path):
     work = tmp_path / "w"
-    path, described, names = _joint_of_two_calibrations(client, work)
-    assert described["link_kinds"]["joint_from"]["users"] == ["joint"]
+    path, described, names = _shared_fit_of_two_calibrations(client, work)
+    assert [p["id"] for p in {s["id"]: s for s in described["plan"]["steps"]}["together"]["parts"]] \
+        == ["part-1", "part-2"]
+    # its parts are inside it: no arrow kind names them
+    assert not any("joint" in k or "part" in k for k in described["link_kinds"])
     assert len(names) >= 2
 
-    r = client.post("/api/workflow/joint", json={
+    r = client.post("/api/workflow/shared_fit", json={
         "step_id": "together", "tie": [names[:2], [" "]], "param_id_method": "CMA-ES",
         "optimiser_options": {"num_calls_to_function": 50, "max_patience": None}})
     assert r.status_code == 200, r.text
@@ -670,28 +675,40 @@ def test_a_joint_steps_parts_are_its_arrows_and_its_ties_and_optimiser_are_set(
                                 "optimiser_options": {"num_calls_to_function": 50}}
 
     # CA refuses a name no part fits, and the file is unchanged
-    r = client.post("/api/workflow/joint", json={"step_id": "together",
-                                                 "tie": [[names[0], "nowhere/x"]]})
+    r = client.post("/api/workflow/shared_fit", json={"step_id": "together",
+                                                      "tie": [[names[0], "nowhere/x"]]})
     assert r.status_code == 422 and "nowhere/x" in r.json()["detail"]
     assert _steps(work)["together"] == step
 
     # no ties: the key goes
-    r = client.post("/api/workflow/joint", json={"step_id": "together", "tie": []})
+    r = client.post("/api/workflow/shared_fit", json={"step_id": "together", "tie": []})
     assert r.status_code == 200, r.text
     assert "tie" not in _steps(work)["together"]
 
-    r = client.post("/api/workflow/joint", json={"step_id": "calibration-1", "tie": []})
-    assert r.status_code == 422 and "not a joint step" in r.json()["detail"]
+    r = client.post("/api/workflow/shared_fit", json={"step_id": "missing", "tie": []})
+    assert r.status_code == 404
 
 
-def test_a_joint_step_left_with_one_calibration_is_deleted_with_the_other(
-        client, fake_runs, tmp_path):
+def test_a_shared_fit_parts_inputs_and_settings_are_its_tabs(client, fake_runs, tmp_path):
+    """A part's tab (``step/part``) opens with the part's own obs_data and params_for_id, and
+    runs with the part's settings over its step's."""
+    import main
     work = tmp_path / "w"
-    path, _, _ = _joint_of_two_calibrations(client, work)
-    plan = study_workflow.delete_plan(study_workflow.read_raw(path), "calibration-2")
-    assert plan["deleted"] == ["calibration-2", "together"]
-    assert ("joint_from", "calibration-1") in study_workflow.references(
-        _steps(work)["together"])
+    path, _, _ = _shared_fit_of_two_calibrations(client, work)
+    assert main._tab_views(path) == ["together/part-1", "together/part-2", "target"]
+    raw = study_workflow.read_raw(path)
+    step = raw["steps"][0]
+    step["settings"] = {"dt": 0.5, "optimiser_options": {"num_calls_to_function": 9}}
+    step["parts"][1]["settings"] = {"dt": 0.25}
+    study_workflow._write_raw(path, raw)
+    folder = Path(path).parent
+    for part in step["parts"]:
+        assert main.workflow.step_input_paths(f"together/{part['id']}") == {
+            "obs_data_path": os.path.normpath(folder / part["obs_data"]),
+            "params_for_id_path": os.path.normpath(folder / part["params_for_id"])}
+    assert main.workflow.step_settings("together/part-1")["dt"] == 0.5
+    two = main.workflow.step_settings("together/part-2")
+    assert two["dt"] == 0.25 and two["optimiser_options"]["num_calls_to_function"] == 9
 
 
 def test_a_model_box_keeps_parameters_chosen_by_hand(client, fake_runs, tmp_path):

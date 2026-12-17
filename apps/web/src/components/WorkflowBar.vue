@@ -28,17 +28,17 @@ defineProps({
   level: { type: String, default: null },
   // The step the view is inside (its plots, progress and analysis), or null: at the chart.
   step: { type: String, default: null },
-  // A joint step's parts (the calibrations it refits together) and the one open: each is
-  // its own model, with the values the joint fit gave it.
+  // A shared fit step's parts (the models it fits together) and the one open: each is its
+  // own model, with the values the shared fit gave it.
   parts: { type: Array, default: () => [] },
   part: { type: String, default: null },
-  // The joint fit's best cost, for the part chips' words.
-  jointCost: { type: Number, default: null },
+  // The shared fit's best cost, for the part chips' words.
+  sharedCost: { type: Number, default: null },
 })
 // enter: with no workflow loaded, to the chart (open or start one); leave: from there back
 // to the study; back: from inside a step to the chart; details: the step's details
 // (WorkflowStepDetail); close: close the loaded workflow
-// part: another part of the joint step open
+// part: another part of the shared fit step open
 const emit = defineEmits(['enter', 'leave', 'back', 'details', 'close', 'part'])
 
 </script>
@@ -62,9 +62,9 @@ const emit = defineEmits(['enter', 'leave', 'back', 'details', 'close', 'part'])
       <template v-if="step">
         <span class="wf-crumb-sep" aria-hidden="true">›</span>
         <strong class="wf-crumb" data-testid="workflow-crumb-step">{{ step }}</strong>
-        <span v-if="parts.length" class="wf-parts" role="tablist" aria-label="The calibrations it refits together"
+        <span v-if="parts.length" class="wf-parts" role="tablist" aria-label="The parts it fits together"
               data-testid="workflow-crumb-parts">
-          <span class="wf-parts-label">refits</span>
+          <span class="wf-parts-label">parts</span>
           <button
             v-for="p in parts"
             :key="p"
@@ -73,13 +73,13 @@ const emit = defineEmits(['enter', 'leave', 'back', 'details', 'close', 'part'])
             class="wf-part"
             :class="{ on: p === part }"
             :aria-selected="p === part"
-            :title="`${p}'s model, data and outputs at the joint fit`"
+            :title="`${p}'s model, data and outputs at the shared fit`"
             :data-testid="`workflow-crumb-part-${p}`"
             @click="p !== part && emit('part', p)"
           >{{ p }}</button>
-          <span v-if="jointCost != null" class="wf-parts-label" data-testid="workflow-crumb-joint-cost"
-                title="The cost the joint fit minimised: the mean over every part's observables">
-            joint cost {{ Number(jointCost).toPrecision(4) }}</span>
+          <span v-if="sharedCost != null" class="wf-parts-label" data-testid="workflow-crumb-shared-cost"
+                title="The cost the shared fit minimised: the mean over every part's observables">
+            shared fit cost {{ Number(sharedCost).toPrecision(4) }}</span>
         </span>
         <button
           class="wf-details"

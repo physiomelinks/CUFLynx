@@ -242,6 +242,22 @@ describe('workflowTabs', () => {
     expect([KIND_WORDS.simulate, KIND_WORDS.figure]).toEqual(['simulation', 'figures'])
   })
 
+  it('gives a uq step on a shared fit no tab; one with data of its own has one', () => {
+    const tabs = workflowTabs({
+      loaded: true,
+      workflow: { workflow_name: 'h', steps: [
+        { id: 'both', kind: 'shared_fit', parts: [{ id: 'a' }, { id: 'b' }] },
+        { id: 'post', kind: 'uq', result_from: 'both' },
+        { id: 'own', kind: 'uq', obs_data: 'o.json', params_for_id: 'p.json' },
+      ] },
+    })
+    const byId = Object.fromEntries(tabs.map((t) => [t.id, t]))
+    expect(byId.post.viewable).toBe(false)
+    expect(byId.post.noViewReason).toContain('samples its parts together')
+    expect(byId.own.viewable).toBe(true)
+    expect(byId.both.viewable).toBe(true)
+  })
+
   it("reads a reduction's options as CA keeps them, a PCA one with no fixed count", () => {
     expect(reductionWords({ method: 'sobol', n_params: 3, index_type: 'S1' }))
       .toBe('keeps the top 3 by Sobol S1')
