@@ -35,6 +35,10 @@ vi.mock('./lib/api', () => ({
   getUnitOptions: vi.fn().mockResolvedValue({ options: {} }),
   simulate: vi.fn().mockResolvedValue({ time: [], outputs: {} }),
   runProtocol: vi.fn().mockResolvedValue({ experiments: [] }),
+  // As the real one: every failed live run asks it why, so a mock without it turns
+  // any run that fails during a test into an unhandled rejection.
+  liveRunStopped: (e) =>
+    e?.response?.status === 409 ? (e.response.data?.detail?.stopped ?? null) : null,
   costSensitivity: vi.fn().mockResolvedValue({
     cost: 3,
     rel_step: 0.001,
@@ -2257,6 +2261,33 @@ describe('App.vue blocks running without a protocol', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('App.vue a live run that answers without a result', () => {
+  const runFailing = async (error) => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.model.modelId.value = 'stopped-run-model'
+    wrapper.vm.obs.setObsData({ has_protocol: true, data_items: [] })
+    runProtocol.mockRejectedValueOnce(error)
+    await wrapper.vm.runSimulation()
+    return wrapper.vm.sim
+  }
+  const stopped = (why) => ({ response: { status: 409, data: { detail: { stopped: why } } } })
+
+  it('shows why a failed run failed', async () => {
+    const sim = await runFailing(new Error('solver failed'))
+    expect(sim.status.value).toBe('error')
+    expect(sim.message.value).toBe('solver failed')
+  })
+
+  it('says a cancelled run was cancelled', async () => {
+    expect((await runFailing(stopped('cancelled'))).status.value).toBe('cancelled')
+  })
+
+  it('leaves the status to the newer run that superseded it', async () => {
+    expect((await runFailing(stopped('superseded'))).status.value).toBe('running')
   })
 })
 
