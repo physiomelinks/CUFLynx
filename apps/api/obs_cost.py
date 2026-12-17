@@ -499,7 +499,9 @@ def _ca_score(pid, outputs_by_experiment, why, feature_values) -> dict | None:
                             continue
                         if math.isfinite(value):
                             costs[obs_idx] = value
-    except Exception:  # noqa: BLE001 - a run CA cannot score; fall back
+    except Exception as exc:  # noqa: BLE001 - a run CA cannot score; fall back
+        if why is not None:
+            why.append(_ca_score_failure(pid, exc))
         return None
 
     if not denom:
@@ -511,6 +513,18 @@ def _ca_score(pid, outputs_by_experiment, why, feature_values) -> dict | None:
         "incomplete": False,
         "computed_by": "circulatory_autogen",
     }
+
+
+def _ca_score_failure(pid, exc: Exception) -> str:
+    """Why CA could not score a run, in words the cost note can show.
+
+    A data_item whose operation is not among the loaded funcs is the usual case: the
+    study's operation file is not in this working dir's User funcs."""
+    missing = exc.args[0] if isinstance(exc, KeyError) and exc.args else None
+    if isinstance(missing, str) and missing not in (pid.operation_funcs_dict or {}):
+        return (f"circulatory_autogen has no operation '{missing}': "
+                "add the study's operation funcs under User funcs")
+    return f"circulatory_autogen could not score this run ({type(exc).__name__}: {exc})"
 
 
 def _ca_items(obs_info, models: dict, costs: dict) -> list:
@@ -606,8 +620,9 @@ def evaluate(data_items, outputs_by_experiment, output_dir: str | None = None,
     # fallback for a CA that cannot be reached or an obs_data it cannot parse --
     # losing the panel entirely would be worse than an approximate number, but it
     # is approximate, and `computed_by` says which one you are looking at.
+    ca_why: list = []
     if obs_data is not None:
-        via_ca = _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt)
+        via_ca = _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt, ca_why)
         if via_ca is not None:
             return via_ca
 
@@ -701,4 +716,6 @@ def evaluate(data_items, outputs_by_experiment, output_dir: str | None = None,
         # over a numerator CA would have filled in -- lower than CA's, and worth
         # saying so rather than presenting it as the same figure.
         "incomplete": unscored > 0,
+        # Why CA did not compute it, for the cost note; None when there was no obs_data.
+        "ca_why": ca_why[0] if ca_why else None,
     }

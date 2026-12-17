@@ -1238,19 +1238,11 @@ describe('App.vue several variables on one plot (#196)', () => {
     })
   })
 
-  it('offers the affordance on every output plot, controlled inputs aside', async () => {
+  it('offers the affordance on every output plot', async () => {
     const wrapper = await mountWithResult()
     await addPlot(wrapper, 'heart/V_lv')
     // Both the combined manual cell and the added one can take an overlay.
     for (const cell of wrapper.vm.plotGroups[0].cells) expect(cell.addable).toBe(true)
-
-    // A controlled (params_to_change) cell draws its input on a synthesised
-    // time base, not the run's, so a model variable would land on the wrong x.
-    const controlled = wrapper.vm.withUserVars(
-      { key: 'exp0:ctrl:heart/HR', controlled: true, simResult: { outputs: {} } },
-      OUTPUTS,
-    )
-    expect(controlled.addable).toBeUndefined()
   })
 
   // A new model has different variables, so overlays naming the old one's are
@@ -1786,6 +1778,45 @@ describe('App.vue best-fit overlay (#126)', () => {
   })
 })
 
+// T-1065: a trace carries its experiment's controlled inputs and phases; no
+// separate controlled cells; the heading names the data.
+describe('App.vue trace plots, slide 35', () => {
+  const REST = { data_item_name: 'x_rest', data_type: 'constant', operands: ['m/x'], operation: 'mean',
+    value: 5, std: 1, experiment_idx: 0, subexperiment_idx: 0, data_reference: 'rabbit ileum; p. 3' }
+  const TERM = { ...REST, data_item_name: 'x_term', value: 0, std: 1e15, weight: 0, data_reference: undefined }
+
+  it('attaches the inputs and phases to each trace and titles the data', async () => {
+    listSavedRuns.mockResolvedValue({ runs: [] })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.obs.setObsData({
+      reference_key: 'rose1971',
+      // where CA's schema puts the labels
+      protocol_info: {
+        pre_times: [0], sim_times: [[1, 2]], params_to_change: { 'm/u': [[0, 5]] }, experiment_labels: ['whole cell'],
+      },
+      data_items: [REST, TERM],
+    })
+    await drainAutoRun()
+    wrapper.vm.sim.setExperiments([{ time: [-1, 0, 1, 2], outputs: { 'm/x': [5, 5, 6, 7] } }], [], 1, null)
+    await nextTick()
+    const [group] = wrapper.vm.plotGroups
+    // the not-fitted term names no source
+    expect(group.label).toBe('Experiment 0: whole cell against rabbit ileum')
+    expect(group.cells.some((c) => c.key.includes(':ctrl:'))).toBe(false)
+    const trace = group.cells.find((c) => c.key === '0:m/x')
+    // on the trace's own time axis, which starts at -1
+    expect(trace.controls).toEqual([{ qname: 'm/u', label: 'm/u', time: [-1, 0, 0, 2], values: [0, 0, 5, 5] }])
+    expect(trace.controlSummary).toBe('u 0 → 5 at t = 0')
+    expect(trace.phases).toEqual([
+      { lo: -1, hi: 0, label: 'rest', shaded: true },
+      { lo: 0, hi: 2, label: 'u 5', shaded: false },
+    ])
+    // the file's reference_key is not a target's source
+    expect(trace.defaultSource).toBeUndefined()
+  })
+})
+
 // A feature scored in other units than its operand's trace (a ratio of a current)
 // gets its own chart, carrying the model value the backend scored.
 describe('App.vue off-scale feature cells', () => {
@@ -2286,6 +2317,20 @@ describe('App.vue cost line (#159)', () => {
       items: [{ label: 'a', cost: 4 }, { label: 'b', cost: null }],
     })
     expect(wrapper.find('[data-testid="cost-line"]').text()).toContain('not comparable')
+  })
+
+  // #628: CA could not score the run (an operation func missing from User funcs), so the
+  // items whose kwargs name another item have no model value; the note says why.
+  it('says why circulatory_autogen did not compute the cost', async () => {
+    const wrapper = await withCost({
+      cost: 2,
+      n_weighted: 2,
+      incomplete: true,
+      computed_by: 'cuflynx',
+      ca_why: "circulatory_autogen has no operation 'ratio_to'",
+      items: [{ label: 'a', cost: 4 }, { label: 'b', cost: null }],
+    })
+    expect(wrapper.find('[data-testid="cost-ca-why"]').text()).toContain("no operation 'ratio_to'")
   })
 
   it('shows nothing at all when there is no cost to show', async () => {
