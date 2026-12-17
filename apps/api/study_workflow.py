@@ -472,6 +472,19 @@ def resolved_model(model, directory: str):
     return out
 
 
+#: The settings of a step that name its user funcs files, relative to the workflow's folder.
+_FUNC_KEYS = ("operation_funcs_external_path", "cost_funcs_external_path")
+
+
+def step_funcs(step: dict, directory: str) -> dict:
+    """The user funcs files ``step``'s settings name, made absolute against the workflow's
+    folder ``directory``: what a run that changes the step keeps, rather than the working
+    dir's latest files (#616)."""
+    settings = step.get("settings") or {}
+    return {k: _abs(settings[k], directory) for k in _FUNC_KEYS
+            if isinstance(settings.get(k), str) and settings[k]}
+
+
 def model_words(model) -> str:
     """A step's model in a few words, for the run log: ``i_K1 · krapivinsky1998``, a file's
     name, or ``the target``."""
