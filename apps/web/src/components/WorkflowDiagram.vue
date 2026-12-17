@@ -1387,8 +1387,8 @@ onBeforeUnmount(closeMenu)
           ref="helpButton"
           type="button"
           class="wf-help-toggle"
-          title="How to use the chart"
-          aria-label="How to use the chart"
+          title="How to use the workflow"
+          aria-label="How to use the workflow"
           :aria-expanded="helpOpen"
           data-testid="workflow-help-toggle"
           @click="helpOpen = !helpOpen"
@@ -1396,7 +1396,7 @@ onBeforeUnmount(closeMenu)
       </div>
       <div v-if="helpOpen" ref="helpPanel" class="wf-help-pop" role="note" data-testid="workflow-help">
         <ul>
-          <li>Drag or scroll the chart to move along it; Ctrl/⌘ + scroll, a pinch or the buttons zoom.</li>
+          <li>Drag or scroll the workflow to move along it; Ctrl/⌘ + scroll, a pinch or the buttons zoom.</li>
           <li>Click a step to select it; double-click to open it and see its results (Details there changes its settings).</li>
           <li>Drag a step to move it; drag from its right-hand handle onto another to draw an arrow.</li>
           <li>Click an arrow to select it, double-click it to change what it passes; right-click it, or press Delete on it selected, to remove it.</li>
@@ -1412,7 +1412,7 @@ onBeforeUnmount(closeMenu)
       ref="pan"
       class="wf-pan"
       :class="{ panning: !!panning }"
-      title="Drag to move along the chart"
+      title="Drag to move along the workflow"
       data-testid="workflow-pan"
       @pointerdown="onPanStart"
       @pointermove="onPanMove"
@@ -1606,7 +1606,7 @@ onBeforeUnmount(closeMenu)
             <button
               class="wf-delete pi pi-trash"
               type="button"
-              title="Take this new step off the chart"
+              title="Take this new step off the workflow"
               :disabled="busy"
               :data-testid="`workflow-delete-${b.step.id}`"
               @click.stop="emit('delete-draft', b.step.id)"

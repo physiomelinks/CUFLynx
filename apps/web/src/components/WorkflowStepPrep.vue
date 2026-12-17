@@ -45,7 +45,7 @@ const models = computed(() => {
   }
   return out.map((m) => ({ ...m, line: `used by ${m.used.join(', ')}`,
     tag: 'model · choose the analysis after placing it',
-    about: 'Once placed, click it on the chart to choose: calibrate, sensitivity, '
+    about: 'Once placed, click it in the workflow to choose: calibrate, sensitivity, '
       + 'uncertainty, surrogate or identifiability.' }))
 })
 
@@ -56,7 +56,7 @@ const ACTIONS = [
     tag: 'action', payload: { action: 'combine' } },
   { key: 'action:set', kind: 'set', title: 'Set values by hand',
     about: 'Fixes parameter values by hand, each with the reason it was chosen. (One value of '
-      + 'the model can also be set from its origin box on the chart.)',
+      + 'the model can also be set from its origin box in the workflow.)',
     tag: 'action · set by hand', payload: { action: 'set' } },
   { key: 'action:figure', kind: 'figure', title: 'Draw figures',
     about: 'Draws figures from the results of the steps it reads.',
@@ -138,7 +138,7 @@ onBeforeUnmount(() => {
   <div ref="root" class="sp" data-testid="workflow-step-prep">
     <div class="sp-head">
       <strong>New step</strong>
-      <span class="sp-hint">choose a box, then drag it onto the chart</span>
+      <span class="sp-hint">choose a box, then drag it onto the workflow</span>
       <button type="button" class="sp-close pi pi-times" title="Close" @click="emit('close')" />
     </div>
     <div class="sp-pickers">
@@ -159,7 +159,7 @@ onBeforeUnmount(() => {
           tabindex="0"
           :aria-expanded="open === picker.id"
           :draggable="chosenIn === picker.id"
-          :title="chosenIn === picker.id ? 'Drag onto the chart: into a column, or a gap between columns for a new stage' : ''"
+          :title="chosenIn === picker.id ? 'Drag onto the workflow: into a column, or a gap between columns for a new stage' : ''"
           :data-testid="`workflow-prep-${picker.id}`"
           @click="open = open === picker.id ? null : picker.id"
           @keydown.enter.prevent="open = open === picker.id ? null : picker.id"
@@ -185,7 +185,7 @@ onBeforeUnmount(() => {
             role="option"
             :aria-disabled="box.available === false"
             :draggable="box.available !== false"
-            :title="box.available === false ? box.reason : 'Click to choose it, or drag it straight onto the chart'"
+            :title="box.available === false ? box.reason : 'Click to choose it, or drag it straight onto the workflow'"
             :data-testid="`workflow-prep-option-${box.key}`"
             @click="pick(box)"
             @dragstart="onDragStart($event, box)"
@@ -207,7 +207,7 @@ onBeforeUnmount(() => {
       v-if="chosen"
       type="button"
       class="sp-place"
-      title="Put it at the end of the chart instead of dragging it"
+      title="Put it at the end of the workflow instead of dragging it"
       data-testid="workflow-prep-place"
       @click="emit('place', chosen.payload)"
     >or place {{ chosen.title }} at the end</button>

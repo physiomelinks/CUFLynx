@@ -678,7 +678,7 @@ const WORKFLOW_TAB_NAMES = { calibration: 'Calibration', sensitivity: 'Sensitivi
 const workflowSummary = computed(() =>
   modeSummary(wf.target.value, PANEL_KINDS[leftTab.value] ?? 'calibration', wf.described.value),
 )
-// The Analysis tab's section for the workflow step selected (a step clicked in the chart):
+// The Analysis tab's section for the workflow step selected (a step clicked in the workflow):
 // only it is open by default. No step selected: every section is.
 const ANALYSIS_SECTIONS = { calibration: 'calibration', combine: 'calibration',
   sensitivity: 'sensitivity', uq: 'uq', emulation: 'emulator', reduction: 'reduction',
@@ -1703,12 +1703,12 @@ watch(() => wf.loaded.value, (loaded, before) => {
 }, { immediate: true })
 // The panel each draft box's choice opened (onWorkflowDraftAction), by the draft's id
 const draftPanels = ref({})
-// The box last clicked on the chart, until another step is the one a panel Run makes
+// The box last clicked in the workflow, until another step is the one a panel Run makes
 const pickedStep = ref(null)
 watch(() => wf.target.value, (t) => { if (t?.step !== pickedStep.value) pickedStep.value = null })
 watch(workflowOpen, (open) => { if (!open) pickedStep.value = null })
 /**
- * A box clicked on the chart is the Step tab's step. One of a kind a panel makes is
+ * A box clicked in the workflow is the Step tab's step. One of a kind a panel makes is
  * selected, as its Change its settings does: its panel holds its settings, and its Run
  * changes it.
  */
@@ -1718,7 +1718,7 @@ async function onPickWorkflowStep(stepId) {
   pickedStep.value = stepId
 }
 /**
- * The Step tab in the Workflow view, which has no menu: the step selected in the chart
+ * The Step tab in the Workflow view, which has no menu: the step selected in the workflow
  * (a box clicked, the one a panel Run changes, or the draft box it makes),
  * `{panel, name, kind}`. `panel` is null with no step selected, or for a kind no panel
  * makes (a sweep, a figure).
@@ -1758,7 +1758,7 @@ async function onCloseWorkflow() {
   if (!wf.loaded.value) workflowLevel.value = null
 }
 /**
- * Into a step (a double-click in the chart, a box's view button with its `tab`, a dot of the
+ * Into a step (a double-click in the workflow, a box's view button with its `tab`, a dot of the
  * mini map): it opens as the study, once, marked "Editing" with its panel holding its
  * settings, so the panel shows and a panel Run changes the step that is open
  * (editWorkflowStep); one that has run shows its saved results with no live run
@@ -4084,7 +4084,7 @@ watch(() => obs.obsData.value, scheduleRun)
             Parameters
           </button>
           <!-- The Step tab. Outside the Workflow view its menu chooses the analysis;
-               in the view it has none: it is the kind of the step selected in the chart. -->
+               in the view it has none: it is the kind of the step selected in the workflow. -->
           <div
             class="left-tab left-tab-kind"
             :class="{ active: leftTab !== 'params' }"
@@ -4131,8 +4131,8 @@ watch(() => obs.obsData.value, scheduleRun)
           class="left-pane left-pane-empty"
           data-testid="tab-kind-empty"
         >
-          {{ stepTab.kind ? `A ${stepTab.kind} step is set up in the chart, not here.`
-            : 'Select a step in the chart to see its settings.' }}
+          {{ stepTab.kind ? `A ${stepTab.kind} step is set up in the workflow, not here.`
+            : 'Select a step in the workflow to see its settings.' }}
         </div>
         <div v-show="leftTab === 'params'" class="left-pane left-pane-scroll">
           <ControlPanel

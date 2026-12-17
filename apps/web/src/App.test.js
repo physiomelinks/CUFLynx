@@ -4130,7 +4130,7 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await atChart()
     await intoStep(wrapper)
-    // the step loads as the study, as a click in the chart loads it
+    // the step loads as the study, as a click in the workflow loads it
     expect(openWorkflowView).toHaveBeenCalledWith('calib-1', expect.anything(), {})
     expect(bar(wrapper).props('step')).toBe('calib-1')
     expect(bar(wrapper).props('level')).toBe('step')
@@ -4337,7 +4337,7 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     // no step selected: no panel, and what to do
     expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Step')
     expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
-      'Select a step in the chart to see its settings.')
+      'Select a step in the workflow to see its settings.')
     expect(paneShown(wrapper, 'CalibrationPanel')).toBe(false)
     // a calibration step selected: its panel
     wrapper.vm.leftTab = 'uq'
@@ -4365,10 +4365,10 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Sweep')
     expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
-      'A sweep step is set up in the chart, not here.')
+      'A sweep step is set up in the workflow, not here.')
   })
 
-  it("a box clicked on the chart is the tab's step: its panel, with its settings", async () => {
+  it("a box clicked in the workflow is the tab's step: its panel, with its settings", async () => {
     const filled = []
     const CalibrationPanel = {
       name: 'CalibrationPanel',

@@ -138,7 +138,7 @@ def value_origins(graph_path: str | None) -> dict:
     return {"boxes": boxes, "model_counts": model_counts}
 
 
-#: the boxes ``parameter_origins`` puts the target's values in, in the chart's order: ``(id,
+#: the boxes ``parameter_origins`` puts the target's values in, in the workflow's order: ``(id,
 #: title, mark)``. A value with an origin its parameters file records is in that origin's box,
 #: calibrated by a step or not; one with none, or ``inherited``, that a step calibrates or a uq
 #: step estimates is "to be calibrated".
