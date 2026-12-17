@@ -2851,6 +2851,38 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.needsObsData).toBe(false)
   })
 
+  it("a box on a model no step uses starts without the study's obs_data and params_for_id (#647)", async () => {
+    const { openWorkflowView } = await import('./lib/api')
+    const wrapper = await mountApp()
+    const katp = { module_type: 'Katp_SS', version: 'Katp', parameterisation: 'Katp_SS' }
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: '/p/enterocyte_calibration_workflow.json',
+      workflow: { workflow_name: 'enterocyte', target: { module_array: 'a.json' }, steps: [] },
+      layout: { positions: {}, links: [], drafts: [{ id: 'new-1', model: katp }] },
+    }
+    wrapper.vm.loadedObsFilename = 'enterocyte_obs_data.json'
+    wrapper.vm.loadedParamsFilename = 'enterocyte_params_for_id.json'
+    openWorkflowView.mockClear()
+    await wrapper.vm.onWorkflowDraftAction({ draft: 'new-1', model: katp, panel: 'calibration' })
+    expect(openWorkflowView).not.toHaveBeenCalled()
+    expect(wrapper.vm.loadedObsFilename).toBe(null)
+    expect(wrapper.vm.loadedParamsFilename).toBe(null)
+    expect(wrapper.vm.needsObsData).toBe(true)
+  })
+
+  it("a box on the target keeps the study's obs_data and params_for_id for its Configure dialog", async () => {
+    const wrapper = await mountApp()
+    const target = { module_array: 'a.json' }
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: '/p/enterocyte_calibration_workflow.json',
+      workflow: { workflow_name: 'enterocyte', target, steps: [] },
+      layout: { positions: {}, links: [], drafts: [{ id: 'new-1', model: target }] },
+    }
+    wrapper.vm.loadedParamsFilename = 'enterocyte_params_for_id.json'
+    await wrapper.vm.onWorkflowDraftAction({ draft: 'new-1', model: target, panel: 'calibration', configure: true })
+    expect(wrapper.vm.loadedParamsFilename).toBe('enterocyte_params_for_id.json')
+  })
+
   it("a model box's Simulation opens its model alone and waits for the obs_data to vary", async () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await mountApp()

@@ -836,6 +836,10 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
   const view = wf.described.value?.empty ? null
     : step && workflowDetails.value[step.id]?.viewable !== false ? step.id
       : boxModel && !step && same(target) ? 'target' : null
+  // a box on a model no step uses and that is not the target (a module of the target, or a
+  // library module) has no tab to load, so the study's obs_data and params_for_id would stay
+  // with it: a new step on it starts with none, as one on another step's model does (#647)
+  if (boxModel && !step && !same(target) && !wf.described.value?.empty) clearStudyInputs()
   if (configure) {
     // the Configure dialog: on the target's model (every step of a working dir's study
     // workflow is), the study stays as it is, its obs_data and params_for_id the step's to
@@ -3226,6 +3230,15 @@ watch(
 // model unit -> [{ unit, factor }], for each plot's unit converter (#136)
 const unitOptions = ref({})
 
+/** Clear the study's obs_data and params_for_id, keeping its model. */
+function clearStudyInputs() {
+  obs.clearObsData()
+  paramsForId.clear()
+  loadedParamsRaw.value = []
+  loadedParamsFilename.value = null
+  loadedObsFilename.value = null
+}
+
 async function onModelLoaded(data) {
   // Not awaited: the solver settings an import adopted only need to reach the
   // Settings dialog, and the model must not wait on them.
@@ -3242,11 +3255,7 @@ async function onModelLoaded(data) {
   const openWorkflowNow = data?.calibration_workflow?.select_steps?.length
     ? data.calibration_workflow
     : null
-  obs.clearObsData()
-  paramsForId.clear()
-  loadedParamsRaw.value = []
-  loadedParamsFilename.value = null
-  loadedObsFilename.value = null
+  clearStudyInputs()
   extraPlots.value = []
   // The last run's solver figures belong to the model that produced them, and
   // their URLs are keyed to that run.
