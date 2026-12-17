@@ -18,7 +18,7 @@ import WorkflowView from './components/WorkflowView.vue'
 import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
-import { PANEL_KINDS, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
+import { PANEL_KINDS, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { workflowFigures } from './lib/workflowFigures'
 import EditObsDataDialog from './components/EditObsDataDialog.vue'
 import EditVariableMappingDialog from './components/EditVariableMappingDialog.vue'
@@ -317,11 +317,12 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
  * that import uses, so a reopened study and a dropped one cannot diverge.
  *
  * Never fatal: results are worth showing even when the model that produced them
- * cannot be opened, so a failure is reported and the panels still fill.
+ * cannot be opened, so a failure is reported and the panels still fill. A folder with
+ * no run has no model to open a study from, which is not a failure (#641).
  */
 async function openLoadedStudy(dir, found) {
   const study = found.study || {}
-  if (!study.model && !study.obs_data && !study.params_for_id) return null
+  if (!study.model) return null
   try {
     const opened = await openStudyFromOutputs(dir, found.run_dir ?? null,
                                               model.filePrefix.value || null)
@@ -678,7 +679,7 @@ const WORKFLOW_TAB_NAMES = { calibration: 'Calibration', sensitivity: 'Sensitivi
 const workflowSummary = computed(() =>
   modeSummary(wf.target.value, PANEL_KINDS[leftTab.value] ?? 'calibration', wf.described.value),
 )
-// The Analysis tab's section for the workflow step selected (a step clicked in the chart):
+// The Analysis tab's section for the workflow step selected (a step clicked in the workflow):
 // only it is open by default. No step selected: every section is.
 const ANALYSIS_SECTIONS = { calibration: 'calibration', combine: 'calibration',
   sensitivity: 'sensitivity', uq: 'uq', emulation: 'emulator', reduction: 'reduction',
@@ -865,6 +866,7 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
     needsObsData.value = !loadedObsFilename.value
     return
   }
+  if (PANEL_REFS[panel]) draftPanels.value = { ...draftPanels.value, [draft]: panel }
   const same = (m) => JSON.stringify(m ?? null) === JSON.stringify(boxModel ?? null)
   const step = boxModel ? workflowFileSteps.value.find((s) => s.model && same(s.model)) : null
   const target = wf.described.value?.workflow?.target
@@ -946,7 +948,9 @@ const configureArrows = computed(() => {
   const out = []
   for (const key of ['start_from', 'result_from', 'params_for_id_from', 'emulator_from',
     'sensitivity_from', 'fixed_from', 'priors_from']) {
-    for (const v of [].concat(step[key] ?? [])) {
+    const values = key === 'fixed_from' ? fixedFromEntries(step, workflowFileSteps.value)
+      : [].concat(step[key] ?? [])
+    for (const v of values) {
       out.push({ key, source: typeof v === 'string' ? v : (v.step ?? v.from ?? '') })
     }
   }
@@ -1315,6 +1319,12 @@ const workflowActivityLabel = computed(() => {
   const ms = activityNow.value - activityStartedAt.value
   return ms >= ACTIVITY_SLOW_MS ? `${workflowActivity.value} ${Math.floor(ms / 1000)} s` : workflowActivity.value
 })
+
+/** Update the workflow the archive was sent from, and open it as onOpenWorkflow does (#640). */
+async function onUpdateOfferedWorkflow() {
+  const opened = await wf.updateFromOffered(workingDir.value.trim())
+  if (opened?.loaded && !opened.plan_error) await onSelectWorkflowTab('target')
+}
 
 async function onOpenWorkflow(source) {
   const opened = await wf.open({ ...source, workingDir: workingDir.value.trim() })
@@ -1711,8 +1721,23 @@ useRunNotifications(
   notifyOnFinish,
 )
 
-// Left column tab: 'params' | 'emulator' | 'ia' | 'sensitivity' | 'calibration' | 'uq'
+// Left column tab: 'params' | 'emulator' | 'ia' | 'sensitivity' | 'calibration' | 'uq'. The
+// column has two tabs, Parameters and the Step tab showing one of the others' panels.
 const leftTab = ref('params')
+// The Step tab's panels, in its menu's order
+const ANALYSIS_TABS = ['emulator', 'ia', 'sensitivity', 'calibration', 'uq']
+// The analysis the tab's menu shows outside the Workflow view: the last one open
+const analysisKind = ref('calibration')
+watch(leftTab, (tab) => { if (tab !== 'params') analysisKind.value = tab })
+const analysisRunning = computed(() => ({
+  emulator: emu.running.value,
+  ia: reduction.running.value || iaJob.running.value,
+  sensitivity: sa.running.value,
+  calibration: calib.running.value,
+  uq: uq.running.value,
+}))
+const runningAnalyses = computed(() =>
+  ANALYSIS_TABS.filter((t) => analysisRunning.value[t]).map((t) => WORKFLOW_TAB_NAMES[t]))
 
 // Every calibration, sensitivity and UQ run is a step of the working dir's study workflow,
 // which the server opens in the Workflow tab: re-read it when a run ends and when the tab
@@ -1762,13 +1787,64 @@ const workflowOpen = computed({
 watch(() => wf.loaded.value, (loaded, before) => {
   if (!loaded && before) workflowLevel.value = null
 }, { immediate: true })
+// The panel each draft box's choice opened (onWorkflowDraftAction), by the draft's id
+const draftPanels = ref({})
+// The box last clicked in the workflow, until another step is the one a panel Run makes
+const pickedStep = ref(null)
+watch(() => wf.target.value, (t) => { if (t?.step !== pickedStep.value) pickedStep.value = null })
+watch(workflowOpen, (open) => { if (!open) pickedStep.value = null })
+/**
+ * A box clicked in the workflow is the Step tab's step. One of a kind a panel makes is
+ * selected, as its Change its settings does: its panel holds its settings, and its Run
+ * changes it.
+ */
+async function onPickWorkflowStep(stepId) {
+  const step = workflowFileSteps.value.find((s) => s.id === stepId)
+  if (step && stepPanel(step.kind) && wf.target.value?.step !== stepId) await editWorkflowStep(step)
+  pickedStep.value = stepId
+}
+/**
+ * The Step tab in the Workflow view, which has no menu: the step selected in the workflow
+ * (a box clicked, the one a panel Run changes, or the draft box it makes),
+ * `{panel, name, kind}`. `panel` is null with no step selected, or for a kind no panel
+ * makes (a sweep, a figure).
+ */
+const stepTab = computed(() => {
+  const t = wf.target.value
+  const id = pickedStep.value ?? (t?.mode === 'edit' ? t.step : null)
+  if (id) {
+    const step = workflowFileSteps.value.find((s) => s.id === id)
+    if (step) {
+      const kind = step.kind ?? 'calibration'
+      const panel = stepPanel(kind)
+      return { panel, kind, name: panel ? WORKFLOW_TAB_NAMES[panel] : kind[0].toUpperCase() + kind.slice(1) }
+    }
+  }
+  if (t?.mode === 'new_step') {
+    const panel = t.kind ? stepPanel(t.kind) : (draftPanels.value[t.draft] ?? null)
+    if (panel) return { panel, kind: PANEL_KINDS[panel], name: WORKFLOW_TAB_NAMES[panel] }
+  }
+  return { panel: null, kind: null, name: 'Step' }
+})
+// In the Workflow view with no step (of a panel's kind) selected the tab shows no panel
+const analysisEmpty = computed(() => workflowOpen.value && !stepTab.value.panel)
+// a step selected in the view brings its panel to the front of the Step tab
+watch(() => workflowOpen.value && stepTab.value.panel, (panel) => {
+  if (panel && leftTab.value !== 'params') leftTab.value = panel
+})
+/** The Step tab clicked: the selected step's panel in the Workflow view, else the menu's. */
+function openAnalysisTab() {
+  if (leftTab.value !== 'params') return
+  leftTab.value = (workflowOpen.value && stepTab.value.panel) || analysisKind.value
+}
+
 /** The bar's Exit workflows with one loaded: close it, back to the plain study. */
 async function onCloseWorkflow() {
   await wf.close()
   if (!wf.loaded.value) workflowLevel.value = null
 }
 /**
- * Into a step (a double-click in the chart, a box's view button with its `tab`, a dot of the
+ * Into a step (a double-click in the workflow, a box's view button with its `tab`, a dot of the
  * mini map): it opens as the study, once, marked "Editing" with its panel holding its
  * settings, so the panel shows and a panel Run changes the step that is open
  * (editWorkflowStep); one that has run shows its saved results with no live run
@@ -2682,6 +2758,7 @@ const pythonOptions = computed(() => {
       label:
         `Python ${p.version} — ${p.path}` +
         (p.mpi ? ' — MPI ✓' : '') +
+        (p.libcellml_too_old ? ` — libCellML ${p.libcellml_version} (BE_batched_c needs ≥ ${p.libcellml_min})` : '') +
         (p.ready ? '' : ` (missing: ${(p.missing || []).join(', ')})`),
       value: p.path,
     })),
@@ -2704,6 +2781,14 @@ const selectedPython = computed(() =>
 const pythonNotReady = computed(() => {
   const p = selectedPython.value
   return p && !p.ready ? p.missing : null
+})
+
+// BE_batched_c on an interpreter whose libCellML is older than CA needs: the run
+// would fail deep in the build, so the bar says so before it starts.
+const pythonLibcellmlWarning = computed(() => {
+  const p = selectedPython.value
+  if (solver.value !== 'BE_batched_c' || !p?.libcellml_too_old) return null
+  return `libCellML ${p.libcellml_version} in this interpreter is older than BE_batched_c needs (≥ ${p.libcellml_min}).`
 })
 
 // The chosen interpreter's MPI launcher status, so the bar says whether this
@@ -4018,6 +4103,14 @@ watch(() => obs.obsData.value, scheduleRun)
           ⚠
         </span>
         <span
+          v-if="pythonLibcellmlWarning"
+          class="py-warn"
+          data-testid="python-libcellml-warning"
+          :title="pythonLibcellmlWarning"
+        >
+          ⚠ libCellML {{ selectedPython.libcellml_version }}
+        </span>
+        <span
           v-if="pythonMpi"
           class="py-mpi"
           :class="{ off: !pythonMpi.mpi }"
@@ -4099,82 +4192,57 @@ watch(() => obs.obsData.value, scheduleRun)
           >
             Parameters
           </button>
-          <button
-            class="left-tab"
-            :class="{ active: leftTab === 'emulator' }"
-            data-testid="tab-emulator"
-            :title="emuUnavailable ? emuUnavailableTitle : null"
-            @click="leftTab = 'emulator'"
+          <!-- The Step tab. Outside the Workflow view its menu chooses the analysis;
+               in the view it has none: it is the kind of the step selected in the workflow. -->
+          <div
+            class="left-tab left-tab-kind"
+            :class="{ active: leftTab !== 'params' }"
+            data-testid="tab-kind"
+            @click="openAnalysisTab"
           >
-            Surrogate
-            <!-- Deliberately unmarked. An emulator is optional, so not having one is
-                 a feature you are not using rather than something wrong, and an amber
-                 tab with a warning glyph made a healthy app look faulty. The tooltip
-                 still names what to install, and the panel says it in full. -->
+            <span v-if="workflowOpen" data-testid="tab-kind-name">{{ stepTab.name }}</span>
+            <select
+              v-else
+              class="left-tab-select"
+              aria-label="Step"
+              data-testid="tab-kind-select"
+              :value="analysisKind"
+              @change="leftTab = $event.target.value"
+            >
+              <!-- Surrogate deliberately unmarked when no emulator can be trained: it is
+                   optional, so not having one is not a fault; the hover names what to
+                   install, and the panel says it in full. -->
+              <option
+                v-for="t in ANALYSIS_TABS"
+                :key="t"
+                :value="t"
+                :data-testid="`kind-${t}`"
+                :title="t === 'emulator' && emuUnavailable ? emuUnavailableTitle : null"
+              >{{ WORKFLOW_TAB_NAMES[t] }}{{ analysisRunning[t] ? ' (running)' : '' }}</option>
+            </select>
             <span
-              v-if="emu.running.value"
+              v-if="runningAnalyses.length"
               class="tab-dot"
-              title="emulator training"
+              :title="`${runningAnalyses.join(', ')} running`"
             />
-            <!-- A dot the other tabs do not have: the emulator is the one tab
-                 whose setting changes what the *other* tabs do, so whether it is
-                 in use has to be visible from any of them. -->
+            <!-- green: the emulator is what the other analyses evaluate, which has to be
+                 visible whichever analysis is open -->
             <span
               v-else-if="emu.useEmulator.value"
               class="tab-dot tab-dot-on"
               title="analyses are using the emulator"
             />
-          </button>
-          <button
-            class="left-tab"
-            :class="{ active: leftTab === 'ia' }"
-            data-testid="tab-ia"
-            @click="leftTab = 'ia'"
-          >
-            Identifiability
-            <span
-              v-if="reduction.running.value || iaJob.running.value"
-              class="tab-dot"
-              title="identifiability running"
-            />
-          </button>
-          <button
-            class="left-tab"
-            :class="{ active: leftTab === 'sensitivity' }"
-            data-testid="tab-sensitivity"
-            @click="leftTab = 'sensitivity'"
-          >
-            Sensitivity
-            <span
-              v-if="sa.running.value"
-              class="tab-dot"
-              title="sensitivity running"
-            />
-          </button>
-          <button
-            class="left-tab"
-            :class="{ active: leftTab === 'calibration' }"
-            data-testid="tab-calibration"
-            @click="leftTab = 'calibration'"
-          >
-            Calibration
-            <span
-              v-if="calib.running.value"
-              class="tab-dot"
-              title="calibration running"
-            />
-          </button>
-          <button
-            class="left-tab"
-            :class="{ active: leftTab === 'uq' }"
-            data-testid="tab-uq"
-            @click="leftTab = 'uq'"
-          >
-            UQ
-            <span v-if="uq.running.value" class="tab-dot" title="UQ running" />
-          </button>
+          </div>
         </div>
 
+        <div
+          v-if="leftTab !== 'params' && analysisEmpty"
+          class="left-pane left-pane-empty"
+          data-testid="tab-kind-empty"
+        >
+          {{ stepTab.kind ? `A ${stepTab.kind} step is set up in the workflow, not here.`
+            : 'Select a step in the workflow to see its settings.' }}
+        </div>
         <div v-show="leftTab === 'params'" class="left-pane left-pane-scroll">
           <ControlPanel
             :sliders="sliders.sliders"
@@ -4191,7 +4259,7 @@ watch(() => obs.obsData.value, scheduleRun)
             @toggle-saved="onToggleSavedRun"
           />
         </div>
-        <div v-show="leftTab === 'emulator'" class="left-pane left-pane-scroll">
+        <div v-show="leftTab === 'emulator' && !analysisEmpty" class="left-pane left-pane-scroll">
           <EmulatorPanel
             ref="emulatorPanel"
             v-bind="panelStepProps('emulator')"
@@ -4215,7 +4283,7 @@ watch(() => obs.obsData.value, scheduleRun)
             @cancel="emu.cancel()"
           />
         </div>
-        <div v-show="leftTab === 'ia'" class="left-pane left-pane-scroll">
+        <div v-show="leftTab === 'ia' && !analysisEmpty" class="left-pane left-pane-scroll">
           <IAPanel
             ref="iaPanel"
             v-bind="panelStepProps('ia')"
@@ -4238,7 +4306,7 @@ watch(() => obs.obsData.value, scheduleRun)
             @cancel-ia="iaJob.cancel()"
           />
         </div>
-        <div v-show="leftTab === 'sensitivity'" class="left-pane left-pane-scroll">
+        <div v-show="leftTab === 'sensitivity' && !analysisEmpty" class="left-pane left-pane-scroll">
           <SensitivityPanel
             ref="sensitivityPanel"
             v-bind="panelStepProps('sensitivity')"
@@ -4256,7 +4324,7 @@ watch(() => obs.obsData.value, scheduleRun)
             @cancel="sa.cancel()"
           />
         </div>
-        <div v-show="leftTab === 'calibration'" class="left-pane left-pane-scroll">
+        <div v-show="leftTab === 'calibration' && !analysisEmpty" class="left-pane left-pane-scroll">
           <CalibrationPanel
             ref="calibrationPanel"
             v-bind="panelStepProps('calibration')"
@@ -4276,7 +4344,7 @@ watch(() => obs.obsData.value, scheduleRun)
             @cancel="calib.cancel()"
           />
         </div>
-        <div v-show="leftTab === 'uq'" class="left-pane left-pane-scroll">
+        <div v-show="leftTab === 'uq' && !analysisEmpty" class="left-pane left-pane-scroll">
           <UQPanel
             ref="uqPanel"
             v-bind="panelStepProps('uq')"
@@ -4338,6 +4406,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :layout="wf.described.value?.layout ?? null"
           :link-kinds="wf.described.value?.link_kinds ?? {}"
           :fixed-parameters="!!wf.described.value?.fixed_parameters"
+          :fixed-all="!!wf.described.value?.fixed_all"
           :editor="workflowEditor"
           :step-kinds="wf.described.value?.step_kinds ?? []"
           :draft-panels="Object.keys(PANEL_REFS)"
@@ -4367,6 +4436,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :lines="wf.lines.value"
           :error="wf.error.value"
           :offered="wf.offered.value"
+          :updated="wf.updated.value"
           :unset="wf.unset.value"
           :warm-up="wf.warmUp.value"
           :working-dir="workingDir"
@@ -4384,6 +4454,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @edit-obs-data="openObsDataEditor"
           @reduction-made="onReductionMade"
           @select-step="onSelectWorkflowStep"
+          @pick="onPickWorkflowStep"
           @open-step="onOpenWorkflowStep"
           @delete-step="(id) => wf.deleteStep(id)"
           @confirm-delete="wf.confirmDelete()"
@@ -4391,6 +4462,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @move-step="({ step, index }) => wf.moveStep(step, index)"
           @open-step-view="onSelectWorkflowTab"
           @open="onOpenWorkflow"
+          @update-offered="onUpdateOfferedWorkflow"
           @select="onSelectWorkflowTab"
           @run="onRunWorkflow"
           @cancel="wf.cancel()"
@@ -5697,9 +5769,6 @@ watch(() => obs.obsData.value, scheduleRun)
 }
 .left-tabs {
   display: flex;
-  /* Six left tabs since the Workflow tab: in a narrow column they wrap onto a
-     second row rather than pushing the last one out of view. */
-  flex-wrap: wrap;
   border-bottom: 1px solid var(--p-content-border-color, #333);
 }
 .left-tab {
@@ -5713,23 +5782,29 @@ watch(() => obs.obsData.value, scheduleRun)
   cursor: pointer;
   font-size: 0.85rem;
 }
+.left-tab-kind {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.left-tab-select {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.left-tab-select option {
+  color: initial;
+}
+.left-pane-empty {
+  padding: 1rem;
+  opacity: 0.7;
+  font-size: 0.85rem;
+}
 .left-tab.active {
   opacity: 1;
   border-bottom-color: var(--p-primary-color, #5b9bd5);
-}
-/* "This tab works, but this part of the app does not" — the same amber as the
-   compiler warning banner and the running dot, not a second orange. Full
-   opacity, or an inactive tab's 0.6 would mute the very thing being flagged. */
-.left-tab.warn {
-  color: var(--p-message-warn-color, #ffc000);
-  opacity: 1;
-}
-.left-tab.warn.active {
-  border-bottom-color: var(--p-message-warn-color, #ffc000);
-}
-.tab-warn-mark {
-  margin-left: 0.3rem;
-  font-size: 0.8rem;
 }
 .tab-dot {
   display: inline-block;

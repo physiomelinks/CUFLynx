@@ -359,6 +359,28 @@ REQUIRED_MODULES = ["myokit", "libcellml"]
 OPTIONAL_MODULES = ["nevergrad", "mpi4py"]
 
 
+def min_libcellml_version() -> str | None:
+    """The oldest libCellML CA's generators accept, or None when CA does not say."""
+    try:
+        from ca_imports import ca_from
+        return str(ca_from("utilities.libcellml_helper_funcs", "MIN_LIBCELLML_VERSION"))
+    except Exception:  # noqa: BLE001 - an older CA just gets no version check
+        return None
+
+
+def _version_tuple(version: str) -> tuple:
+    parts = []
+    for piece in str(version).split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
+def libcellml_too_old(version: str | None, minimum: str | None) -> bool:
+    """True when a known libCellML version is older than a known minimum."""
+    return bool(version and minimum and _version_tuple(version) < _version_tuple(minimum))
+
+
 def _candidate_python_paths() -> list[str]:
     """Best-effort list of Python interpreters on this machine.
 
@@ -519,8 +541,8 @@ def _interpreter_mpi(path: str, has_mpi4py: bool = True) -> tuple[bool, str | No
 
 
 def _probe_python(path: str) -> dict | None:
-    """Return {path, version, ready, missing, mpi, mpiexec} for an interpreter,
-    or None.
+    """Return {path, version, ready, missing, libcellml_version, libcellml_min,
+    libcellml_too_old, mpi, mpiexec} for an interpreter, or None.
 
     ``mpi`` is True when the interpreter's own environment provides a matched
     MPI launcher (see :func:`_interpreter_mpi`), i.e. picking it enables
@@ -564,6 +586,17 @@ def _probe_python(path: str) -> dict | None:
             else mods
         )
         ready = all(m not in missing for m in REQUIRED_MODULES)
+        libcellml_version = None
+        if "libcellml" not in missing:
+            cellml = subprocess.run(
+                [path, "-c", "from libcellml import versionString;print(versionString())"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                env=subprocess_env(),
+            )
+            libcellml_version = (cellml.stdout.strip() or None) if cellml.returncode == 0 else None
+        libcellml_min = min_libcellml_version()
         mpi, mpiexec = _interpreter_mpi(path, has_mpi4py="mpi4py" not in missing)
         return {
             "path": path,
@@ -576,6 +609,10 @@ def _probe_python(path: str) -> dict | None:
             "prefix": prefix,
             "ready": ready,
             "missing": missing,
+            # BE_batched_c's generator refuses a libCellML older than libcellml_min.
+            "libcellml_version": libcellml_version,
+            "libcellml_min": libcellml_min,
+            "libcellml_too_old": libcellml_too_old(libcellml_version, libcellml_min),
             "mpi": mpi,
             "mpiexec": mpiexec,
         }

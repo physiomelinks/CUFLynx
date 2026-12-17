@@ -1,0 +1,172 @@
+"""A study's workflow sent to PhLynx and back updates the workflow it came from (#640):
+the send records where the workflow is and what it packed; the import keeps that beside
+the archive's workflow and offers the update; the update writes only what PhLynx changed,
+where the origin keeps it, backing up what it replaces."""
+
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+import omex_export
+import workflow_origin as wo
+from conftest import LV_MODEL_PATH
+
+VERSION = "cell/k/versions/v1"
+CONFIG = [{"module_type": "k", "module_subtype": "v1"}]
+
+
+def _origin(root: Path) -> Path:
+    """A working dir holding a workflow whose target and library sit outside its folder,
+    as a study's do: ``sys/wf/wf.json``, its target in ``sys/``, its library ``modules/``."""
+    wf = root / "sys" / "wf" / "wf.json"
+    wf.parent.mkdir(parents=True)
+    wf.write_text(json.dumps({
+        "workflow_name": "w", "module_library_dirs": ["../../modules"],
+        "target": {"module_array": "../arr.json", "parameters": "../params.json"},
+        "steps": [{"id": "fit", "model": {"module_type": "k", "version": "v1",
+                                          "parameterisation": "fit"}}]}))
+    (root / "sys" / "arr.json").write_text("old array")
+    (root / "sys" / "params.json").write_text("old params")
+    version = root / "modules" / VERSION
+    (version / "parameterisations" / "default").mkdir(parents=True)
+    (version / "parameterisations" / "fit").mkdir(parents=True)
+    (version / "k_v1_modules_config.json").write_text(json.dumps(CONFIG))
+    (version / "k_v1_modules.cellml").write_text("old math")
+    (version / "parameterisations" / "default" / "default_parameters.json").write_text("old p")
+    (version / "parameterisations" / "fit" / "fit_parameters.json").write_text("fit")
+    return wf
+
+
+def _packed(root: Path) -> dict[str, bytes]:
+    """The origin as CA packs it: the workflow's paths made the pack's own."""
+    version = root / "modules" / VERSION
+    pack = {
+        "calibration_workflow.json": json.dumps({
+            "workflow_name": "w", "module_library_dirs": ["modules"],
+            "target": {"module_array": "inputs/_target/arr.json",
+                       "parameters": "inputs/_target/params.json"},
+            "steps": [{"id": "fit"}]}).encode(),
+        "inputs/_target/arr.json": (root / "sys" / "arr.json").read_bytes(),
+        "inputs/_target/params.json": (root / "sys" / "params.json").read_bytes(),
+    }
+    for path in version.rglob("*"):
+        if path.is_file():
+            pack[f"modules/{VERSION}/{path.relative_to(version).as_posix()}"] = path.read_bytes()
+    return pack
+
+
+def _returned(pack: dict[str, bytes]) -> dict[str, bytes]:
+    """The pack as PhLynx sends it back: the target and Kir's math changed, its default set
+    changed, Katp added; its fit set as sent."""
+    back = dict(pack)
+    back["inputs/_target/arr.json"] = b"new array"
+    back["inputs/_target/params.json"] = b"new params"
+    back[f"modules/{VERSION}/k_v1_modules.cellml"] = b"new math"
+    back[f"modules/{VERSION}/parameterisations/default/default_parameters.json"] = b"new p"
+    katp = "modules/Katp/versions/Katp/"
+    back[f"{katp}Katp_Katp_modules_config.json"] = json.dumps(
+        [{"module_type": "Katp", "module_subtype": "Katp"}]).encode()
+    back[f"{katp}Katp_Katp_modules.cellml"] = b"katp math"
+    return back
+
+
+def _unpack(files: dict[str, bytes], directory: Path) -> Path:
+    for name, blob in files.items():
+        (directory / name).parent.mkdir(parents=True, exist_ok=True)
+        (directory / name).write_bytes(blob)
+    return directory / "calibration_workflow.json"
+
+
+@pytest.fixture
+def sent(tmp_path):
+    """``(working dir, origin workflow, archive workflow)``: a study sent and returned, its
+    default set edited at the origin since the send too."""
+    work = tmp_path / "work"
+    origin = _origin(work)
+    pack = _packed(work)
+    record = wo.record(str(origin), pack)
+    (work / "modules" / VERSION / "parameterisations" / "default" /
+     "default_parameters.json").write_text("edited here")
+    archive = _unpack(_returned(pack), tmp_path / "archive")
+    wo.keep(archive.parent, record)
+    return work, origin, archive
+
+
+def test_the_update_writes_what_phlynx_changed_where_the_origin_keeps_it(sent):
+    work, origin, archive = sent
+    before = origin.read_text()
+    report = wo.update(str(archive), working_dir=str(work))
+    version = work / "modules" / VERSION
+    assert (work / "sys" / "arr.json").read_text() == "new array"
+    assert (work / "sys" / "params.json").read_text() == "new params"
+    assert (version / "k_v1_modules.cellml").read_text() == "new math"
+    # a version the origin lacks goes into its library, as the archive lays it out
+    assert (work / "modules" / "Katp" / "versions" / "Katp" /
+            "Katp_Katp_modules.cellml").read_text() == "katp math"
+    # what PhLynx left as sent is not written; the steps are the origin's
+    assert (version / "parameterisations" / "fit" / "fit_parameters.json").read_text() == "fit"
+    assert origin.read_text() == before
+    assert str(version / "parameterisations" / "fit" / "fit_parameters.json") not in \
+        report["written"]
+    assert len(report["added"]) == 2
+    # changed at the origin since the send, and by PhLynx: written, and named
+    default = version / "parameterisations" / "default" / "default_parameters.json"
+    assert default.read_text() == "new p"
+    assert report["conflicts"] == [str(default)]
+
+
+def test_the_update_backs_up_each_file_it_replaces(sent):
+    work, _origin, archive = sent
+    report = wo.update(str(archive), working_dir=str(work))
+    backup = Path(report["backup"])
+    assert (backup / "sys" / "arr.json").read_text() == "old array"
+    assert (backup / "modules" / VERSION / "parameterisations" / "default" /
+            "default_parameters.json").read_text() == "edited here"
+    assert "BACKUP.md" in {p.name for p in backup.iterdir()}
+
+
+def test_an_origin_outside_the_working_dir_is_never_updated(sent, tmp_path):
+    _work, origin, archive = sent
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    assert wo.origin_in(str(archive), str(elsewhere)) is None
+    with pytest.raises(wo.WorkflowOriginError, match="not in the working dir"):
+        wo.update(str(archive), working_dir=str(elsewhere))
+    assert (origin.parent.parent / "arr.json").read_text() == "old array"
+
+
+def test_an_archive_without_a_record_updates_nothing(tmp_path):
+    archive = _unpack({"calibration_workflow.json": b"{}"}, tmp_path / "a")
+    with pytest.raises(wo.WorkflowOriginError, match="does not record"):
+        wo.update(str(archive), working_dir=str(tmp_path))
+
+
+def test_an_import_offers_to_update_the_workflow_it_was_sent_from(client, tmp_path):
+    work = tmp_path / "work"
+    origin = _origin(work)
+    pack = _packed(work)
+    blob, _ = omex_export.build_archive(
+        cellml_text=LV_MODEL_PATH.read_text(), values={}, workflow_files=_returned(pack),
+        study={"study_name": "w", "workflow_origin": wo.record(str(origin), pack)})
+    with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        manifest = json.loads(zf.read("w_cuflynx_study.json"))
+    assert manifest["workflow_origin"]["path"] == str(origin)
+
+    r = client.post("/api/omex/upload", params={"working_dir": str(work)},
+                    files={"file": ("w.omex", blob, "application/zip")})
+    assert r.status_code == 200, r.text
+    offered = r.json()["calibration_workflow"]
+    assert offered["origin"] == {"path": str(origin), "name": "wf.json"}
+
+    r = client.post("/api/workflow/update_from_archive",
+                    json={"archive_workflow": offered["path"], "working_dir": str(work)})
+    assert r.status_code == 200, r.text
+    assert (work / "sys" / "arr.json").read_text() == "new array"
+
+    # elsewhere, the archive's workflow is offered as before, with no update
+    r = client.post("/api/omex/upload", params={"working_dir": str(tmp_path / "other")},
+                    files={"file": ("w.omex", blob, "application/zip")})
+    assert "origin" not in r.json()["calibration_workflow"]

@@ -372,7 +372,7 @@ def test_calibration_pythons_lists_interpreters(client):
         assert p["mpiexec"] is None or isinstance(p["mpiexec"], str)
 
 
-def _stub_probe_subprocess(monkeypatch, *, missing="", runtime_mpi="", launcher_mpi=""):
+def _stub_probe_subprocess(monkeypatch, *, missing="", runtime_mpi="", launcher_mpi="", libcellml="0.7.2"):
     """Make _probe_python's subprocess calls answer without a real interpreter.
 
     Answers by what is being asked rather than by call order: the probe grew a
@@ -393,6 +393,8 @@ def _stub_probe_subprocess(monkeypatch, *, missing="", runtime_mpi="", launcher_
             return _R("3.11.4")
         if "find_spec" in joined:
             return _R(missing)
+        if "versionString" in joined:
+            return _R(libcellml)
         if "Get_library_version" in joined:
             return _R(runtime_mpi)
         if "--version" in joined:
@@ -400,6 +402,40 @@ def _stub_probe_subprocess(monkeypatch, *, missing="", runtime_mpi="", launcher_
         return _R("")
 
     monkeypatch.setattr(calibration_mod.subprocess, "run", fake_run)
+
+
+def test_probe_python_flags_a_libcellml_older_than_ca_needs(tmp_path, monkeypatch):
+    """A fenicsx env with libCellML 0.6.3 passed the import check and then failed deep
+    in a BE_batched_c build (#603): the probe reports the version and the minimum."""
+    _stub_probe_subprocess(monkeypatch, libcellml="0.6.3")
+    monkeypatch.setattr(calibration_mod, "min_libcellml_version", lambda: "0.7.2")
+    info = calibration_mod._probe_python(_fake_env(tmp_path, "venv", with_mpiexec=False))
+    assert info["libcellml_version"] == "0.6.3"
+    assert info["libcellml_min"] == "0.7.2"
+    assert info["libcellml_too_old"] is True
+
+
+def test_probe_python_accepts_a_new_enough_libcellml(tmp_path, monkeypatch):
+    _stub_probe_subprocess(monkeypatch, libcellml="0.7.10")
+    monkeypatch.setattr(calibration_mod, "min_libcellml_version", lambda: "0.7.2")
+    info = calibration_mod._probe_python(_fake_env(tmp_path, "venv", with_mpiexec=False))
+    assert info["libcellml_version"] == "0.7.10"
+    assert info["libcellml_too_old"] is False
+
+
+def test_the_libcellml_minimum_comes_from_ca(monkeypatch):
+    import ca_imports
+    monkeypatch.setattr(ca_imports, "ca_from", lambda module, name: "0.7.2")
+    assert calibration_mod.min_libcellml_version() == "0.7.2"
+
+    def missing(*_):
+        raise ImportError("older CA")
+
+    monkeypatch.setattr(ca_imports, "ca_from", missing)
+    assert calibration_mod.min_libcellml_version() is None
+    # An unknown version or minimum never flags.
+    assert calibration_mod.libcellml_too_old("0.6.3", None) is False
+    assert calibration_mod.libcellml_too_old(None, "0.7.2") is False
 
 
 def test_probe_python_reports_the_interpreters_own_mpi_launcher(tmp_path, monkeypatch):

@@ -41,6 +41,8 @@ const props = defineProps({
   // even with no workflow open, so the first box can be put on it before any run.
   blank: { type: Boolean, default: false },
   offered: { type: Object, default: null },
+  // What updating the workflow from an archive did ({written, added, conflicts, backup}).
+  updated: { type: Object, default: null },
   // A step's parameters nothing gives a value ({step_id, names}), for its protocol to set.
   unset: { type: Object, default: null },
   // The background build of the tabs (useWorkflow.warmUp): paused asks whether to go on.
@@ -55,6 +57,7 @@ const props = defineProps({
 })
 const emit = defineEmits([
   'open',
+  'update-offered',
   'select',
   'run',
   'cancel',
@@ -105,6 +108,17 @@ async function exportArchive() {
 }
 
 const loaded = computed(() => !!props.described?.loaded)
+// An archive's workflow (#636), offered whether or not another is open, until it is the open one.
+const showOffer = computed(() => !!props.offered && props.described?.path !== props.offered.path)
+const baseName = (path) => path.split(/[\\/]/).pop()
+const updatedLine = computed(() => {
+  const u = props.updated
+  if (!u) return ''
+  const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`
+  return u.written.length || u.added.length
+    ? `${count(u.written.length, 'file')} replaced, ${count(u.added.length, 'file')} added.`
+    : 'it had nothing the workflow did not have already.'
+})
 const calibratedTitle = computed(() =>
   targetFile.value
     ? `A complete run writes the merged values as a parameters file beside ${targetFile.value}; run the model from it with external_parameters_file`
@@ -530,6 +544,57 @@ const progressText = computed(() => {
         @change="onFile"
       />
     </div>
+    <Message
+      v-if="showOffer"
+      severity="info"
+      :closable="false"
+      data-testid="workflow-offered"
+    >
+      <template v-if="offered.origin">
+        The study you opened brings back the workflow it was sent from
+        (<code :title="offered.origin.path">{{ offered.origin.name }}</code>), changed in PhLynx.
+        Updating it writes those changes into it, keeping its steps and a backup of each
+        file it replaces.
+        <Button
+          label="Update it"
+          size="small"
+          text
+          data-testid="workflow-update-offered"
+          @click="emit('update-offered')"
+        />
+        <Button
+          label="Open it as a copy"
+          size="small"
+          text
+          data-testid="workflow-open-offered"
+          @click="openPath(offered.path)"
+        />
+      </template>
+      <template v-else>
+        The study you opened carries a calibration workflow ({{ offered.filename }}).
+        <template v-if="loaded">Opening it replaces the open workflow.</template>
+        <Button
+          label="Open it"
+          size="small"
+          text
+          data-testid="workflow-open-offered"
+          @click="openPath(offered.path)"
+        />
+      </template>
+    </Message>
+    <Message
+      v-if="updated"
+      severity="info"
+      :closable="false"
+      data-testid="workflow-updated"
+    >
+      Updated from PhLynx's archive: {{ updatedLine }}
+      <template v-if="updated.backup">The files it replaced are kept in <code>{{ updated.backup }}</code>.</template>
+      <template v-if="updated.conflicts.length">
+        Also changed here since it was sent, and replaced:
+        <code>{{ updated.conflicts.map(baseName).join(', ') }}</code>.
+      </template>
+    </Message>
     <template v-if="!loaded">
       <p v-if="showDetails" class="wf-intro" data-testid="workflow-intro">
         A <strong>calibration workflow</strong> runs calibrations in order -- each a model,
@@ -544,21 +609,6 @@ const progressText = computed(() => {
           Add one in Settings
         </a>
         if the workflow uses library modules its file does not find itself.
-      </Message>
-      <Message
-        v-if="offered"
-        severity="info"
-        :closable="false"
-        data-testid="workflow-offered"
-      >
-        The study you opened carries a calibration workflow ({{ offered.filename }}).
-        <Button
-          label="Open it"
-          size="small"
-          text
-          data-testid="workflow-open-offered"
-          @click="openPath(offered.path)"
-        />
       </Message>
       <p v-if="showDetails" class="wf-hint">
         <template v-if="workingDir">Runs go to <code>{{ `${workingDir}/workflow/<name>/output` }}</code>, beside the workflow.</template>

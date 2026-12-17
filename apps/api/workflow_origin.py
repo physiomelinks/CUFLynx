@@ -1,0 +1,234 @@
+"""The workflow a study was sent to PhLynx from, and bringing it up to date when the study
+comes back (#640).
+
+A send records the open workflow's path and a digest of each file it packed
+(:func:`record`) in the study manifest's ``workflow_origin``; PhLynx keeps manifest fields
+it does not write. On import, the archive's workflow is kept with that record beside it
+(:data:`RECORD_NAME`), and :func:`update` writes into the origin workflow only the files the
+archive changed since the send: its target's module array and parameters, and its module
+library's files, each where the origin keeps it. The steps and settings stay the origin's.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import time
+from pathlib import Path
+
+#: The send's record, kept beside the archive's workflow on import.
+RECORD_NAME = "workflow_origin.json"
+#: The suffixes of a module library's config files (CA's ``ModuleSources``).
+CONFIG_SUFFIXES = ("_modules_config.json", "_module_config.json")
+TARGET_KEYS = ("module_array", "parameters")
+
+
+class WorkflowOriginError(ValueError):
+    """The archive's workflow cannot update its origin; the message says why."""
+
+
+def digest(blob: bytes) -> str:
+    """A file's sha256, as the record keeps it."""
+    return hashlib.sha256(blob).hexdigest()
+
+
+def record(path: str, packed: dict[str, bytes]) -> dict:
+    """The manifest's ``workflow_origin``: the open workflow's path and the digest of each
+    packed file, by its path in the pack."""
+    return {"path": os.path.abspath(path),
+            "files": {name.replace("\\", "/"): digest(blob) for name, blob in packed.items()}}
+
+
+def valid(origin) -> dict | None:
+    """``origin`` as a record (a path and a digest map), else None."""
+    if not isinstance(origin, dict) or not isinstance(origin.get("path"), str):
+        return None
+    files = origin.get("files")
+    if not isinstance(files, dict):
+        return None
+    return {"path": origin["path"], "files": {str(k): str(v) for k, v in files.items()}}
+
+
+def keep(directory: Path, origin: dict) -> None:
+    """Write the record beside the archive's workflow, in ``directory``."""
+    (directory / RECORD_NAME).write_text(json.dumps(origin, indent=1) + "\n")
+
+
+def kept(workflow_path: str) -> dict | None:
+    """The record kept beside an archive's workflow at ``workflow_path``, or None."""
+    path = Path(workflow_path).parent / RECORD_NAME
+    try:
+        return valid(json.loads(path.read_text()))
+    except (OSError, ValueError):
+        return None
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise WorkflowOriginError(f"cannot read {path}: {exc}") from exc
+
+
+def _library_dirs(raw: dict, folder: Path, fallback: list[str]) -> list[Path]:
+    """A workflow's module library folders: its own, against its folder, else ``fallback``
+    (the app's configured ones)."""
+    dirs = raw.get("module_library_dirs")
+    dirs = [dirs] if isinstance(dirs, str) else (dirs or [])
+    paths = [(folder / os.path.expanduser(d)).resolve() for d in dirs] if dirs else \
+        [Path(d).expanduser().resolve() for d in fallback]
+    return [p for p in paths if p.is_dir()]
+
+
+def _versions(libraries: list[Path]) -> dict[tuple[str, str], Path]:
+    """The folder of each module version the libraries' configs define."""
+    found: dict[tuple[str, str], Path] = {}
+    for library in libraries:
+        for config in library.rglob("*.json"):
+            if not config.name.endswith(CONFIG_SUFFIXES):
+                continue
+            try:
+                entries = json.loads(config.read_text())
+            except (OSError, ValueError):
+                continue
+            for entry in entries if isinstance(entries, list) else []:
+                if isinstance(entry, dict) and "module_type" in entry:
+                    found.setdefault((entry["module_type"], entry.get("module_subtype")),
+                                     config.parent)
+    return found
+
+
+def _version_folder(path: Path, root: Path) -> Path | None:
+    """The folder of the module version holding ``path`` in the library at ``root``: its
+    nearest folder with a config, or None."""
+    for parent in path.parents:
+        if parent == root or root not in parent.parents:
+            return None
+        if any(p.name.endswith(CONFIG_SUFFIXES) for p in parent.iterdir() if p.is_file()):
+            return parent
+    return None
+
+
+def _pairs(archive: Path, origin: Path, fallback: list[str]) -> list[tuple[Path, Path]]:
+    """``(archive file, origin file)`` for each file the update may write: the target's
+    module array and parameters, and each file of the archive's module library, at the
+    origin's folder of its version, else at the same place in the origin's first library."""
+    raw_a, raw_o = _read_json(archive), _read_json(origin)
+    folder_a, folder_o = archive.parent, origin.parent
+    target_a, target_o = raw_a.get("target"), raw_o.get("target")
+    if not all(isinstance(t, dict) and all(isinstance(t.get(k), str) for k in TARGET_KEYS)
+               for t in (target_a, target_o)):
+        raise WorkflowOriginError(
+            "only a workflow whose target is a module array and its parameters can be "
+            "updated from an archive")
+    pairs = [((folder_a / target_a[k]).resolve(), (folder_o / target_o[k]).resolve())
+             for k in TARGET_KEYS]
+
+    libraries_o = _library_dirs(raw_o, folder_o, fallback)
+    versions_o = _versions(libraries_o)
+    for root in _library_dirs(raw_a, folder_a, []):
+        versions_a = {folder: key for key, folder in _versions([root]).items()}
+        for path in sorted(p for p in root.rglob("*") if p.is_file()):
+            version = _version_folder(path, root)
+            where = versions_o.get(versions_a.get(version)) if version else None
+            if where is not None:
+                pairs.append((path, where / path.relative_to(version)))
+            elif libraries_o:
+                pairs.append((path, libraries_o[0] / path.relative_to(root)))
+    return pairs
+
+
+def origin_in(archive_workflow: str, working_dir: str) -> Path | None:
+    """The workflow the archive's workflow at ``archive_workflow`` was sent from, when it
+    is a file in the working dir; None otherwise. The record comes from the archive, so a
+    workflow anywhere else is never offered for updating."""
+    sent = kept(archive_workflow)
+    if sent is None or not working_dir:
+        return None
+    import working_dir as wd  # noqa: PLC0415
+
+    origin = Path(sent["path"])
+    return origin if origin.is_file() and wd.is_inside(working_dir, origin) else None
+
+
+def update(archive_workflow: str, *, working_dir: str,
+           fallback_libraries: list[str] = ()) -> dict:
+    """Bring the origin of the archive's workflow at ``archive_workflow`` up to date.
+
+    Writes each file the archive changed since the send (its digest is not the recorded
+    one, or the send had no such file), where the origin keeps it; a file the origin has
+    the same already is left. Each file replaced is backed up first, under
+    ``<W>/inputs/workflows/<name>_before_update/<stamp>/``. Only an origin in the working
+    dir (:func:`origin_in`) is updated.
+    Returns ``{origin, written, added, conflicts, backup}``: ``conflicts`` are files changed
+    at the origin since the send too, written over (their old content in the backup).
+    """
+    sent = kept(archive_workflow)
+    if sent is None:
+        raise WorkflowOriginError("this archive's workflow does not record where it was sent from")
+    origin = origin_in(archive_workflow, working_dir)
+    if origin is None:
+        raise WorkflowOriginError(
+            f"the workflow it was sent from, {sent['path']}, is not in the working dir")
+    archive = Path(archive_workflow).resolve()
+    archive_root = archive.parent
+
+    writes = []
+    for source, dest in _pairs(archive, origin, list(fallback_libraries)):
+        if archive_root not in source.parents:
+            raise WorkflowOriginError(f"the archive's workflow names a file outside it: {source}")
+        blob = source.read_bytes()
+        name = source.relative_to(archive_root).as_posix()
+        if sent["files"].get(name) == digest(blob):
+            continue
+        existing = dest.read_bytes() if dest.is_file() else None
+        if existing == blob:
+            continue
+        conflict = existing is not None and name in sent["files"] \
+            and digest(existing) != sent["files"][name]
+        writes.append((dest, blob, existing, conflict))
+
+    backup = _back_up(origin, [(d, e) for d, _b, e, _c in writes if e is not None], working_dir)
+    for dest, blob, _existing, _conflict in writes:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(blob)
+    return {
+        "origin": str(origin),
+        "written": [str(d) for d, _b, e, _c in writes if e is not None],
+        "added": [str(d) for d, _b, e, _c in writes if e is None],
+        "conflicts": [str(d) for d, _b, _e, c in writes if c],
+        "backup": backup,
+    }
+
+
+def _back_up(origin: Path, files: list[tuple[Path, bytes]], working_dir: str) -> str | None:
+    """Keep the content of each file about to be replaced, at its path below a common
+    folder; where the backup went, or None with nothing to keep."""
+    if not files:
+        return None
+    paths = [d for d, _ in files] + [origin]
+    common = Path(os.path.commonpath([str(p) for p in paths]))
+    stage = Path(tempfile.mkdtemp(prefix="workflow_backup_"))
+    try:
+        for dest, content in files:
+            copy = stage / dest.relative_to(common)
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(content)
+        (stage / "BACKUP.md").write_text(
+            f"Files of the workflow {origin} as they were before it was updated from a "
+            f"PhLynx archive, at their paths below {common}.\n")
+        import working_dir as wd  # noqa: PLC0415
+
+        try:
+            return str(wd.store(working_dir, f"workflows/{origin.stem}_before_update",
+                                stage, "BACKUP.md").parent)
+        except wd.WorkingDirUnavailable:
+            pass
+        dest = origin.parent / "backups" / time.strftime("%Y-%m-%d_%H%M%S")
+        shutil.copytree(stage, dest)
+        return str(dest)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
