@@ -53,10 +53,12 @@ def _resources_dir():
     from ca_imports import ca_paths
 
     for path in ca_paths():
-        candidate = os.path.join(os.path.dirname(path), "resources")
-        if os.path.isdir(candidate):
-            return candidate
-    pytest.skip("no circulatory_autogen resources directory found")
+        root = os.path.dirname(path)
+        for candidate in (os.path.join(root, "tests", "test_inputs", "resources"),
+                          os.path.join(root, "resources")):
+            if os.path.isfile(os.path.join(candidate, "3compartment_parameters.json")):
+                return candidate
+    pytest.skip("no circulatory_autogen checkout with the 3compartment test inputs found")
 
 
 @pytest.fixture(scope="module")
