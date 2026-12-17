@@ -13,6 +13,13 @@ describe('physical constants (#517)', () => {
     expect(recognise('env/Faraday_constant', 96485.33212)?.constant.key).toBe('F')
   })
 
+  it("recognises the spellings of Avogadro's constant, the demo model's N_avo among them (#553)", () => {
+    for (const name of ['N_avo', 'N_Avogadro', 'N_A', 'NA', 'Avogadro_constant']) {
+      expect(recognise(`parameters_global/${name}`, 6.02e23)?.constant.key).toBe('N_A')
+    }
+    expect(recognise('parameters_global/N_avoid', 6.02e23)).toBeNull()
+  })
+
   it('takes neither a name alone nor a value alone', () => {
     // a resistance called R
     expect(recognise('circuit/R', 120)).toBeNull()

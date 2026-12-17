@@ -203,6 +203,45 @@ def test_a_manifest_that_cannot_be_opened_says_why(client, content, words):
     assert words in resp.json()["detail"]
 
 
+def _drop(client, content, working_dir):
+    return client.post("/api/working-dir/manifest",
+                       json={"content": content, "working_dir": str(working_dir)})
+
+
+@pytest.mark.parametrize("folder", ["", "workflows/twin"])
+def test_a_dropped_manifest_with_no_study_dir_opens_the_working_dir_holding_it(
+        client, tmp_path, folder):
+    """#599: in the working dir itself, or in its study workflow's run folder."""
+    held = {"schema": 1, "study_name": "RAAS6", "model": "inputs/RAAS6.cellml"}
+    (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    if folder:
+        (tmp_path / "workflow/twin").mkdir(parents=True)
+        (tmp_path / "workflow/twin/calibration_workflow.json").write_text("{}")
+    (tmp_path / folder / "RAAS6_cuflynx_study.json").write_text(json.dumps(held))
+    # an older copy of the study's manifest is still that study
+    for content in (held, {**held, "model": "inputs/older.cellml"}):
+        resp = _drop(client, content, tmp_path)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["dir"] == str(tmp_path)
+
+
+def test_a_dropped_manifest_the_working_dir_does_not_hold_is_refused(client, tmp_path):
+    (tmp_path / "other_cuflynx_study.json").write_text('{"schema": 1, "study_name": "other"}')
+    (tmp_path / "cuflynx_study.json").write_text("{not json")
+    for content in ({"schema": 1, "study_name": "RAAS6"}, {"schema": 1}):
+        resp = _drop(client, content, tmp_path)
+        assert resp.status_code == 422
+        assert "relative to its own folder" in resp.json()["detail"]
+
+
+def test_a_recorded_study_dir_wins_over_the_working_dir(client, ca_study, tmp_path):
+    manifest = json.loads(ca_study["manifest"].read_text())
+    other = tmp_path / "copy"
+    other.mkdir()
+    (other / "RAAS6_cuflynx_study.json").write_text(json.dumps(manifest))
+    assert _drop(client, manifest, other).json()["dir"] == str(ca_study["out"])
+
+
 # --- inside an OMEX archive -----------------------------------------------------------
 
 def _read(blob):

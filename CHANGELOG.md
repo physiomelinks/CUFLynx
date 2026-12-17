@@ -22,6 +22,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - The LaTeX symbols dialog in the Variables panel edits a model's variable mapping for the generated methods text. (#370)
 - Calibrate a selection of PhLynx instances: unset boundaries, step inputs and send-back are supported, and archives with selection steps open straight away. (#388)
 - An OMEX carries a whole calibration workflow, packed on export and unpacked on import. (#386)
+- When a workflow run finishes steps, the open tab is read again, so the line above the chart no longer says they are not yet calibrated. (#598)
 
 ### PhLynx exchange
 - Send to PhLynx carries the study's observations and protocol, edits included, replacing the archive's copy under its own name. (#371)
@@ -45,6 +46,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - Choose which emulator bundle a study is read with, listed with its worst-feature R2, instead of the newest. (#400)
 - The pipeline export uses libcuflynx's bundle writer, and MCMC results are read from the new run layout, falling back to the old one. (#409, #423)
 - On Linux, the process and its temporary files are removed when the last browser tab closes. (#379)
+- A study manifest dropped from the browser that records no `study_dir` opens the working dir when that holds it. (#599)
 
 ### Data and obs_data
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
@@ -56,6 +58,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - That chart is the plot_type `pooled`: every item of one label (`item_name_for_plotting`) on one chart, whatever its experiment, against the protocol input that varies between them (or the one `plot_vs` names), with one colour per value of any other input that varies, and no lines. An input an item leaves to the model is drawn at the model's value and marked so. `pooled_vs_exp_name` draws the same against the experiments. A constant with no plot_type is pooled when its unit isn't its trace's or another constant has its label, as in libcuflynx's own figures, and the obs_data editor names that default. (#528, #543, #557)
 - `plot_type` may be a list, so one item is drawn on its trace and on its pooled chart. (#557)
 - The plot_type `vertical_from_subexp_start` draws a time measured from its sub-experiment's start as a vertical line at that time. (#557)
+- `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
 - The Identifiability tab runs parameter reduction and identifiability analysis. (#412)
