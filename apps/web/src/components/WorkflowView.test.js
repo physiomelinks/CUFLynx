@@ -644,6 +644,12 @@ describe('WorkflowView: Fit calibrations together', () => {
     expect(await form(v).props('save')({ draft: 'new-5' })).toBe('')
     expect(makeJoint).toHaveBeenCalledWith({ draft: 'new-5' })
   })
+
+  it("tells the arrow editor the box is one, so it offers 'refitted'", () => {
+    const v = view({ layout: layout() })
+    const steps = v.findComponent({ name: 'WorkflowLinkEditor' }).props('steps')
+    expect(steps.find((s) => s.id === 'new-5')).toMatchObject({ draft: true, action: 'joint' })
+  })
 })
 
 describe('WorkflowView: Calibrate these', () => {

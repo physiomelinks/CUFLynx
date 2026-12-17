@@ -203,7 +203,8 @@ const editError = ref('')
 const editNotice = ref('')
 const draftIds = computed(() => (props.layout?.drafts ?? []).map((d) => d.id))
 const chartSteps = computed(() => [...props.steps,
-  ...(props.layout?.drafts ?? []).map((d) => ({ id: d.id, draft: true, on_target: !!d.on_target }))])
+  ...(props.layout?.drafts ?? []).map((d) => ({ id: d.id, draft: true, on_target: !!d.on_target,
+    ...(d.action ? { action: d.action } : {}) }))])
 /** A Simulation box (a model box's choice, or a new step after the target): its model as the
  * study, alone, and Imports asking for its obs_data, whose protocol says what varies
  * (params_to_change); Add simulation, below, then makes it. */
