@@ -3674,6 +3674,18 @@ describe('App.vue reopening a working dir', () => {
     expect(summary).not.toContain('Could not open')
   })
 
+  it('opens no study, and reports no failure, from a folder with inputs but no run (#641)', async () => {
+    loadWorkingDir.mockResolvedValue(FOUND({ study: { ...STUDY, model: null, model_is_calibrated: false } }))
+    openStudyFromOutputs.mockClear()
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.workingDir = '/out'
+    await wrapper.vm.loadOutputsFromDirectory()
+    await flushPromises()
+    expect(openStudyFromOutputs).not.toHaveBeenCalled()
+    expect(wrapper.vm.loadedOutputsSummary).not.toContain('Could not open')
+  })
+
   it('says which part of an opened study could not be read', async () => {
     loadWorkingDir.mockResolvedValue(FOUND())
     openStudyFromOutputs.mockResolvedValue({

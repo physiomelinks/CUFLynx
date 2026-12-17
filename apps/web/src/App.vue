@@ -317,11 +317,12 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
  * that import uses, so a reopened study and a dropped one cannot diverge.
  *
  * Never fatal: results are worth showing even when the model that produced them
- * cannot be opened, so a failure is reported and the panels still fill.
+ * cannot be opened, so a failure is reported and the panels still fill. A folder with
+ * no run has no model to open a study from, which is not a failure (#641).
  */
 async function openLoadedStudy(dir, found) {
   const study = found.study || {}
-  if (!study.model && !study.obs_data && !study.params_for_id) return null
+  if (!study.model) return null
   try {
     const opened = await openStudyFromOutputs(dir, found.run_dir ?? null,
                                               model.filePrefix.value || null)
