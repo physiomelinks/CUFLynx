@@ -414,14 +414,16 @@ def is_empty(raw: dict) -> bool:
 
 
 def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
-                  new: bool = False, step: str | None = None):
+                  new: bool = False, step: str | None = None, keep: bool = False):
     """``(builder, note)``: the workflow a run of ``target`` goes to, and a note for the run
     log when it is not the one asked for (None when it is).
 
     ``new``: a new workflow. Else ``path`` (the workflow the user has open) when it is one
     of this working dir's and either has ``step`` (the step the run changes, whatever its
-    model: a library module's or a module array's step has no CellML of the study's) or is
-    of this model; else the working dir's latest workflow of this model; else a new one.
+    model: a library module's or a module array's step has no CellML of the study's), or
+    ``keep`` (the run makes a step of it on a model of its own: a library module's new step,
+    #649), or is of this model; else the working dir's latest workflow of this model; else a
+    new one.
     """
     (Builder,) = _ca("WorkflowBuilder")
     if new:
@@ -432,6 +434,8 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
         builder = Builder.load(asked)
         if any(s["id"] == step for s in file_steps(builder)):
             return builder, None
+    if keep and asked in files:
+        return Builder.load(asked), None
     if asked in files:
         files.remove(asked)
         files.insert(0, asked)

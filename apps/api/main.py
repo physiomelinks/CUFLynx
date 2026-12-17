@@ -4494,6 +4494,25 @@ def _external_draft_plan(configured: str, config: dict):
         f"{plan.run_dir}.")]
 
 
+def _library_draft_model(path: str | None, wanted: dict) -> dict | None:
+    """The library module (``{module_type, version, parameterisation}``) of the new step a
+    run makes (``workflow_target`` ``wanted``) in the workflow ``path``, when its box is on
+    one; else None. Its study is that module's model alone (#649), not the workflow's target,
+    so the step goes into this workflow on the module rather than a workflow of the study."""
+    if wanted.get("mode") != "new_step" or not wanted.get("draft") or not path:
+        return None
+    import workflow_layout  # noqa: PLC0415
+
+    try:
+        drafts = workflow_layout.read(path)["drafts"]
+    except (OSError, ValueError):
+        return None
+    model = next((d.get("model") for d in drafts if d.get("id") == wanted["draft"]), None)
+    if not isinstance(model, dict) or not model.get("module_type"):
+        return None
+    return {key: model[key] for key in workflow_manager.MODULE_KEYS if key in model}
+
+
 def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavour: str,
                 held_out: bool = False, needs_point: bool = False, profile: bool = False):
     """``(plan, notes)``: the study workflow to add this run's steps to, or ``(None,
@@ -4544,9 +4563,13 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
         open_path = wanted.get("workflow") or (
             workflow.path if study_workflow.working_dir_of(workflow.path) else None)
         editing = wanted.get("step") if wanted.get("mode") == "edit" else None
+        module = _library_draft_model(open_path, wanted)
         builder, note = study_workflow.open_workflow(
             configured, target, path=open_path, new=wanted.get("mode") == "new_workflow",
-            step=editing)
+            step=editing, keep=module is not None)
+        if module is not None:
+            # the step is on the box's library module, not the study (its model, generated)
+            config["study_model"] = module
         if editing:
             # the step keeps its own model, not the study's (a packed copy of it): none when
             # it runs on the target
