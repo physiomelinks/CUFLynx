@@ -392,6 +392,18 @@ def _provenance_file(output_dir: str | None, key: str) -> str | None:
     return path if os.path.isfile(path) else None
 
 
+def raw_step(raw: dict, view: str) -> dict | None:
+    """The step ``view`` of a workflow file's ``raw``, or for ``"step/part"`` that part of
+    shared fit step ``step`` (CA's view of it); None when there is none. The dict is ``raw``'s
+    own, so a change to it is a change to the file's."""
+    step_id, _, part = view.partition("/")
+    step = next((s for s in raw.get("steps") or [] if s.get("id") == step_id), None)
+    if not part:
+        return step
+    return next((p for p in (step or {}).get("parts") or []
+                 if isinstance(p, dict) and p.get("id") == part), None)
+
+
 class WorkflowManager:
     """The workflow the session has open, and its one run at a time."""
 
@@ -768,7 +780,7 @@ class WorkflowManager:
     def _step(self, raw: dict, step_id: str, role: str) -> dict:
         if role not in STEP_INPUTS:
             raise WorkflowError(f"a step's input is obs_data or params_for_id, not {role!r}")
-        step = next((s for s in raw.get("steps") or [] if s.get("id") == step_id), None)
+        step = raw_step(raw, step_id)
         if step is None:
             raise WorkflowError(f'the workflow has no step "{step_id}"')
         if step.get("kind") == "reduction":
@@ -809,8 +821,7 @@ class WorkflowManager:
         """``{obs_data_path, params_for_id_path}`` the step names, resolved; None for one it
         names none of (a step that fits what another kept names no params_for_id). What a step
         run on the target is opened with: the target's model and these (``view``'s keys)."""
-        raw = self._read_raw()
-        step = next((s for s in raw.get("steps") or [] if s.get("id") == step_id), None)
+        step = raw_step(self._read_raw(), step_id)
         if step is None:
             raise WorkflowError(f'the workflow has no step "{step_id}"')
         return {f"{role}_path": self._resolve(step[role])
@@ -819,16 +830,17 @@ class WorkflowManager:
 
     def step_settings(self, view: str) -> dict:
         """The settings a tab's runs use: the workflow's with the step's on top, one level
-        of dict merge (CA's ``step_settings``); the workflow's alone for the target.
-        Paths as the file writes them."""
+        of dict merge (CA's ``step_settings``), and a shared fit part's (``step/part``) over its
+        step's; the workflow's alone for the target. Paths as the file writes them."""
         raw = self._read_raw()
         settings = copy.deepcopy(raw.get("settings") or {})
-        step = next((s for s in raw.get("steps") or [] if s.get("id") == view), None)
-        for key, value in ((step or {}).get("settings") or {}).items():
-            if isinstance(value, dict) and isinstance(settings.get(key), dict):
-                settings[key] = {**settings[key], **value}
-            else:
-                settings[key] = value
+        step_id, _, part = view.partition("/")
+        for step in (raw_step(raw, step_id), raw_step(raw, view) if part else None):
+            for key, value in ((step or {}).get("settings") or {}).items():
+                if isinstance(value, dict) and isinstance(settings.get(key), dict):
+                    settings[key] = {**settings[key], **value}
+                else:
+                    settings[key] = value
         return settings
 
     def func_paths(self, view: str) -> dict[str, str]:
@@ -1424,10 +1436,11 @@ class WorkflowManager:
 
     @staticmethod
     def _step_progress(job: WorkflowJob) -> dict | None:
-        """The running calibration step's progress, as CA's run history has it so far (the
-        Progress tab's curves); None for any other step, or before it has written one."""
+        """The running calibration or shared fit step's progress, as CA's run history has it so
+        far (the Progress tab's curves; a shared fit's is the cost of all its parts); None for
+        any other step, or before it has written one."""
         step = job.current_step
-        if not step or (job.step_info.get(step) or {}).get("kind") != "calibration":
+        if not step or (job.step_info.get(step) or {}).get("kind") not in ("calibration", "shared_fit"):
             return None
         # CA's param_id_output_dir for a calibration step (calibration.study_read_dir)
         read_dir = os.path.join(job.output_dir, step, "param_id")

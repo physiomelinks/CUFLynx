@@ -364,6 +364,18 @@ describe('WorkflowView: an output step edited with its own form', () => {
     expect(v.vm.editStep('calibration-1')).toBe(null)
     expect(v.emitted('configure-step')).toEqual([['calibration-1']])
   })
+
+  it("Edit settings on a shared fit step opens its detail, where its ties are edited", async () => {
+    const shared = { id: 'shared', kind: 'shared_fit',
+                     parts: [{ id: 'a', obs_data: 'o.json', params_for_id: 'p.json' },
+                             { id: 'b', obs_data: 'o.json', params_for_id: 'p.json' }] }
+    const v = view({ steps: [...STEPS, shared] })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('edit-step', 'shared')
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')?.id).toBe('shared')
+    expect(v.emitted('select-step')).toBeUndefined()
+    expect(v.emitted('configure-step')).toBeUndefined()
+  })
 })
 
 describe("WorkflowView: a step's dialog configures it", () => {

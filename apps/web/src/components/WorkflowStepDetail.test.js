@@ -31,6 +31,25 @@ function detail(step, extra = {}) {
 }
 
 describe('WorkflowStepDetail', () => {
+  it('lists a shared fit step\'s parts and edits its shared constants in place', () => {
+    const shared = { id: 'shared', kind: 'shared_fit', tie: [['A/k', 'B/k']],
+                     parts: [{ id: 'a', model: 'a.cellml', obs_data: 'a_obs.json', params_for_id: 'a_p.json' },
+                             { id: 'b', obs_data: 'b_obs.json', params_for_id: 'b_p.json' }] }
+    const saveSharedFit = vi.fn(async () => '')
+    const d = detail(shared, { saveSharedFit, detail: { viewable: false },
+                               described: { plan: { steps: [] } } })
+    expect(d.text()).toContain('one shared fit')
+    expect(d.find('.sd-origin').text()).toMatch(/· shared fit$/)
+    expect(d.find('[data-testid="workflow-step-detail-part-a"]').text()).toContain('a_obs.json')
+    expect(d.find('[data-testid="workflow-step-detail-part-b"]').text()).toContain('the target')
+    expect(d.find('[data-testid="workflow-step-detail-tie"]').text()).toBe('A/k = B/k')
+    expect(d.find('[data-testid="workflow-shared-fit"]').exists()).toBe(true)
+    // no model or data of its own: its parts have them
+    expect(d.findAll('dt').map((t) => t.text())).not.toContain('obs_data')
+    expect(d.findAll('dt').map((t) => t.text())).not.toContain('Model')
+    expect(d.find('.sd-settings').exists()).toBe(false)
+  })
+
   it('shows what set the values, the data, what it takes from, the result and settings', () => {
     const d = detail(steps[1])
     const text = d.text()

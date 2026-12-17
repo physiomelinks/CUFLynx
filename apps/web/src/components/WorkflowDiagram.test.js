@@ -882,6 +882,28 @@ describe('WorkflowDiagram', () => {
     expect(box).toContain('chose fit-b')
   })
 
+  it('a shared fit step is one box with its parts inside, and reaches the target', () => {
+    const fits = [
+      { id: 'both', kind: 'shared_fit', tie: [['A/k', 'B/k']], settings: { param_id_method: 'CMA-ES' },
+        parts: [{ id: 'part-a', obs_data: 'a_obs.json', params_for_id: 'a_params.json' },
+                { id: 'part-b', obs_data: 'b_obs.json', params_for_id: 'b_params.json' }] },
+    ]
+    const c = chart({ steps: fits, details: {}, states: {}, results: {} })
+    // the parts are not boxes of their own, and no arrow comes from them
+    expect(c.findAll('.wf-node').map((n) => n.attributes('data-testid'))).toEqual(['workflow-node-both'])
+    const hits = c.findAll('.wf-hit').map((h) => h.attributes('data-testid'))
+    expect(hits.filter((t) => t.includes('part-'))).toEqual([])
+    expect(hits).toContain('workflow-edge-both-target')
+    const box = c.find('[data-testid="workflow-node-both"]')
+    expect(box.classes()).toContain('cal')
+    expect(box.text()).toContain('shared fit')
+    expect(box.findAll('.wf-part').map((p) => p.text())).toEqual(['part-a', 'part-b'])
+    expect(box.find('[data-testid="workflow-part-both-part-a"]').attributes('title')).toContain('a_obs.json')
+    expect(box.find('.wf-detail').text()).toBe('1 tied · CMA-ES')
+    // its stage is named by its kind in words
+    expect(c.findAll('[data-testid^="workflow-col-head-"]').map((h) => h.text())).toContain('Stage 1 · shared fit')
+  })
+
   it('a reduction chosen by hand is an orange box that names what it keeps', () => {
     const steps = [{ id: 'keep', kind: 'reduction', params_for_id: 'data/keep_params_for_id.json',
       settings: { param_reduction_options: { method: 'manual', parameters: ['m/alpha', 'm/beta'], reason: 'x' } } }]

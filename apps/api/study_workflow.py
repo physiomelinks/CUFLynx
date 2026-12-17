@@ -902,7 +902,7 @@ INHERITED = "inherited"
 #: A ``fixed_from`` that names every earlier step whose values reach the target (CA #856).
 FIXED_FROM_ALL = "all"
 #: CA's ``VALUE_KINDS``: the kinds whose values pass on to later steps and reach the target.
-VALUE_KINDS = ("calibration", "set", "combine")
+VALUE_KINDS = ("calibration", "set", "combine", "shared_fit")
 
 
 def fixed_from_all(steps: list[dict], step_id: str) -> list[str]:
@@ -1196,6 +1196,42 @@ def set_step_settings(path: str, step_id: str, changes: dict) -> dict:
         else:
             settings[key] = value
     step["settings"] = settings
+    _checked(raw, path)
+    _write_raw(path, raw)
+    return step
+
+
+def set_shared_fit(path: str, step_id: str, tie: list, changes: dict) -> dict:
+    """Set shared fit step ``step_id``'s ``tie`` (groups of target values fitted as one; an
+    empty list removes it) and ``changes`` over its settings (as :func:`set_step_settings`). CA checks
+    the workflow before it is written; the step is then stale. Returns the step.
+
+    Raises:
+        UnknownStepError: no such step.
+        StudyWorkflowError: not a shared fit step, or CA refuses the result (the file is unchanged).
+    """
+    raw = copy.deepcopy(read_raw(path))
+    step = next((s for s in raw.get("steps") or [] if s["id"] == step_id), None)
+    if step is None:
+        raise UnknownStepError(f"the workflow has no step {step_id!r}")
+    if step.get("kind") != "shared_fit":
+        raise StudyWorkflowError(f"step {step_id} is not a shared fit step")
+    groups = [[n.strip() for n in group if n.strip()] for group in tie]
+    groups = [list(dict.fromkeys(g)) for g in groups if g]
+    if groups:
+        step["tie"] = groups
+    else:
+        step.pop("tie", None)
+    settings = dict(step.get("settings") or {})
+    for key, value in changes.items():
+        if value is None:
+            settings.pop(key, None)
+        else:
+            settings[key] = value
+    if settings:
+        step["settings"] = settings
+    else:
+        step.pop("settings", None)
     _checked(raw, path)
     _write_raw(path, raw)
     return step

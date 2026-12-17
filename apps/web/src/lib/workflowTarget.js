@@ -312,7 +312,7 @@ export function stepsAfterTarget(steps, pending = []) {
   const byId = Object.fromEntries(steps.map((s) => [s.id, s]))
   const sources = (s) => [...(s.draft ? [] : referencesOf(s, steps).map(([, id]) => id)),
     ...pending.filter((l) => l.target === s.id).map((l) => l.source)].filter((id) => id in byId)
-  const isMerged = (s) => !s.draft && (['calibration', 'combine'].includes(kindOf(s))
+  const isMerged = (s) => !s.draft && (['calibration', 'combine', 'shared_fit'].includes(kindOf(s))
     || (kindOf(s) === 'set' && !s.point))
   const before = new Set()
   const todo = steps.filter(isMerged)
