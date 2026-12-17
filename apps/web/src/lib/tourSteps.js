@@ -332,7 +332,7 @@ export const TOUR_STEPS = Object.freeze([
    *        analysis, export
    *
    * Every pane below is `v-show`n, so each section opens with a step that asks
-   * the user to choose it in the analysis tab's menu -- the tour cannot choose it
+   * the user to choose it in the Step tab's menu -- the tour cannot choose it
    * for them. Those steps skip themselves when it is already the open one.
    * ---------------------------------------------------------------- */
   {

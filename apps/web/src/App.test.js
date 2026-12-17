@@ -4464,17 +4464,18 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     followWorkingDir.mockResolvedValue({ loaded: false })
   })
 
-  // T-1052: the left column is Parameters and one analysis tab
+  // T-1052: the left column is Parameters and the Step tab
   const paneShown = (wrapper, name) =>
     wrapper.findComponent({ name }).element.parentElement.style.display !== 'none'
 
-  it('outside the Workflow view, the analysis tab is a menu of the analyses', async () => {
+  it('outside the Workflow view, the Step tab is a menu of the analyses', async () => {
     const wrapper = shallowMount(App)
     await flushPromises()
     const tabs = [...wrapper.find('[data-testid="tab-params"]').element.parentElement.children]
       .map((t) => t.dataset.testid)
     expect(tabs).toEqual(['tab-params', 'tab-kind'])
     const menu = wrapper.find('[data-testid="tab-kind-select"]')
+    expect(menu.attributes('aria-label')).toBe('Step')
     expect(menu.findAll('option').map((o) => o.text())).toEqual(
       ['Surrogate', 'Identifiability', 'Sensitivity', 'Calibration', 'UQ'])
     await menu.setValue('sensitivity')
@@ -4494,7 +4495,7 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     await wrapper.find('[data-testid="tab-kind"]').trigger('click')
     expect(wrapper.find('[data-testid="tab-kind-select"]').exists()).toBe(false)
     // no step selected: no panel, and what to do
-    expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Analysis')
+    expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Step')
     expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
       'Select a step in the chart to see its settings.')
     expect(paneShown(wrapper, 'CalibrationPanel')).toBe(false)

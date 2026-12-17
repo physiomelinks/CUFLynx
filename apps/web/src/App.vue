@@ -1754,9 +1754,9 @@ useRunNotifications(
 )
 
 // Left column tab: 'params' | 'emulator' | 'ia' | 'sensitivity' | 'calibration' | 'uq'. The
-// column has two tabs, Parameters and one analysis tab showing one of the others' panels.
+// column has two tabs, Parameters and the Step tab showing one of the others' panels.
 const leftTab = ref('params')
-// The analysis tab's panels, in its menu's order
+// The Step tab's panels, in its menu's order
 const ANALYSIS_TABS = ['emulator', 'ia', 'sensitivity', 'calibration', 'uq']
 // The analysis the tab's menu shows outside the Workflow view: the last one open
 const analysisKind = ref('calibration')
@@ -1826,7 +1826,7 @@ const pickedStep = ref(null)
 watch(() => wf.target.value, (t) => { if (t?.step !== pickedStep.value) pickedStep.value = null })
 watch(workflowOpen, (open) => { if (!open) pickedStep.value = null })
 /**
- * A box clicked on the chart is the analysis tab's step. One of a kind a panel makes is
+ * A box clicked on the chart is the Step tab's step. One of a kind a panel makes is
  * selected, as its Change its settings does: its panel holds its settings, and its Run
  * changes it.
  */
@@ -1836,7 +1836,7 @@ async function onPickWorkflowStep(stepId) {
   pickedStep.value = stepId
 }
 /**
- * The analysis tab in the Workflow view, which has no menu: the step selected in the chart
+ * The Step tab in the Workflow view, which has no menu: the step selected in the chart
  * (a box clicked, the one a panel Run changes, or the draft box it makes),
  * `{panel, name, kind}`. `panel` is null with no step selected, or for a kind no panel
  * makes (a sweep, a figure).
@@ -1856,15 +1856,15 @@ const stepTab = computed(() => {
     const panel = t.kind ? stepPanel(t.kind) : (draftPanels.value[t.draft] ?? null)
     if (panel) return { panel, kind: PANEL_KINDS[panel], name: WORKFLOW_TAB_NAMES[panel] }
   }
-  return { panel: null, kind: null, name: 'Analysis' }
+  return { panel: null, kind: null, name: 'Step' }
 })
 // In the Workflow view with no step (of a panel's kind) selected the tab shows no panel
 const analysisEmpty = computed(() => workflowOpen.value && !stepTab.value.panel)
-// a step selected in the view brings its panel to the front of the analysis tab
+// a step selected in the view brings its panel to the front of the Step tab
 watch(() => workflowOpen.value && stepTab.value.panel, (panel) => {
   if (panel && leftTab.value !== 'params') leftTab.value = panel
 })
-/** The analysis tab clicked: the selected step's panel in the Workflow view, else the menu's. */
+/** The Step tab clicked: the selected step's panel in the Workflow view, else the menu's. */
 function openAnalysisTab() {
   if (leftTab.value !== 'params') return
   leftTab.value = (workflowOpen.value && stepTab.value.panel) || analysisKind.value
@@ -4269,7 +4269,7 @@ watch(() => obs.obsData.value, scheduleRun)
           >
             Parameters
           </button>
-          <!-- The one analysis tab. Outside the Workflow view its menu chooses the analysis;
+          <!-- The Step tab. Outside the Workflow view its menu chooses the analysis;
                in the view it has none: it is the kind of the step selected in the chart. -->
           <div
             class="left-tab left-tab-kind"
@@ -4281,7 +4281,7 @@ watch(() => obs.obsData.value, scheduleRun)
             <select
               v-else
               class="left-tab-select"
-              aria-label="Analysis"
+              aria-label="Step"
               data-testid="tab-kind-select"
               :value="analysisKind"
               @change="leftTab = $event.target.value"
