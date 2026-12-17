@@ -2319,6 +2319,20 @@ describe('App.vue cost line (#159)', () => {
     expect(wrapper.find('[data-testid="cost-line"]').text()).toContain('not comparable')
   })
 
+  // #628: CA could not score the run (an operation func missing from User funcs), so the
+  // items whose kwargs name another item have no model value; the note says why.
+  it('says why circulatory_autogen did not compute the cost', async () => {
+    const wrapper = await withCost({
+      cost: 2,
+      n_weighted: 2,
+      incomplete: true,
+      computed_by: 'cuflynx',
+      ca_why: "circulatory_autogen has no operation 'ratio_to'",
+      items: [{ label: 'a', cost: 4 }, { label: 'b', cost: null }],
+    })
+    expect(wrapper.find('[data-testid="cost-ca-why"]').text()).toContain("no operation 'ratio_to'")
+  })
+
   it('shows nothing at all when there is no cost to show', async () => {
     const wrapper = await withCost(null)
     expect(wrapper.find('[data-testid="cost-line"]').exists()).toBe(false)
