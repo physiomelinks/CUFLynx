@@ -1072,6 +1072,21 @@ def test_a_cancelled_run_holds_the_workflow_until_it_has_stopped(client, opened,
     assert not _alive(child)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX")
+def test_a_workflow_closes_once_its_cancelled_run_has_stopped(client, opened, tmp_path):
+    """Exit workflows after Cancel run: the close waits for the runner (here 1 s to go)
+    rather than refusing because it has not exited yet."""
+    _install_runner(tmp_path, STUBBORN_RUNNER)
+    job = client.post("/api/workflow/run", json={}).json()["job_id"]
+    pid_file = Path(opened["output_dir"], "child.pid")
+    deadline = time.time() + 10
+    while not pid_file.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert client.post("/api/workflow/close").status_code == 409
+    assert client.post(f"/api/workflow/{job}/cancel").json() == {"cancelled": True}
+    assert client.post("/api/workflow/close").json() == {"loaded": False}
+
+
 def test_a_workflow_waits_for_a_step_a_tab_is_running(client, opened, tmp_path, monkeypatch):
     """A UQ (or sensitivity, emulation, reduction) run from its tab runs the study workflow's
     steps in a runner of its own: the workflow does not run them beside it."""
