@@ -4150,6 +4150,125 @@ def _finest_scored_obs_dt(obs_data_path) -> float | None:
     return finest
 
 
+def _prepared_working_dir(directory: str) -> str:
+    """The working dir an export prepares: an existing absolute folder, else a 422."""
+    path = os.path.abspath(os.path.expanduser((directory or "").strip()))
+    if not directory or not os.path.isdir(path):
+        raise HTTPException(status_code=422, detail=f"{directory!r} is not a folder.")
+    return path
+
+
+def _runs_in_use(directory: str) -> dict[str, str]:
+    """``{folder: reason}``: the run folder each of the working dir's workflows uses, and
+    the open workflow's, which an export never deletes."""
+    used = {}
+    for found in study_workflow.list_workflows(directory):
+        folder = study_workflow.run_dir(found["path"], found["name"], directory)
+        used[folder] = f"workflow {found['name']} keeps its results here"
+    if workflow.output_dir:
+        used.setdefault(os.path.abspath(workflow.output_dir), "the open workflow's results")
+    return used
+
+
+def _busy_runs() -> list[str]:
+    """The kinds of run going now, which an export must not delete under."""
+    managers = {"workflow": workflow, "calibration": calibration, "sensitivity": sensitivity,
+                "UQ": uq, "emulator": emulator, "parameter reduction": param_reduction_jobs}
+    return [name for name, manager in managers.items() if getattr(manager, "busy", False)]
+
+
+def _zip_path(directory: str) -> str:
+    """``<study>_<yyyy-mm-dd>.zip`` beside the working dir, numbered if that name is taken."""
+    stem = f"{os.path.basename(directory.rstrip(os.sep))}_{time.strftime('%Y-%m-%d')}"
+    parent = os.path.dirname(directory.rstrip(os.sep))
+    path, n = os.path.join(parent, f"{stem}.zip"), 2
+    while os.path.exists(path):
+        path, n = os.path.join(parent, f"{stem}_{n}.zip"), n + 1
+    return path
+
+
+@app.get("/api/working-dir/export-plan")
+def working_dir_export_plan(dir: str = Query(...)) -> dict:
+    """The runs a working dir holds, for "Prepare working dir for export" (#399).
+
+    ``keep`` ticks the newest run that no workflow run holds, the runs inside it and every
+    locked run. ``zip_path`` is where the zip goes unless the user names another place.
+    """
+    directory = _prepared_working_dir(dir)
+    runs = working_dir.runs(directory, _runs_in_use(directory))
+    newest = next((run["id"] for run in runs if run["within"] is None), None)
+    keep = [run["id"] for run in runs
+            if run["locked"] or run["id"] == newest or (newest and run["within"] == newest)]
+    return {"dir": directory, "runs": runs, "keep": keep, "zip_path": _zip_path(directory),
+            "busy": _busy_runs()}
+
+
+#: What an export can leave out of its zip (libcuflynx's ``cuflynx_study.LEAVE_OUT``).
+LEAVE_OUT = ("nothing", "traces", "results")
+
+
+class PrepareExportRequest(BaseModel):
+    dir: str
+    #: The ids of the runs to keep; the rest that are not locked are deleted.
+    keep: list[str] = Field(default_factory=list)
+    #: Say what would be deleted and change nothing.
+    dry_run: bool = False
+    #: Where the zip goes; default ``<study>_<yyyy-mm-dd>.zip`` beside the working dir.
+    zip_path: str | None = None
+    #: What the zip leaves out: ``nothing``, ``traces`` (sweep and simulate steps' time
+    #: traces, which a rerun makes again) or ``results`` (every run: the inputs only).
+    leave_out: str = "traces"
+
+
+@app.post("/api/working-dir/prepare-export")
+def prepare_working_dir_export(req: PrepareExportRequest) -> dict:
+    """Delete the runs not kept, with the input versions only they used, then zip the
+    working dir (#399). A dry run says what would go and the bytes it frees.
+
+    Refused (409) while any run is going, since a run writes into the working dir.
+    """
+    directory = _prepared_working_dir(req.dir)
+    if req.leave_out not in LEAVE_OUT:
+        raise HTTPException(status_code=422,
+                            detail=f"leave_out is one of {', '.join(LEAVE_OUT)}.")
+    in_use = _runs_in_use(directory)
+    try:
+        if req.dry_run:
+            return {"deleted": working_dir.prune(directory, req.keep, in_use, dry_run=True)}
+        busy = _busy_runs()
+        if busy:
+            raise HTTPException(status_code=409, detail=(
+                f"A {busy[0]} run is going: prepare the export once it has finished."))
+        zip_path = os.path.abspath(os.path.expanduser(req.zip_path or _zip_path(directory)))
+        if not zip_path.endswith(".zip"):
+            zip_path += ".zip"
+        if os.path.normpath(zip_path).startswith(directory.rstrip(os.sep) + os.sep):
+            raise HTTPException(status_code=422,
+                                detail="Save the zip outside the working dir it holds.")
+        if not os.path.isdir(os.path.dirname(zip_path)):
+            raise HTTPException(status_code=422,
+                                detail=f"{os.path.dirname(zip_path)} is not a folder.")
+        deleted = working_dir.prune(directory, req.keep, in_use)
+        left_behind = working_dir.export(directory, zip_path, req.leave_out)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"deleted": deleted, "zip": zip_path, "left_behind": left_behind}
+
+
+class RevealRequest(BaseModel):
+    path: str
+
+
+@app.post("/api/reveal")
+def reveal_file(req: RevealRequest) -> dict:
+    """Show a file the app wrote (an export's zip) in the platform's file manager."""
+    if not os.path.isfile(req.path):
+        raise HTTPException(status_code=404, detail=f"{req.path} is not a file.")
+    return editor_launch.reveal(req.path)
+
+
 @app.post("/api/working-dir/study")
 def open_study_from_outputs(req: OpenStudyRequest) -> dict:
     """Load the model, obs_data and params_for_id a finished run was made from.

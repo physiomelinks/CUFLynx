@@ -102,6 +102,19 @@ relative to the folder it is in. So the folder is the whole study:
 zip -r BVC_RAAS6.zip BVC_RAAS6/
 ```
 
+Or press **Prepare working dir for export** under Exports in the import panel. It lists the
+runs in the working dir, with the newest ticked. Runs a workflow still needs are always kept
+and say why: a step a later step takes from or whose values the target takes, and the folder
+a workflow keeps its results in. Untick the runs you don't want to send. They are
+**permanently deleted** from the working dir, with the input versions only they used, and the
+dialog shows how much space that frees before you confirm. Older packed copies of a workflow
+that nothing names any more go too. Choose what the zip holds: every result; results without
+the sweep and simulate steps' time traces (the default, usually a fraction of the size: those
+steps read as not run until the recipient reruns them); or the inputs only. What the zip leaves
+out stays in your working dir. It then writes
+`<study>_<yyyy-mm-dd>.zip` beside the working dir, or where you say, and offers to show it in
+its folder.
+
 Whoever receives it opens it in CUFLynx in any of three ways:
 
 - **drop the .zip** onto the import panel or anywhere on the page, or pick it with the
