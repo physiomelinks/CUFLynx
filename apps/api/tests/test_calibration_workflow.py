@@ -1870,6 +1870,28 @@ def test_run_whats_left_asks_ca_for_the_steps_not_run(client, opened, tmp_path, 
     assert "stale_only" not in calls[-1]
 
 
+@pytest.mark.parametrize("steps", [None, ["fit_a", "rest"]])
+def test_a_run_asks_ca_for_no_calibration_figures(tmp_path, monkeypatch, steps):
+    """The app draws the fits, and figures saved by every run fill the working dir. A
+    libcuflynx without the option is called without it."""
+    import workflow_runner
+
+    calls = []
+
+    def current(source, *, trace_plots=True, **kw):
+        calls.append(trace_plots)
+
+    def older(source, *, output_dir, module_library_dirs, progress, only=None, from_step=None):
+        calls.append("older")
+
+    monkeypatch.setattr(workflow_runner, "ensure_ca_path", lambda: None)
+    config = {"workflow": "w.json", "output_dir": str(tmp_path), "run_steps": steps}
+    for engine, expected in ((current, False), (older, "older")):
+        calls.clear()
+        monkeypatch.setattr(workflow_runner, "ca_from", lambda *names, engine=engine: engine)
+        workflow_runner.run(config)
+        assert calls == [expected] * len(steps or [None])
+
 
 def test_target_modules_need_an_open_workflow(client):
     r = client.get("/api/workflow/target_modules")
