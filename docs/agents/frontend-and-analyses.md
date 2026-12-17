@@ -115,7 +115,12 @@ menu: it is the kind of the step selected (`stepTab`: the box clicked, `onPickWo
 else the step or draft a panel Run makes), and with none it says to select one. A click on a
 box of a kind a panel makes, opening a step (`onOpenWorkflowStep`) and the details' "Change its
 settings" (`onSelectWorkflowStep`) all load it once and mark it "Editing" with its panel filled
-with its settings (`editWorkflowStep`), so a panel Run changes that step; a step that has run is
+with its settings (`editWorkflowStep`). That panel's Run is then a
+split button (`RunSplitButton.vue`, `panelStepProps`): "Run only <step>" and the Workflow
+view's runs, each writing the panel's settings to the step first (`writeStepSettings`, a
+configure_only start) and then running the workflow (`runOpenStep`); the Workflow view's
+own Run also writes them first when they changed since the panel was filled (`noteFilled`,
+`onRunWorkflow`), and a refused write runs nothing. A step that has run is
 held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output
 plots' Simulate is pressed, which shows its saved results meanwhile. A workflow loaded does
 not open the column by itself: a tab's run makes and reloads the study workflow, and someone
