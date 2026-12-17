@@ -825,7 +825,17 @@ export function useWorkflow(options = {}) {
   const removePythonDerivation = (name) => layoutEdit(() => removeWorkflowPythonDerivation(name))
   const combine = (form) => layoutEdit(() => combineWorkflowSteps(form))
   /** Make a Fit calibrations together box one shared fit step; '' when done, else why not. */
-  const makeSharedFit = (form) => layoutEdit(() => makeSharedFitStep(form))
+  async function makeSharedFit(form) {
+    const ids = () => (described.value?.workflow?.steps ?? []).map((s) => s.id)
+    const before = ids()
+    const why = await layoutEdit(() => makeSharedFitStep(form))
+    if (why) return why
+    // the calibrations are steps no longer: none stays selected, or is what a run changes
+    const gone = before.filter((id) => !ids().includes(id))
+    if (gone.includes(selected.value)) selected.value = null
+    if (target.value.mode === 'edit' && gone.includes(target.value.step)) useDefault()
+    return ''
+  }
   /** Save a shared fit step's ties and optimiser; '' when done, else the server's reason. */
   const saveSharedFit = (form) => layoutEdit(() => saveSharedFitStep(form))
   const makeFigure = (form) => layoutEdit(() => makeWorkflowFigure(form))
