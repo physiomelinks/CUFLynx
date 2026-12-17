@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('../lib/api', () => ({
+  updateWorkflowFromArchive: vi.fn(),
   getWorkflow: vi.fn(),
   loadWorkflow: vi.fn(),
   newWorkflowFile: vi.fn(),
@@ -49,6 +50,7 @@ import {
   openWorkflowView,
   runWorkflow,
   saveWorkflowStepInput,
+  updateWorkflowFromArchive,
 } from '../lib/api'
 import {
   openingName,
@@ -334,6 +336,26 @@ describe('openingName', () => {
 })
 
 describe('useWorkflow', () => {
+  it('updates the workflow an archive was sent from, then opens it and says what it did (#640)', async () => {
+    const report = { origin: '/w/wf.json', written: ['/w/a.json'], added: [], conflicts: [], backup: '/w/b' }
+    updateWorkflowFromArchive.mockResolvedValueOnce(report)
+    loadWorkflow.mockResolvedValueOnce(DESCRIBED)
+    const wf = useWorkflow()
+    wf.offered.value = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json',
+      origin: { path: '/w/wf.json', name: 'wf.json' } }
+    await wf.updateFromOffered('/w')
+    expect(updateWorkflowFromArchive).toHaveBeenCalledWith('/up/calibration_workflow.json', '/w')
+    expect(loadWorkflow).toHaveBeenLastCalledWith({ path: '/w/wf.json', runDir: '', workingDir: '/w' })
+    expect(wf.offered.value).toBe(null)
+    expect(wf.updated.value).toEqual(report)
+
+    // a refusal is the store's error, and nothing is opened
+    updateWorkflowFromArchive.mockRejectedValueOnce(new Error('not in the working dir'))
+    wf.offered.value = { path: '/up/calibration_workflow.json', origin: { path: '/x', name: 'x' } }
+    expect(await wf.updateFromOffered('/w')).toBe(null)
+    expect(wf.error.value).toContain('not in the working dir')
+  })
+
   it('says which workflow is opening while it opens, and nothing once it has', async () => {
     let answer
     loadWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
