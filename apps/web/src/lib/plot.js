@@ -5,6 +5,7 @@ import {
   SEPARATE_VS_SUBEXP,
   subexpInput,
 } from '@physiomelinks/protocol-kit'
+import { fmtSigFigs } from './format'
 
 // The separate_vs_* plot types and the input their charts are drawn against are
 // protocol-kit's, so the editor and the plots read a document alike.
@@ -53,6 +54,12 @@ const TIME_NAMES = new Set(['time', 't'])
 
 function color(i) {
   return PALETTE[i % PALETTE.length]
+}
+
+/** A #rrggbb colour as rgba with opacity `a`. */
+export function withAlpha(hex, a) {
+  const n = parseInt(hex.slice(1), 16)
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`
 }
 
 /** Blend a #rrggbb colour toward white by t in [0, 1] (0 = base, 1 = white). */
@@ -272,7 +279,7 @@ export function derivePlotVariables(obsData) {
  * waveform, offset to the sub-experiment start.
  * Returns [{ qname, label, time, values }].
  */
-export function controlledSeries(protocolInfo, expIdx) {
+export function controlledSeries(protocolInfo, expIdx, x0 = 0) {
   if (!protocolInfo) return []
   const ptc = protocolInfo.params_to_change ?? {}
   const traces = protocolInfo.protocol_traces ?? {}
@@ -280,7 +287,7 @@ export function controlledSeries(protocolInfo, expIdx) {
   const durations = (protocolInfo.sim_times ?? [])[expIdx] ?? []
 
   const starts = []
-  let acc = 0
+  let acc = x0
   for (const d of durations) {
     starts.push(acc)
     acc += d
@@ -321,6 +328,137 @@ export function controlledSeries(protocolInfo, expIdx) {
   return out
 }
 
+// --- slide-35 trace plots (T-1065). The same rules as libcuflynx's static trace
+// plots (param_id/plot_outputs.py, T-1070), so the app, the paper and the tutorial
+// show one picture. Change them together.
+
+/** A std at or above this is a placeholder (e.g. sigma 1e15): the target is not fitted. */
+export const PLACEHOLDER_STD = 1e10
+
+/** Whether `item`'s std is a placeholder: then no band and no measurement is drawn. */
+export function isPlaceholderStd(item) {
+  return Number(item?.std) >= PLACEHOLDER_STD
+}
+
+/** Whether `item` is fitted: not when its weight is 0 or its std a placeholder. */
+export function isFitted(item) {
+  return Number(item?.weight ?? 1) !== 0 && !isPlaceholderStd(item)
+}
+
+/** A target's source: its `data_reference` before ';', or ''. */
+export function targetSource(item) {
+  return String(item?.data_reference ?? '').split(';')[0].trim()
+}
+
+/** "<experiment label> against <sources>", the label alone when no target has a source. */
+export function dataTitle(label, items) {
+  const sources = [...new Set((items ?? []).map(targetSource).filter(Boolean))]
+  return sources.length ? `${label} against ${sources.join('; ')}` : label
+}
+
+const varName = (qname) => String(qname).split('/').pop()
+const unitOf = (units, qname) => {
+  const u = (units?.[qname] ?? '').trim()
+  return u && u !== 'dimensionless' ? ` ${u}` : ''
+}
+const valueText = (v) => (typeof v === 'string' ? v : fmtSigFigs(v, 3))
+
+/** Experiment `expIdx`'s sub-experiment start times from `x0`, and its end. */
+function subexpStarts(protocolInfo, expIdx, x0) {
+  const durations = ((protocolInfo?.sim_times ?? [])[expIdx] ?? []).map(Number)
+  const starts = []
+  let acc = x0
+  for (const d of durations) {
+    starts.push(acc)
+    acc += d
+  }
+  return { durations, starts, end: acc }
+}
+
+/** The params_to_change rows of experiment `expIdx`: `[[qname, values per sub-experiment]]`. */
+function inputRows(protocolInfo, expIdx) {
+  return Object.entries(protocolInfo?.params_to_change ?? {})
+    .map(([qname, m]) => [qname, Array.isArray(m) ? m[expIdx] : undefined])
+    .filter(([, v]) => Array.isArray(v) && v.length)
+}
+
+const varies = (values) => values.some((v) => v !== values[0])
+
+/**
+ * The label of sub-experiment `k`: `protocol_info.subexperiment_labels[expIdx][k]`
+ * when given; else the inputs that vary over the experiment and are not 0 in `k`
+ * ("<var> <value> <unit>", a named trace or shape as "<var>: <name>"), else "rest".
+ */
+export function phaseLabel(protocolInfo, expIdx, k, units = {}) {
+  const given = (protocolInfo?.subexperiment_labels ?? [])[expIdx]?.[k]
+  if (typeof given === 'string' && given.trim()) return given.trim()
+  const parts = []
+  for (const [qname, values] of inputRows(protocolInfo, expIdx)) {
+    const v = values[k]
+    if (!varies(values) || v === 0 || v == null) continue
+    parts.push(typeof v === 'string' ? `${varName(qname)}: ${v}` : `${varName(qname)} ${valueText(v)}${unitOf(units, qname)}`)
+  }
+  return parts.length ? parts.join(', ') : 'rest'
+}
+
+/**
+ * Experiment `expIdx`'s phases on a time axis starting at `x0`: one per
+ * sub-experiment, neighbours with the same label merged, every other one shaded
+ * from the first. `[{ lo, hi, label, shaded }]`; none for a single sub-experiment.
+ */
+export function phaseSpans(protocolInfo, expIdx, { units = {}, x0 = 0 } = {}) {
+  const { durations, starts } = subexpStarts(protocolInfo, expIdx, x0)
+  if (durations.length < 2 || !durations.every((d) => Number.isFinite(d) && d > 0)) return []
+  const spans = []
+  durations.forEach((d, k) => {
+    const label = phaseLabel(protocolInfo, expIdx, k, units)
+    const last = spans[spans.length - 1]
+    if (last && last.label === label) last.hi = starts[k] + d
+    else spans.push({ lo: starts[k], hi: starts[k] + d, label })
+  })
+  return spans.length < 2 ? [] : spans.map((s, i) => ({ ...s, shaded: i % 2 === 0 }))
+}
+
+/** Phase labels are drawn only on phases at least this fraction of the axis wide. */
+export const PHASE_LABEL_MIN_FRAC = 0.08
+
+/** Whether a phase `phasePx` wide on an axis `axisPx` wide shows a label `textPx` wide: when the phase is wide enough and the whole label fits. */
+export function phaseLabelShown(phasePx, axisPx, textPx) {
+  return phasePx >= PHASE_LABEL_MIN_FRAC * axisPx && textPx <= phasePx - 4
+}
+
+/**
+ * One line naming experiment `expIdx`'s controlled inputs, those that change
+ * first: "<var> a → b <unit> at t = x" for up to three values in turn, "<var>
+ * N steps, min–max <unit>" beyond (N changes), "<var> v <unit>" when held, and
+ * "<var>: a → b" for a named trace or shape.
+ */
+export function controlledSummary(protocolInfo, expIdx, { units = {}, x0 = 0 } = {}) {
+  const { starts } = subexpStarts(protocolInfo, expIdx, x0)
+  const rows = inputRows(protocolInfo, expIdx)
+  const held = ([qname, values]) => {
+    const unit = unitOf(units, qname)
+    return typeof values[0] === 'string' ? `${varName(qname)}: ${values[0]}` : `${varName(qname)} ${valueText(values[0])}${unit}`
+  }
+  const changing = ([qname, values]) => {
+    const name = varName(qname)
+    const unit = unitOf(units, qname)
+    if (values.some((v) => typeof v === 'string')) return `${name}: ${[...new Set(values.map(String))].join(' → ')}`
+    const changes = values.map((v, k) => [v, starts[k] ?? x0]).filter(([v], k) => k === 0 || v !== values[k - 1])
+    if (changes.length <= 3) {
+      const times = changes.slice(1).map(([, t]) => fmtSigFigs(t, 3)).join(', ')
+      return `${name} ${changes.map(([v]) => valueText(v)).join(' → ')}${unit} at t = ${times}`
+    }
+    const nums = values.filter((v) => typeof v === 'number')
+    const range = nums.length ? `, ${valueText(Math.min(...nums))}–${valueText(Math.max(...nums))}${unit}` : ''
+    return `${name} ${changes.length - 1} steps${range}`
+  }
+  const heldRows = rows.filter(([, v]) => !varies(v))
+  const parts = rows.filter(([, v]) => varies(v)).map(changing)
+  if (heldRows.length) parts.push(`held: ${heldRows.map(held).join(', ')}`)
+  return parts.join('; ')
+}
+
 /**
  * Plot cells for user-added ("Add plot") outputs scoped to one experiment
  * group. Each entry of `extraPlots` is { id, groupKey, qname, xqname, label };
@@ -345,7 +483,6 @@ export function buildExtraPlotCells(extraPlots, groupKey, time, outputs, units) 
       // against its own x rather than dropped (#150).
       xqname: p.xqname ?? null,
       yUnit: unitForVars(units, [p.qname]),
-      controlled: false,
       removeId: p.id,
       simResult: {
         time,
@@ -759,14 +896,15 @@ function points({ label, op, role, kind, color: c, data, style }) {
   }
 }
 
-function refLine({ name, op, role, dashed, dotted, kind, color: c, data }) {
+function refLine({ name, op, role, dashed, dotted, kind, color: c, data, note = '', band = false }) {
   return {
     label: `${name} (${role}${op ? ' ' + op : ''})`,
     mathLabel: name,
-    suffix: `${role}${op ? ' ' + op : ''}`,
+    suffix: `${role}${op ? ' ' + op : ''}${note ? ', ' + note : ''}`,
     // Three distinguishable styles for the three things a feature can be:
-    // solid = the model, dashed = the measurement, dotted = the emulator.
-    legendStyle: dotted ? 'dot' : dashed ? 'dash' : 'line',
+    // solid = the model, dashed = the measurement, dotted = the emulator;
+    // a measurement drawn with its ±1 std band shows the band.
+    legendStyle: band ? 'band' : dotted ? 'dot' : dashed ? 'dash' : 'line',
     kind,
     data,
     borderColor: c,
@@ -975,15 +1113,22 @@ export function buildChartData(simResult, options = {}) {
     const series = windowed.values
     const model = modelValueOf(item)
     const feature = model != null ? { value: model, at: null } : computeFeature(op, windowed.time, series)
+    // A placeholder std (sigma 1e15) marks a value nobody measured: no band, no line.
+    const measured = !isPlaceholderStd(item)
+    const note = [targetSource(item), isFitted(item) ? 'fitted' : 'not fitted']
+      .filter(Boolean)
+      .join(', ')
 
     if (overlayPlotType(item) === 'vertical') {
       const vline = (x) => [
         { x, y: yMin },
         { x, y: yMax },
       ]
-      datasets.push(
-        refLine({ name, op, role: 'obs', dashed: true, kind: 'obs-vertical', color: c, data: vline(item.value) }),
-      )
+      if (measured) {
+        datasets.push(
+          refLine({ name, op, role: 'obs', dashed: true, kind: 'obs-vertical', color: c, data: vline(item.value), note }),
+        )
+      }
       if (feature) {
         datasets.push(
           refLine({ name, op, role: 'calc', dashed: false, kind: 'calc-vertical', color: c, data: vline(feature.value) }),
@@ -1003,9 +1148,28 @@ export function buildChartData(simResult, options = {}) {
         expY = base + item.value
         calcY = feature ? base + feature.value : null
       }
-      datasets.push(
-        refLine({ name, op, role: 'obs', dashed: true, kind: 'obs-constant', color: c, data: hline(expY) }),
-      )
+      const std = Number(item.std)
+      const band = measured && Number.isFinite(std) && std > 0
+      if (band) {
+        // ±1 std over the target's window: a lower edge, then the upper filled down to it.
+        const edge = (y, fill) => ({
+          label: '',
+          kind: 'obs-band',
+          decoration: true,
+          data: hline(y),
+          borderWidth: 0,
+          borderColor: 'transparent',
+          backgroundColor: withAlpha(c, isFitted(item) ? 0.2 : 0.08),
+          pointRadius: 0,
+          ...(fill ? { fill: '-1' } : {}),
+        })
+        datasets.push(edge(expY - std, false), edge(expY + std, true))
+      }
+      if (measured) {
+        datasets.push(
+          refLine({ name, op, role: 'obs', dashed: true, kind: 'obs-constant', color: c, data: hline(expY), note, band }),
+        )
+      }
       if (calcY != null) {
         datasets.push(
           refLine({ name, op, role: 'calc', dashed: false, kind: 'calc-constant', color: c, data: hline(calcY) }),
