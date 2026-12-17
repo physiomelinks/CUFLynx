@@ -59,6 +59,7 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 - That chart is the plot_type `pooled`: every item of one label (`item_name_for_plotting`) on one chart, whatever its experiment, against the protocol input that varies between them (or the one `plot_vs` names), with one colour per value of any other input that varies, and no lines. An input an item leaves to the model is drawn at the model's value and marked so. `pooled_vs_exp_name` draws the same against the experiments. A constant with no plot_type is pooled when its unit isn't its trace's or another constant has its label, as in libcuflynx's own figures, and the obs_data editor names that default. (#528, #543, #557)
 - `plot_type` may be a list, so one item is drawn on its trace and on its pooled chart. (#557)
 - The plot_type `vertical_from_subexp_start` draws a time measured from its sub-experiment's start as a vertical line at that time. (#557)
+- In the obs_data editor, a user operation's kwarg set to another item, such as a ratio's denominator, shows that item's name, and constants share a row only when they are drawn pooled, so a pre and a post value have a row each (protocol-kit 0.6.6). The 3-compartment multi-sub-experiment fixture draws its post max pooled. (#604)
 - `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
