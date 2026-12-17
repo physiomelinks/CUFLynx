@@ -3807,6 +3807,9 @@ class StudyManifestRequest(BaseModel):
     #: browser drop carries only the contents, and the manifest's own ``study_dir`` is
     #: what says where the study is then.
     path: str | None = None
+    #: The current working dir, opened when the manifest records no ``study_dir`` and this
+    #: folder holds it.
+    working_dir: str | None = None
 
 
 @app.post("/api/working-dir/manifest")
@@ -3826,7 +3829,8 @@ def open_study_manifest(req: StudyManifestRequest) -> dict:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=f"not JSON: {exc}") from exc
     try:
-        return study_manifest.study_location(raw, req.path, "the dropped study manifest")
+        return study_manifest.study_location(raw, req.path, "the dropped study manifest",
+                                             _working_dir_arg(req.working_dir))
     except study_manifest.ManifestError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

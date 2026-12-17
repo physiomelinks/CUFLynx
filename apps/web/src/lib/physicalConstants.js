@@ -19,7 +19,7 @@ export const CONSTANTS = [
   { key: 'k_B', label: 'Boltzmann constant', value: 1.380649e-23, units: 'J/K', exact: true,
     names: /^(k_?b|boltzmann(_?const(ant)?)?)$/i },
   { key: 'N_A', label: 'Avogadro constant', value: 6.02214076e23, units: '1/mol', exact: true,
-    names: /^(n_?a|avogadro(_?const(ant)?)?)$/i },
+    names: /^(n_?(a|avo|avogadro)|avogadro(_?const(ant)?)?)$/i },
   { key: 'e', label: 'elementary charge', value: 1.602176634e-19, units: 'C', exact: true,
     names: /^(e|q|q_?e|e_?charge|elementary_?charge)$/i },
   { key: 'h', label: 'Planck constant', value: 6.62607015e-34, units: 'J·s', exact: true,
