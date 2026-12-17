@@ -876,6 +876,49 @@ export async function extractWorkingDirZip(token, dest, overwrite = false) {
   return data
 }
 
+/**
+ * The runs a working dir holds, for preparing it for export (#399).
+ *
+ * @param {string} dir - The working dir.
+ * @returns {Promise<{dir: string, runs: Object[], keep: string[], zip_path: string, busy: string[]}>}
+ *   Each run's id, kind, label, time, size, holding workflow and lock; the runs ticked by default.
+ */
+export async function getExportPlan(dir) {
+  const { data } = await axios.get(url('/api/working-dir/export-plan'), { params: { dir } })
+  return data
+}
+
+/**
+ * Delete the runs not kept, with the input versions only they used, then zip the working dir.
+ *
+ * @param {string} dir - The working dir.
+ * @param {string[]} keep - The ids of the runs to keep.
+ * @param {{dryRun?: boolean, zipPath?: string, leaveOut?: string}} [options] - Only say what would go;
+ *   where the zip goes; what it leaves out: 'nothing', 'traces' (sweep and simulate steps) or 'results'.
+ * @returns {Promise<{deleted: {runs: string[], inputs: string[], bytes: number}, zip?: string}>}
+ */
+export async function prepareExport(dir, keep, { dryRun = false, zipPath = null, leaveOut = 'traces' } = {}) {
+  const { data } = await axios.post(url('/api/working-dir/prepare-export'), {
+    dir,
+    keep,
+    dry_run: dryRun,
+    zip_path: zipPath || null,
+    leave_out: leaveOut,
+  })
+  return data
+}
+
+/**
+ * Show a file in the platform's file manager.
+ *
+ * @param {string} path - The file.
+ * @returns {Promise<{opened: boolean, reason: string}>}
+ */
+export async function revealFile(path) {
+  const { data } = await axios.post(url('/api/reveal'), { path })
+  return data
+}
+
 // `workflow`: which of the folder's workflows to open, when it has several.
 export async function loadWorkingDir(dir, filePrefix, runDir, workflow) {
   const params = new URLSearchParams({ dir })
@@ -1095,6 +1138,25 @@ export async function calibrateWorkflowValue({ name, min, max, step = null, mode
   return data
 }
 
+/**
+ * Set a shared fit step's ties and optimiser, checked by CA.
+ *
+ * @param {Object} form - {stepId, tie: [[target name]], paramIdMethod, optimiserOptions}.
+ * @returns {Promise<Object>} The described workflow.
+ */
+export async function saveSharedFitStep({ stepId, tie, paramIdMethod = null, optimiserOptions = {} }) {
+  const { data } = await axios.post(url('/api/workflow/shared_fit'), {
+    step_id: stepId, tie, param_id_method: paramIdMethod, optimiser_options: optimiserOptions })
+  return data
+}
+
+/** Make a Fit calibrations together box one shared fit step, the calibrations drawn into it its
+ * parts, with no ties yet (saveSharedFitStep sets them). */
+export async function makeSharedFitStep({ draft }) {
+  const { data } = await axios.post(url('/api/workflow/shared_fit/make'), { draft })
+  return data
+}
+
 /** Make a Choose a parameter set by cost box a combine step of the steps drawn into it
  * (CA's combine.method: best_fit or mean). */
 export async function combineWorkflowSteps({ draft, method = 'best_fit' }) {
@@ -1290,7 +1352,7 @@ export async function followWorkingDir(workingDir) {
  * dropped .omex gives, plus `workflow_view` (fixed values, own results, what it waits for).
  */
 /** Load one tab of the workflow; an external Python model is kept in `workingDir`. */
-export async function openWorkflowView(view, workingDir = '', { inputs = true, inputsFrom = '' } = {}) {
+export async function openWorkflowView(view, workingDir = '', { inputs = true, inputsFrom = '', module = null } = {}) {
   const { data } = await axios.post(url('/api/workflow/view'), {
     view,
     config_outputs_dir: workingDir,
@@ -1298,6 +1360,8 @@ export async function openWorkflowView(view, workingDir = '', { inputs = true, i
     ...(inputs ? {} : { inputs: false }),
     // a step run on the target: the target's model with this step's obs_data and params_for_id
     ...(inputsFrom ? { inputs_from: inputsFrom } : {}),
+    // a library module no step uses yet: its model alone, as a new step on it runs it (#649)
+    ...(module ? { module } : {}),
   })
   return data
 }

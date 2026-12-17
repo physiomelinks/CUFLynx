@@ -18,7 +18,8 @@
 export const LINK_LABELS = { fixed_from: 'fixed values', priors_from: 'a prior',
   start_from: 'a start point', result_from: 'the point it is analysed at',
   emulator_from: 'its emulator', sensitivity_from: 'its sensitivity indices',
-  params_for_id_from: 'the parameters it chose', combine_from: 'a parameter set to choose from' }
+  params_for_id_from: 'the parameters it chose', combine_from: 'a parameter set to choose from',
+  parts: 'a part of one shared fit' }
 
 /** CA's step kind each left tab's panel makes, by the tab's id. */
 export const PANEL_KINDS = {
@@ -115,11 +116,11 @@ const REF_KEYS = ['result_from', 'start_from', 'sensitivity_from', 'emulator_fro
 /** A `fixed_from` that names every earlier step whose values reach the target (CA #856). */
 export const FIXED_FROM_ALL = 'all'
 // CA's VALUE_KINDS: the kinds whose values pass on to later steps and reach the target
-const VALUE_KINDS = ['calibration', 'set', 'combine']
+const VALUE_KINDS = ['calibration', 'set', 'combine', 'shared_fit']
 
 /**
  * The ids `"fixed_from": "all"` names for `step` among the workflow file's `steps`, as CA
- * reads it: every calibration, set and combine step listed before it, not a point step, nor
+ * reads it: every calibration, set, combine and shared fit step listed before it, not a point step, nor
  * one an earlier combine step takes in. New boxes on the chart (`draft`) are not steps yet.
  */
 export function fixedFromAll(step, steps) {
@@ -312,7 +313,7 @@ export function stepsAfterTarget(steps, pending = []) {
   const byId = Object.fromEntries(steps.map((s) => [s.id, s]))
   const sources = (s) => [...(s.draft ? [] : referencesOf(s, steps).map(([, id]) => id)),
     ...pending.filter((l) => l.target === s.id).map((l) => l.source)].filter((id) => id in byId)
-  const isMerged = (s) => !s.draft && (['calibration', 'combine'].includes(kindOf(s))
+  const isMerged = (s) => !s.draft && (['calibration', 'combine', 'shared_fit'].includes(kindOf(s))
     || (kindOf(s) === 'set' && !s.point))
   const before = new Set()
   const todo = steps.filter(isMerged)
@@ -391,7 +392,8 @@ const ACTION_KINDS = ['set', 'combine', 'figure']
  * {key: {sources, users}}): the keys whose sources include the source's kind and whose users
  * include the target's. An action box is the kind of step it makes; any other new step (a
  * draft) has no kind yet, so any key a panel run's step can take. A prior comes only from a
- * uq step or a calibration with `store_distribution`, as CA requires.
+ * uq step or a calibration with `store_distribution`, as CA requires. An arrow into a Fit
+ * calibrations together box makes its source a part of the shared fit, and nothing else does.
  */
 export function linkChoices(linkKinds, source, target) {
   return kindChoices(linkKinds, source, target)
@@ -412,7 +414,9 @@ function storesPointOnly(step) {
 function kindChoices(linkKinds, source, target) {
   const kind = (s) => (s?.draft ? (s.action ?? null) : s ? kindOf(s) : null)
   const actionOnly = (k) => k.users.length && k.users.every((u) => ACTION_KINDS.includes(u))
+  const makesSharedFit = !!target?.draft && target.action === 'shared_fit'
   return Object.entries(linkKinds ?? {})
+    .filter(([key]) => (key === 'parts') === makesSharedFit)
     .filter(([, k]) => !kind(source) || k.sources.includes(kind(source)))
     .filter(([, k]) => (kind(target) ? !k.users.length || k.users.includes(kind(target))
       : !actionOnly(k)))

@@ -95,13 +95,13 @@ const HEAD_H = 24
 const KEY_WORDS = { result_from: 'at fit', start_from: 'start', fixed_from: 'fixed',
   priors_from: 'prior', scale_from: 'scale', emulator_from: 'emulator', emulator_dir: 'emulator',
   sensitivity_from: 'ranks', params_for_id_from: 'params', on_target: 'merged', reads: 'reads',
-  given: 'given', combine_from: 'combined' }
+  given: 'given', combine_from: 'combined', parts: 'part' }
 // the keys an arrow drawn on the chart can be, so the ones that can be changed there
 const DRAWN = ['fixed_from', 'priors_from', 'start_from', 'result_from', 'emulator_from',
-  'sensitivity_from', 'params_for_id_from', 'combine_from']
+  'sensitivity_from', 'params_for_id_from', 'combine_from', 'parts']
 const LONG_WORDS = { ...SOURCE_WORDS, start_from: 'starts at', fixed_from: 'fixed from',
   priors_from: 'priors from', scale_from: 'scales', emulator_dir: 'on the emulator of',
-  combine_from: 'combined into' }
+  combine_from: 'combined into', parts: 'becomes a part of' }
 
 /** A reduction chosen by hand (CA's manual method): its parameters are named, not ranked. */
 function byHand(step) {
@@ -117,7 +117,7 @@ function kindOf(step) {
 /** What set a box's values, for its colour and tag: as CA's provenance names them. */
 function classOf(step) {
   const kind = kindOf(step)
-  if (kind === 'calibration' || kind === 'combine') return 'cal'
+  if (['calibration', 'combine', 'shared_fit'].includes(kind)) return 'cal'
   if (kind === 'set') return 'hand'
   if (byHand(step)) return 'chosen'
   if (kind === 'emulation') return 'surrogate'
@@ -129,7 +129,7 @@ function classOf(step) {
 function method(step) {
   const s = step.settings ?? {}
   const kind = kindOf(step)
-  if (kind === 'calibration') return s.param_id_method ?? ''
+  if (kind === 'calibration' || kind === 'shared_fit') return s.param_id_method ?? ''
   if (kind === 'sensitivity') return s.sa_options?.method ?? ''
   if (kind === 'uq') return s.UQ_options?.method ?? ''
   if (kind === 'identifiability') return s.ia_options?.method ?? ''
@@ -148,7 +148,14 @@ const COMBINE_WORDS = { best_fit: 'lowest cost', mean: 'mean' }
 
 const TAGS = { calibration: 'calibrated', set: 'set by hand', sensitivity: 'sensitivity',
   uq: 'uq', identifiability: 'identifiability', emulation: 'surrogate', reduction: 'reduction',
-  sweep: 'sweep', simulate: 'simulation', figure: 'figures', combine: 'chosen by cost' }
+  sweep: 'sweep', simulate: 'simulation', figure: 'figures', combine: 'chosen by cost',
+  shared_fit: 'calibrated · shared fit' }
+
+/** A shared fit part in words, for its chip's tooltip: its model and files. */
+function partWords(part) {
+  const model = part.model ? modelLabel(part.model, true) : 'the target'
+  return `${part.id}: ${model}; ${part.obs_data ?? '—'}, ${part.params_for_id ?? '—'}`
+}
 
 /** How many points CA's sweep_range gives (`[min, max]` and `{min, max}` default to 5). */
 function rangePoints(r) {
@@ -215,6 +222,11 @@ function line2(step) {
   }
   if (kind === 'figure') {
     return Object.entries(figureInputs(step)).map(([name, s]) => `${name} ← ${s.step}`).join(', ')
+  }
+  if (kind === 'shared_fit') {
+    // its parts are drawn as chips before these words
+    const n = (step.tie ?? []).length
+    return [n ? `${n} tied` : '', method(step)].filter(Boolean).join(' · ')
   }
   if (kind === 'combine') {
     const chosen = props.results[step.id]?.chosen_from
@@ -296,6 +308,7 @@ function draftWords(step) {
   if (step.draftModel) return [modelShort(step.draftModel), 'model box · click: choose what it does']
   if (step.action === 'set') return ['Set values by hand: click to give them', 'not set up · set by hand']
   if (step.action === 'combine') return ['Choose a parameter set by cost', 'not set up · draw calibrations to it']
+  if (step.action === 'shared_fit') return ['Fit calibrations together', 'not set up · draw calibrations to it']
   return ['New step: run a panel to make it', 'not run · its kind is what you run']
 }
 // the steps right of the target: run on it, or run after a fit and not merged (stepsAfterTarget)
@@ -312,7 +325,7 @@ const colOffset = computed(() => (hasModel.value ? (originsToModel.value ? 2 : 1
 const stepCols = computed(() => Math.max(0, ...Object.values(placed.value).map((p) => p.col + 1)))
 // the calibrated, combined and hand-set values that are merged into the target
 const merged = computed(() =>
-  mainSteps.value.filter((s) => ['calibration', 'combine'].includes(kindOf(s))
+  mainSteps.value.filter((s) => ['calibration', 'combine', 'shared_fit'].includes(kindOf(s))
     || (kindOf(s) === 'set' && !s.point)),
 )
 /**
@@ -518,7 +531,7 @@ const heads = computed(() => {
     if (hasTarget.value && col > targetCol.value) return { col, text: 'Outputs', tip: HEAD_TIPS.outputs }
     const words = [...new Set(byCol[col].map((c) => {
       const k = kindOf(stepById[c.id])
-      return k === 'draft' ? 'new step' : k
+      return k === 'draft' ? 'new step' : k.replaceAll('_', ' ')
     }))]
     const own = `Stage ${col - colOffset.value + 1} · ${words.join(', ')}`
     // a stage's name, by its column in the layout's numbering (every box of a drawn column has
@@ -1633,6 +1646,15 @@ onBeforeUnmount(closeMenu)
           <span class="wf-num">{{ cost(b.step) }}</span>
         </div>
         <div class="wf-row2">
+          <span v-if="kindOf(b.step) === 'shared_fit'" class="wf-parts" :data-testid="`workflow-parts-${b.step.id}`">
+            <span
+              v-for="p in b.step.parts ?? []"
+              :key="p.id"
+              class="wf-part"
+              :title="partWords(p)"
+              :data-testid="`workflow-part-${b.step.id}-${p.id}`"
+            >{{ p.id }}</span>
+          </span>
           <span class="wf-detail">{{ line2(b.step) }}</span>
           <span class="wf-num">{{ time(b.step) }}</span>
         </div>
@@ -2112,6 +2134,15 @@ onBeforeUnmount(closeMenu)
   letter-spacing: 0.06em;
   text-transform: uppercase;
   fill: var(--p-text-muted-color, #888);
+}
+.wf-parts { display: inline-flex; gap: 3px; min-width: 0; overflow: hidden; flex-shrink: 1; }
+.wf-part {
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  white-space: nowrap;
+  opacity: 0.85;
 }
 .wf-box {
   position: absolute;

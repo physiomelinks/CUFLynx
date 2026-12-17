@@ -2959,7 +2959,7 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.needsObsData).toBe(false)
   })
 
-  it("a box on a model no step uses starts without the study's obs_data and params_for_id (#647)", async () => {
+  it("a box on a library module no step uses opens it alone, without the study's obs_data and params_for_id", async () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await mountApp()
     const katp = { module_type: 'Katp_SS', version: 'Katp', parameterisation: 'Katp_SS' }
@@ -2972,7 +2972,8 @@ describe('analysis runs carry the protocol window', () => {
     wrapper.vm.loadedParamsFilename = 'enterocyte_params_for_id.json'
     openWorkflowView.mockClear()
     await wrapper.vm.onWorkflowDraftAction({ draft: 'new-1', model: katp, panel: 'calibration' })
-    expect(openWorkflowView).not.toHaveBeenCalled()
+    // the module's own model, alone (#649)
+    expect(openWorkflowView).toHaveBeenCalledWith('module', expect.anything(), { inputs: false, module: katp })
     expect(wrapper.vm.loadedObsFilename).toBe(null)
     expect(wrapper.vm.loadedParamsFilename).toBe(null)
     expect(wrapper.vm.needsObsData).toBe(true)
@@ -4560,7 +4561,14 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Sweep')
     expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
-      'A sweep step is set up in the workflow, not here.')
+      'A sweep step is set up in the workflow, not here.')    // a kind of two words is named in words
+    wrapper.vm.wf.described.value = { ...DESCRIBED, workflow: { ...DESCRIBED.workflow,
+      steps: [...DESCRIBED.workflow.steps, { id: 'both', kind: 'shared_fit', parts: [] }] } }
+    wrapper.vm.wf.editStep('both')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Shared fit')
+    expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
+      'A shared fit step is set up in the workflow, not here.')
   })
 
   it("a box clicked in the workflow is the tab's step: its panel, with its settings", async () => {

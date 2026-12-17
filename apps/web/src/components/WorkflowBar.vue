@@ -28,11 +28,18 @@ defineProps({
   level: { type: String, default: null },
   // The step the view is inside (its plots, progress and analysis), or null: at the chart.
   step: { type: String, default: null },
+  // A shared fit step's parts (the models it fits together) and the one open: each is its
+  // own model, with the values the shared fit gave it.
+  parts: { type: Array, default: () => [] },
+  part: { type: String, default: null },
+  // The shared fit's best cost, for the part chips' words.
+  sharedCost: { type: Number, default: null },
 })
 // enter: with no workflow loaded, to the chart (open or start one); leave: from there back
 // to the study; back: from inside a step to the chart; details: the step's details
 // (WorkflowStepDetail); close: close the loaded workflow
-const emit = defineEmits(['enter', 'leave', 'back', 'details', 'close'])
+// part: another part of the shared fit step open
+const emit = defineEmits(['enter', 'leave', 'back', 'details', 'close', 'part'])
 
 </script>
 
@@ -55,6 +62,25 @@ const emit = defineEmits(['enter', 'leave', 'back', 'details', 'close'])
       <template v-if="step">
         <span class="wf-crumb-sep" aria-hidden="true">›</span>
         <strong class="wf-crumb" data-testid="workflow-crumb-step">{{ step }}</strong>
+        <span v-if="parts.length" class="wf-parts" role="tablist" aria-label="The parts it fits together"
+              data-testid="workflow-crumb-parts">
+          <span class="wf-parts-label">parts</span>
+          <button
+            v-for="p in parts"
+            :key="p"
+            type="button"
+            role="tab"
+            class="wf-part"
+            :class="{ on: p === part }"
+            :aria-selected="p === part"
+            :title="`${p}'s model, data and outputs at the shared fit`"
+            :data-testid="`workflow-crumb-part-${p}`"
+            @click="p !== part && emit('part', p)"
+          >{{ p }}</button>
+          <span v-if="sharedCost != null" class="wf-parts-label" data-testid="workflow-crumb-shared-cost"
+                title="The cost the shared fit minimised: the mean over every part's observables">
+            shared fit cost {{ Number(sharedCost).toPrecision(4) }}</span>
+        </span>
         <button
           class="wf-details"
           type="button"
@@ -123,6 +149,18 @@ const emit = defineEmits(['enter', 'leave', 'back', 'details', 'close'])
   white-space: nowrap;
 }
 /* the root crumb inside a step: a link back to the chart */
+.wf-parts { display: inline-flex; align-items: center; gap: 0.25rem; }
+.wf-parts-label { color: var(--p-text-muted-color, #999); }
+.wf-part {
+  padding: 0.05rem 0.5rem;
+  border: 1px solid var(--p-content-border-color, #555);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.wf-part.on { border-color: var(--p-primary-color, #4f8cff); color: var(--p-primary-color, #4f8cff); font-weight: 600; }
 .wf-root-link {
   border-color: transparent;
   padding-left: 0;

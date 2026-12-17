@@ -1941,3 +1941,75 @@ def test_a_module_array_target_offers_each_module_version_it_uses(
         {"model": {"module_type": "lin_c", "version": "v1", "parameterisation": "default"},
          "instances": ["C"]},
     ]
+
+
+@pytest.mark.integration
+def test_a_library_module_no_step_uses_opens_alone_without_inputs(
+        client, requires_simulation, tmp_path):
+    """#649: a box on a module of the target with no step yet opens that module's model
+    alone, as a new step on it runs it, with no obs_data or params_for_id."""
+    try:
+        from ca_imports import ca_from
+
+        build = ca_from("external_testing.workflow_library", "build_workflow_library")
+    except ImportError:
+        pytest.skip("this circulatory_autogen has no calibration workflows (CA #541)")
+    paths = build(str(tmp_path / "library"))
+    assert client.post("/api/config", json={"module_library_dirs": [paths["modules"]]}
+                       ).status_code == 200
+    r = client.post("/api/workflow/load", json={"path": paths["chain_array"],
+                                                "config_outputs_dir": str(tmp_path / "out")})
+    assert r.status_code == 200, r.text
+    lin_a = {"module_type": "lin_a", "version": "v1", "parameterisation": "fit_a"}
+    r = client.post("/api/workflow/view", json={"view": "", "module": lin_a, "inputs": False})
+    assert r.status_code == 200, r.text
+    tab = r.json()
+    assert tab["workflow_view"]["kind"] == "module"
+    assert tab["workflow_view"]["model"] == lin_a
+    assert tab["workflow_view"]["obs_data_path"] is None
+    assert tab["workflow_view"]["params_for_id_path"] is None
+    assert tab["name"] == "lin_a · fit_a"
+    # one that cannot run alone (lin_c takes x_mod from another module) is refused with CA's reason
+    lin_c = {"module_type": "lin_c", "version": "v1", "parameterisation": "default"}
+    r = client.post("/api/workflow/view", json={"view": "", "module": lin_c})
+    assert r.status_code == 409 and "x_mod" in r.text
+
+
+def test_a_module_tab_needs_a_whole_library_module(tmp_path):
+    """A module's tab is named for its type, version and parameterisation, made safe for a
+    file name; a model without all three is refused."""
+    import workflow_manager as wm  # noqa: PLC0415
+
+    manager = wm.WorkflowManager()
+    name = manager.module_view({"module_type": "Katp_SS", "version": "Katp v2",
+                                "parameterisation": "Katp_SS"})
+    assert name == "module-Katp_SS-Katp_v2-Katp_SS"
+    assert manager.module_views[name] == {"module_type": "Katp_SS", "version": "Katp v2",
+                                          "parameterisation": "Katp_SS"}
+    with pytest.raises(wm.WorkflowError):
+        manager.module_view({"module_type": "Katp_SS"})
+
+
+def test_a_library_module_steps_inputs_name_its_constants_as_ca_does(tmp_path):
+    """#649: a module's generated model names a constant parameters/K_mod (globals
+    parameters_global/F); a step on the module names it mod/K (global/F)."""
+    import json as _json  # noqa: PLC0415
+    import workflow_manager as wm  # noqa: PLC0415
+
+    assert wm.module_step_name("parameters/K__ATP_mod") == "mod/K__ATP"
+    assert wm.module_step_name("parameters_global/F") == "global/F"
+    assert wm.module_step_name("mod/I_Katp") == "mod/I_Katp"
+    params = tmp_path / "p.json"
+    params.write_text(_json.dumps({"version": 1, "params": [
+        {"name": "parameters/alpha_mod", "targets": ["parameters/alpha_mod"], "min": 0, "max": 1}]}))
+    obs = tmp_path / "o.json"
+    obs.write_text(_json.dumps({"protocol_info": {"params_to_change": {
+        "parameters/ATP_conc_mod": [[1.0]]}}, "data_items": []}))
+    new_obs, new_params = wm.module_step_inputs(str(obs), str(params), str(tmp_path / "out"))
+    entry = _json.loads(Path(new_params).read_text())["params"][0]
+    assert entry["targets"] == ["mod/alpha"] and entry["name"] == "mod/alpha"
+    assert _json.loads(Path(new_obs).read_text())["protocol_info"]["params_to_change"] == {
+        "mod/ATP_conc": [[1.0]]}
+    # the study's own files are left as they were
+    assert "parameters/alpha_mod" in params.read_text()
+    assert wm.module_step_inputs(None, "None", str(tmp_path / "x")) == (None, "None")

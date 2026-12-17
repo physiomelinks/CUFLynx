@@ -24,6 +24,8 @@ import {
   removeWorkflowPythonDerivation,
   setWorkflowPythonDerivation,
   combineWorkflowSteps,
+  makeSharedFitStep,
+  saveSharedFitStep,
   makeWorkflowFigure,
   chooseWorkflowParameters,
   calibrateWorkflowReduction,
@@ -111,6 +113,9 @@ export function noViewReason(kind, fileStep) {
   if (kind === 'reduction') return 'a reduction has no model to show'
   if (kind === 'set') return 'a set step gives values to the target and has no model to show'
   if (kind === 'figure') return 'a figure step draws from other steps and has no model: its figures are in Analysis'
+  if (kind === 'uq' && fileStep && !fileStep.obs_data) {
+    return 'a uq step on a shared fit samples its parts together and has no model of its own: open its parts'
+  }
   if ((kind === 'sweep' || kind === 'simulate') && fileStep?.on_target) {
     return `a ${kind === 'sweep' ? 'sweep' : 'simulation'} on the target has no model of its own: open the target`
   }
@@ -819,6 +824,20 @@ export function useWorkflow(options = {}) {
   const setPythonDerivation = (form) => layoutEdit(() => setWorkflowPythonDerivation(form))
   const removePythonDerivation = (name) => layoutEdit(() => removeWorkflowPythonDerivation(name))
   const combine = (form) => layoutEdit(() => combineWorkflowSteps(form))
+  /** Make a Fit calibrations together box one shared fit step; '' when done, else why not. */
+  async function makeSharedFit(form) {
+    const ids = () => (described.value?.workflow?.steps ?? []).map((s) => s.id)
+    const before = ids()
+    const why = await layoutEdit(() => makeSharedFitStep(form))
+    if (why) return why
+    // the calibrations are steps no longer: none stays selected, or is what a run changes
+    const gone = before.filter((id) => !ids().includes(id))
+    if (gone.includes(selected.value)) selected.value = null
+    if (target.value.mode === 'edit' && gone.includes(target.value.step)) useDefault()
+    return ''
+  }
+  /** Save a shared fit step's ties and optimiser; '' when done, else the server's reason. */
+  const saveSharedFit = (form) => layoutEdit(() => saveSharedFitStep(form))
   const makeFigure = (form) => layoutEdit(() => makeWorkflowFigure(form))
   const chooseParameters = (form) => layoutEdit(() => chooseWorkflowParameters(form))
   /**
@@ -878,6 +897,8 @@ export function useWorkflow(options = {}) {
     setPythonDerivation,
     removePythonDerivation,
     combine,
+    makeSharedFit,
+    saveSharedFit,
     makeFigure,
     chooseParameters,
     calibrateReduction,

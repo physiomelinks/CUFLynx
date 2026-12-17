@@ -44,6 +44,8 @@ const WORDS = {
   emulator_from: ['Emulator', 'its emulator, run in place of the model'],
   sensitivity_from: ['Sensitivity', 'its sensitivity indices, to choose parameters by'],
   params_for_id_from: ['Parameters', 'the parameters it chose, calibrated here'],
+  combine_from: ['Combined', 'its values, one of the sets this step chooses from'],
+  parts: ['Fitted together', 'it becomes a part of the shared fit, and leaves the chart'],
 }
 const PRIOR_KINDS = [
   ['mvnormal', 'multivariate normal'],

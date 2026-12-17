@@ -845,8 +845,14 @@ function onSimulateSavedStep() {
  */
 async function loadWorkflowStep(step) {
   const stepId = step.id
-  const view = workflowDetails.value[stepId]?.viewable !== false ? stepId
-    : step.on_target ? 'target' : null
+  // a shared fit step is viewed a part at a time (CA's "step/part"): the part last open, else its first
+  const parts = sharedFitParts(step)
+  if (parts.length && !parts.includes(workflowParts.value[stepId])) {
+    workflowParts.value = { ...workflowParts.value, [stepId]: parts[0] }
+  }
+  const view = parts.length ? `${stepId}/${workflowParts.value[stepId]}`
+    : workflowDetails.value[stepId]?.viewable !== false ? stepId
+      : step.on_target ? 'target' : null
   if (!view) return false
   const mine = ++holdSeq
   const hold = ['done', 'stale'].includes(wf.stateOf(stepId))
@@ -856,7 +862,8 @@ async function loadWorkflowStep(step) {
   } else releaseLiveHold()
   let loaded = false
   try {
-    loaded = await onSelectWorkflowTab(view, view === stepId ? {} : { inputsFrom: stepId })
+    // a step run on the target takes the target's model with its own inputs; a shared fit part has its own
+    loaded = await onSelectWorkflowTab(view, view === 'target' ? { inputsFrom: stepId } : {})
   } finally {
     if (hold && mine === holdSeq) {
       if (loaded) {
@@ -899,18 +906,22 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
   const target = wf.described.value?.workflow?.target
   // a new workflow with no step yet (#512) is of the study already loaded, and CA builds no
   // target of it until it has one: the box goes on as the study is
+  // a box on a model no step uses and that is not the target (a module of the target, or a
+  // library module): a new step on it starts with no obs_data or params_for_id (#647), and a
+  // library module's model loads alone, as a new step on it runs it (#649)
+  const fresh = !!boxModel && !step && !same(target) && !wf.described.value?.empty
+  const module = fresh && boxModel.module_type ? boxModel : null
   const view = wf.described.value?.empty ? null
     : step && workflowDetails.value[step.id]?.viewable !== false ? step.id
-      : boxModel && !step && same(target) ? 'target' : null
-  // a box on a model no step uses and that is not the target (a module of the target, or a
-  // library module) has no tab to load, so the study's obs_data and params_for_id would stay
-  // with it: a new step on it starts with none, as one on another step's model does (#647)
-  if (boxModel && !step && !same(target) && !wf.described.value?.empty) clearStudyInputs()
+      : boxModel && !step && same(target) ? 'target' : module ? 'module' : null
+  if (fresh) clearStudyInputs()
+  // the view's model without its inputs: a new step brings its own
+  const opening = { inputs: false, ...(module ? { module } : {}) }
   if (configure) {
     // the Configure dialog: on the target's model (every step of a working dir's study
     // workflow is), the study stays as it is, its obs_data and params_for_id the step's to
     // take; a box on another model (a library module) loads that model, as the tab would
-    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, { inputs: false })
+    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, opening)
     wf.chooseDraft(draft)
     configureBox.value = { id: draft, form: PANEL_FORMS[panel], mode: 'draft', tab: panel,
       model: boxModel ?? null }
@@ -921,12 +932,12 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
     // params_for_id. On the target's model the study stays as it is, so its params_for_id is
     // there to choose from and the form opens at once; Imports ask for one only when there is
     // none (or the box is on another model, which loads with none)
-    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, { inputs: false })
+    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, opening)
     needsParams.value = !loadedParamsFilename.value
     reductionDraft.value = draft
     return
   }
-  if (view) await onSelectWorkflowTab(view, { inputs: false })
+  if (view) await onSelectWorkflowTab(view, opening)
   needsObsData.value = !simulation || !loadedObsFilename.value || !!view
   if (simulation) {
     // no panel makes it: Add simulation in the Workflow view does, once it has its obs_data
@@ -1250,6 +1261,7 @@ const workflowEditor = {
   setPythonDerivation: (form) => wf.setPythonDerivation(form),
   removePythonDerivation: (name) => wf.removePythonDerivation(name),
   combine: (form) => wf.combine(form),
+  makeSharedFit: (form) => wf.makeSharedFit(form),
   makeFigure: (form) => wf.makeFigure(form),
   figureFunctions: () => workflowFigureFunctions(),
   // Create your own: a script beside the workflow, opened, saved and plotted
@@ -1804,6 +1816,33 @@ for (const [job, kind] of [[calib, 'calibration'], [sa, 'sensitivity'], [uq, 'uq
 // the column is always in it: only the bar's Exit workflows, which closes it, gets out.
 const workflowLevel = ref(null)
 const workflowStep = ref(null)
+// The part open of each shared fit step, by its id.
+const workflowParts = ref({})
+/**
+ * A shared fit step's part ids, in file order; none for any other step.
+ *
+ * @param {Object} step - A step as the workflow file has it.
+ * @returns {string[]} Its parts' ids.
+ */
+function sharedFitParts(step) {
+  return step?.kind === 'shared_fit' ? (step.parts ?? []).map((p) => p.id).filter(Boolean) : []
+}
+// The open step's shared fit parts, for the bar's chips.
+const workflowStepParts = computed(() =>
+  sharedFitParts(workflowFileSteps.value.find((s) => s.id === workflowStep.value)))
+/**
+ * Open another part of the open shared fit step.
+ *
+ * @param {string} part - One of the step's parts' ids.
+ * @returns {Promise<void>}
+ */
+async function onOpenWorkflowPart(part) {
+  const step = workflowFileSteps.value.find((s) => s.id === workflowStep.value)
+  if (!step) return
+  workflowParts.value = { ...workflowParts.value, [step.id]: part }
+  wf.error.value = ''
+  await loadWorkflowStep(step)
+}
 // The step whose details the chart shows (the bar's Details, inside a step), or null.
 const workflowInspect = ref(null)
 // Whether the Workflow view is open, at either level: opening it goes to the chart. It is
@@ -1852,7 +1891,8 @@ const stepTab = computed(() => {
     if (step) {
       const kind = step.kind ?? 'calibration'
       const panel = stepPanel(kind)
-      return { panel, kind, name: panel ? WORKFLOW_TAB_NAMES[panel] : kind[0].toUpperCase() + kind.slice(1) }
+      const words = kind.replaceAll('_', ' ')
+      return { panel, kind, name: panel ? WORKFLOW_TAB_NAMES[panel] : words[0].toUpperCase() + words.slice(1) }
     }
   }
   if (t?.mode === 'new_step') {
@@ -4298,7 +4338,7 @@ watch(() => obs.obsData.value, scheduleRun)
           class="left-pane left-pane-empty"
           data-testid="tab-kind-empty"
         >
-          {{ stepTab.kind ? `A ${stepTab.kind} step is set up in the workflow, not here.`
+          {{ stepTab.kind ? `A ${stepTab.name.toLowerCase()} step is set up in the workflow, not here.`
             : 'Select a step in the workflow to see its settings.' }}
         </div>
         <div v-show="leftTab === 'params'" class="left-pane left-pane-scroll">
@@ -4430,6 +4470,10 @@ watch(() => obs.obsData.value, scheduleRun)
           :loaded="wf.loaded.value"
           :level="workflowLevel"
           :step="workflowLevel === 'step' ? workflowStep : null"
+          :parts="workflowLevel === 'step' ? workflowStepParts : []"
+          :part="workflowParts[workflowStep] ?? null"
+          :shared-cost="wf.view.value?.shared_fit?.best_cost ?? null"
+          @part="onOpenWorkflowPart"
           @enter="workflowOpen = true"
           @leave="workflowOpen = false"
           @back="workflowLevel = 'chart'"
@@ -4460,6 +4504,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :origins="wf.described.value?.value_origins ?? null"
           :rename-step="(step, to) => wf.renameStep(step, to)"
           :save-step-settings="(step, s) => wf.saveStepSettings(step, s)"
+          :save-shared-fit="(form) => wf.saveSharedFit(form)"
           :calibration-defaults="calibDefaults"
           :gradient-sources="gradientSources"
           :ad-available="adAvailable"

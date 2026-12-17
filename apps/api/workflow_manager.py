@@ -68,6 +68,61 @@ import workflow_derivations
 RUNNER_PATH = str(runner_path("workflow_runner.py"))
 WORKFLOW_FILE_NAME = "calibration_workflow.json"
 TARGET_VIEW = "target"
+#: The start of a tab's name for a library module no step uses yet (#649), built alone.
+MODULE_VIEW_PREFIX = "module-"
+#: The keys of a library module model, in the order its tab's name joins them.
+MODULE_KEYS = ("module_type", "version", "parameterisation")
+#: The one instance (vessel) CA gives a step on a library module.
+MODULE_VESSEL = "mod"
+
+
+def module_step_name(name: str) -> str:
+    """A constant's name in a library module's generated model (``parameters/K_mod``,
+    ``parameters_global/F``, CA's hoisting convention) as a step on that module names it in
+    its inputs (``mod/K``, ``global/F``); any other name unchanged."""
+    if not isinstance(name, str):
+        return name
+    component, _, variable = name.rpartition("/")
+    if component == "parameters_global":
+        return f"global/{variable}"
+    suffix = f"_{MODULE_VESSEL}"
+    if component == "parameters" and variable.endswith(suffix) and len(variable) > len(suffix):
+        return f"{MODULE_VESSEL}/{variable[:-len(suffix)]}"
+    return name
+
+
+def module_step_inputs(obs_path: str | None, params_path: str | None,
+                       out_dir: str) -> tuple[str | None, str | None]:
+    """Copies in ``out_dir`` of a study's obs_data and params_for_id (JSON) with the names its
+    library module's generated model gives (``parameters/K_mod``) put as a step on the module
+    names them (:func:`module_step_name`): the params_for_id's targets and names, the
+    obs_data's ``params_to_change``. A path that is not a file is returned as it is (#649)."""
+    def copy_to(path, change):
+        if not path or not os.path.isfile(path):
+            return path
+        with open(path, encoding="utf-8") as handle:
+            doc = json.load(handle)
+        change(doc)
+        os.makedirs(out_dir, exist_ok=True)
+        out = os.path.join(out_dir, os.path.basename(path))
+        with open(out, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle, indent=1)
+        return out
+
+    def params(doc):
+        for entry in doc.get("params") or [] if isinstance(doc, dict) else []:
+            if isinstance(entry.get("targets"), list):
+                entry["targets"] = [module_step_name(t) for t in entry["targets"]]
+            if "name" in entry:
+                entry["name"] = module_step_name(entry["name"])
+
+    def obs(doc):
+        info = doc.get("protocol_info") if isinstance(doc, dict) else None
+        changes = info.get("params_to_change") if isinstance(info, dict) else None
+        if isinstance(changes, dict):
+            info["params_to_change"] = {module_step_name(k): v for k, v in changes.items()}
+
+    return copy_to(obs_path, obs), copy_to(params_path, params)
 #: The provenance CA writes into a workflow run directory (``reporting.provenance``).
 PROVENANCE_FILES = {"svg": "provenance.svg", "graph": "provenance_graph.json"}
 #: A step's own input files, and the suffix a new one is named with (``<step><suffix>``).
@@ -392,6 +447,18 @@ def _provenance_file(output_dir: str | None, key: str) -> str | None:
     return path if os.path.isfile(path) else None
 
 
+def raw_step(raw: dict, view: str) -> dict | None:
+    """The step ``view`` of a workflow file's ``raw``, or for ``"step/part"`` that part of
+    shared fit step ``step`` (CA's view of it); None when there is none. The dict is ``raw``'s
+    own, so a change to it is a change to the file's."""
+    step_id, _, part = view.partition("/")
+    step = next((s for s in raw.get("steps") or [] if s.get("id") == step_id), None)
+    if not part:
+        return step
+    return next((p for p in (step or {}).get("parts") or []
+                 if isinstance(p, dict) and p.get("id") == part), None)
+
+
 class WorkflowManager:
     """The workflow the session has open, and its one run at a time."""
 
@@ -403,6 +470,8 @@ class WorkflowManager:
         # model_id -> the tab it was loaded for, so the target's variable mapping can be
         # kept where CA's methods writer looks for it (beside the target's parameters file).
         self.view_models: dict[str, str] = {}
+        # a library module's tab (module_view) -> its model {module_type, version, parameterisation}
+        self.module_views: dict[str, dict] = {}
         # an uploaded workflow's files named relative to its folder and not there (UPLOAD_HINT)
         self.upload_missing: list[str] = []
         # the copy of a stored version ``_edit`` is writing into, while it does
@@ -420,6 +489,7 @@ class WorkflowManager:
             self.path = self.output_dir = None
             self.module_library_dirs = []
             self.view_models = {}
+            self.module_views = {}
             self.upload_missing = []
         if job and job.proc and job.proc.poll() is None:
             job.proc.terminate()
@@ -632,12 +702,51 @@ class WorkflowManager:
             return False
         return written >= since - 1
 
+    def module_view(self, model: dict) -> str:
+        """The tab of a library module no step uses yet (a box for a new step on it), which
+        :meth:`view` builds alone: its name, ``module-<type>-<version>-<parameterisation>``."""
+        if not isinstance(model, dict) or not all(isinstance(model.get(k), str) and model[k]
+                                                  for k in MODULE_KEYS):
+            raise WorkflowError("a module's tab needs its module_type, version and parameterisation")
+        spec = {key: model[key] for key in MODULE_KEYS}
+        name = MODULE_VIEW_PREFIX + "-".join(
+            "".join(c if c.isalnum() or c in "._" else "_" for c in spec[key]) for key in MODULE_KEYS)
+        with self._lock:
+            self.module_views[name] = spec
+        return name
+
+    def _module_model(self, view: str, model: dict, work_dir: str) -> dict:
+        """A library module's tab: the module alone, generated as CA generates a step's library
+        model, with the workflow's libraries and settings, and no obs_data or params_for_id."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            resolved = _ca_call("resolve_workflow",
+                                _ca_call("load_workflow", self.path, self.module_library_dirs))
+        settings = self._read_raw().get("settings") or {}
+        library_inputs = {**dict(resolved.library_inputs), "validate_generated_model": False}
+        extra = {key: settings[key] for key in ("model_type", "solver") if settings.get(key)}
+        generated = _ca_call("generate_model", ca_workflow("Target")(**model),
+                             os.path.join(work_dir, view), view,
+                             library_inputs=library_inputs, **extra)
+        return {"view": view, "kind": "module", "model": dict(model), "step_id": None,
+                "place": None, "model_path": generated["model_path"],
+                "flat_model_path": generated.get("flat_model_path"),
+                "parameters_path": generated.get("parameters_path"),
+                "obs_data_path": None, "params_for_id_path": None, "fixed": [],
+                "calibrated": [], "waiting_for": [], "stale": [], "result": None,
+                "param_id_output_dir": None}
+
     def view(self, view: str, work_dir: str) -> dict:
-        """The model, obs_data and params_for_id one tab shows (CA's workflow_model)."""
+        """The model, obs_data and params_for_id one tab shows (CA's workflow_model), or a
+        library module's alone (:meth:`module_view`)."""
         if not self.loaded:
             raise WorkflowError("no workflow is open")
         if not self.output_dir:
             raise WorkflowError("the workflow has no run directory; set a working dir")
+        with self._lock:
+            module = self.module_views.get(view)
+        if module:
+            return self._module_model(view, module, work_dir)
         # a tab's model needs no trial run: the live simulation compiles it straight after,
         # so CA's validation compile (seconds) is skipped where CA can (CA #693)
         extra = {"validate": False} if _takes(ca_workflow("workflow_model"), "validate") else {}
@@ -768,7 +877,7 @@ class WorkflowManager:
     def _step(self, raw: dict, step_id: str, role: str) -> dict:
         if role not in STEP_INPUTS:
             raise WorkflowError(f"a step's input is obs_data or params_for_id, not {role!r}")
-        step = next((s for s in raw.get("steps") or [] if s.get("id") == step_id), None)
+        step = raw_step(raw, step_id)
         if step is None:
             raise WorkflowError(f'the workflow has no step "{step_id}"')
         if step.get("kind") == "reduction":
@@ -809,8 +918,7 @@ class WorkflowManager:
         """``{obs_data_path, params_for_id_path}`` the step names, resolved; None for one it
         names none of (a step that fits what another kept names no params_for_id). What a step
         run on the target is opened with: the target's model and these (``view``'s keys)."""
-        raw = self._read_raw()
-        step = next((s for s in raw.get("steps") or [] if s.get("id") == step_id), None)
+        step = raw_step(self._read_raw(), step_id)
         if step is None:
             raise WorkflowError(f'the workflow has no step "{step_id}"')
         return {f"{role}_path": self._resolve(step[role])
@@ -819,16 +927,17 @@ class WorkflowManager:
 
     def step_settings(self, view: str) -> dict:
         """The settings a tab's runs use: the workflow's with the step's on top, one level
-        of dict merge (CA's ``step_settings``); the workflow's alone for the target.
-        Paths as the file writes them."""
+        of dict merge (CA's ``step_settings``), and a shared fit part's (``step/part``) over its
+        step's; the workflow's alone for the target. Paths as the file writes them."""
         raw = self._read_raw()
         settings = copy.deepcopy(raw.get("settings") or {})
-        step = next((s for s in raw.get("steps") or [] if s.get("id") == view), None)
-        for key, value in ((step or {}).get("settings") or {}).items():
-            if isinstance(value, dict) and isinstance(settings.get(key), dict):
-                settings[key] = {**settings[key], **value}
-            else:
-                settings[key] = value
+        step_id, _, part = view.partition("/")
+        for step in (raw_step(raw, step_id), raw_step(raw, view) if part else None):
+            for key, value in ((step or {}).get("settings") or {}).items():
+                if isinstance(value, dict) and isinstance(settings.get(key), dict):
+                    settings[key] = {**settings[key], **value}
+                else:
+                    settings[key] = value
         return settings
 
     def func_paths(self, view: str) -> dict[str, str]:
@@ -1424,10 +1533,11 @@ class WorkflowManager:
 
     @staticmethod
     def _step_progress(job: WorkflowJob) -> dict | None:
-        """The running calibration step's progress, as CA's run history has it so far (the
-        Progress tab's curves); None for any other step, or before it has written one."""
+        """The running calibration or shared fit step's progress, as CA's run history has it so
+        far (the Progress tab's curves; a shared fit's is the cost of all its parts); None for
+        any other step, or before it has written one."""
         step = job.current_step
-        if not step or (job.step_info.get(step) or {}).get("kind") != "calibration":
+        if not step or (job.step_info.get(step) or {}).get("kind") not in ("calibration", "shared_fit"):
             return None
         # CA's param_id_output_dir for a calibration step (calibration.study_read_dir)
         read_dir = os.path.join(job.output_dir, step, "param_id")

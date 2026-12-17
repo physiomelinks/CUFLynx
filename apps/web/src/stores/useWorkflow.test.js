@@ -22,6 +22,7 @@ vi.mock('../lib/api', () => ({
   addWorkflowDraft: vi.fn(),
   drawWorkflowLink: vi.fn(),
   deleteWorkflowDraft: vi.fn(),
+  makeSharedFitStep: vi.fn(),
   getWorkflowWarmUp: vi.fn(),
   buildWorkflowTabs: vi.fn(),
   workflowProvenanceUrl: (name, v) => `/api/workflow/provenance/${name}?v=${v}`,
@@ -40,6 +41,7 @@ import {
   addWorkflowDraft,
   drawWorkflowLink,
   deleteWorkflowDraft,
+  makeSharedFitStep,
   buildWorkflowTabs,
   getWorkflowWarmUp,
   followWorkingDir,
@@ -240,6 +242,22 @@ describe('workflowTabs', () => {
     expect(byId.traces).toMatchObject({ viewable: false, detail: 'sweep_traces' })
     expect(byId.traces.noViewReason).toContain('figures are in Analysis')
     expect([KIND_WORDS.simulate, KIND_WORDS.figure]).toEqual(['simulation', 'figures'])
+  })
+
+  it('gives a uq step on a shared fit no tab; one with data of its own has one', () => {
+    const tabs = workflowTabs({
+      loaded: true,
+      workflow: { workflow_name: 'h', steps: [
+        { id: 'both', kind: 'shared_fit', parts: [{ id: 'a' }, { id: 'b' }] },
+        { id: 'post', kind: 'uq', result_from: 'both' },
+        { id: 'own', kind: 'uq', obs_data: 'o.json', params_for_id: 'p.json' },
+      ] },
+    })
+    const byId = Object.fromEntries(tabs.map((t) => [t.id, t]))
+    expect(byId.post.viewable).toBe(false)
+    expect(byId.post.noViewReason).toContain('samples its parts together')
+    expect(byId.own.viewable).toBe(true)
+    expect(byId.both.viewable).toBe(true)
   })
 
   it("reads a reduction's options as CA keeps them, a PCA one with no fixed count", () => {
@@ -662,6 +680,23 @@ describe('useWorkflow: the Workflow view', () => {
     expect(wf.pendingDelete.value).toBeNull()
     expect(wf.described.value).toEqual(after)
     // the step the next run was to change is gone: back to the default
+    expect(wf.target.value).toEqual({ mode: 'default' })
+  })
+
+  it('a calibration made a part of a shared fit is no longer selected, nor what a run changes', async () => {
+    const wf = useWorkflow()
+    wf.described.value = STUDY
+    wf.selected.value = 'calibration-1'
+    wf.editStep('calibration-1')
+    makeSharedFitStep.mockRejectedValueOnce({ response: { data: { detail: 'takes from mcmc-1' } } })
+    expect(await wf.makeSharedFit({ draft: 'new-1' })).toBe('takes from mcmc-1')
+    expect(wf.selected.value).toBe('calibration-1')
+
+    const after = { ...STUDY, workflow: { steps: [{ id: 'new-1', kind: 'shared_fit' }, { id: 'mcmc-1' }] } }
+    makeSharedFitStep.mockResolvedValueOnce(after)
+    expect(await wf.makeSharedFit({ draft: 'new-1' })).toBe('')
+    expect(wf.described.value).toEqual(after)
+    expect(wf.selected.value).toBeNull()
     expect(wf.target.value).toEqual({ mode: 'default' })
   })
 
