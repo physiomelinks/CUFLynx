@@ -530,7 +530,7 @@ const heads = computed(() => {
     if (hasTarget.value && col > targetCol.value) return { col, text: 'Outputs', tip: HEAD_TIPS.outputs }
     const words = [...new Set(byCol[col].map((c) => {
       const k = kindOf(stepById[c.id])
-      return k === 'draft' ? 'new step' : k
+      return k === 'draft' ? 'new step' : k.replaceAll('_', ' ')
     }))]
     const own = `Stage ${col - colOffset.value + 1} · ${words.join(', ')}`
     // a stage's name, by its column in the layout's numbering (every box of a drawn column has

@@ -39,6 +39,7 @@ describe('WorkflowStepDetail', () => {
     const d = detail(shared, { saveSharedFit, detail: { viewable: false },
                                described: { plan: { steps: [] } } })
     expect(d.text()).toContain('one shared fit')
+    expect(d.find('.sd-origin').text()).toMatch(/· shared fit$/)
     expect(d.find('[data-testid="workflow-step-detail-part-a"]').text()).toContain('a_obs.json')
     expect(d.find('[data-testid="workflow-step-detail-part-b"]').text()).toContain('the target')
     expect(d.find('[data-testid="workflow-step-detail-tie"]').text()).toBe('A/k = B/k')

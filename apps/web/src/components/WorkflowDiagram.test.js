@@ -900,6 +900,8 @@ describe('WorkflowDiagram', () => {
     expect(box.findAll('.wf-part').map((p) => p.text())).toEqual(['part-a', 'part-b'])
     expect(box.find('[data-testid="workflow-part-both-part-a"]').attributes('title')).toContain('a_obs.json')
     expect(box.find('.wf-detail').text()).toBe('1 tied · CMA-ES')
+    // its stage is named by its kind in words
+    expect(c.findAll('[data-testid^="workflow-col-head-"]').map((h) => h.text())).toContain('Stage 1 · shared fit')
   })
 
   it('a reduction chosen by hand is an orange box that names what it keeps', () => {

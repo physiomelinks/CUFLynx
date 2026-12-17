@@ -199,7 +199,7 @@ function num(value) {
         />
       </form>
       <p v-if="renameError" class="sd-error" data-testid="workflow-step-rename-error">{{ renameError }}</p>
-      <p class="sd-origin" :data-kind="kind">{{ ORIGIN[kind] ?? kind }} · {{ kind }}</p>
+      <p class="sd-origin" :data-kind="kind">{{ ORIGIN[kind] ?? kind }} · {{ kind.replaceAll('_', ' ') }}</p>
       <p v-if="step.description" class="sd-hint">{{ step.description }}</p>
       <div class="sd-run" data-testid="workflow-step-detail-run">
         <Button

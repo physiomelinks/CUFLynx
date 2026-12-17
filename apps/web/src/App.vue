@@ -1882,7 +1882,8 @@ const stepTab = computed(() => {
     if (step) {
       const kind = step.kind ?? 'calibration'
       const panel = stepPanel(kind)
-      return { panel, kind, name: panel ? WORKFLOW_TAB_NAMES[panel] : kind[0].toUpperCase() + kind.slice(1) }
+      const words = kind.replaceAll('_', ' ')
+      return { panel, kind, name: panel ? WORKFLOW_TAB_NAMES[panel] : words[0].toUpperCase() + words.slice(1) }
     }
   }
   if (t?.mode === 'new_step') {
@@ -4345,7 +4346,7 @@ watch(() => obs.obsData.value, scheduleRun)
           class="left-pane left-pane-empty"
           data-testid="tab-kind-empty"
         >
-          {{ stepTab.kind ? `A ${stepTab.kind} step is set up in the workflow, not here.`
+          {{ stepTab.kind ? `A ${stepTab.name.toLowerCase()} step is set up in the workflow, not here.`
             : 'Select a step in the workflow to see its settings.' }}
         </div>
         <div v-show="leftTab === 'params'" class="left-pane left-pane-scroll">
