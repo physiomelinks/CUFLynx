@@ -16,7 +16,7 @@ import {
   Filler,
 } from 'chart.js'
 import { buildChartData, buildFeatureChartData, phaseLabelShown } from '../lib/plot'
-import { renderMath } from '../lib/math'
+import { renderChartTitle, renderMath } from '../lib/math'
 import { fmtSci, fmtAxisTick, fmtSigFigs } from '../lib/format'
 
 ChartJS.register(
@@ -497,7 +497,7 @@ defineExpose({
         v-if="title"
         class="plot-title"
         data-testid="plot-title"
-        v-html="renderMath(title)"
+        v-html="renderChartTitle(title)"
       />
       <!--
         The unit sits beside the variable (named above in LaTeX) rather than on

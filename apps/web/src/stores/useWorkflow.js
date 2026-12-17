@@ -2,6 +2,7 @@ import { ref, computed, watch } from 'vue'
 import { figureFunction } from '../lib/workflowFigures'
 import { fixedFromEntries, runTargetFor, targetAfterRun } from '../lib/workflowTarget'
 import {
+  updateWorkflowFromArchive,
   cancelWorkflow,
   closeWorkflow,
   copyWorkflowStep,
@@ -340,8 +341,10 @@ export function useWorkflow(options = {}) {
   const error = ref('')
   const selected = ref(null)
   const view = ref(null) // the open tab's workflow_view from the server
-  // A calibration_workflow.json an imported archive carried ({filename, path}).
+  // A calibration_workflow.json an imported archive carried ({filename, path, origin?}).
   const offered = ref(null)
+  // What updating the workflow an archive was sent from did (#640), until another opens.
+  const updated = ref(null)
   // A step whose model has parameters nothing gives a value ({step_id, names}), from
   // opening its tab or from a run: a protocol in its obs_data sets them.
   const unset = ref(null)
@@ -428,11 +431,26 @@ export function useWorkflow(options = {}) {
       selected.value = null
       view.value = null
       offered.value = null
+      updated.value = null
       unset.value = null
       resetJob()
       // another workflow opened: show it, rather than the blank chart of a new one
       if (target.value.mode === 'new_workflow') target.value = { mode: 'default' }
     }
+    return d
+  }
+
+  /**
+   * Update the workflow the offered archive was sent from with the archive's changes, then
+   * open it (#640). Its description, or null (`error` says why).
+   */
+  async function updateFromOffered(workingDir) {
+    const archive = offered.value?.path
+    if (!archive) return null
+    const report = await guarded(() => updateWorkflowFromArchive(archive, workingDir))
+    if (!report) return null
+    const d = await open({ path: report.origin, workingDir })
+    if (d) updated.value = report
     return d
   }
 
@@ -574,6 +592,27 @@ export function useWorkflow(options = {}) {
       jobError.value = errorMessage(e)
     }
   }
+
+  /**
+   * Follow the run the server reports as going, when it is not the one this view follows
+   * (#612): a reload mid-run, or a run started from another tab or client. A run this view
+   * is starting (running, no job id yet) is left to run().
+   *
+   * @param {Object|null} job - The described workflow's `job` ({job_id, state, step_states,
+   *   current_step}).
+   * @returns {void}
+   */
+  function followRunning(job) {
+    if (job?.state !== 'running' || job.job_id === jobId) return
+    if (jobState.value === 'running' && !jobId) return
+    resetJob()
+    jobId = job.job_id
+    jobState.value = 'running'
+    jobStates.value = job.step_states ?? {}
+    currentStep.value = job.current_step ?? null
+    poll()
+  }
+  watch(() => described.value?.job, followRunning)
 
   // The background build of the tabs (GET /api/workflow/warm-up), polled while it builds.
   // Paused: the rest would take longer than the server builds unasked (buildTabs).
@@ -855,6 +894,8 @@ export function useWorkflow(options = {}) {
     selected,
     view,
     offered,
+    updated,
+    updateFromOffered,
     unset,
     jobState,
     jobStates,

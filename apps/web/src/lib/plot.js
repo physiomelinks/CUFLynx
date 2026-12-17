@@ -223,8 +223,8 @@ export function computeFeature(operation, time, values) {
 /**
  * Variables worth plotting, derived from an obs_data response: every
  * prediction_item variable plus every model variable referenced by a plottable
- * (horizontal/vertical) data_item. Returns [{ qname, label }] de-duplicated,
- * preferring a trace_name_for_plotting label.
+ * (horizontal/vertical) data_item. Returns [{ qname, label }] de-duplicated;
+ * a data_item's trace_name_for_plotting wins over a prediction_item's.
  */
 export function derivePlotVariables(obsData) {
   if (!obsData) return []
@@ -255,14 +255,19 @@ export function derivePlotVariables(obsData) {
     group.qnames.push(qname)
     placed.set(qname, group)
   }
+  // A scored item's own label wins over a prediction item's on the same
+  // variable; predictions still come first in the plot order.
+  const plotted = (obsData.data_items ?? []).filter(isPlottableOverlay)
+  const scoredLabel = new Map()
+  for (const d of plotted) {
+    const qname = obsModelVar(d)
+    if (d.trace_name_for_plotting && !scoredLabel.has(qname)) scoredLabel.set(qname, d.trace_name_for_plotting)
+  }
   for (const p of obsData.prediction_items ?? []) {
     const qname = Array.isArray(p.operands) ? p.operands[0] : undefined
-    add(qname, p.trace_name_for_plotting)
+    add(qname, scoredLabel.get(qname) ?? p.trace_name_for_plotting)
   }
-  for (const d of obsData.data_items ?? []) {
-    if (!isPlottableOverlay(d)) continue
-    add(obsModelVar(d), d.trace_name_for_plotting)
-  }
+  for (const d of plotted) add(obsModelVar(d), d.trace_name_for_plotting)
   return [...byLabel.values()]
 }
 

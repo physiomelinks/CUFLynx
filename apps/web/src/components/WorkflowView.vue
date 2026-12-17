@@ -40,6 +40,7 @@ import { deleteLines, revertWords } from '../lib/workflowDelete.js'
 import WorkflowDraftChoice from './WorkflowDraftChoice.vue'
 import { LINK_LABELS, modelShort } from '../lib/workflowTarget'
 import { stepValueNotes } from '../lib/workflowOverwrites'
+import { getWorkflowTargetModules } from '../lib/api'
 
 defineOptions({ inheritAttrs: false })
 
@@ -252,6 +253,17 @@ async function confirmUnlink() {
 const prepOpen = ref(false)
 watch(blank, (now) => {
   if (now) prepOpen.value = false
+})
+// the target's module versions, offered in the box as models to analyse alone (#632);
+// fetched each time it opens, as the target may have changed; none when CA can't say
+const targetModules = ref([])
+watch(prepOpen, async (open) => {
+  if (!open || blank.value) return
+  try {
+    targetModules.value = await getWorkflowTargetModules()
+  } catch {
+    targetModules.value = []
+  }
 })
 const choosing = ref(null)
 const setDraft = ref(null)
@@ -639,6 +651,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           v-if="prepOpen"
           :workflow="blank ? blankWorkflow : ($attrs.described?.workflow ?? null)"
           :step-kinds="stepKinds"
+          :target-modules="blank ? [] : targetModules"
           @place="(box) => onAddDraft(box)"
           @close="prepOpen = false"
         />

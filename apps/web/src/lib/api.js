@@ -1197,6 +1197,15 @@ export async function shiftWorkflowColumnNames(fromCol) {
 }
 
 /**
+ * The module versions the open workflow's target uses, each a model a new step can analyse
+ * alone (#632): `[{model: {module_type, version, parameterisation}, instances}]`.
+ */
+export async function getWorkflowTargetModules() {
+  const { data } = await axios.get(url('/api/workflow/target_modules'))
+  return data.modules ?? []
+}
+
+/**
  * Make an after-target new step a simulation of the merged target: its protocol (`obsData`,
  * else the study `modelId`'s obs_data), `outputs` recorded, swept `parameters`
  * ({name: CA's sweep_range}), `design` and `dt`. With `stepId` instead of `draft`, that
@@ -1221,6 +1230,17 @@ export async function moveWorkflowStep(step, index) {
 }
 
 /** Open a calibration_workflow.json by path, or reopen a workflow run directory. */
+/**
+ * Bring the workflow a returning archive was sent from up to date with the archive's
+ * (#640): `archiveWorkflow` is the import's `calibration_workflow.path`. Returns
+ * `{origin, written, added, conflicts, backup}`.
+ */
+export async function updateWorkflowFromArchive(archiveWorkflow, workingDir) {
+  const { data } = await axios.post(url('/api/workflow/update_from_archive'),
+    { archive_workflow: archiveWorkflow, working_dir: workingDir })
+  return data
+}
+
 export async function loadWorkflow({ path = '', runDir = '', workingDir = '' } = {}) {
   const { data } = await axios.post(url('/api/workflow/load'), {
     path,

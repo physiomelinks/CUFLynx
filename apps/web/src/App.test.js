@@ -1309,6 +1309,27 @@ describe('App.vue interpreter MPI marker', () => {
   const labelFor = (wrapper, path) =>
     wrapper.vm.pythonOptions.find((o) => o.value === path).label
 
+  // #603: a libCellML older than CA needs passed the import check and failed deep in a
+  // BE_batched_c build.
+  const OLD_CELLML_PY = { ...PLAIN_PY, libcellml_version: '0.6.3', libcellml_min: '0.7.2', libcellml_too_old: true }
+
+  it('names an old libCellML and the minimum in the picker (#603)', async () => {
+    const wrapper = await mountWith([OLD_CELLML_PY], '')
+    expect(labelFor(wrapper, OLD_CELLML_PY.path)).toContain('libCellML 0.6.3 (BE_batched_c needs ≥ 0.7.2)')
+  })
+
+  it('warns on the bar when BE_batched_c runs on an old libCellML (#603)', async () => {
+    const wrapper = await mountWith([OLD_CELLML_PY], OLD_CELLML_PY.path, { solver: 'BE_batched_c' })
+    wrapper.vm.solver = 'BE_batched_c'
+    await flushPromises()
+    const chip = wrapper.find('[data-testid="python-libcellml-warning"]')
+    expect(chip.exists()).toBe(true)
+    expect(chip.attributes('title')).toContain('≥ 0.7.2')
+    wrapper.vm.solver = 'CVODE_myokit'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="python-libcellml-warning"]').exists()).toBe(false)
+  })
+
   it('marks only the MPI-capable interpreter in the picker', async () => {
     const wrapper = await mountWith([MPI_PY, PLAIN_PY], '')
     expect(labelFor(wrapper, MPI_PY.path)).toContain('MPI ✓')
@@ -3756,6 +3777,18 @@ describe('App.vue reopening a working dir', () => {
     expect(summary).toContain('Opened Model')
     expect(summary).toContain('. Solver options taken from this study: MaximumStep=0.0005')
     expect(summary).not.toContain('Could not open')
+  })
+
+  it('opens no study, and reports no failure, from a folder with inputs but no run (#641)', async () => {
+    loadWorkingDir.mockResolvedValue(FOUND({ study: { ...STUDY, model: null, model_is_calibrated: false } }))
+    openStudyFromOutputs.mockClear()
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.workingDir = '/out'
+    await wrapper.vm.loadOutputsFromDirectory()
+    await flushPromises()
+    expect(openStudyFromOutputs).not.toHaveBeenCalled()
+    expect(wrapper.vm.loadedOutputsSummary).not.toContain('Could not open')
   })
 
   it('says which part of an opened study could not be read', async () => {

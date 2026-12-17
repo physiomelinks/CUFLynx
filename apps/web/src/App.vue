@@ -323,11 +323,12 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
  * that import uses, so a reopened study and a dropped one cannot diverge.
  *
  * Never fatal: results are worth showing even when the model that produced them
- * cannot be opened, so a failure is reported and the panels still fill.
+ * cannot be opened, so a failure is reported and the panels still fill. A folder with
+ * no run has no model to open a study from, which is not a failure (#641).
  */
 async function openLoadedStudy(dir, found) {
   const study = found.study || {}
-  if (!study.model && !study.obs_data && !study.params_for_id) return null
+  if (!study.model) return null
   try {
     const opened = await openStudyFromOutputs(dir, found.run_dir ?? null,
                                               model.filePrefix.value || null)
@@ -1350,6 +1351,12 @@ const workflowActivityLabel = computed(() => {
   const ms = activityNow.value - activityStartedAt.value
   return ms >= ACTIVITY_SLOW_MS ? `${workflowActivity.value} ${Math.floor(ms / 1000)} s` : workflowActivity.value
 })
+
+/** Update the workflow the archive was sent from, and open it as onOpenWorkflow does (#640). */
+async function onUpdateOfferedWorkflow() {
+  const opened = await wf.updateFromOffered(workingDir.value.trim())
+  if (opened?.loaded && !opened.plan_error) await onSelectWorkflowTab('target')
+}
 
 async function onOpenWorkflow(source) {
   const opened = await wf.open({ ...source, workingDir: workingDir.value.trim() })
@@ -2797,6 +2804,7 @@ const pythonOptions = computed(() => {
       label:
         `Python ${p.version} — ${p.path}` +
         (p.mpi ? ' — MPI ✓' : '') +
+        (p.libcellml_too_old ? ` — libCellML ${p.libcellml_version} (BE_batched_c needs ≥ ${p.libcellml_min})` : '') +
         (p.ready ? '' : ` (missing: ${(p.missing || []).join(', ')})`),
       value: p.path,
     })),
@@ -2819,6 +2827,14 @@ const selectedPython = computed(() =>
 const pythonNotReady = computed(() => {
   const p = selectedPython.value
   return p && !p.ready ? p.missing : null
+})
+
+// BE_batched_c on an interpreter whose libCellML is older than CA needs: the run
+// would fail deep in the build, so the bar says so before it starts.
+const pythonLibcellmlWarning = computed(() => {
+  const p = selectedPython.value
+  if (solver.value !== 'BE_batched_c' || !p?.libcellml_too_old) return null
+  return `libCellML ${p.libcellml_version} in this interpreter is older than BE_batched_c needs (≥ ${p.libcellml_min}).`
 })
 
 // The chosen interpreter's MPI launcher status, so the bar says whether this
@@ -4164,6 +4180,14 @@ watch(() => obs.obsData.value, scheduleRun)
           ⚠
         </span>
         <span
+          v-if="pythonLibcellmlWarning"
+          class="py-warn"
+          data-testid="python-libcellml-warning"
+          :title="pythonLibcellmlWarning"
+        >
+          ⚠ libCellML {{ selectedPython.libcellml_version }}
+        </span>
+        <span
           v-if="pythonMpi"
           class="py-mpi"
           :class="{ off: !pythonMpi.mpi }"
@@ -4493,6 +4517,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :lines="wf.lines.value"
           :error="wf.error.value"
           :offered="wf.offered.value"
+          :updated="wf.updated.value"
           :unset="wf.unset.value"
           :warm-up="wf.warmUp.value"
           :working-dir="workingDir"
@@ -4519,6 +4544,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @move-step="({ step, index }) => wf.moveStep(step, index)"
           @open-step-view="onSelectWorkflowTab"
           @open="onOpenWorkflow"
+          @update-offered="onUpdateOfferedWorkflow"
           @select="onSelectWorkflowTab"
           @run="onRunWorkflow"
           @cancel="wf.cancel()"

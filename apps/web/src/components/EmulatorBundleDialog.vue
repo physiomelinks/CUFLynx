@@ -78,6 +78,19 @@ function suspicious(row) {
   return !(model === claimed || (claimed === 'RBF' && model === 'RadialBasisFunctions'))
 }
 
+// A bundle's design as far as it records one (sample count and parameters), or null.
+const designKeys = computed(() =>
+  props.choices.map((row) =>
+    row.num_samples && row.param_names?.length ? `${row.num_samples}|${[...row.param_names].sort().join(',')}` : null,
+  ),
+)
+const designsKnown = computed(() => designKeys.value.length > 1 && designKeys.value.every(Boolean))
+const sameDesign = computed(() => designsKnown.value && designKeys.value.every((key) => key === designKeys.value[0]))
+
+const sampleCounts = computed(() =>
+  props.choices.map((row) => `${(row.model_name || row.name || '').replace(/^two_phase_/, '') || '—'}: ${row.num_samples || '?'}`).join(', '),
+)
+
 const anySuspicious = computed(() => props.choices.some((row) => suspicious(row)))
 
 function isCurrent(row) {
@@ -98,10 +111,17 @@ function onUse() {
     :style="{ width: '46rem', maxWidth: '95vw' }"
     @update:visible="(v) => emit('update:visible', v)"
   >
-    <p class="intro">
-      This study has {{ choices.length }} trained emulators. They were fitted to the
-      same design, so the difference between them is the emulator family, not the
-      simulations.
+    <p class="intro" data-testid="emulator-design-note">
+      This study has {{ choices.length }} trained emulators.
+      <template v-if="sameDesign">
+        They were fitted to the same design, so the difference between them is the
+        emulator family, not the simulations.
+      </template>
+      <template v-else-if="designsKnown">
+        They were fitted to different designs (samples: {{ sampleCounts }}), so they
+        differ in their simulations as well as their family.
+      </template>
+      <template v-else-if="choices.length > 1">Samples: {{ sampleCounts }}.</template>
     </p>
     <p v-if="!chosen && choices.length > 1" class="intro warn">
       No choice has been made, so the most recently written one is being used. That
