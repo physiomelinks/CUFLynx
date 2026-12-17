@@ -72,6 +72,10 @@ const ACTIONS = [
   { key: 'action:combine', kind: 'combine', title: 'Choose a parameter set by cost',
     about: 'Combines calibrations: keeps the lowest-cost set of those drawn to it.',
     tag: 'action', payload: { action: 'combine' } },
+  { key: 'action:joint', kind: 'joint', title: 'Fit calibrations together',
+    about: 'Refits the calibrations drawn to it at once, from their best fits; values they '
+      + 'share, or that you tie, are one parameter.',
+    tag: 'action', payload: { action: 'joint' } },
   { key: 'action:set', kind: 'set', title: 'Set values by hand',
     about: 'Fixes parameter values by hand, each with the reason it was chosen. (One value of '
       + 'the model can also be set from its origin box in the workflow.)',
@@ -310,7 +314,7 @@ onBeforeUnmount(() => {
   border-color: #c8372d;
   background: color-mix(in srgb, #c8372d 6%, var(--p-content-background, #1e1e1e));
 }
-.sp-box.combine {
+.sp-box.combine, .sp-box.joint {
   border-color: #2f6fde;
 }
 .sp-box.empty {

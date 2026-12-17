@@ -1107,6 +1107,13 @@ export async function saveJointStep({ stepId, tie, paramIdMethod = null, optimis
   return data
 }
 
+/** Make a Fit calibrations together box a joint step of the calibrations drawn into it, with
+ * no ties yet (saveJointStep sets them). */
+export async function makeJointStep({ draft }) {
+  const { data } = await axios.post(url('/api/workflow/joint/make'), { draft })
+  return data
+}
+
 /** Make a Choose a parameter set by cost box a combine step of the steps drawn into it
  * (CA's combine.method: best_fit or mean). */
 export async function combineWorkflowSteps({ draft, method = 'best_fit' }) {

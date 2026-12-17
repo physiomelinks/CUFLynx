@@ -604,6 +604,33 @@ def test_an_action_box_combines_the_calibrations_drawn_into_it(client, fake_runs
     assert described["layout"]["drafts"] == []
 
 
+def test_an_action_box_refits_the_calibrations_drawn_into_it_together(
+        client, fake_runs, tmp_path):
+    """A Fit calibrations together box becomes a joint step of the calibrations drawn into
+    it, once it has two; its ties and optimiser are set afterwards, as a joint step's are."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    r = client.post("/api/workflow/draft", json={"action": "joint"})
+    assert r.status_code == 200, r.text
+    if "joint" not in r.json()["step_kinds"]:
+        pytest.skip("this CA has no joint step")
+    draft = r.json()["draft"]
+    assert _calibrate(client, model_id, work, workflow_target=NEW_STEP)["state"] == "done"
+    assert _link(client, "calibration-1", draft, "joint_from").status_code == 200
+    r = client.post("/api/workflow/joint/make", json={"draft": draft})
+    assert r.status_code == 422 and "two or more" in r.json()["detail"]
+    assert _link(client, "calibration-2", draft, "joint_from").status_code == 200
+    r = client.post("/api/workflow/joint/make", json={"draft": draft})
+    assert r.status_code == 200, r.text
+    assert _steps(work)[draft] == {"id": draft, "kind": "joint",
+                                   "joint_from": ["calibration-1", "calibration-2"]}
+    described = r.json()
+    assert not described.get("plan_error"), described.get("plan_error")
+    assert described["layout"]["links"] == [] and described["layout"]["drafts"] == []
+    assert client.post("/api/workflow/joint/make", json={"draft": "new-99"}).status_code == 422
+
+
 def _joint_of_two_calibrations(client, work):
     """Two calibrations of the model, and a joint step refitting them, written by hand: the
     workflow path, the joint step's id and the target names the first calibration fits."""

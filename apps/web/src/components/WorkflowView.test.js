@@ -25,6 +25,7 @@ const stubs = {
   WorkflowSweepForm: true,
   WorkflowFigureForm: true,
   WorkflowCombineForm: true,
+  WorkflowJointMakeForm: true,
   WorkflowStepPrep: true,
   Select: true,
   Message: { template: '<div v-bind="$attrs"><slot /></div>' },
@@ -624,6 +625,24 @@ describe('WorkflowView: action boxes open their forms', () => {
       arrow('calibration-2')]) })
     expect(form(v).props('draft')).toBe('new-1')
     expect(form(v).props('inputs')).toEqual(['calibration-1', 'calibration-2'])
+  })
+})
+
+describe('WorkflowView: Fit calibrations together', () => {
+  const joint = (source) => ({ source, target: 'new-5', key: 'joint_from' })
+  const layout = (links = []) => ({ positions: {}, links, drafts: [{ id: 'new-5', action: 'joint' }] })
+
+  it('opens its form when its second calibration is drawn, and makes the step through the editor', async () => {
+    const form = (v) => v.findComponent({ name: 'WorkflowJointMakeForm' })
+    const makeJoint = vi.fn().mockResolvedValue('')
+    const v = view({ layout: layout(), editor: { makeJoint } })
+    await v.setProps({ layout: layout([joint('kir')]) })
+    expect(form(v).props('draft')).toBe(null)
+    await v.setProps({ layout: layout([joint('kir'), joint('katp')]) })
+    expect(form(v).props('draft')).toBe('new-5')
+    expect(form(v).props('inputs')).toEqual(['kir', 'katp'])
+    expect(await form(v).props('save')({ draft: 'new-5' })).toBe('')
+    expect(makeJoint).toHaveBeenCalledWith({ draft: 'new-5' })
   })
 })
 

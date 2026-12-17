@@ -162,7 +162,7 @@ def shift_column_names(workflow_path: str, from_col: int) -> dict:
 #: one run of the merged target through its obs_data's protocol; ``sweep``: runs of the
 #: merged target over ranges of parameters (all but ``set`` only where CA has the kind).
 #: ``figure``, ``simulate`` and ``sweep`` run on the merged target, so they go after it.
-ACTIONS = ("set", "combine", "figure", "simulate", "sweep")
+ACTIONS = ("set", "combine", "joint", "figure", "simulate", "sweep")
 
 
 def add_draft(workflow_path: str, col: int | None = None, row: float | None = None,
@@ -478,6 +478,30 @@ def make_combine(workflow_path: str, draft: str, method: str = "best_fit") -> st
     layout["drafts"] = [d for d in layout["drafts"] if d.get("id") != draft]
     layout["links"] = [k for k in layout["links"]
                        if not (k["target"] == draft and k["key"] == "combine_from")]
+    write(workflow_path, layout)
+    apply_pending(workflow_path)
+    return draft
+
+
+def make_joint(workflow_path: str, draft: str) -> str:
+    """Make the action box ``draft`` a joint step (CA's ``kind: joint``): a refit of the
+    calibrations drawn into it (its ``joint_from`` arrows) together, from their best fits, with
+    no ties yet (its detail sets them, and its optimiser). Its arrows out wait until now and
+    join the workflow with it. Checked by CA."""
+    layout = read(workflow_path)
+    if not any(d.get("id") == draft for d in layout["drafts"]):
+        raise StudyWorkflowError(f"there is no new step {draft!r}")
+    ids = set(_step_ids(workflow_path))
+    parts = [k["source"] for k in layout["links"]
+             if k["target"] == draft and k["key"] == "joint_from" and k["source"] in ids]
+    if len(parts) < 2:
+        raise StudyWorkflowError("draw arrows from two or more calibrations into it first")
+    raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
+    raw.setdefault("steps", []).append({"id": draft, "kind": "joint", "joint_from": parts})
+    _write_checked(workflow_path, raw)
+    layout["drafts"] = [d for d in layout["drafts"] if d.get("id") != draft]
+    layout["links"] = [k for k in layout["links"]
+                       if not (k["target"] == draft and k["key"] == "joint_from")]
     write(workflow_path, layout)
     apply_pending(workflow_path)
     return draft
