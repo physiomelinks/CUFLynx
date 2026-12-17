@@ -4741,6 +4741,7 @@ watch(() => obs.obsData.value, scheduleRun)
             <template v-if="currentCost.incomplete">
               — not comparable with the calibration cost
             </template>
+            <span v-if="currentCost.ca_why" data-testid="cost-ca-why">({{ currentCost.ca_why }})</span>
           </span>
           <!--
             Opt-in, and priced in the tooltip: a gradient is 2M+1 simulations
