@@ -6,7 +6,8 @@
  * takes the rounded values models write (96485, 8.314).
  *
  * A recognised constant is recorded as libcuflynx's `measured` origin with its CODATA
- * reference: the values are those of CODATA 2018, exact in the 2019 SI where marked.
+ * reference: the values are those of CODATA 2018, exact in the 2019 SI where marked. The model
+ * keeps its own value (Q-0534), which the reference names where it differs.
  */
 
 export const CODATA = 'CODATA 2018'
@@ -32,9 +33,19 @@ export const CONSTANTS = [
 
 const REL_TOL = 2e-3
 
-/** "CODATA 2018: Faraday's constant, 96485.33212 C/mol (exact)" */
-export function reference(constant) {
-  return `${CODATA}: ${constant.label}, ${constant.value} ${constant.units}${constant.exact ? ' (exact in the 2019 SI)' : ''}`
+/**
+ * "CODATA 2018: Faraday's constant, 96485.33212 C/mol (exact in the 2019 SI); model uses
+ * 96.485 C_per_mmol": the constant, and the value the model uses (`model`: {value, units}, the
+ * target's row) where it is not the CODATA value in its units.
+ */
+export function reference(constant, model = null) {
+  const cited = `${CODATA}: ${constant.label}, ${constant.value} ${constant.units}${constant.exact ? ' (exact in the 2019 SI)' : ''}`
+  const v = Number(model?.value)
+  if (model?.value == null || model.value === '' || !Number.isFinite(v)) return cited
+  const seen = recognise(model.name, v)
+  const scale = seen?.constant.key === constant.key ? seen.scale : 1
+  if (v === Number((constant.value * scale).toPrecision(12))) return cited
+  return `${cited}; model uses ${model.value}${model.units ? ` ${model.units}` : ''}`
 }
 
 /**
