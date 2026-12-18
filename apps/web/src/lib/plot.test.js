@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolvePlotTypes } from '@physiomelinks/protocol-kit'
+import { pooledGroups } from './dataItemPlots'
 import {
   obsModelVar,
   isPlottableOverlay,
@@ -1210,6 +1212,18 @@ describe('the multi-sub-experiment study from #347', () => {
       [0, 10, 4],
       [0, 10, 0],
       [10, 20, 13],
+    ])
+  })
+
+  it('draws the post max in a pooled figure of its own, not over the trace (#604)', () => {
+    // Plot types resolved as the plots resolve them, defaults included.
+    const types = resolvePlotTypes(OBS)
+    const items = OBS.data_items.map((d, i) => (d.data_type === 'constant' ? { ...d, plot_type: types[i] } : d))
+    const post = items.find((d) => d.data_item_name === 'max pressure aortic root post')
+
+    expect(isOnTrace(post)).toBe(false)
+    expect(pooledGroups(items).map((g) => g.items.map((d) => d.data_item_name))).toEqual([
+      ['max pressure aortic root post'],
     ])
   })
 })
