@@ -227,6 +227,20 @@ describe('EditObsDataDialog', () => {
     expect(saveButton(wrapper).attributes('disabled')).toBeDefined()
   })
 
+  it('names schema errors before an older plot type, as libcuflynx reads the file (protocol-kit 0.6.7)', async () => {
+    getObsDataDocument.mockResolvedValue({
+      ...STUDY_OBS,
+      data_items: [{ ...STUDY_OBS.data_items[0], plot_type: 'separate_vs_subexp', colour: 'red' }],
+      prediction_items: [{ variable: 'm/y', unit: 'dimensionless', experiment_idx: 0, plot_type: 'separate_vs_subexp' }],
+    })
+    const wrapper = mountDialog()
+    await flushPromises()
+    const problems = wrapper.vm.problems.join('\n')
+    expect(problems).toContain("Unknown data_item keys not in schema: ['colour']")
+    expect(problems).not.toContain('older plot_type')
+    expect(saveButton(wrapper).attributes('disabled')).toBeDefined()
+  })
+
   it("accepts the data_reference libcuflynx writes on data and prediction items (CA #618)", async () => {
     getObsDataDocument.mockResolvedValue({
       ...STUDY_OBS,
