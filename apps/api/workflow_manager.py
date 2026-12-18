@@ -1011,10 +1011,17 @@ class WorkflowManager:
         hand or measured (else the one the file or model has). A CellML target with no
         parameters file is given one first (:meth:`_give_target_parameters`). Returns the
         file's path."""
+        return self.set_value_origins([name], origin, data_reference, reason, value)
+
+    def set_value_origins(self, names, origin: str | None, data_reference: str = "",
+                          reason: str = "", value: float | None = None) -> str:
+        """:meth:`set_value_origin` for each of the target's values ``names`` as one edit
+        (#554): CA plans the workflow once, and the parameters file is written once, only when
+        every value is accepted (an error names its value). Returns the file's path."""
         if self.busy:
             raise RuntimeError("a workflow is running; its inputs change after it")
-        return self._edit(lambda: self._write_value_origin(name, origin or None,
-                                                           data_reference, reason, value))
+        return self._edit(lambda: self._write_value_origins(list(names), origin or None,
+                                                            data_reference, reason, value))
 
     def python_derivation(self, name: str) -> dict | None:
         """The target's own Python derivation ``name``, for its form
@@ -1133,36 +1140,41 @@ class WorkflowManager:
                 "an edited copy as a new version and point the workflow at that")
         return pf, plan, path, kind, row
 
-    def _write_value_origin(self, name, origin, data_reference, reason, value=None) -> str:
-        pf, _, path, kind, row = self._target_parameters(name)
+    def _write_value_origins(self, names, origin, data_reference, reason, value=None) -> str:
+        pf, plan, path, kind, _ = self._target_parameters()
         if origin is not None and origin not in pf.ORIGINS:
             raise WorkflowError(f'"{origin}" is not an origin: one of {", ".join(pf.ORIGINS)}')
+        rows = {v.get("name"): v for v in plan.get("target_values") or []}
         doc = pf.read_parameters_file(path, kind=kind) if os.path.isfile(path) else pf.new_document()
-        where = pf.name_path(name, kind)
-        leaf = dict(pf.get_leaf(doc, where) or {
-            "value": row.get("value"), "units": row.get("units") or "", "data_reference": ""})
-        leaf["data_reference"] = str(data_reference or "").strip()
-        if value is not None:
-            try:
-                leaf["value"] = str(float(value))
-            except (TypeError, ValueError) as exc:
-                raise WorkflowError(f"{name}: {value!r} is not a number") from exc
-        if leaf.get("value") is None:
-            # a derivation's obs_data input: each step's obs_data gives its value until the
-            # parameters file has one of its own
-            raise WorkflowError(f"{name}: each step's obs_data gives its value; give it a value "
-                                "to set it by hand")
-        for key, text in (("origin", origin), ("reason", str(reason or "").strip())):
-            if text:
-                leaf[key] = text
-            else:
-                leaf.pop(key, None)
-        if origin != pf.DERIVED:
-            # a value a derivation calculates has origin derived (libcuflynx's schema): one set
-            # another way no longer names the derivation
-            leaf.pop(pf.DERIVATION, None)
-            leaf.pop(pf.FIXED_CONSTANTS, None)
-        pf.set_leaf(doc, where, leaf)
+        for name in names:
+            row = rows.get(name)
+            if row is None:
+                raise WorkflowError(f'the target has no parameter "{name}"')
+            where = pf.name_path(name, kind)
+            leaf = dict(pf.get_leaf(doc, where) or {
+                "value": row.get("value"), "units": row.get("units") or "", "data_reference": ""})
+            leaf["data_reference"] = str(data_reference or "").strip()
+            if value is not None:
+                try:
+                    leaf["value"] = str(float(value))
+                except (TypeError, ValueError) as exc:
+                    raise WorkflowError(f"{name}: {value!r} is not a number") from exc
+            if leaf.get("value") is None:
+                # a derivation's obs_data input: each step's obs_data gives its value until the
+                # parameters file has one of its own
+                raise WorkflowError(f"{name}: each step's obs_data gives its value; give it a "
+                                    "value to set it by hand")
+            for key, text in (("origin", origin), ("reason", str(reason or "").strip())):
+                if text:
+                    leaf[key] = text
+                else:
+                    leaf.pop(key, None)
+            if origin != pf.DERIVED:
+                # a value a derivation calculates has origin derived (libcuflynx's schema): one
+                # set another way no longer names the derivation
+                leaf.pop(pf.DERIVATION, None)
+                leaf.pop(pf.FIXED_CONSTANTS, None)
+            pf.set_leaf(doc, where, leaf)
         pf.write_parameters_file(path, doc)
         return path
 
