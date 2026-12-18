@@ -338,10 +338,10 @@
   resolved "https://registry.npmjs.org/@one-ini/wasm/-/wasm-0.1.1.tgz"
   integrity sha512-XuySG1E38YScSJoMlqovLru4KTUNSjgVTIjyh7qMX6aNN5HY5Ct5LhRJdxO79JtTzKfzV/bnWpz+zquYrISsvw==
 
-"@physiomelinks/protocol-kit@^0.6.6":
-  version "0.6.6"
-  resolved "https://registry.yarnpkg.com/@physiomelinks/protocol-kit/-/protocol-kit-0.6.6.tgz#3f208935ea720d51fa629058be9657c26e2b1a9f"
-  integrity sha512-yCzOsyGsql4PhHTL9A4mxybzhzfAFJQQDXB09UdS6U3TcrU5FVXt8otq50sY4MyNHdmxTkiBrjj/4F4vR2Tyxg==
+"@physiomelinks/protocol-kit@^0.6.7":
+  version "0.6.7"
+  resolved "https://registry.yarnpkg.com/@physiomelinks/protocol-kit/-/protocol-kit-0.6.7.tgz#c08efdcd8c7d9a7f85c653f4715e199e37a3eb31"
+  integrity sha512-yeM1zprQJ3IlBbEgQ2U3PmnLRm0eMJ3in1BfubmCvEB6CiKjcsB9WLpaMEjDNSX6ysKMM357v1znb1q7dhY6Rg==
 
 "@pkgjs/parseargs@^0.11.0":
   version "0.11.0"
