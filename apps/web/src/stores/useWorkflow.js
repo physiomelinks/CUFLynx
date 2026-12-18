@@ -21,6 +21,7 @@ import {
   setWorkflowValues,
   setWorkflowValueOrigin,
   calibrateWorkflowValue,
+  editWorkflowValues,
   removeWorkflowPythonDerivation,
   setWorkflowPythonDerivation,
   combineWorkflowSteps,
@@ -820,6 +821,8 @@ export function useWorkflow(options = {}) {
   const setValueOrigin = (form) => layoutEdit(() => setWorkflowValueOrigin(form))
   // a value of the target sent to be calibrated, from its origin box (#517)
   const calibrateValue = (form) => layoutEdit(() => calibrateWorkflowValue(form))
+  // several values at once, one CA check (#554)
+  const editValues = (form) => layoutEdit(() => editWorkflowValues(form))
   // a value of the target set by a Python derivation the user writes (Q-0337)
   const setPythonDerivation = (form) => layoutEdit(() => setWorkflowPythonDerivation(form))
   const removePythonDerivation = (name) => layoutEdit(() => removeWorkflowPythonDerivation(name))
@@ -894,6 +897,7 @@ export function useWorkflow(options = {}) {
     setValues,
     setValueOrigin,
     calibrateValue,
+    editValues,
     setPythonDerivation,
     removePythonDerivation,
     combine,
