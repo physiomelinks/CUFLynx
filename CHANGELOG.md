@@ -26,6 +26,7 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 - Values ticked in an origin box are recorded, or sent to be calibrated, as one edit with one CA check, not one check (about 10 s) per value; a value CA refuses is named. (#554)
 - When CA refuses Calibrate it, the params_for_id and obs_data files it wrote are removed, or put back as they were. (#555)
 - A physical constant recorded from an origin box, one at a time or with Record them, keeps the model's value; its CODATA reference names the value the model uses where it differs ("…; model uses 8.314 J_per_mol_K"). No model output changes. (#552)
+- The obs_data and params_for_id editors name a copy saved with no file loaded after the study's file_prefix (`<file_prefix>_obs_data_<yymmdd>.json`), as the study's own copy is, not after the CellML `<model name>`. (#595)
 - When a workflow run finishes steps, the open tab is read again, so the line above the chart no longer says they are not yet calibrated. (#598)
 
 ### PhLynx exchange
