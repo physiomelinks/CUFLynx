@@ -6983,6 +6983,42 @@ def workflow_calibrate_value(req: WorkflowCalibrateValueRequest) -> dict:
                         obs_data=obs)
 
 
+class WorkflowValueEntry(BaseModel):
+    #: The target's value, as its origin box names it (``component/variable``).
+    name: str
+    #: Its bounds, to calibrate it.
+    min: float | None = None
+    max: float | None = None
+
+
+class WorkflowValuesRequest(BaseModel):
+    values: list[WorkflowValueEntry]
+    #: Calibrate them (each between its bounds) instead of recording an origin.
+    calibrate: bool = False
+    origin: str | None = None  # as WorkflowValueOriginRequest
+    data_reference: str = ""
+    reason: str = ""
+    step: str | None = None  # as WorkflowCalibrateValueRequest
+    model_id: str | None = None
+
+
+@app.post("/api/workflow/values")
+def workflow_values(req: WorkflowValuesRequest) -> dict:
+    """Record one origin for several values of the target, or calibrate them, as one edit
+    with one CA check (#554; one value at a time took a check each). An error names its
+    value. Returns the workflow described again."""
+    if req.calibrate:
+        obs = None
+        if not req.step and req.model_id:
+            record = _get_model(req.model_id)
+            obs = str(record.obs_path) if record.obs_path else None
+        return _layout_edit("calibrate_values", [v.model_dump() for v in req.values],
+                            step_id=req.step, obs_data=obs)
+    _workflow_http(workflow.set_value_origins, [v.name for v in req.values], req.origin,
+                   req.data_reference, req.reason)
+    return _workflow_http(workflow.describe)
+
+
 @app.post("/api/workflow/run")
 def workflow_run(req: WorkflowRunRequest) -> dict:
     """Run the open workflow with CA: all of it, from a step, one step, or up to a step."""

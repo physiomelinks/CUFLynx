@@ -1256,6 +1256,7 @@ const workflowEditor = {
   setValueOrigin: (form) => wf.setValueOrigin(form),
   // a new calibration step fits the study's obs_data
   calibrateValue: (form) => wf.calibrateValue({ ...form, modelId: model.modelId.value }),
+  editValues: (form) => wf.editValues({ ...form, modelId: model.modelId.value }),
   // a Python derivation for a value (Q-0337): read for its form, set, removed
   pythonDerivation: (name) => getWorkflowPythonDerivation(name),
   setPythonDerivation: (form) => wf.setPythonDerivation(form),
