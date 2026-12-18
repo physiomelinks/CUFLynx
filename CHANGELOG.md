@@ -59,6 +59,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - `plot_type` may be a list, so one item is drawn on its trace and on its pooled chart. (#557)
 - The plot_type `vertical_from_subexp_start` draws a time measured from its sub-experiment's start as a vertical line at that time. (#557)
 - In the obs_data editor, a user operation's kwarg set to another item, such as a ratio's denominator, shows that item's name, and constants share a row only when they are drawn pooled, so a pre and a post value have a row each (protocol-kit 0.6.6). The 3-compartment multi-sub-experiment fixture draws its post max pooled. (#604)
+- The obs_data editor refuses the older plot types `separate_vs_subexp` and `separate_vs_params_to_change` where libcuflynx does: after its schema's checks and on data items only, so an unknown key or a wrong value type shows first (protocol-kit 0.6.7).
 - `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
