@@ -68,7 +68,7 @@ const baseProps = {
   ],
   modelVariables: { params: ['v/a', 'v/b'], initial_values: { 'v/b': 2 } },
   loadedFilename: 'p.csv',
-  modelName: 'M',
+  filePrefix: 'M',
 }
 
 function mountDialog(props = {}) {

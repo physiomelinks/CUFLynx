@@ -76,7 +76,7 @@ function mountDialog(props = {}) {
       visible: true,
       modelId: 'abc',
       modelVariables: MODEL_VARIABLES,
-      modelName: 'M',
+      filePrefix: 'M',
       loadedFilename: 'obs.json',
       workingDir: '/out',
       ...props,
@@ -165,6 +165,16 @@ describe('EditObsDataDialog', () => {
     expect(save.workingDir).toBe('/out')
     expect(wrapper.emitted('saved')[0][0]).toMatchObject({ n_data_items: 1 })
     expect(wrapper.emitted('update:visible').at(-1)).toEqual([false])
+  })
+
+  it("names a copy saved with no file loaded after the study's file_prefix, not the CellML model (#595)", async () => {
+    const wrapper = mountDialog({ loadedFilename: null, filePrefix: 'SN_Argus2026_flat' })
+    await flushPromises()
+    editor(wrapper).vm.$emit('update:document', STUDY_OBS)
+    await flushPromises()
+    await saveButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(uploadObsData.mock.calls[0][2].filename).toMatch(/^SN_Argus2026_flat_obs_data_\d{6}\.json$/)
   })
 
   it('starts a study without obs_data from a protocol of one experiment', async () => {

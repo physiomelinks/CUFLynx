@@ -25,7 +25,8 @@ const props = defineProps({
   // Model variables store slice: { params: [qname], initial_values: {qname: v} }.
   modelVariables: { type: Object, default: () => ({}) },
   loadedFilename: { type: String, default: null },
-  modelName: { type: String, default: null },
+  // The study's file_prefix: what a saved copy is named after when no file was loaded (#595).
+  filePrefix: { type: String, default: null },
   // The CasADi backend refuses grouped and modifier rows at run time
   // (casadi_backend refuses them by design), so the buttons that create them
   // are disabled rather than letting the run fail later.
@@ -360,7 +361,7 @@ async function onSave() {
   // Saved as the JSON form from here on: the CSV cannot express an override of
   // differently-named parameters, nor a modifier at all. CSV stays load-only.
   const text = JSON.stringify(rowsToDoc(savedRows.value), null, 1)
-  const filename = versionedJsonName(props.loadedFilename, props.modelName)
+  const filename = versionedJsonName(props.loadedFilename, props.filePrefix)
   saving.value = true
   try {
     const file = new File([text], filename, { type: 'application/json' })

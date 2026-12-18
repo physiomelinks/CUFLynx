@@ -22,6 +22,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - The LaTeX symbols dialog in the Variables panel edits a model's variable mapping for the generated methods text. (#370)
 - Calibrate a selection of PhLynx instances: unset boundaries, step inputs and send-back are supported, and archives with selection steps open straight away. (#388)
 - An OMEX carries a whole calibration workflow, packed on export and unpacked on import. (#386)
+- The obs_data and params_for_id editors name a copy saved with no file loaded after the study's file_prefix (`<file_prefix>_obs_data_<yymmdd>.json`), as the study's own copy is, not after the CellML `<model name>`. (#595)
 - When a workflow run finishes steps, the open tab is read again, so the line above the chart no longer says they are not yet calibrated. (#598)
 
 ### PhLynx exchange

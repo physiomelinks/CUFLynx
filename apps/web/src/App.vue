@@ -5019,6 +5019,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :current-params="loadedParamsRaw"
           :model-variables="model.variables.value"
           :model-name="model.name.value"
+          :file-prefix="model.filePrefix.value"
           :needs-obs-data="needsObsData"
           :needs-params="needsParams"
           :loading="loadingStudy"
