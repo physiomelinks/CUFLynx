@@ -1141,6 +1141,22 @@ export async function calibrateWorkflowValue({ name, min, max, step = null, mode
 }
 
 /**
+ * Several values of the target at once, as one edit with one CA check (#554): each of `values`
+ * ({name, min, max}) calibrated between its bounds (`calibrate`, into `step` or a new step on
+ * the study's obs_data), or else given one `origin`, `dataReference` and `reason`. An error
+ * names its value. Returns the workflow described again.
+ */
+export async function editWorkflowValues({ values, calibrate = false, origin = '',
+  dataReference = '', reason = '', step = null, modelId = null }) {
+  const { data } = await axios.post(url('/api/workflow/values'), {
+    values: values.map(({ name, min, max }) => ({ name, min: min ?? null, max: max ?? null })),
+    calibrate, origin: origin || null, data_reference: dataReference, reason,
+    step: step || null, model_id: modelId,
+  })
+  return data
+}
+
+/**
  * Set a shared fit step's ties and optimiser, checked by CA.
  *
  * @param {Object} form - {stepId, tie: [[target name]], paramIdMethod, optimiserOptions}.
