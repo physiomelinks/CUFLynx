@@ -1520,6 +1520,75 @@ def test_a_refused_calibrate_it_leaves_no_files_behind(client, fake_runs, tmp_pa
     assert _steps(work) == before
 
 
+def _plans_counted(monkeypatch):
+    """A list that gets one entry each time CA plans the workflow."""
+    import workflow_manager
+
+    plans, call = [], workflow_manager._ca_call
+
+    def counted(fn, *args, **kwargs):
+        if fn == "plan_workflow":
+            plans.append(fn)
+        return call(fn, *args, **kwargs)
+
+    monkeypatch.setattr(workflow_manager, "_ca_call", counted)
+    return plans
+
+
+def test_several_values_get_one_origin_in_one_edit(client, fake_runs, tmp_path, monkeypatch):
+    """#554: ticked values are recorded as one edit: CA plans the workflow as often for three
+    values as for one, and a value it refuses is named, with nothing written."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _with_origins(client)
+    plans = _plans_counted(monkeypatch)
+    one = {"origin": "set_by_hand", "reason": "a round number"}
+    r = client.post("/api/workflow/values", json={"values": [{"name": f"{MODULE}/alpha"}], **one})
+    assert r.status_code == 200, r.text
+    for_one, plans[:] = len(plans), []
+    names = [f"{MODULE}/beta", f"{MODULE}/gamma", f"{MODULE}/delta"]
+    r = client.post("/api/workflow/values",
+                    json={"values": [{"name": n} for n in names], **one})
+    assert r.status_code == 200, r.text
+    assert "plan_error" not in r.json(), r.json().get("plan_error")
+    assert for_one and len(plans) == for_one
+    assert all(_origin_box(r.json(), n) == "set_by_hand" for n in names)
+
+    target = _workflow_dir(work) / _workflow(work)["target"]["parameters"]
+    old = target.read_bytes()
+    r = client.post("/api/workflow/values", json={
+        "values": [{"name": f"{MODULE}/alpha"}, {"name": "no_such/value"}], "origin": "measured"})
+    assert r.status_code == 422 and "no_such/value" in r.json()["detail"]
+    assert target.read_bytes() == old
+
+
+def test_several_values_are_calibrated_with_one_check(client, fake_runs, tmp_path, monkeypatch):
+    """#554: ticked values sent to be calibrated go into one new step, checked by CA once."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _with_origins(client)
+    checks, check = [], study_workflow._checked
+
+    def counted(raw, path):
+        checks.append(path)
+        return check(raw, path)
+
+    monkeypatch.setattr(study_workflow, "_checked", counted)
+    values = [{"name": f"{MODULE}/u_alpha", "min": 0.1, "max": 2.0},
+              {"name": f"{MODULE}/u_gamma", "min": 0.5, "max": 5.0}]
+    r = client.post("/api/workflow/values",
+                    json={"values": values, "calibrate": True, "model_id": model_id})
+    assert r.status_code == 200, r.text
+    assert len(checks) == 1
+    doc = json.loads((_workflow_dir(work) / _steps(work)["calibration-2"]["params_for_id"]).read_text())
+    assert doc["params"] == [{"targets": [v["name"]], "min": v["min"], "max": v["max"]} for v in values]
+    r = client.post("/api/workflow/values", json={
+        "values": [values[0], values[0]], "calibrate": True, "step": "calibration-1"})
+    assert r.status_code == 422 and values[0]["name"] in r.json()["detail"]
+
+
 def test_edit_settings_rewrites_a_set_step_and_a_reduction_in_place(client, fake_runs, tmp_path):
     """#517: a set step's and a reduction's forms edit the step they were opened on."""
     work = tmp_path / "w"

@@ -1042,22 +1042,36 @@ def reduction_kept(workflow_path: str, step_id: str) -> dict:
 def calibrate_value(workflow_path: str, name: str, minimum: float, maximum: float,
                     step_id: str | None = None, obs_data: str | None = None) -> str:
     """Calibrate the target's value ``name`` between ``minimum`` and ``maximum`` (from its
-    origin box, #517): added to the params_for_id of the calibration step ``step_id``, or,
-    with no step, a new calibration step on the target with ``obs_data`` and that one
-    parameter, on the target's model, its settings those of the workflow's last calibration. The step's
-    params_for_id is written to ``data/<step>_params_for_id.json``, so a file other steps
-    share is left as it is. Returns the step's id. Checked by CA: if CA refuses, the files
-    written are removed, or put back as they were."""
-    name = str(name or "").strip()
-    if not name:
+    origin box, #517): :func:`calibrate_values` for one value. Returns the step's id."""
+    return calibrate_values(workflow_path, [{"name": name, "min": minimum, "max": maximum}],
+                            step_id, obs_data)
+
+
+def calibrate_values(workflow_path: str, values: list, step_id: str | None = None,
+                     obs_data: str | None = None) -> str:
+    """Calibrate each of the target's ``values`` (``{name, min, max}``) between its bounds, as
+    one edit with one CA check (#554): added to the params_for_id of the calibration step
+    ``step_id``, or, with no step, a new calibration step on the target with ``obs_data`` and
+    those parameters, on the target's model, its settings those of the workflow's last
+    calibration. The step's params_for_id is written to ``data/<step>_params_for_id.json``, so
+    a file other steps share is left as it is. Returns the step's id. Checked by CA: if CA
+    refuses, the files written are removed, or put back as they were. An error names its
+    value."""
+    entries = []
+    for value in values:
+        name = str(value.get("name") or "").strip()
+        if not name:
+            raise StudyWorkflowError("name the value to calibrate")
+        try:
+            low, high = float(value.get("min")), float(value.get("max"))
+        except (TypeError, ValueError) as exc:
+            raise StudyWorkflowError(
+                f"{name}: give the bounds to calibrate it between as numbers") from exc
+        if not low < high:
+            raise StudyWorkflowError(f"{name}: the lower bound must be below the upper one")
+        entries.append({"targets": [name], "min": low, "max": high})
+    if not entries:
         raise StudyWorkflowError("name the value to calibrate")
-    try:
-        low, high = float(minimum), float(maximum)
-    except (TypeError, ValueError) as exc:
-        raise StudyWorkflowError("give the bounds to calibrate it between as numbers") from exc
-    if not low < high:
-        raise StudyWorkflowError(f"{name}: the lower bound must be below the upper one")
-    entry = {"targets": [name], "min": low, "max": high}
     base = os.path.dirname(os.path.abspath(workflow_path))
     raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
     steps = raw.setdefault("steps", [])
@@ -1067,13 +1081,13 @@ def calibrate_value(workflow_path: str, name: str, minimum: float, maximum: floa
         step = _existing(raw, step_id, ("calibration",), "Calibrate it")
         source = os.path.normpath(os.path.join(base, step.get("params_for_id") or ""))
         doc = _params_doc(source) if step.get("params_for_id") else {"version": 1, "params": []}
-        if any(name in (p.get("targets") or [p.get("name")]) for p in doc["params"]):
-            raise StudyWorkflowError(f"{step_id} already calibrates {name}")
-        doc["params"].append(entry)
+        _one_entry_each(step_id, doc["params"], entries)
+        doc["params"].extend(entries)
     else:
         if not obs_data or not os.path.isfile(obs_data):
             raise StudyWorkflowError(
                 "a new calibration step needs data to fit: load an obs_data in the study first")
+        _one_entry_each("the new step", [], entries)
         taken = {x.get("id") for x in steps} | {d.get("id") for d in read(workflow_path)["drafts"]}
         n = 1
         while f"calibration-{n}" in taken:
@@ -1089,7 +1103,7 @@ def calibrate_value(workflow_path: str, name: str, minimum: float, maximum: floa
         if calibrations and calibrations[-1].get("settings"):
             step["settings"] = copy.deepcopy(calibrations[-1]["settings"])
         steps.append(step)
-        doc = {"version": 1, "params": [entry]}
+        doc = {"version": 1, "params": entries}
     kept = os.path.join(base, "data", f"{step['id']}_params_for_id.json")
     os.makedirs(os.path.dirname(kept), exist_ok=True)
     before[kept] = _contents(kept)
@@ -1104,6 +1118,16 @@ def calibrate_value(workflow_path: str, name: str, minimum: float, maximum: floa
         _put_back(before)
         raise
     return step["id"]
+
+
+def _one_entry_each(step: str, params: list, entries: list) -> None:
+    """Refuse a value ``entries`` names twice, or one ``params`` already calibrates."""
+    seen = {n for p in params for n in p.get("targets") or [p.get("name")]}
+    for entry in entries:
+        name = entry["targets"][0]
+        if name in seen:
+            raise StudyWorkflowError(f"{step} already calibrates {name}")
+        seen.add(name)
 
 
 def _contents(path: str) -> bytes | None:
