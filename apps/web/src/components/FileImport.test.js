@@ -47,11 +47,11 @@ const ButtonStub = {
     '<button :disabled="disabled" :title="title" v-bind="$attrs" @click="$emit(\'click\')">{{ label }}</button>',
 }
 const EditParamsStub = {
-  props: ['visible'],
+  props: ['visible', 'filePrefix'],
   template: '<div v-if="visible" data-testid="edit-dialog">open</div>',
 }
 const EditObsStub = {
-  props: ['visible'],
+  props: ['visible', 'filePrefix'],
   template: '<div v-if="visible" data-testid="edit-obs-dialog">open</div>',
 }
 // Exposes the visible state + a button to emit select-example, so the load flow
@@ -1016,6 +1016,13 @@ describe('FileImport drop feedback (#137)', () => {
       const wrapper = mountImport({ loadedObsFilename: 'obs_data.json' })
       expect(wrapper.find('[data-testid="obs-loaded"]').text()).toBe('obs_data.json')
       expect(zone(wrapper, 'obs-drop').text()).not.toContain('or click to browse')
+    })
+
+    it("gives the edit dialogs the study's file_prefix to name a saved copy after (#595)", () => {
+      const wrapper = mountImport({ modelId: 'abc', modelName: 'CardiovascularSystem',
+        filePrefix: 'SN_Argus2026_flat' })
+      expect(wrapper.findComponent(EditObsStub).props('filePrefix')).toBe('SN_Argus2026_flat')
+      expect(wrapper.findComponent(EditParamsStub).props('filePrefix')).toBe('SN_Argus2026_flat')
     })
 
     it('names the model for the CellML zone', () => {
