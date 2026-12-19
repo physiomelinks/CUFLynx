@@ -1046,7 +1046,8 @@ def calibrate_value(workflow_path: str, name: str, minimum: float, maximum: floa
     with no step, a new calibration step on the target with ``obs_data`` and that one
     parameter, on the target's model, its settings those of the workflow's last calibration. The step's
     params_for_id is written to ``data/<step>_params_for_id.json``, so a file other steps
-    share is left as it is. Returns the step's id. Checked by CA."""
+    share is left as it is. Returns the step's id. Checked by CA: if CA refuses, the files
+    written are removed, or put back as they were."""
     name = str(name or "").strip()
     if not name:
         raise StudyWorkflowError("name the value to calibrate")
@@ -1061,6 +1062,7 @@ def calibrate_value(workflow_path: str, name: str, minimum: float, maximum: floa
     raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
     steps = raw.setdefault("steps", [])
     calibrations = [x for x in steps if (x.get("kind") or "calibration") == "calibration"]
+    before = {}
     if step_id:
         step = _existing(raw, step_id, ("calibration",), "Calibrate it")
         source = os.path.normpath(os.path.join(base, step.get("params_for_id") or ""))
@@ -1081,6 +1083,7 @@ def calibrate_value(workflow_path: str, name: str, minimum: float, maximum: floa
         step = {"id": f"calibration-{n}", "model": copy.deepcopy(raw.get("target"))}
         obs_copy = os.path.join(base, "data", f"{step['id']}_obs_data.json")
         os.makedirs(os.path.dirname(obs_copy), exist_ok=True)
+        before[obs_copy] = _contents(obs_copy)
         shutil.copyfile(obs_data, obs_copy)
         step["obs_data"] = _relative(obs_copy, base)
         if calibrations and calibrations[-1].get("settings"):
@@ -1089,13 +1092,38 @@ def calibrate_value(workflow_path: str, name: str, minimum: float, maximum: floa
         doc = {"version": 1, "params": [entry]}
     kept = os.path.join(base, "data", f"{step['id']}_params_for_id.json")
     os.makedirs(os.path.dirname(kept), exist_ok=True)
+    before[kept] = _contents(kept)
     tmp = f"{kept}.tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write(json.dumps(doc, indent=1) + "\n")
     os.replace(tmp, kept)
     step["params_for_id"] = _relative(kept, base)
-    _write_checked(workflow_path, raw)
+    try:
+        _write_checked(workflow_path, raw)
+    except Exception:
+        _put_back(before)
+        raise
     return step["id"]
+
+
+def _contents(path: str) -> bytes | None:
+    """``path``'s bytes, or None when there is no such file."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+
+
+def _put_back(before: dict) -> None:
+    """Return each file to ``before[path]``: its old bytes, or no file for None."""
+    for path, data in before.items():
+        if data is None:
+            if os.path.exists(path):
+                os.remove(path)
+        else:
+            with open(path, "wb") as handle:
+                handle.write(data)
 
 
 def step_kinds() -> list:
