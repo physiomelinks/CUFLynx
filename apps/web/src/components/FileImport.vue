@@ -486,6 +486,14 @@ onUnmounted(() => {
 
 // The hidden folder picker (`webkitdirectory`) behind the CellML box's folder button.
 const folderInput = ref(null)
+// The CellML box's own file picker, opened again to pick a model with its sister files.
+const cellmlInput = ref(null)
+// A model picked without the files it imports: the server names them (#214). Shown
+// with the pickers that load them, while its error is the one on screen.
+const missingSisters = ref(null)
+const showSisterPickers = computed(
+  () => !!missingSisters.value && error.value === missingSisters.value.message,
+)
 
 function filesFrom(event) {
   if (event.dataTransfer?.files?.length) return Array.from(event.dataTransfer.files)
@@ -821,7 +829,11 @@ async function onCellmlDrop(event) {
     derivedObs.value = data.protocol_obs_data || null
     emit('model-loaded', { ...data, filename: main.name })
   } catch (e) {
-    error.value = e?.response?.data?.detail || String(e)
+    const detail = e?.response?.data?.detail
+    error.value = detail?.message || detail || String(e)
+    missingSisters.value = detail?.missing_imports?.length
+      ? { message: error.value, files: detail.missing_imports }
+      : null
   }
 }
 
@@ -945,7 +957,13 @@ async function onParamsDrop(event) {
           <strong>External Python</strong> (.py)
           <small>one file, a modular model's folder or its files, a .omex archive, or a .zip of a model folder or a working dir</small>
         </template>
-        <input type="file" accept=".cellml,.xml,.mmt,.model,.py,.omex,.zip" multiple @change="onCellmlDrop" />
+        <input
+          ref="cellmlInput"
+          type="file"
+          accept=".cellml,.xml,.mmt,.model,.py,.omex,.zip"
+          multiple
+          @change="onCellmlDrop"
+        />
       </label>
       <Button
         icon="pi pi-folder-open"
@@ -1047,11 +1065,29 @@ async function onParamsDrop(event) {
     <Message
       v-if="error"
       severity="error"
+      class="import-error"
       data-testid="import-error"
       :closable="false"
     >
       {{ error }}
     </Message>
+    <div v-if="showSisterPickers" class="sister-pickers" data-testid="missing-sisters">
+      <Button
+        icon="pi pi-folder-open"
+        label="Choose the folder"
+        size="small"
+        data-testid="missing-sisters-folder"
+        @click="folderInput?.click()"
+      />
+      <Button
+        icon="pi pi-file"
+        label="Pick the model with its files"
+        size="small"
+        severity="secondary"
+        data-testid="missing-sisters-files"
+        @click="cellmlInput?.click()"
+      />
+    </div>
     <Message
       v-if="notice && !error"
       severity="info"
@@ -1481,6 +1517,15 @@ async function onParamsDrop(event) {
 /* The three rows share one grid, so their dropzones and buttons line up (#579):
    the CellML row's folder and New/Edit buttons take a column each, and the
    other rows' Edit button spans both. */
+/* Breaks long file names and paths, so none runs past the message. */
+.import-error {
+  overflow-wrap: anywhere;
+}
+.sister-pickers {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
 .import-rows {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
