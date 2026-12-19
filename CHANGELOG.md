@@ -23,6 +23,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - Calibrate a selection of PhLynx instances: unset boundaries, step inputs and send-back are supported, and archives with selection steps open straight away. (#388)
 - An OMEX carries a whole calibration workflow, packed on export and unpacked on import. (#386)
 - The obs_data and params_for_id editors name a copy saved with no file loaded after the study's file_prefix (`<file_prefix>_obs_data_<yymmdd>.json`), as the study's own copy is, not after the CellML `<model name>`. (#595)
+- When CA refuses Calibrate it, the params_for_id and obs_data files it wrote are removed, or put back as they were. (#555)
 - When a workflow run finishes steps, the open tab is read again, so the line above the chart no longer says they are not yet calibrated. (#598)
 
 ### PhLynx exchange

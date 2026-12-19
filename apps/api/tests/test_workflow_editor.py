@@ -1489,6 +1489,37 @@ def test_a_value_is_sent_to_be_calibrated_from_its_origin_box(client, fake_runs,
     assert _origin_box(r.json(), other) == "to_calibrate"
 
 
+def test_a_refused_calibrate_it_leaves_no_files_behind(client, fake_runs, tmp_path, monkeypatch):
+    """#555: when CA refuses Calibrate it, the params_for_id it wrote is put back as it was,
+    and a new step's params_for_id and obs_data copy are removed."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _with_origins(client)
+    r = client.post("/api/workflow/calibrate_value", json={
+        "name": f"{MODULE}/u_alpha", "min": 0.1, "max": 2.0, "step": "calibration-1"})
+    assert r.status_code == 200, r.text
+    data = _workflow_dir(work) / "data"
+    kept = data / "calibration-1_params_for_id.json"
+    old = kept.read_bytes()
+    files = sorted(p.name for p in data.iterdir())
+    before = _steps(work)
+
+    def refuse(raw, path):
+        raise study_workflow.StudyWorkflowError("CA's reason for refusing it")
+
+    monkeypatch.setattr(study_workflow, "_checked", refuse)
+    r = client.post("/api/workflow/calibrate_value", json={
+        "name": f"{MODULE}/u_beta", "min": 0.1, "max": 2.0, "step": "calibration-1"})
+    assert r.status_code == 422 and r.json()["detail"] == "CA's reason for refusing it"
+    assert kept.read_bytes() == old
+    r = client.post("/api/workflow/calibrate_value", json={
+        "name": f"{MODULE}/u_gamma", "min": 0.5, "max": 5.0, "model_id": model_id})
+    assert r.status_code == 422
+    assert sorted(p.name for p in data.iterdir()) == files
+    assert _steps(work) == before
+
+
 def test_edit_settings_rewrites_a_set_step_and_a_reduction_in_place(client, fake_runs, tmp_path):
     """#517: a set step's and a reduction's forms edit the step they were opened on."""
     work = tmp_path / "w"
