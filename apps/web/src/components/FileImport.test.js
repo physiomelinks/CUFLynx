@@ -322,7 +322,10 @@ describe('FileImport', () => {
     const main = new File(['<model/>'], '3compartment.cellml', { type: 'application/xml' })
     await wrapper.find('[data-testid="cellml-drop"]').trigger('drop', { dataTransfer: { files: [main] } })
     await flushPromises()
-    expect(wrapper.find('[data-testid="import-error"]').text()).toBe(message)
+    const shown = wrapper.find('[data-testid="import-error"]')
+    expect(shown.text()).toBe(message)
+    // long file names break inside the message rather than running past it
+    expect(shown.classes()).toContain('import-error')
     const folderClick = vi.spyOn(wrapper.find('[data-testid="cellml-folder-input"]').element, 'click')
     const fileClick = vi.spyOn(wrapper.find('[data-testid="cellml-drop"] input').element, 'click')
     await wrapper.find('[data-testid="missing-sisters-folder"]').trigger('click')

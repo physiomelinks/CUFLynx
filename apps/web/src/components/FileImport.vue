@@ -1065,6 +1065,7 @@ async function onParamsDrop(event) {
     <Message
       v-if="error"
       severity="error"
+      class="import-error"
       data-testid="import-error"
       :closable="false"
     >
@@ -1516,6 +1517,10 @@ async function onParamsDrop(event) {
 /* The three rows share one grid, so their dropzones and buttons line up (#579):
    the CellML row's folder and New/Edit buttons take a column each, and the
    other rows' Edit button spans both. */
+/* Breaks long file names and paths, so none runs past the message. */
+.import-error {
+  overflow-wrap: anywhere;
+}
 .sister-pickers {
   display: flex;
   gap: 0.5rem;
