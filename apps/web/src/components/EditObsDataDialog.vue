@@ -33,7 +33,8 @@ const props = defineProps({
   modelId: { type: String, default: null },
   // Model variables store slice: {params, odes, algebraic, all_names, initial_values, units}.
   modelVariables: { type: Object, default: () => ({}) },
-  modelName: { type: String, default: null },
+  // The study's file_prefix: what a saved copy is named after when no file was loaded (#595).
+  filePrefix: { type: String, default: null },
   loadedFilename: { type: String, default: null },
   // Where Save writes the dated copy (#215); '' falls back to the config dir.
   workingDir: { type: String, default: '' },
@@ -214,7 +215,7 @@ async function onSave() {
     if (props.save) {
       emit('saved', await props.save(doc.value))
     } else {
-      const filename = versionedJsonName(props.loadedFilename, props.modelName)
+      const filename = versionedJsonName(props.loadedFilename, props.filePrefix)
       // Written server-side into the output directory (#215), not downloaded.
       const summary = await uploadObsData(props.modelId, doc.value, {
         filename,

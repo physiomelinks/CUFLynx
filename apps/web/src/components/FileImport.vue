@@ -35,6 +35,8 @@ const props = defineProps({
   currentParams: { type: Array, default: () => [] },
   modelVariables: { type: Object, default: () => ({}) },
   modelName: { type: String, default: null },
+  // The study's file_prefix, which the edit dialogs name a saved copy after (#595).
+  filePrefix: { type: String, default: null },
   // A new workflow step on this model needs an obs_data of its own (none is filled in for
   // it): the obs_data box is highlighted until one is dropped or written.
   needsObsData: { type: Boolean, default: false },
@@ -1330,7 +1332,7 @@ async function onParamsDrop(event) {
       :model-id="modelId"
       :current-params="currentParams"
       :model-variables="modelVariables"
-      :model-name="modelName"
+      :file-prefix="filePrefix"
       :loaded-filename="loadedFilename"
       :generated-model-format="generatedModelFormat"
       :working-dir="workingDir"
@@ -1341,7 +1343,7 @@ async function onParamsDrop(event) {
       v-model:visible="editObsOpen"
       :model-id="modelId"
       :model-variables="modelVariables"
-      :model-name="modelName"
+      :file-prefix="filePrefix"
       :loaded-filename="loadedObsFilename"
       :working-dir="workingDir"
       @saved="onObsEditSaved"
