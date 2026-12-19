@@ -309,6 +309,38 @@ describe('FileImport', () => {
     expect(wrapper.emitted('model-loaded')[0][0].filename).toBe('3compartment.cellml')
   })
 
+  it('offers the folder and file pickers when a lone model is missing its sister files', async () => {
+    const message =
+      '3compartment.cellml imports 3compartment_modules.cellml, which were not picked with it.'
+    uploadCellML.mockRejectedValue({
+      response: {
+        status: 422,
+        data: { detail: { message, missing_imports: ['3compartment_modules.cellml'] } },
+      },
+    })
+    const wrapper = mount(FileImport, { global: { stubs }, attachTo: document.body })
+    const main = new File(['<model/>'], '3compartment.cellml', { type: 'application/xml' })
+    await wrapper.find('[data-testid="cellml-drop"]').trigger('drop', { dataTransfer: { files: [main] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="import-error"]').text()).toBe(message)
+    const folderClick = vi.spyOn(wrapper.find('[data-testid="cellml-folder-input"]').element, 'click')
+    const fileClick = vi.spyOn(wrapper.find('[data-testid="cellml-drop"] input').element, 'click')
+    await wrapper.find('[data-testid="missing-sisters-folder"]').trigger('click')
+    expect(folderClick).toHaveBeenCalledOnce()
+    await wrapper.find('[data-testid="missing-sisters-files"]').trigger('click')
+    expect(fileClick).toHaveBeenCalledOnce()
+  })
+
+  it('offers no pickers for an upload error that names no missing files', async () => {
+    uploadCellML.mockRejectedValue({ response: { status: 422, data: { detail: 'bad CellML' } } })
+    const wrapper = mount(FileImport, { global: { stubs } })
+    const file = new File(['<model/>'], 'm.cellml', { type: 'application/xml' })
+    await wrapper.find('[data-testid="cellml-drop"]').trigger('drop', { dataTransfer: { files: [file] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="import-error"]').text()).toBe('bad CellML')
+    expect(wrapper.find('[data-testid="missing-sisters"]').exists()).toBe(false)
+  })
+
   it('sends a dropped folder whole, whatever its files, and loads it as an archive', async () => {
     uploadCellML.mockResolvedValue({
       model_id: 'abc',

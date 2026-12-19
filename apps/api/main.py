@@ -55,6 +55,7 @@ from cellml_flatten import (
     CellMLFlattenError,
     flatten_bundle,
     has_imports,
+    imported_hrefs,
     pick_main_cellml,
 )
 from cellml_meta import CellMLModel, CellMLParseError, parse_cellml
@@ -1629,16 +1630,18 @@ async def upload_model(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return import_omex_bytes(bundle, output_dir)
 
-    if not has_imports(only_bytes):
-        # Self-contained single file: save as-is (unchanged behaviour).
-        raw = only_bytes
-    else:
-        # A single file that imports: flattened, which reports the missing imports.
-        try:
-            name = Path(only_name).name
-            raw = flatten_bundle({name: only_bytes}, name).encode("utf-8")
-        except CellMLFlattenError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if has_imports(only_bytes):
+        # A file that imports others cannot load without them, and a browser picks
+        # only the files it is given: name them, so the user picks them too (#214).
+        name = Path(only_name).name
+        missing = sorted(imported_hrefs(only_bytes, name))
+        raise HTTPException(status_code=422, detail={
+            "message": f"{name} imports {', '.join(missing)}, which were not picked with it. "
+                       "Pick them together with it, or choose the folder that holds them.",
+            "missing_imports": missing,
+        })
+    # A self-contained single file is saved as it is.
+    raw = only_bytes
 
     try:
         meta = parse_cellml(raw)
