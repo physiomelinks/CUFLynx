@@ -33,6 +33,10 @@ const props = defineProps({
   // async ({name, min, max, step}) => '' when the value is sent to be calibrated (a step's
   // params_for_id, or a new calibration step with no step), else why not (#517)
   calibrateValue: { type: Function, default: null },
+  // async ({values: [{name, min, max}], calibrate, origin, dataReference, reason, step}) => ''
+  // when the ticked values are recorded or sent to be calibrated as one edit, with one CA
+  // check (#554), else why not, naming the value
+  editValues: { type: Function, default: null },
   // The workflow's calibration steps, by id, a value can be added to.
   calibrations: { type: Array, default: () => [] },
   // {read(name), save({output, derivation}), remove(name)} for a value set by a Python
@@ -180,22 +184,14 @@ async function applyBulk() {
     return
   }
   applying.value = true
-  saveError.value = ''
   const rows = (props.origin?.values ?? []).filter((r) => ticked.value.includes(r.name))
-  for (const r of rows) {
-    const why = b.how === 'calibrate'
-      ? await props.calibrateValue?.({ name: r.name, ...bounds(r.value), step: b.step || null })
-      : await props.saveOrigin?.({ name: r.name, origin: how?.origin ?? b.how,
-        dataReference: bulkShows('reference') ? b.dataReference : '',
-        reason: bulkShows('reason') ? b.reason : '', value: null })
-    if (why) {
-      saveError.value = `${r.name}: ${why}`
-      break
-    }
-    ticked.value = ticked.value.filter((n) => n !== r.name)
-    // a new calibration step takes the first value; the rest go into it
-    if (b.how === 'calibrate' && !b.step) b.step = props.calibrations.at(-1) ?? ''
-  }
+  const calibrate = b.how === 'calibrate'
+  saveError.value = !props.editValues ? 'editing is not available' : (await props.editValues({
+    values: rows.map((r) => ({ name: r.name, ...(calibrate ? bounds(r.value) : {}) })),
+    calibrate, step: b.step || null, origin: how?.origin ?? b.how,
+    dataReference: bulkShows('reference') ? b.dataReference : '',
+    reason: bulkShows('reason') ? b.reason : '' })) ?? ''
+  if (!saveError.value) ticked.value = []
   applying.value = false
 }
 
