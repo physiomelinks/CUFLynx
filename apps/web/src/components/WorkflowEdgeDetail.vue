@@ -123,14 +123,12 @@ async function startEdit(r) {
   saved.value = null
 }
 
-/** A physical constant chosen: its CODATA value in the model's units, and its reference. */
+/** A physical constant chosen: its reference, naming the value the model keeps (Q-0534). */
 function useConstant(key) {
   const constant = CONSTANTS.find((c) => c.key === key)
   if (!constant) return
-  const seen = recognise(editingRow.value?.name, editingRow.value?.value)
-  const scale = seen?.constant.key === key ? seen.scale : 1
   form.value = { ...form.value, how: 'constant', constant: key,
-    value: Number((constant.value * scale).toPrecision(12)), dataReference: reference(constant) }
+    value: editingRow.value?.value ?? '', dataReference: reference(constant, editingRow.value) }
 }
 
 async function save() {
@@ -206,7 +204,7 @@ async function recordConstants() {
   saveError.value = ''
   for (const m of constantsHere.value) {
     const why = await props.saveOrigin?.({ name: m.row.name, origin: 'measured',
-      dataReference: reference(m.constant), reason: '' })
+      dataReference: reference(m.constant, m.row), reason: '' })
     if (why) {
       saveError.value = `${m.row.name}: ${why}`
       break

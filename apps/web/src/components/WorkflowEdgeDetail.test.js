@@ -269,7 +269,7 @@ describe('WorkflowEdgeDetail', () => {
     expect(options).not.toContain('python')
   })
 
-  it("offers Faraday's constant as one, with its CODATA value and reference (#517)", async () => {
+  it("offers Faraday's constant as one, keeping the model's value under its CODATA reference (#517, #552)", async () => {
     const saveOrigin = vi.fn().mockResolvedValue('')
     const box = { ...UNRECORDED, values: [
       { name: 'env/F', value: 96.485, units: 'C_per_mmol', note: '', origin: null, data_reference: '',
@@ -284,17 +284,18 @@ describe('WorkflowEdgeDetail', () => {
     await all.find('button').trigger('click')
     await flushPromises()
     expect(saveOrigin).toHaveBeenCalledTimes(2)
+    const cited = "CODATA 2018: Faraday's constant, 96485.33212 C/mol (exact in the 2019 SI); model uses 96.485 C_per_mmol"
     expect(saveOrigin.mock.calls[0][0]).toEqual({ name: 'env/F', origin: 'measured', reason: '',
-      dataReference: "CODATA 2018: Faraday's constant, 96485.33212 C/mol (exact in the 2019 SI)" })
-    // or one, from its form: the value in the model's units
+      dataReference: cited })
+    // or one, from its form, the same way: the model's value kept, the same reference
     saveOrigin.mockClear()
     await d.find('[data-testid="workflow-origin-edit-env/F"]').trigger('click')
     await d.find('[data-testid="workflow-origin-looks-like"] a').trigger('click')
-    expect(d.find('[data-testid="workflow-origin-value"]').element.value).toBe('96.48533212')
+    expect(d.find('[data-testid="workflow-origin-value"]').element.value).toBe('96.485')
     await d.find('[data-testid="workflow-origin-form"]').trigger('submit')
     await flushPromises()
     expect(saveOrigin).toHaveBeenCalledWith(expect.objectContaining({ name: 'env/F',
-      origin: 'measured', value: 96.48533212 }))
+      origin: 'measured', dataReference: cited, value: null }))
   })
 
   it('sets several ticked values one way at once, each keeping its value, as one edit (#517, #554)', async () => {
