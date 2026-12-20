@@ -185,9 +185,10 @@ def test_an_exported_workflow_reruns_from_the_archive_alone(
         "path": paths["chain_analysed"], "config_outputs_dir": str(tmp_path / "outputs")})
     assert loaded.status_code == 200, loaded.text
 
-    exported = client.post("/api/workflow/export", json={})
+    exported = client.get("/api/workflow/export.omex")
     assert exported.status_code == 200, exported.text
-    archive = client.get(exported.json()["download_url"]).content
+    assert exported.headers["content-disposition"].startswith("attachment")
+    archive = exported.content
     members = _members(archive)
     assert "workflow/calibration_workflow.json" in members
     assert not any(n.endswith("step_result.json") for n in members)   # no results
