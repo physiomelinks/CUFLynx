@@ -1389,6 +1389,15 @@ describe('FileImport — working dir field', () => {
     field.vm.$emit('update:modelValue', '/studies/lung')
     expect(wrapper.emitted('update:workingDir')[0]).toEqual(['/studies/lung'])
   })
+
+  it('browsing for a working dir starts in the one already set', () => {
+    const wrapper = mount(FileImport, {
+      props: { workingDir: '/studies/heart' }, global: { stubs },
+    })
+    const browser = wrapper.findAllComponents({ name: 'FileBrowserDialog' })
+      .find((c) => c.props('title') === 'Select a working dir')
+    expect(browser.props('startDir')).toBe('/studies/heart')
+  })
 })
 
 describe('FileImport — load outputs', () => {
