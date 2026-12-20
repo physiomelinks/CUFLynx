@@ -540,10 +540,12 @@ const progressText = computed(() => {
     >
       <template v-if="offered.origin">
         The study you opened brings back the workflow it was sent from
-        (<code :title="offered.origin.path">{{ offered.origin.name }}</code>), changed in PhLynx.
-        Updating it writes those changes into it, keeping its steps and a backup of each
-        file it replaces.
+        (<code :title="offered.origin.path">{{ offered.origin.name }}</code>)<template
+          v-if="offered.origin.changed">, changed in PhLynx.
+          Updating it writes those changes into it, keeping its steps and a backup of each
+          file it replaces.</template><template v-else>, with nothing changed since it was sent.</template>
         <Button
+          v-if="offered.origin.changed"
           label="Update it"
           size="small"
           text

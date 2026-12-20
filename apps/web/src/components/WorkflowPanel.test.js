@@ -143,13 +143,24 @@ describe('WorkflowPanel', () => {
 
   it('offers to update the workflow an archive was sent from, or to open it as a copy (#640)', async () => {
     const offered = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json',
-      origin: { path: '/w/sys/wf.json', name: 'wf.json' } }
+      origin: { path: '/w/sys/wf.json', name: 'wf.json', changed: true } }
     const panel = mountPanel({ described, tabs, offered })
-    expect(panel.find('[data-testid="workflow-offered"]').text()).toContain('brings back the workflow it was sent from')
+    expect(panel.find('[data-testid="workflow-offered"]').text()).toContain('changed in PhLynx')
     await panel.find('[data-testid="workflow-update-offered"]').trigger('click')
     expect(panel.emitted('update-offered')).toHaveLength(1)
     await panel.find('[data-testid="workflow-open-offered"]').trigger('click')
     expect(panel.emitted('open')).toEqual([[{ path: '/up/calibration_workflow.json' }]])
+  })
+
+  it('offers no update when the archive brings its workflow back unchanged (#665)', () => {
+    const offered = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json',
+      origin: { path: '/w/sys/wf.json', name: 'wf.json', changed: false } }
+    const panel = mountPanel({ described, tabs, offered })
+    const text = panel.find('[data-testid="workflow-offered"]').text()
+    expect(text).toContain('with nothing changed since it was sent')
+    expect(text).not.toContain('changed in PhLynx')
+    expect(panel.find('[data-testid="workflow-update-offered"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="workflow-open-offered"]').exists()).toBe(true)
   })
 
   it('says what the update did, where the replaced files are, and what was changed here too', () => {
