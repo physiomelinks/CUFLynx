@@ -154,18 +154,11 @@ def origin_in(archive_workflow: str, working_dir: str) -> Path | None:
     return origin if origin.is_file() and wd.is_inside(working_dir, origin) else None
 
 
-def update(archive_workflow: str, *, working_dir: str,
-           fallback_libraries: list[str] = ()) -> dict:
-    """Bring the origin of the archive's workflow at ``archive_workflow`` up to date.
-
-    Writes each file the archive changed since the send (its digest is not the recorded
-    one, or the send had no such file), where the origin keeps it; a file the origin has
-    the same already is left. Each file replaced is backed up first, under
-    ``<W>/inputs/workflows/<name>_before_update/<stamp>/``. Only an origin in the working
-    dir (:func:`origin_in`) is updated.
-    Returns ``{origin, written, added, conflicts, backup}``: ``conflicts`` are files changed
-    at the origin since the send too, written over (their old content in the backup).
-    """
+def _writes(archive_workflow: str, working_dir: str, fallback: list[str]) -> tuple[Path, list]:
+    """The origin of the archive's workflow at ``archive_workflow`` and what an update writes
+    to it: ``(dest, blob, existing, conflict)`` for each file the archive changed since the
+    send that the origin does not have the same already. Raises WorkflowOriginError when the
+    origin cannot be updated."""
     sent = kept(archive_workflow)
     if sent is None:
         raise WorkflowOriginError("this archive's workflow does not record where it was sent from")
@@ -177,7 +170,7 @@ def update(archive_workflow: str, *, working_dir: str,
     archive_root = archive.parent
 
     writes = []
-    for source, dest in _pairs(archive, origin, list(fallback_libraries)):
+    for source, dest in _pairs(archive, origin, fallback):
         if archive_root not in source.parents:
             raise WorkflowOriginError(f"the archive's workflow names a file outside it: {source}")
         blob = source.read_bytes()
@@ -191,6 +184,34 @@ def update(archive_workflow: str, *, working_dir: str,
             and digest(existing) != sent["files"][name]
         writes.append((dest, blob, existing, conflict))
 
+    return origin, writes
+
+
+def offer(archive_workflow: str, working_dir: str, fallback_libraries: list[str] = ()) -> dict | None:
+    """What the import offers for the archive's workflow at ``archive_workflow``: its origin's
+    ``{path, name, changed}`` when :func:`update` could bring it up to date, ``changed`` when
+    the update would write a file (the archive changed it since the send, and the origin does
+    not have it the same already); None when the origin cannot be updated."""
+    try:
+        origin, writes = _writes(archive_workflow, working_dir, list(fallback_libraries))
+    except (WorkflowOriginError, OSError):
+        return None
+    return {"path": str(origin), "name": origin.name, "changed": bool(writes)}
+
+
+def update(archive_workflow: str, *, working_dir: str,
+           fallback_libraries: list[str] = ()) -> dict:
+    """Bring the origin of the archive's workflow at ``archive_workflow`` up to date.
+
+    Writes each file the archive changed since the send (its digest is not the recorded
+    one, or the send had no such file), where the origin keeps it; a file the origin has
+    the same already is left. Each file replaced is backed up first, under
+    ``<W>/inputs/workflows/<name>_before_update/<stamp>/``. Only an origin in the working
+    dir (:func:`origin_in`) is updated.
+    Returns ``{origin, written, added, conflicts, backup}``: ``conflicts`` are files changed
+    at the origin since the send too, written over (their old content in the backup).
+    """
+    origin, writes = _writes(archive_workflow, working_dir, list(fallback_libraries))
     backup = _back_up(origin, [(d, e) for d, _b, e, _c in writes if e is not None], working_dir)
     for dest, blob, _existing, _conflict in writes:
         dest.parent.mkdir(parents=True, exist_ok=True)

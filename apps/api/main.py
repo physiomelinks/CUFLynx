@@ -2106,9 +2106,11 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
             "packed": True,
             "files": len(parts["workflow_pack"]),
         }
-        origin = workflow_origin.origin_in(result["calibration_workflow"]["path"], out_dir or "")
+        origin = workflow_origin.offer(
+            result["calibration_workflow"]["path"], out_dir or "",
+            settings_store.load().get("module_library_dirs") or [])
         if origin is not None:
-            result["calibration_workflow"]["origin"] = {"path": str(origin), "name": origin.name}
+            result["calibration_workflow"]["origin"] = origin
         result["calibration_workflow"]["select_steps"] = _select_steps(
             result["calibration_workflow"]["path"])
     elif parts.get("calibration_workflow"):
