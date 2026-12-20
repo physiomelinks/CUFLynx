@@ -51,6 +51,7 @@ const visibleEntries = computed(() =>
     : entries.value.filter((e) => !e.name.startsWith('.')),
 )
 
+// Lists `p` (the home dir when empty); false when it can't be listed.
 async function load(p) {
   loading.value = true
   error.value = ''
@@ -61,15 +62,18 @@ async function load(p) {
     parent.value = data.parent
     entries.value = data.entries
     selectedFile.value = ''
+    return true
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)
+    return false
   } finally {
     loading.value = false
   }
 }
 
 // Open the folder of `startPath` (pre-selecting that file), else `startDir`, else
-// the user's home dir — each time the dialog is shown.
+// the user's home dir — each time the dialog is shown. A start folder that can't be
+// listed (deleted, or not created yet) falls back to the home dir.
 function _dirOf(p) {
   return p.replace(/[/\\][^/\\]*$/, '') || p
 }
@@ -80,7 +84,7 @@ watch(
     creatingFolder.value = false
     newFolderName.value = ''
     const openAt = props.startPath ? _dirOf(props.startPath) : props.startDir || null
-    await load(openAt)
+    if (!(await load(openAt)) && openAt) await load(null)
     // load() clears selectedFile; restore the pre-selection afterwards.
     if (props.mode === 'file' && props.startPath) selectedFile.value = props.startPath
   },

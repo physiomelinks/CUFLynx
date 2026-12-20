@@ -52,6 +52,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - On Linux, the process and its temporary files are removed when the last browser tab closes. (#379)
 - A study manifest dropped from the browser that records no `study_dir` opens the working dir when that holds it. (#599)
 - A CellML model picked without the files it imports is refused with those files named, and the CellML box offers the folder picker or a fresh pick of the model with its files. (#214)
+- Browsing for a working dir starts in the one already set, or in the home folder when that folder does not exist yet.
 
 ### Data and obs_data
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
