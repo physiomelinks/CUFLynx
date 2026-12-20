@@ -54,6 +54,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A CellML model picked without the files it imports is refused with those files named, and the CellML box offers the folder picker or a fresh pick of the model with its files. (#214)
 
 ### Data and obs_data
+- Each experiment's observables that no trace draws (a spike frequency, say) get a bar panel: the target ± std beside the model's value, with both numbers written under the bars. Frequency-spectrum items are not drawn yet. (#8)
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
 - A data modifier can read the recording's other channels, and validation recordings become held-out prediction items. (#380)
 - The Analysis tab validates the best fit against held-out data and shows the result. (#365)
