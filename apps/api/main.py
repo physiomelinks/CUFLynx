@@ -3608,7 +3608,9 @@ def _save_edited_copy(output_dir: str | None, filename: str | None, data: bytes,
 
     Only the *basename* is taken from the client: the editors name the file
     (``<stem>_<yymmdd>.json``) but they do not choose where it goes, and a
-    filename carrying ``..`` must not be able to walk out of the directory.
+    filename carrying ``..`` must not be able to walk out of the directory. A working dir
+    keeping one copy per input (#676) drops the date suffixes, so a save overwrites the
+    input's one copy rather than adding another (#605).
     """
     if not filename:
         return None
@@ -3616,7 +3618,10 @@ def _save_edited_copy(output_dir: str | None, filename: str | None, data: bytes,
     target = Path(directory or settings_store.config_dir())
     try:
         if directory:
-            target = working_dir.store(directory, kind, data, Path(filename).name)
+            name = Path(filename).name
+            if working_dir.one_copy(directory):
+                name = working_dir.undated_name(name)
+            target = working_dir.store(directory, kind, data, name)
         else:
             target = target / Path(filename).name
             target.parent.mkdir(parents=True, exist_ok=True)

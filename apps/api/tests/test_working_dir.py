@@ -670,3 +670,33 @@ def test_outputs_the_manifest_records_outside_the_working_dir_are_warned_about(
     assert resp.status_code == 200, resp.text
     [warning] = resp.json()["warnings"]
     assert "/data/elsewhere/sobol" in warning and "outside its working dir" in warning
+
+
+def test_undated_name_drops_every_date_suffix():
+    assert working_dir.undated_name("katp_obs_data_261217_261221.json") == "katp_obs_data.json"
+    assert working_dir.undated_name("katp_obs_data.json") == "katp_obs_data.json"
+    assert working_dir.undated_name("run_2026.json") == "run_2026.json"
+    assert working_dir.undated_name("261217.json") == "261217.json"
+
+
+def test_a_save_in_a_one_copy_working_dir_overwrites_one_undated_file(client, tmp_path):
+    """#605: keeping one copy per input, the editors' date suffixes are dropped, so saving
+    again (another day's suffix stacked on) overwrites the same file."""
+    work = tmp_path / "W"
+    work.mkdir()
+    assert client.post("/api/working-dir/one-copy",
+                       json={"dir": str(work), "on": True}).json()["on"]
+    model_id = _study(client, work)
+    obs = json.loads(LV_OBS_DATA_PATH.read_text())
+
+    first = Path(_save_obs(client, model_id, work, obs))
+    assert first.name == "LV_obs.json" and not STAMP.match(first.parent.name)
+    obs["data_items"][0]["value"] = 123.0
+    resp = client.post("/api/obs_data/upload",
+                       params={"working_dir": str(work), "filename": "LV_obs_261031_261221.json"},
+                       json={"model_id": model_id, "obs_data": obs})
+    assert resp.status_code == 200, resp.text
+    assert Path(resp.json()["saved_path"]) == first
+    assert json.loads(first.read_text())["data_items"][0]["value"] == 123.0
+    names = [p.name for p in (work / "inputs" / "obs_data").rglob("*")]
+    assert not [n for n in names if STAMP.match(n) or re.search(r"_\d{6}\.json$", n)], names
