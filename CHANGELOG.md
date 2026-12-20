@@ -28,6 +28,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - When CA refuses Calibrate it, the params_for_id and obs_data files it wrote are removed, or put back as they were. (#555)
 - When a workflow run finishes steps, the open tab is read again, so the line above the chart no longer says they are not yet calibrated. (#598)
 - Workflows' **Open file…** opens the file browser straight away, in the working dir, with a box to type or paste a path (a folder opens, a file is opened).
+- In a step's set-up dialog, a missing obs_data or params_for_id offers **Create** (the same editor, starting empty) in place of a greyed **Edit**; once the step has the file it reads Edit again.
 
 ### PhLynx exchange
 - Send to PhLynx carries the study's observations and protocol, edits included, replacing the archive's copy under its own name. (#371)
