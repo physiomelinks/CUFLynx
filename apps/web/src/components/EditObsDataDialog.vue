@@ -23,6 +23,7 @@ import {
 import { ObsDataEditor } from '@physiomelinks/protocol-kit/editor'
 import '@physiomelinks/protocol-kit/editor.css'
 import { versionedJsonName, withParameters } from '../lib/obsDataJson'
+import { useOneCopy } from '../lib/oneCopy'
 import { errorMessage, getObsDataDocument, getObsDataOptions, uploadObsData } from '../lib/api'
 import { readStoredWorkingDir } from '../lib/workingDir'
 import AddFromDatasetDialog from './AddFromDatasetDialog.vue'
@@ -50,6 +51,8 @@ const props = defineProps({
   hint: { type: String, default: '' },
 })
 const emit = defineEmits(['update:visible', 'saved'])
+// a save overwrites the input's one copy when the working dir keeps one (#676)
+const oneCopy = useOneCopy(() => props.workingDir, () => props.visible)
 
 const doc = ref(null)
 const vocabulary = ref(DATA_ITEM_VOCABULARY)
@@ -244,8 +247,14 @@ async function onSave() {
     <p class="eo-hint">
       <template v-if="hint">{{ hint }}</template>
       <template v-else>
-        Edit the observation targets. Saving writes a new
-        <code>…_yymmdd.json</code> to the output directory (the original is kept) and applies it.
+        Edit the observation targets. <template v-if="oneCopy">
+          Saving overwrites this input's one copy in the working dir (git keeps the history)
+          and applies it.
+        </template>
+        <template v-else>
+          Saving writes a new <code>…_yymmdd.json</code> to the output directory (the
+          original is kept) and applies it.
+        </template>
       </template>
     </p>
 

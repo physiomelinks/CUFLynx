@@ -43,7 +43,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 
 ### Studies and working directories
 - A working dir tracked by git can keep one copy of each input: tick **Keep one copy of each input** under Working dir. Inputs in the working dir are used where they are, others are overwritten in one folder each, and no dated folders are added. Needs libcuflynx's `keep_one_copy` (CA #896). (#676)
-- In a working dir keeping one copy per input, saving in the obs_data or params_for_id editor drops the `_<yymmdd>` suffixes from the file name, so a save overwrites the input's one copy instead of adding a dated duplicate. (#605)
+- In a working dir keeping one copy per input, saving in the obs_data or params_for_id editor drops the `_<yymmdd>` suffixes from the file name, so a save overwrites the input's one copy instead of adding a dated duplicate, and the editors say so. (#605)
 - A calibration run saves no figures in the working dir, only its data: the app draws the fits itself, and a study of many runs held thousands of image files. Needs a libcuflynx with `run_calibration_workflow(trace_plots=)`.
 - The Working dir holds every input and output of a study; each input version is stored under a dated folder and `inputs/index.json` lists them. (#397)
 - A study opens from libcuflynx's study manifest, which the OMEX also carries. (#385)
