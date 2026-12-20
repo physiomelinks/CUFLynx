@@ -122,7 +122,10 @@ function chartOptions(b) {
           <Bar :data="chartData(b)" :options="chartOptions(b)" :plugins="[errorBars]" />
         </div>
         <small class="metric-values" data-testid="metric-values">
-          data {{ fmtSigFigs(b.observed, 3) }}<template v-if="b.std != null"> ± {{ fmtSigFigs(b.std, 3) }}</template>
+          <template v-if="b.observed != null">
+            data {{ fmtSigFigs(b.observed, 3) }}<template v-if="b.std != null"> ± {{ fmtSigFigs(b.std, 3) }}</template>
+          </template>
+          <template v-else>no target</template>
           · model
           <template v-if="b.model != null">{{ fmtSigFigs(b.model, 3) }}</template>
           <span v-else data-testid="metric-no-model">no value yet</span>

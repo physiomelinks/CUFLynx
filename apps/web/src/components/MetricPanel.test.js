@@ -24,11 +24,15 @@ describe('MetricPanel (#8)', () => {
   })
 
   it('writes both numbers under each chart, so a model value of 0 (no bar) still shows', () => {
-    const bars = [{ ...BARS[0], model: 0 }, BARS[1]]
+    const bars = [{ ...BARS[0], model: 0 }, BARS[1], { label: 'h(V)', unit: 's', observed: null, std: null, model: 1 }]
     const values = mount(MetricPanel, { props: { bars } })
       .findAll('[data-testid="metric-values"]')
       .map((w) => w.text().replace(/\s+/g, ' '))
-    expect(values).toEqual(['data 4 ± 0.4 · model 0 per_s', 'data 2 · model no value yet s'])
+    expect(values).toEqual([
+      'data 4 ± 0.4 · model 0 per_s',
+      'data 2 · model no value yet s',
+      'no target · model 1 s',
+    ])
   })
 
   it('says when an item has no model value yet', () => {
