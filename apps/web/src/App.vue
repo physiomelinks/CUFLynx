@@ -4,6 +4,7 @@ import ControlPanel from './components/ControlPanel.vue'
 import VariableList from './components/VariableList.vue'
 import PlotPanel from './components/PlotPanel.vue'
 import ImagePanel from './components/ImagePanel.vue'
+import MetricPanel from './components/MetricPanel.vue'
 import FileImport from './components/FileImport.vue'
 import StatusBar from './components/StatusBar.vue'
 import CalibrationPanel from './components/CalibrationPanel.vue'
@@ -113,6 +114,7 @@ import {
 } from './lib/plot'
 import { resolvePlotTypes } from '@physiomelinks/protocol-kit'
 import { keepsTimeCourse, pooledCells } from './lib/dataItemPlots'
+import { metricCell } from './lib/metricBars'
 import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
@@ -3986,6 +3988,12 @@ const pooledCellsFor = (experiments) =>
       sliders.paramDict.value[qname] ?? model.variables.value.initial_values?.[qname] ?? null,
   })
 
+// Experiment e's scalar observables that no trace draws, as bars of target ± std beside the model (#8).
+const metricCellsFor = (e) => {
+  const cell = metricCell(plotDataItems.value, e, obs.obsData.value?.protocol_info, modelUnits.value)
+  return cell ? [cell] : []
+}
+
 // Plots grouped by experiment: each group has a heading naming its data and its
 // plot cells. A protocol run shows every experiment, one plot per (experiment,
 // variable); each trace carries the experiment's controlled (params_to_change)
@@ -4041,7 +4049,7 @@ const plotGroups = computed(() => {
         key: `exp${e}`,
         expIdx: e,
         label,
-        cells: cells.map((c) => withUserVars(c, exp.outputs, e)),
+        cells: [...cells.map((c) => withUserVars(c, exp.outputs, e)), ...metricCellsFor(e)],
       }
     })
     // One run, one set of figures: they go on the last group so they appear once,
@@ -4074,6 +4082,7 @@ const plotGroups = computed(() => {
     }))
     cells.push(...pooledCellsFor([sim.result.value]))
     cells.push(...extraCellsFor('data-only', sim.result.value.time, out))
+    cells.push(...metricCellsFor(0))
     return [
       {
         key: 'data-only',
@@ -4857,6 +4866,17 @@ watch(() => obs.obsData.value, scheduleRun)
                 data-testid="solver-plot-cell"
                 :title="cell.title"
                 :url="cell.url"
+                maximizable
+                :maximized="effectiveMaximized === cell.key"
+                @toggle-maximize="toggleMaximizePlot(cell.key)"
+              />
+              <MetricPanel
+                v-else-if="cell.kind === 'metrics'"
+                v-show="!effectiveMaximized || effectiveMaximized === cell.key"
+                class="plot-cell"
+                data-testid="metric-plot-cell"
+                :title="cell.title"
+                :bars="cell.bars"
                 maximizable
                 :maximized="effectiveMaximized === cell.key"
                 @toggle-maximize="toggleMaximizePlot(cell.key)"
