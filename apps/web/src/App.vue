@@ -886,7 +886,7 @@ async function loadWorkflowStep(step) {
           if (run) {
             sim.setExperiments(run.experiments, run.warnings, null, run.cost)
             lastRunAt.value = paramSignature()
-            liveHold = null
+            releaseLiveHold()
           } else {
             liveHold = { params: JSON.stringify(sliders.paramDict.value), obs: obs.obsData.value }
             savedView.value = stepId
