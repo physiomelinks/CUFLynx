@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 
 const getEmulatorInfo = vi.fn()
 vi.mock('../lib/api', () => ({
@@ -98,5 +99,18 @@ describe('useEmulator bundle selection', () => {
     expect(emu.choices.value).toEqual([])
     expect(emu.chosen.value).toBe(false)
     expect(emu.metadata.value).toBe(null)
+  })
+})
+
+describe('useEmulator Emulator only (#361)', () => {
+  it('turns itself off when the study no longer has a trained emulator', async () => {
+    getEmulatorInfo.mockResolvedValue(info())
+    const emu = useEmulator()
+    await emu.refresh('m1', '/s')
+    emu.emulatorOnly.value = true
+    getEmulatorInfo.mockResolvedValue(info({ metadata: null }))
+    await emu.refresh('m1', '/s')
+    await nextTick()
+    expect(emu.emulatorOnly.value).toBe(false)
   })
 })
