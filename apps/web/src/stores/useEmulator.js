@@ -1,5 +1,5 @@
 import { emulatorPredictionFlags } from '../lib/obsDataJson'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   cancelEmulatorTraining,
   getEmulatorInfo,
@@ -103,6 +103,15 @@ export function useEmulator(options = {}) {
    * so the box unticks itself rather than the run failing later.
    */
   const canUse = computed(() => trained.value)
+
+  /**
+   * Emulator only (#361): moving a slider redraws the emulator's features and does not run the model. Off
+   * whenever no emulator is trained, since there would then be nothing to draw.
+   */
+  const emulatorOnly = ref(false)
+  watch(trained, (t) => {
+    if (!t) emulatorOnly.value = false
+  })
 
   async function refresh(modelId, configWorkingDir = '') {
     if (!modelId) return
@@ -232,6 +241,7 @@ export function useEmulator(options = {}) {
     chosen,
     canUse,
     useEmulator,
+    emulatorOnly,
     refresh,
     select,
     train,

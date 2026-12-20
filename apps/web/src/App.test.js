@@ -3502,6 +3502,79 @@ describe('em cost says why it is missing', () => {
 
 // The guided tour anchors on data-testid, so the anchors are asserted the same
 // way tested elements are -- a rename that breaks the tour breaks a test first.
+// Emulator only (#361): with a trained emulator, the sliders can drive the emulator alone and leave the
+// (slow) model to a button.
+describe('App.vue Emulator only (#361)', () => {
+  const setup = async ({ trained = true } = {}) => {
+    getEmulatorInfo.mockResolvedValue({
+      emulator_dir: '/out/emulators/m_obs',
+      metadata: trained ? { feature_labels: ['u'] } : null,
+    })
+    predictEmulator.mockResolvedValue({ labels: ['u'], values: [7], cost: null })
+    runProtocol.mockResolvedValue({ experiments: [{ time: [0, 1], outputs: {} }], cost: null })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.model.modelId.value = 'abc'
+    wrapper.vm.obs.setObsData({ protocol_info: { pre_times: [0], sim_times: [[1]] }, data_items: [] })
+    wrapper.vm.sliders.addSlider('a/alpha', { min: 0, max: 2, value: 1 })
+    await flushPromises()
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+    return wrapper
+  }
+  const panel = (wrapper) => wrapper.findComponent({ name: 'ControlPanel' })
+  const moveSlider = async (wrapper, value) => {
+    wrapper.vm.sliders.setValue('a/alpha', value)
+    await nextTick()
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+  }
+
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('offers the switch only when a trained emulator is loaded', async () => {
+    expect(panel(await setup({ trained: false })).props('emulatorAvailable')).toBe(false)
+    expect(panel(await setup()).props('emulatorAvailable')).toBe(true)
+  })
+
+  it('with it on, a slider move runs no model and redraws the emulator features', async () => {
+    const wrapper = await setup()
+    panel(wrapper).vm.$emit('update:emulatorOnly', true)
+    await flushPromises()
+    runProtocol.mockClear()
+    predictEmulator.mockClear()
+    await moveSlider(wrapper, 1.5)
+    expect(runProtocol).not.toHaveBeenCalled()
+    expect(predictEmulator).toHaveBeenCalledWith('abc', expect.objectContaining({ 'a/alpha': 1.5 }), expect.anything())
+    expect(wrapper.vm.emulatorFeatureMap).toEqual({ u: 7 })
+  })
+
+  it('runs the model from Run full model, and again when the switch is turned off', async () => {
+    const wrapper = await setup()
+    wrapper.vm.emu.emulatorOnly.value = true
+    await flushPromises()
+    await moveSlider(wrapper, 1.5)
+    runProtocol.mockClear()
+    panel(wrapper).vm.$emit('run-full')
+    await flushPromises()
+    expect(runProtocol).toHaveBeenCalledTimes(1)
+    runProtocol.mockClear()
+    wrapper.vm.emu.emulatorOnly.value = false
+    await nextTick()
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+    expect(runProtocol).toHaveBeenCalledTimes(1)
+  })
+
+  it('without it, a slider move runs the model as before', async () => {
+    const wrapper = await setup()
+    runProtocol.mockClear()
+    await moveSlider(wrapper, 1.5)
+    expect(runProtocol).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('tour anchors', () => {
   it('marks the Output plots pane', () => {
     const wrapper = shallowMount(App)
