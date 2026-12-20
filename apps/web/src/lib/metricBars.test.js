@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import { metricItems, metricBar, metricCell } from './metricBars'
+import { metricItems, metricCells } from './metricBars'
+import { buildFeatureChartData } from './plot'
 
-// #8: SN_simple's spike frequencies (plot_type "None") were drawn nowhere; they get bars of target ± std beside the
-// model's value, per experiment. Items drawn on a trace or a pooled figure stay there.
+// #8: SN_simple's spike frequencies (plot_type "None") were drawn nowhere; they get figures like the pooled ones, per
+// experiment: the target a point with its ± std bar beside the model. Items drawn on a trace or a pooled figure stay there.
 const PI = { sim_times: [[1, 2], [1, 2]], params_to_change: { 'soma_SN/I_in': [[0, -0.15], [0, -0.15]] } }
 const freq = (e, k, value, std, extra = {}) => ({
   data_type: 'constant', operation: 'calc_spike_frequency_windowed', operands: ['time', 'soma_SN/V'],
@@ -22,29 +23,35 @@ describe('metricItems', () => {
   })
 })
 
-describe('metricBar', () => {
-  it("gives the target ± std beside the backend's model value, labelled by operation and sub-experiment", () => {
-    expect(metricBar(freq(0, 1, 4, -0.4, { model_value: 3.5 }), PI)).toEqual({
-      name: '', label: 'calc_spike_frequency_windowed(V) · I_in -0.15', unit: 'per_s', observed: 4, std: 0.4, model: 3.5,
-    })
-    expect(metricBar(freq(0, 0, 0, 0.1), PI).label).toBe('calc_spike_frequency_windowed(V) · rest')
+describe('metricCells', () => {
+  it('draws the items as a pooled figure against the params_to_change entry that varies', () => {
+    const items = [freq(0, 0, 0, 0.1, { model_value: 0.2 }), freq(0, 1, 4, -0.4, { model_value: 3.5 }), PEAK]
+    const [cell, ...rest] = metricCells(items, 0, { protocol_info: PI })
+    expect(rest).toEqual([])
+    expect(cell).toMatchObject({ key: '0:metric:pooled:calc_spike_frequency_windowed(V)', xLabel: 'soma_SN/I_in', yUnit: 'per_s' })
+    expect(cell.featureLayout.xs).toEqual([0, -0.15])
+    const { datasets } = buildFeatureChartData(cell.featureItems, cell.featureLayout)
+    const obs = datasets.find((d) => d.kind === 'obs-points')
+    const calc = datasets.find((d) => d.kind === 'calc-points')
+    expect(obs.data.map((p) => [p.y, p.std])).toEqual([[0, 0.1], [4, 0.4]])
+    expect(calc.data.map((p) => p.y)).toEqual([0.2, 3.5])
+    expect(datasets.some((d) => d.kind === 'obs-error-bars')).toBe(true)
   })
 
-  it('labels by operation, not the generated data_item_name, which is kept for the hover title', () => {
-    const bar = metricBar(freq(0, 1, 4, 0.4, { data_item_name: 'calc_spike_frequency_windowed soma_SN/V exp0' }), PI)
-    expect(bar).toMatchObject({ name: 'calc_spike_frequency_windowed soma_SN/V exp0', label: 'calc_spike_frequency_windowed(V) · I_in -0.15' })
+  it('puts a lone item on one tick, its experiment', () => {
+    const [cell] = metricCells([freq(1, 1, 0.5, 0.05)], 1, { protocol_info: { ...PI, experiment_labels: ['a', 'stim'] } })
+    expect(cell.xLabel).toBe('experiment')
+    expect(cell.featureLayout.ticks).toEqual([{ value: 0, label: 'stim' }])
   })
 
-  it('uses the plotting name, has no model value before a run and no target for a placeholder std', () => {
-    const bar = metricBar(freq(0, 0, 1, 1e15, { name_for_plotting: 'f_rest' }), { sim_times: [[1]] })
-    expect(bar).toEqual({ name: '', label: 'f_rest', unit: 'per_s', observed: null, std: null, model: null })
+  it('says when an item has no target (a placeholder std), and draws only its model value', () => {
+    const [cell] = metricCells([freq(0, 0, 1, 1e15, { model_value: 2 })], 0, { protocol_info: { sim_times: [[1]] } })
+    expect(cell.featureLayout.note).toMatch(/placeholder std/)
+    const { datasets } = buildFeatureChartData(cell.featureItems, cell.featureLayout)
+    expect(datasets.map((d) => d.kind)).toEqual(['calc-points'])
   })
-})
 
-describe('metricCell', () => {
-  it('makes one cell per experiment that has such items, none otherwise', () => {
-    const cell = metricCell([freq(0, 1, 4, 0.4, { model_value: 4.2 }), PEAK], 0, PI)
-    expect(cell).toMatchObject({ key: '0:metrics', kind: 'metrics', bars: [{ observed: 4, model: 4.2 }] })
-    expect(metricCell([PEAK], 0, PI)).toBeNull()
+  it('gives no figure to an experiment with no such items', () => {
+    expect(metricCells([PEAK], 0, { protocol_info: PI })).toEqual([])
   })
 })
