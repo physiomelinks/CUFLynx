@@ -6,7 +6,8 @@ import { fmtSigFigs } from '../lib/format'
 
 /**
  * An experiment's observables that are not drawn on a trace (#8): one small bar chart per item, the target with its
- * ± std beside the model's value, each on its own axis since their units differ. `bars` come from `metricCell`.
+ * ± std beside the model's value, each on its own axis since their units differ,
+ * with both numbers written under it (a model value of 0 draws no bar). `bars` come from `metricCell`.
  */
 ChartJS.register(BarController, BarElement, CategoryScale, LinearScale, Tooltip)
 
@@ -120,7 +121,13 @@ function chartOptions(b) {
         <div class="metric-chart">
           <Bar :data="chartData(b)" :options="chartOptions(b)" :plugins="[errorBars]" />
         </div>
-        <small v-if="b.model == null" class="metric-none" data-testid="metric-no-model">no model value yet</small>
+        <small class="metric-values" data-testid="metric-values">
+          data {{ fmtSigFigs(b.observed, 3) }}<template v-if="b.std != null"> ± {{ fmtSigFigs(b.std, 3) }}</template>
+          · model
+          <template v-if="b.model != null">{{ fmtSigFigs(b.model, 3) }}</template>
+          <span v-else data-testid="metric-no-model">no value yet</span>
+          {{ b.unit }}
+        </small>
       </figure>
     </div>
   </section>
@@ -192,15 +199,13 @@ function chartOptions(b) {
 }
 .metric figcaption {
   font-size: 0.72rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .metric-chart {
   position: relative;
   height: 9rem;
 }
-.metric-none {
+.metric-values {
   font-size: 0.68rem;
   opacity: 0.7;
 }

@@ -23,6 +23,14 @@ describe('MetricPanel (#8)', () => {
     expect(first.props('options').scales.y.suggestedMax).toBeCloseTo(4.4)
   })
 
+  it('writes both numbers under each chart, so a model value of 0 (no bar) still shows', () => {
+    const bars = [{ ...BARS[0], model: 0 }, BARS[1]]
+    const values = mount(MetricPanel, { props: { bars } })
+      .findAll('[data-testid="metric-values"]')
+      .map((w) => w.text().replace(/\s+/g, ' '))
+    expect(values).toEqual(['data 4 ± 0.4 · model 0 per_s', 'data 2 · model no value yet s'])
+  })
+
   it('says when an item has no model value yet', () => {
     const wrapper = mount(MetricPanel, { props: { bars: BARS } })
     expect(wrapper.findAll('[data-testid="metric-no-model"]')).toHaveLength(1)
