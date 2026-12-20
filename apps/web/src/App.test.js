@@ -4093,6 +4093,28 @@ describe('App.vue: calibrating PhLynx selections (PhLynx #492)', () => {
     expect(wrapper.findComponent({ name: 'WorkflowView' }).exists()).toBe(true)
   })
 
+  it('re-reads the open workflow after an editor saves a params_for_id or obs_data', async () => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    getWorkflow.mockResolvedValueOnce({ loaded: true, workflow: { workflow_name: 'w' } })
+    await wrapper.vm.wf.refresh()
+    const fileImport = wrapper.findComponent({ name: 'FileImport' })
+    const before = getWorkflow.mock.calls.length
+    // a params file loaded from disk is not a save: nothing it names changed
+    fileImport.vm.$emit('params-loaded', { params: [], filename: 'p.json' })
+    await flushPromises()
+    expect(getWorkflow.mock.calls.length).toBe(before)
+    getWorkflow.mockResolvedValue({ loaded: true, workflow: { workflow_name: 'w' } })
+    fileImport.vm.$emit('params-loaded', { params: [], filename: 'p.json', saved_path: '/w/p.json' })
+    await flushPromises()
+    expect(getWorkflow.mock.calls.length).toBe(before + 1)
+    fileImport.vm.$emit('obs-data-loaded', { filename: 'o.json', saved_path: '/w/o.json' })
+    await flushPromises()
+    expect(getWorkflow.mock.calls.length).toBe(before + 2)
+    getWorkflow.mockResolvedValue(null)
+    wrapper.unmount()
+  })
+
   it('re-reads the study workflow when the Workflow view is opened', async () => {
     const wrapper = shallowMount(App)
     await flushPromises()
