@@ -159,7 +159,7 @@ def test_an_import_offers_to_update_the_workflow_it_was_sent_from(client, tmp_pa
                     files={"file": ("w.omex", blob, "application/zip")})
     assert r.status_code == 200, r.text
     offered = r.json()["calibration_workflow"]
-    assert offered["origin"] == {"path": str(origin), "name": "wf.json"}
+    assert offered["origin"] == {"path": str(origin), "name": "wf.json", "changed": True}
 
     r = client.post("/api/workflow/update_from_archive",
                     json={"archive_workflow": offered["path"], "working_dir": str(work)})
@@ -170,3 +170,25 @@ def test_an_import_offers_to_update_the_workflow_it_was_sent_from(client, tmp_pa
     r = client.post("/api/omex/upload", params={"working_dir": str(tmp_path / "other")},
                     files={"file": ("w.omex", blob, "application/zip")})
     assert "origin" not in r.json()["calibration_workflow"]
+
+
+def test_an_origin_targeting_a_cellml_file_is_not_offered_for_updating(sent):
+    """#665: the update refuses a target that is not a module array and its parameters, so
+    the import does not offer it."""
+    work, origin, archive = sent
+    assert wo.offer(str(archive), str(work))["changed"] is True
+    raw = json.loads(origin.read_text())
+    raw["target"] = {"cellml": "../model.cellml"}
+    origin.write_text(json.dumps(raw))
+    assert wo.offer(str(archive), str(work)) is None
+
+
+def test_an_archive_returned_unchanged_is_offered_as_unchanged(tmp_path):
+    """#665: an exported archive dropped back changes nothing, so it is not called changed."""
+    work = tmp_path / "work"
+    origin = _origin(work)
+    pack = _packed(work)
+    archive = _unpack(pack, tmp_path / "archive")
+    wo.keep(archive.parent, wo.record(str(origin), pack))
+    assert wo.offer(str(archive), str(work)) == {
+        "path": str(origin), "name": "wf.json", "changed": False}
