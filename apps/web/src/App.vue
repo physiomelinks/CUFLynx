@@ -2014,6 +2014,9 @@ const emuSettings = ref({})
 // own feature label. Null when no emulator is in use — which is what makes the
 // third reference line appear and disappear with the tick box.
 const emulatorFeatureMap = ref(null)
+// The emulator's features are drawn while either switch is on: Use emulator (the analyses use it) or
+// Emulator only (#361, the sliders use it instead of the model).
+const emulatorOverlay = computed(() => emu.useEmulator.value || emu.emulatorOnly.value)
 // What those predicted features cost, from the same request and scored by the
 // same CA path the displayed cost is (#333). With the tick box on, this is the
 // cost a calibration actually minimises, so the gap between it and the solver's
@@ -2351,7 +2354,7 @@ const currentCost = computed(() => sim.cost.value ?? null)
 // box on -- with the emulator off there is nothing the calibration would have
 // minimised instead -- and only while both figures are of the same point.
 const emCostWhy = computed(() => {
-  if (!emu.useEmulator.value) return ''
+  if (!emulatorOverlay.value) return ''
   if (emCost.value !== null) return ''
   return emulatorCostWhy.value
 })
@@ -2363,7 +2366,7 @@ const emCostStaleTitle =
 // figure and then brought it back a moment later, a flicker on a number that had not
 // actually become unknown. It is shown, and marked, instead.
 const emCost = computed(() => {
-  if (!emu.useEmulator.value) return null
+  if (!emulatorOverlay.value) return null
   return emulatorCost.value ?? null
 })
 // True while the figure describes an earlier set of parameters than the run beside it.
@@ -3289,7 +3292,7 @@ function onTrainEmulator(settings, which = null) {
  * surrogate could not answer here.
  */
 async function refreshEmulatorFeatures() {
-  if (!emu.useEmulator.value || !model.modelId.value) {
+  if (!emulatorOverlay.value || !model.modelId.value) {
     emulatorFeatureMap.value = null
     emulatorCost.value = null
     emulatorCostWhy.value = ''
@@ -3338,7 +3341,7 @@ async function refreshEmulatorFeatures() {
 // parameter is dragged — which is the only way to see where the surrogate starts
 // disagreeing with the model.
 watch(
-  () => [emu.useEmulator.value, JSON.stringify(sliders.analysisDict.value)],
+  () => [emulatorOverlay.value, JSON.stringify(sliders.analysisDict.value)],
   () => {
     refreshEmulatorFeatures()
   },
@@ -4145,7 +4148,21 @@ watch(
 // the study it is a slider of. There is no Run button and no t₁/pre to key on —
 // the window is the protocol's, so a new (or re-edited, which re-uploads and
 // replaces) obs_data is what changes it.
-watch(() => ({ ...sliders.paramDict.value }), scheduleRun, { deep: true })
+// With Emulator only on (#361) a slider move redraws the emulator's features (refreshEmulatorFeatures) and
+// leaves the model to the Run full model button; turning it off catches the model up.
+watch(
+  () => ({ ...sliders.paramDict.value }),
+  () => {
+    if (!emu.emulatorOnly.value) scheduleRun()
+  },
+  { deep: true },
+)
+watch(
+  () => emu.emulatorOnly.value,
+  (on) => {
+    if (!on) scheduleRun()
+  },
+)
 watch(() => obs.obsData.value, scheduleRun)
 </script>
 
@@ -4390,6 +4407,9 @@ watch(() => obs.obsData.value, scheduleRun)
             @save-current="saveParamsOpen = true"
             @reset-saved="savedParamsBrowserOpen = true"
             @toggle-saved="onToggleSavedRun"
+            :emulator-available="emu.canUse.value"
+            v-model:emulator-only="emu.emulatorOnly.value"
+            @run-full="runSimulation"
           />
         </div>
         <div v-show="leftTab === 'emulator' && !analysisEmpty" class="left-pane left-pane-scroll">

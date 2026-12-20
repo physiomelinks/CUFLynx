@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import Slider from 'primevue/slider'
 import Button from 'primevue/button'
+import Checkbox from 'primevue/checkbox'
 import { SLIDER_STEPS, valueToSlider, sliderToValue, positionFor } from '../stores/useSliders'
 import { renderMath } from '../lib/math'
 
@@ -15,6 +16,10 @@ const props = defineProps({
   hasUqMedian: { type: Boolean, default: false },
   // Saved runs available to overlay (#126): [{prefix, shown, color, params}].
   savedRuns: { type: Array, default: () => [] },
+  // Whether a trained emulator is loaded: only then is the Emulator only switch shown (#361).
+  emulatorAvailable: { type: Boolean, default: false },
+  // Emulator only (#361): slider moves redraw the emulator's features and skip the full model.
+  emulatorOnly: { type: Boolean, default: false },
 })
 const emit = defineEmits([
   'update',
@@ -25,6 +30,8 @@ const emit = defineEmits([
   'save-current',
   'reset-saved',
   'toggle-saved',
+  'update:emulatorOnly',
+  'run-full',
 ])
 
 const entries = computed(() => Object.values(props.sliders))
@@ -198,6 +205,34 @@ function groupTitle(s) {
       <div class="range-hint">[{{ s.min }}, {{ s.max }}]</div>
     </div>
 
+    <!-- Emulator only (#361): between the parameters and their commands, while an emulator is trained. -->
+    <div v-if="emulatorAvailable" class="emulator-only" data-testid="emulator-only-row">
+      <label class="emulator-only-switch">
+        <Checkbox
+          :model-value="emulatorOnly"
+          :binary="true"
+          input-id="emulator-only"
+          data-testid="emulator-only"
+          @update:model-value="(v) => emit('update:emulatorOnly', v)"
+        />
+        <span title="Moving a slider redraws the trained emulator's features and does not run the model">Emulator only</span>
+      </label>
+      <template v-if="emulatorOnly">
+        <Button
+          label="Run full model"
+          icon="pi pi-play"
+          size="small"
+          outlined
+          data-testid="run-full-model"
+          title="Run the model once at the current parameter values"
+          @click="emit('run-full')"
+        />
+        <p class="emulator-only-hint" data-testid="emulator-only-hint">
+          The sliders move the emulator's features; the traces are from the last full run.
+        </p>
+      </template>
+    </div>
+
     <!-- Commands below the parameters, two per row (issue #106). -->
     <div class="param-commands" data-testid="param-commands">
       <Button
@@ -301,6 +336,27 @@ function groupTitle(s) {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+}
+.emulator-only {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  margin-top: 0.25rem;
+}
+.emulator-only-switch {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.emulator-only-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.72rem;
+  opacity: 0.75;
 }
 /* Two commands per row, below the parameter list (issue #106). */
 .param-commands {
