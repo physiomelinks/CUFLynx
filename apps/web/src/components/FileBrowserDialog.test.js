@@ -166,4 +166,17 @@ describe('FileBrowserDialog', () => {
     await flushPromises()
     expect(listDir).toHaveBeenCalledWith('/out', false)
   })
+
+  it('falls back to home when startDir cannot be listed', async () => {
+    listDir
+      .mockRejectedValueOnce({ response: { data: { detail: 'not a directory: /gone' } } })
+      .mockResolvedValueOnce({ path: '/home/u', parent: '/home', entries: [] })
+    const wrapper = mount(FileBrowserDialog, {
+      props: { visible: true, mode: 'dir', startDir: '/gone' },
+      global: { stubs },
+    })
+    await flushPromises()
+    expect(listDir.mock.calls).toEqual([['/gone', true], [null, true]])
+    expect(wrapper.text()).not.toContain('not a directory')
+  })
 })

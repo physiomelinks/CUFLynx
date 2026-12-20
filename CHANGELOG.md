@@ -53,6 +53,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A study manifest dropped from the browser that records no `study_dir` opens the working dir when that holds it. (#599)
 - A CellML model picked without the files it imports is refused with those files named, and the CellML box offers the folder picker or a fresh pick of the model with its files. (#214)
 - **Export .omex** in the Workflow view downloads the archive in one click, and carries the working dir's user funcs; it is greyed, with the reason, while a run goes, while the workflow has an error, or for an external Python target.
+- Browsing for a working dir starts in the one already set, or in the home folder when that folder does not exist yet.
 
 ### Data and obs_data
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
@@ -69,6 +70,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
+- **Emulator only**, below the parameter sliders while a trained emulator is loaded: moving a slider redraws the emulator's features and does not run the model; **Run full model** runs it once. (#361)
 - The Identifiability tab runs parameter reduction and identifiability analysis. (#412)
 - The Surrogate tab has a Reduced-order model section, built and fitted through libcuflynx. (#415, #416)
 - The Analysis tab's error bars come from the error vectors libcuflynx writes, including for a stopped calibration. (#424)
