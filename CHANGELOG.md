@@ -53,6 +53,7 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 - On Linux, the process and its temporary files are removed when the last browser tab closes. (#379)
 - A study manifest dropped from the browser that records no `study_dir` opens the working dir when that holds it. (#599)
 - A CellML model picked without the files it imports is refused with those files named, and the CellML box offers the folder picker or a fresh pick of the model with its files. (#214)
+- Browsing for a working dir starts in the one already set, or in the home folder when that folder does not exist yet.
 
 ### Data and obs_data
 - Each experiment's observables that no trace draws (a spike frequency, say) get a bar panel: the target ± std beside the model's value, with both numbers written under the bars. Frequency-spectrum items are not drawn yet. (#8)
