@@ -4216,6 +4216,30 @@ def working_dir_export_plan(dir: str = Query(...)) -> dict:
 LEAVE_OUT = ("nothing", "traces", "results")
 
 
+class OneCopyRequest(BaseModel):
+    dir: str
+    #: Keep one copy of each input (True) or a dated copy of each content (False).
+    on: bool
+
+
+@app.get("/api/working-dir/one-copy")
+def working_dir_one_copy(dir: str = Query(...)) -> dict:
+    """Whether the working dir keeps one copy of each input (#676): ``on``, and ``root``, the
+    working dir that set it (``dir`` or a folder holding it), or None."""
+    root = working_dir.one_copy(_prepared_working_dir(dir))
+    return {"on": root is not None, "root": root}
+
+
+@app.post("/api/working-dir/one-copy")
+def set_working_dir_one_copy(req: OneCopyRequest) -> dict:
+    """Make the working dir keep one copy of each input, overwritten when it changes, for a
+    working dir whose history git keeps (#676); or dated copies again. Answers as the GET."""
+    directory = _prepared_working_dir(req.dir)
+    working_dir.set_one_copy(directory, req.on)
+    root = working_dir.one_copy(directory)
+    return {"on": root is not None, "root": root}
+
+
 class PrepareExportRequest(BaseModel):
     dir: str
     #: The ids of the runs to keep; the rest that are not locked are deleted.

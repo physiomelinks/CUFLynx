@@ -42,6 +42,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A nightly and on-demand round trip against PhLynx checks the exchange in both directions. (#427)
 
 ### Studies and working directories
+- A working dir tracked by git can keep one copy of each input: tick **Keep one copy of each input** under Working dir. Inputs in the working dir are used where they are, others are overwritten in one folder each, and no dated folders are added. Needs libcuflynx's `keep_one_copy` (CA #896). (#676)
 - A calibration run saves no figures in the working dir, only its data: the app draws the fits itself, and a study of many runs held thousands of image files. Needs a libcuflynx with `run_calibration_workflow(trace_plots=)`.
 - The Working dir holds every input and output of a study; each input version is stored under a dated folder and `inputs/index.json` lists them. (#397)
 - A study opens from libcuflynx's study manifest, which the OMEX also carries. (#385)

@@ -891,6 +891,30 @@ export async function getExportPlan(dir) {
 }
 
 /**
+ * Whether a working dir keeps one copy of each input, for git to keep the history (#676).
+ *
+ * @param {string} dir - The working dir.
+ * @returns {Promise<{on: boolean, root: string|null}>} The mode, and the working dir that set it
+ *   (`dir` or a folder holding it).
+ */
+export async function getOneCopy(dir) {
+  const { data } = await axios.get(url('/api/working-dir/one-copy'), { params: { dir } })
+  return data
+}
+
+/**
+ * Make a working dir keep one copy of each input, overwritten when it changes, or dated copies.
+ *
+ * @param {string} dir - The working dir.
+ * @param {boolean} on - Keep one copy (true) or dated copies (false).
+ * @returns {Promise<{on: boolean, root: string|null}>} The mode as it now is.
+ */
+export async function setOneCopy(dir, on) {
+  const { data } = await axios.post(url('/api/working-dir/one-copy'), { dir, on })
+  return data
+}
+
+/**
  * Delete the runs not kept, with the input versions only they used, then zip the working dir.
  *
  * @param {string} dir - The working dir.
