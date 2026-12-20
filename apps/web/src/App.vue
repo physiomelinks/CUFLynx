@@ -856,9 +856,10 @@ async function loadWorkflowStep(step) {
   if (!view) return false
   const mine = ++holdSeq
   const hold = ['done', 'stale'].includes(wf.stateOf(stepId))
+  // a step that has run says so at once, so the plots of the step left do not flash up meanwhile
   if (hold) {
     liveHold = 'loading'
-    savedView.value = null
+    savedView.value = stepId
   } else releaseLiveHold()
   let loaded = false
   try {
@@ -873,7 +874,7 @@ async function loadWorkflowStep(step) {
           liveHold = { params: JSON.stringify(sliders.paramDict.value), obs: obs.obsData.value }
           savedView.value = stepId
         }
-      } else liveHold = null
+      } else releaseLiveHold()
     }
   }
   return loaded
@@ -1306,25 +1307,26 @@ async function onSelectWorkflowTab(tabId, options = {}) {
   const box = options.inputsFrom || tabId
   loadingStudy.value = box === 'target' ? 'the target' : box
   let opened
+  // loading until its model and inputs are in, so what they replace holds its place till then
   try {
     opened = await wf.select(tabId, workingDir.value.trim(), options)
+    if (mine !== selectSeq) return false
+    if (!opened) {
+      if (wf.error.value) sim.setError(wf.error.value)
+      return false
+    }
+    await onModelLoaded({ ...opened, filename: opened.model_filename })
+    if (opened.obs_data && !opened.obs_data.error) {
+      onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
+    }
+    if (opened.params_for_id && !opened.params_for_id.error) {
+      onParamsLoaded({
+        params: opened.params_for_id.params,
+        filename: opened.params_for_id.filename,
+      })
+    }
   } finally {
     if (mine === selectSeq) loadingStudy.value = ''
-  }
-  if (mine !== selectSeq) return false
-  if (!opened) {
-    if (wf.error.value) sim.setError(wf.error.value)
-    return false
-  }
-  await onModelLoaded({ ...opened, filename: opened.model_filename })
-  if (opened.obs_data && !opened.obs_data.error) {
-    onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
-  }
-  if (opened.params_for_id && !opened.params_for_id.error) {
-    onParamsLoaded({
-      params: opened.params_for_id.params,
-      filename: opened.params_for_id.filename,
-    })
   }
   // Before the results are read, which changes no slider: one moved meanwhile is the user's.
   await nextTick()
@@ -4387,6 +4389,7 @@ watch(() => obs.obsData.value, scheduleRun)
         <div v-show="leftTab === 'params'" class="left-pane left-pane-scroll">
           <ControlPanel
             :sliders="sliders.sliders"
+            :holding="!!loadingStudy"
             :has-best-fit="hasBestFit"
             :has-uq-median="hasUqMedian"
             @update="onSliderUpdate"
@@ -4849,6 +4852,7 @@ watch(() => obs.obsData.value, scheduleRun)
               icon="pi pi-play"
               size="small"
               data-testid="workflow-step-simulate"
+              :disabled="!!loadingStudy"
               @click="onSimulateSavedStep"
             />
           </div>

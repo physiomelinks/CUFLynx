@@ -382,4 +382,18 @@ describe('Emulator only (#361)', () => {
     await on.find('[data-testid="run-full-model"]').trigger('click')
     expect(on.emitted('run-full')).toHaveLength(1)
   })
+
+  it('holding, keeps the cleared sliders in place (dimmed) until the next ones arrive', async () => {
+    const wrapper = mount(ControlPanel, { props: { sliders: sliderState(2) }, global: { stubs } })
+    const rows = () => wrapper.findAll('[data-testid="slider-row"]').length
+    await wrapper.setProps({ holding: true, sliders: {} })
+    expect(rows()).toBe(2)
+    expect(wrapper.find('.empty-hint').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="control-panel"]').classes()).toContain('holding')
+    await wrapper.setProps({ sliders: sliderState(3) })
+    expect(rows()).toBe(3)
+    await wrapper.setProps({ holding: false, sliders: {} })
+    expect(rows()).toBe(0)
+    expect(wrapper.find('.empty-hint').exists()).toBe(true)
+  })
 })
