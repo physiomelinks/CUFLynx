@@ -62,7 +62,7 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 - **Export .omex** in the Workflow view downloads the archive in one click, and carries the working dir's user funcs; it is greyed, with the reason, while a run goes, while the workflow has an error, or for an external Python target.
 
 ### Data and obs_data
-- Each experiment's observables that no trace draws (a spike frequency, say) get a bar panel: the target ± std beside the model's value, with both numbers written under the bars. Frequency-spectrum items are not drawn yet. (#8)
+- Each experiment's observables that no trace draws (a spike frequency, say) get figures like the pooled ones: the target a point with its ± std bar, the model's value a ring beside it, against the params_to_change entry that varies across sub-experiments (else the experiment). Frequency-spectrum items are not drawn yet. (#8)
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
 - A data modifier can read the recording's other channels, and validation recordings become held-out prediction items. (#380)
 - The Analysis tab validates the best fit against held-out data and shows the result. (#365)
