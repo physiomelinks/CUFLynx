@@ -1317,7 +1317,6 @@ async function onSelectWorkflowTab(tabId, options = {}) {
     return false
   }
   await onModelLoaded({ ...opened, filename: opened.model_filename })
-  if (mine !== selectSeq) return false
   if (opened.obs_data && !opened.obs_data.error) {
     onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
   }
@@ -1402,19 +1401,8 @@ async function onUpdateOfferedWorkflow() {
 
 async function onOpenWorkflow(source) {
   const opened = await wf.open({ ...source, workingDir: workingDir.value.trim() })
-  // Straight to the supermodule: it is what the workflow is about (unless New workflow was
-  // picked while it opened: that is the later choice).
-  if (opened?.loaded && !opened.plan_error && wf.target.value.mode !== 'new_workflow') {
-    await onSelectWorkflowTab('target')
-  }
-}
-
-/** New workflow: a target load still running is dropped when it lands, not shown over it (#587). */
-function onNewWorkflow() {
-  selectSeq++
-  loadingStudy.value = ''
-  openTab = null
-  wf.newWorkflow()
+  // Straight to the supermodule: it is what the workflow is about.
+  if (opened?.loaded && !opened.plan_error) await onSelectWorkflowTab('target')
 }
 
 // A run keeps every input and output in the working dir, so without one it is
@@ -4590,7 +4578,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :global-cores="numCores || 1"
           :provenance="wf.provenance.value"
           @open-workflow="(path) => onOpenWorkflow({ path })"
-          @new-workflow="onNewWorkflow"
+          @new-workflow="wf.newWorkflow()"
           @cancel-new-workflow="wf.useDefault()"
           @new-step="onNewWorkflowStep"
           @new-step-instead="wf.newStep(PANEL_KINDS[leftTab] ?? 'calibration')"

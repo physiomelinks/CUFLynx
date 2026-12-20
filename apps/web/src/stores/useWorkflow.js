@@ -424,7 +424,6 @@ export function useWorkflow(options = {}) {
 
   async function open({ path = '', runDir = '', file = null, workingDir = '' }) {
     opening.value = openingName({ path, runDir, file }, workflows.value)
-    const askedNew = target.value.mode === 'new_workflow'
     let d
     try {
       d = await guarded(() =>
@@ -441,9 +440,8 @@ export function useWorkflow(options = {}) {
       updated.value = null
       unset.value = null
       resetJob()
-      // another workflow opened: show it, rather than the blank chart of a new one; but New
-      // workflow picked while it was opening is the later choice, and stays (#587)
-      if (askedNew && target.value.mode === 'new_workflow') target.value = { mode: 'default' }
+      // another workflow opened: show it, rather than the blank chart of a new one
+      if (target.value.mode === 'new_workflow') target.value = { mode: 'default' }
     }
     return d
   }
