@@ -4851,6 +4851,24 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
   })
 
+  it('a step that has run says so while it loads, not showing the plots of the step left', async () => {
+    const wrapper = await atChart()
+    view(wrapper).vm.$emit('open-step', 'calib-2')
+    await flushPromises()
+    await settle()
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+    miniMap(wrapper).vm.$emit('open', 'calib-1')
+    for (let i = 0; i < 20 && !wrapper.vm.loadingStudy; i++) await nextTick()
+    expect(wrapper.vm.loadingStudy).toBe('calib-1')
+    await nextTick()
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').text()).toContain('calib-1')
+    expect(wrapper.find('[data-testid="workflow-step-simulate"]').attributes('disabled')).toBe('true')
+    await flushPromises()
+    await settle()
+    expect(wrapper.vm.loadingStudy).toBe('')
+    expect(wrapper.find('[data-testid="workflow-step-simulate"]').attributes('disabled')).not.toBe('true')
+  })
+
   it('a step that has not run loads and runs live, as before', async () => {
     const wrapper = await atChart()
     view(wrapper).vm.$emit('open-step', 'calib-2')
