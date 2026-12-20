@@ -3094,6 +3094,18 @@ describe('analysis runs carry the protocol window', () => {
       { mode: 'new_step', workflow: path, draft: 'new-1' })
   })
 
+  it('New workflow drops a target load still running when it lands (#587)', async () => {
+    const wrapper = await mountApp()
+    let answer
+    openWorkflowView.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const loading = wrapper.vm.onSelectWorkflowTab('target')
+    wrapper.vm.onNewWorkflow()
+    answer({ model_id: 'm', model_filename: 'm.cellml', workflow_view: {} })
+    expect(await loading).toBe(false)
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'new_workflow' })
+    expect(wrapper.vm.loadingStudy).toBe('')
+  })
+
   it('sensitivity payload includes sim_time/pre_time from the protocol', async () => {
     const { startSensitivity } = await import('./lib/api')
     startSensitivity.mockClear()

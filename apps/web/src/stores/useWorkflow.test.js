@@ -374,6 +374,22 @@ describe('useWorkflow', () => {
     expect(wf.error.value).toContain('not in the working dir')
   })
 
+  it('keeps New workflow picked while another workflow was opening (#587)', async () => {
+    let answer
+    loadWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const wf = useWorkflow()
+    const opened = wf.open({ path: '/w/study/calibration_workflow.json' })
+    wf.newWorkflow()
+    answer(DESCRIBED)
+    await opened
+    expect(wf.target.value).toEqual({ mode: 'new_workflow' })
+
+    // New picked first, then a workflow opened: the opened one is shown
+    loadWorkflow.mockResolvedValueOnce(DESCRIBED)
+    await wf.open({ path: '/w/study/calibration_workflow.json' })
+    expect(wf.target.value).toEqual({ mode: 'default' })
+  })
+
   it('says which workflow is opening while it opens, and nothing once it has', async () => {
     let answer
     loadWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
