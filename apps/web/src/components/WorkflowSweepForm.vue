@@ -280,9 +280,6 @@ select {
   background: transparent;
   color: inherit;
 }
-select option {
-  background: var(--p-content-background, #1e1e1e);
-}
 input[type='radio'] {
   padding: 0;
 }

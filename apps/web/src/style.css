@@ -21,6 +21,17 @@ html.cellml-dark body {
   color: #e0e0e0;
 }
 
+/* A native <select>'s popup draws each option with the option's own colours:
+   left transparent, it falls back to a white popup, under dark mode's light text. */
+option {
+  background-color: #ffffff;
+  color: #1a1a1a;
+}
+html.cellml-dark option {
+  background-color: #1e1e1e;
+  color: #e0e0e0;
+}
+
 h1,
 h2 {
   font-weight: 600;

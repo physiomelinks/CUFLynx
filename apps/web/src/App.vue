@@ -5945,9 +5945,6 @@ watch(() => obs.obsData.value, scheduleRun)
   font: inherit;
   cursor: pointer;
 }
-.left-tab-select option {
-  color: initial;
-}
 .left-pane-empty {
   padding: 1rem;
   opacity: 0.7;
