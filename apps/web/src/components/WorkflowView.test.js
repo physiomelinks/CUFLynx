@@ -727,6 +727,28 @@ describe('WorkflowView: the colour key', () => {
   })
 })
 
+describe('WorkflowView: New workflow in the bottom-right corner', () => {
+  const corner = (props) => mount(WorkflowView, {
+    props: { target: { mode: 'default' }, steps: [{ id: 'calibration-3' }], ...props },
+    global: { stubs: { ...stubs, WorkflowDiagram: { name: 'WorkflowDiagram',
+      template: '<div data-testid="chart"><slot name="corner" /></div>' } } },
+  })
+
+  it('starts a blank chart, as the picker\'s New workflow does', async () => {
+    const v = corner({ described: { loaded: true } })
+    const btn = v.find('[data-testid="chart"] [data-testid="workflow-new-corner"]')
+    expect(btn.text()).toBe('New workflow')
+    await btn.trigger('click')
+    expect(v.emitted('new-workflow')).toEqual([[]])
+  })
+
+  it('is not shown with no workflow loaded, or on the blank chart already', async () => {
+    expect(corner({ described: { loaded: false } }).find('[data-testid="workflow-new-corner"]').exists()).toBe(false)
+    const blank = corner({ described: { loaded: true }, target: { mode: 'new_workflow' } })
+    expect(blank.find('[data-testid="workflow-new-corner"]').exists()).toBe(false)
+  })
+})
+
 describe('WorkflowView: the workflow picker and Open', () => {
   it('opens a picked workflow or starts one; Open ▾ opens one from elsewhere', async () => {
     const file = { openFile: vi.fn(), upload: vi.fn(), history: vi.fn() }

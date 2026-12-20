@@ -880,6 +880,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           <template #overlay>
             <WorkflowKey v-if="$attrs.described?.loaded && !blank" :present="keyCategories" />
           </template>
+          <!-- a blank chart for a new workflow; the open one is kept until a run makes the new one -->
+          <template #corner>
+            <Button
+              v-if="$attrs.described?.loaded && !blank"
+              label="New workflow"
+              icon="pi pi-plus"
+              size="small"
+              outlined
+              title="Start a new workflow on a blank chart (the open one is kept)"
+              data-testid="workflow-new-corner"
+              @click="emit('new-workflow')"
+            />
+          </template>
           <!-- only for a picked step, in the row above the chart (it takes no room of its own):
                the picked box is marked on the chart, with its state, so this only acts on it -->
           <template #bar>

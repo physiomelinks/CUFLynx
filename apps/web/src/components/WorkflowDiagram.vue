@@ -1831,6 +1831,7 @@ onBeforeUnmount(closeMenu)
     </div>
     </div>
     <div v-if="$slots.overlay" class="wf-overlay"><slot name="overlay" /></div>
+    <div v-if="$slots.corner" class="wf-corner"><slot name="corner" /></div>
     </div>
     <ul
       v-if="menu"
@@ -1950,6 +1951,13 @@ onBeforeUnmount(closeMenu)
   bottom: 8px;
   z-index: 6;
   max-width: min(34rem, calc(100% - 16px));
+}
+/* the bottom-right corner, opposite the overlay */
+.wf-corner {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 6;
 }
 .wf-chart {
   transform-origin: 0 0;
