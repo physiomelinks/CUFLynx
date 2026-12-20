@@ -27,6 +27,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - Values ticked in an origin box are recorded, or sent to be calibrated, as one edit with one CA check, not one check (about 10 s) per value; a value CA refuses is named. (#554)
 - When CA refuses Calibrate it, the params_for_id and obs_data files it wrote are removed, or put back as they were. (#555)
 - When a workflow run finishes steps, the open tab is read again, so the line above the chart no longer says they are not yet calibrated. (#598)
+- In a step's set-up dialog, a missing obs_data or params_for_id offers **Create** (the same editor, starting empty) in place of a greyed **Edit**; once the step has the file it reads Edit again.
 
 ### PhLynx exchange
 - Send to PhLynx carries the study's observations and protocol, edits included, replacing the archive's copy under its own name. (#371)
@@ -52,6 +53,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - On Linux, the process and its temporary files are removed when the last browser tab closes. (#379)
 - A study manifest dropped from the browser that records no `study_dir` opens the working dir when that holds it. (#599)
 - A CellML model picked without the files it imports is refused with those files named, and the CellML box offers the folder picker or a fresh pick of the model with its files. (#214)
+- Browsing for a working dir starts in the one already set, or in the home folder when that folder does not exist yet.
 
 ### Data and obs_data
 - Each experiment's observables that no trace draws (a spike frequency, say) get a bar panel: the target ± std beside the model's value, with both numbers written under the bars. Frequency-spectrum items are not drawn yet. (#8)
@@ -69,6 +71,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
+- **Emulator only**, below the parameter sliders while a trained emulator is loaded: moving a slider redraws the emulator's features and does not run the model; **Run full model** runs it once. (#361)
 - The Identifiability tab runs parameter reduction and identifiability analysis. (#412)
 - The Surrogate tab has a Reduced-order model section, built and fitted through libcuflynx. (#415, #416)
 - The Analysis tab's error bars come from the error vectors libcuflynx writes, including for a stopped calibration. (#424)

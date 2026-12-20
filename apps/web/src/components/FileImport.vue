@@ -1360,6 +1360,7 @@ async function onParamsDrop(event) {
       v-model:visible="workingDirBrowserOpen"
       mode="dir"
       title="Select a working dir"
+      :start-dir="workingDir"
       @select="emit('update:workingDir', $event)"
     />
 
