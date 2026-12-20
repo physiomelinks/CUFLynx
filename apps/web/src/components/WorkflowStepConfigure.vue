@@ -152,8 +152,8 @@ async function onSave(run) {
           <code v-if="inputs.obsData">{{ inputs.obsData }}</code>
           <em v-else class="wc-missing">none: give it one</em>
           <span class="wc-actions">
-            <Button label="Edit" size="small" text data-testid="workflow-configure-obs-edit"
-                    :disabled="!inputs.obsData" @click="emit('edit-input', 'obs_data')" />
+            <Button :label="inputs.obsData ? 'Edit' : 'Create'" size="small" text
+                    data-testid="workflow-configure-obs-edit" @click="emit('edit-input', 'obs_data')" />
             <Button label="Change…" size="small" text data-testid="workflow-configure-obs"
                     @click="obsPicker?.click()" />
           </span>
@@ -170,7 +170,8 @@ async function onSave(run) {
             <code v-if="inputs.params">{{ inputs.params }}</code>
             <em v-else class="wc-missing">no params_for_id: give it one</em>
             <span class="wc-actions">
-              <Button label="Edit" size="small" text data-testid="workflow-configure-params-edit"
+              <Button :label="inputs.params ? 'Edit' : 'Create'" size="small" text
+                      data-testid="workflow-configure-params-edit"
                       @click="emit('edit-input', 'params_for_id')" />
               <Button label="Change…" size="small" text data-testid="workflow-configure-params"
                       @click="paramsPicker?.click()" />

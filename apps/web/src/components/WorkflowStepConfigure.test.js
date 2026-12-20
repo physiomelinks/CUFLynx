@@ -163,6 +163,19 @@ describe('WorkflowStepConfigure: what a calibration fits', () => {
     await d.find('[data-testid="workflow-configure-params-edit"]').trigger('click')
     expect(d.emitted('edit-input')).toEqual([['obs_data'], ['params_for_id']])
   })
+
+  it('offers Create while a file is missing, and Edit once one is set', async () => {
+    const d = dialog({ box: { id: 'new-2', form: 'calibration', mode: 'draft' }, inputs: {} })
+    const obs = () => d.find('[data-testid="workflow-configure-obs-edit"]')
+    const params = () => d.find('[data-testid="workflow-configure-params-edit"]')
+    expect([obs().text(), params().text()]).toEqual(['Create', 'Create'])
+    expect(obs().attributes('disabled')).toBeUndefined()
+    await obs().trigger('click')
+    await params().trigger('click')
+    expect(d.emitted('edit-input')).toEqual([['obs_data'], ['params_for_id']])
+    await d.setProps({ inputs: { obsData: 'o.json', params: 'p.json' } })
+    expect([obs().text(), params().text()]).toEqual(['Edit', 'Edit'])
+  })
 })
 
 describe('WorkflowStepConfigure: a step set up again', () => {
