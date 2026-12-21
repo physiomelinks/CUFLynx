@@ -19,6 +19,7 @@ import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
 import { PANEL_KINDS, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
+import { createStepRuns } from './lib/stepRuns'
 import { workflowFigures } from './lib/workflowFigures'
 import EditObsDataDialog from './components/EditObsDataDialog.vue'
 import EditVariableMappingDialog from './components/EditVariableMappingDialog.vue'
@@ -831,6 +832,13 @@ function liveRunHeld() {
   releaseLiveHold()
   return false
 }
+// The step opened on its saved results ({view, sig}: the values it opened at) and, per step, the
+// last live run at those values (`stepRuns`, arrays kept by reference): the step opened again
+// shows that run rather than asking for Simulate. A run at other values (a slider moved) is not kept.
+let runStep = null
+const stepRuns = createStepRuns()
+const stepRunSig = () => `${JSON.stringify(sliders.paramDict.value)}\n${JSON.stringify(obs.obsData.value)}`
+watch(workingDir, () => stepRuns.clear())
 /** The Output plots' Simulate, on a step's saved results: the live run at these values. */
 function onSimulateSavedStep() {
   releaseLiveHold()
@@ -870,8 +878,16 @@ async function loadWorkflowStep(step) {
         // the watchers the load set off have run (and been held) by the next tick
         await nextTick()
         if (mine === holdSeq) {
-          liveHold = { params: JSON.stringify(sliders.paramDict.value), obs: obs.obsData.value }
-          savedView.value = stepId
+          runStep = { view, sig: stepRunSig() }
+          const run = stepRuns.recall(view, runStep.sig)
+          if (run) {
+            sim.setExperiments(run.experiments, run.warnings, null, run.cost)
+            lastRunAt.value = paramSignature()
+            releaseLiveHold()
+          } else {
+            liveHold = { params: JSON.stringify(sliders.paramDict.value), obs: obs.obsData.value }
+            savedView.value = stepId
+          }
         }
       } else liveHold = null
     }
@@ -1299,6 +1315,7 @@ const studyParams = () => JSON.stringify(sliders.paramDict.value)
 // The workflow box whose study is loading, named in Imports until it arrives.
 const loadingStudy = ref('')
 async function onSelectWorkflowTab(tabId, options = {}) {
+  runStep = null
   needsObsData.value = false
   tabBehind.value = false
   openTab = null
@@ -1400,6 +1417,7 @@ async function onUpdateOfferedWorkflow() {
 }
 
 async function onOpenWorkflow(source) {
+  stepRuns.clear()
   const opened = await wf.open({ ...source, workingDir: workingDir.value.trim() })
   // Straight to the supermodule: it is what the workflow is about.
   if (opened?.loaded && !opened.plan_error) await onSelectWorkflowTab('target')
@@ -3914,6 +3932,8 @@ async function runSimulation() {
   // The parameters this run is about, for the em cost beside it to be checked
   // against (#333): two costs of two different points are not a comparison.
   const at = paramSignature()
+  // a run at the values the step opened at is kept for it (taken now: another step may open meanwhile)
+  const kept = runStep?.sig === stepRunSig() ? runStep : null
   try {
     // Protocol run: pre_times/sim_times come from the obs_data protocol_info,
     // the one place the run window is stated. Request the obs-referenced
@@ -3936,6 +3956,8 @@ async function runSimulation() {
       data.solver_plots ?? [],
     )
     lastRunAt.value = at
+    stepRuns.remember(kept?.view, kept?.sig, {
+      experiments: data.experiments, warnings: data.warnings, cost: data.cost ?? null })
     // Only once the plot the user is watching is on screen, and only if they
     // asked for it (#188).
     scheduleCostSensitivity()

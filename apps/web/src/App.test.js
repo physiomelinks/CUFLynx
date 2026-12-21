@@ -4824,20 +4824,27 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     view(wrapper).vm.$emit('open-step', 'calib-1')
     await flushPromises()
     await settle()
+    const simulated = [{ time: [0, 1], outputs: {} }]
+    runProtocol.mockResolvedValueOnce({ experiments: simulated })
     await wrapper.find('[data-testid="workflow-step-simulate"]').trigger('click')
     await flushPromises()
     expect(runsOfStep()).toHaveLength(1)
     expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+    expect(wrapper.vm.sim.experiments.value).toBe(simulated)
 
-    // opened again (another step, then back): held again, until a value is changed
+    // opened again (another step, then back): its Simulate run is shown again, with no new
+    // run, until a value is changed
     miniMap(wrapper).vm.$emit('open', 'calib-2')
     await flushPromises()
     await settle()
+    expect(wrapper.vm.sim.experiments.value).not.toBe(simulated)
     runProtocol.mockClear()
     miniMap(wrapper).vm.$emit('open', 'calib-1')
     await flushPromises()
     await settle()
     expect(runsOfStep()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+    expect(wrapper.vm.sim.experiments.value).toBe(simulated)
     wrapper.vm.sliders.setValue('m/a', 1.5)
     await flushPromises()
     await settle()
