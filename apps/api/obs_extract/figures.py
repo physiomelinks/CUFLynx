@@ -31,6 +31,8 @@ DPI = 96
 #: thousand points nothing is visible that a decimated line does not show, and
 #: the PNG stops getting better while it keeps getting slower.
 MAX_POINTS = 4000
+#: The most channels drawn, one panel each; a recording with more draws its first ones.
+MAX_PANELS = 4
 
 
 def available() -> bool:
@@ -60,9 +62,9 @@ def sweep_figure(
     ranges=(),
     time_window=None,
 ):
-    """A two-panel figure of one recording, or None when matplotlib is absent.
+    """A figure of one recording, or None when matplotlib is absent.
 
-    Both recorded channels are drawn, one panel each, sharing an x-axis, with the
+    Each recorded channel (up to ``MAX_PANELS``) is drawn in its own panel, sharing an x-axis, with the
     detected stimulus window shaded and each feature's measurement range marked.
     That is the picture a selection decision is actually made from: whether the
     sweep is typical, and whether the range lands where it was meant to.
@@ -74,7 +76,7 @@ def sweep_figure(
         return None
 
     channels = [c for c in recording.channels]
-    n_panels = max(1, min(len(channels), 2))
+    n_panels = max(1, min(len(channels), MAX_PANELS))
     fig = Figure(figsize=FIGURE_SIZE, dpi=DPI)
     FigureCanvasAgg(fig)
     axes = fig.subplots(n_panels, 1, sharex=True, squeeze=False)[:, 0]

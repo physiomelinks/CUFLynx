@@ -3423,10 +3423,13 @@ def obs_extract_scan(req: ObsExtractScanRequest) -> dict:
     if req.model_id:
         record = _get_model(req.model_id)
         meta = record.meta
-        found["suggested_binding"] = obs_extract.suggested_binding({
+        variables = {
             "params": meta.params, "odes": meta.odes, "algebraic": meta.algebraic,
             "all_names": meta.all_names, "aliases": meta.aliases, "units": meta.units,
-        }).to_config()
+        }
+        found["suggested_binding"] = obs_extract.suggested_binding(variables).to_config()
+        channels = sorted({c["name"] for d in found["datasets"] for c in d.get("channels") or ()})
+        found["suggested_channels"] = obs_extract.suggest_channels(variables, channels)
     return found
 
 

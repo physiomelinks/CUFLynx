@@ -228,7 +228,8 @@ def resolve_roles(
     order the channels current-first, the opposite of the convention the
     sympathetic_neuron scripts assume.
     """
-    explicit = explicit or {}
+    # A config saved as JSON has string keys.
+    explicit = {int(k): v for k, v in (explicit or {}).items()}
     patterns = name_patterns or DEFAULT_NAME_PATTERNS
     warnings: list[str] = []
     out: list[ChannelInfo] = []
@@ -505,6 +506,40 @@ def _norm_col(name: str) -> str:
     return "".join(c for c in str(name).lower() if c.isalnum())
 
 
+#: Units myokit does not parse that recordings outside electrophysiology use.
+_EXTRA_UNITS = frozenset({"mmHg", "cmH2O", "bpm", "%"})
+_TIME_SCALES = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "min": 60.0, "h": 3600.0}
+
+
+def split_unit(header: str) -> tuple[str, str]:
+    """``(name, unit)`` from a column header, ``unit`` "" when it names none.
+
+    Reads ``P [mmHg]``, ``P (mmHg)`` and a ``_unit`` suffix (``Vm_mV``,
+    ``inflow_mL_per_s`` as mL/s), taking the longest suffix that is a unit.
+    """
+    text = str(header).strip()
+    m = re.match(r"^(.*?)\s*[\[(]\s*([^\])]+?)\s*[\])]\s*$", text)
+    if m and _is_unit(m.group(2)):
+        return m.group(1), m.group(2)
+    parts = text.split("_")
+    for k in range(1, len(parts)):
+        unit = "_".join(parts[k:]).replace("_per_", "/")
+        if _is_unit(unit):
+            return "_".join(parts[:k]), unit
+    return text, ""
+
+
+def _is_unit(text: str) -> bool:
+    if text in _EXTRA_UNITS:
+        return True
+    try:
+        import myokit  # noqa: PLC0415
+        myokit.parse_unit(text)
+    except Exception:  # noqa: BLE001 - not a unit, or myokit absent
+        return False
+    return True
+
+
 def _read_csv(path: str, opts: dict) -> Recording:
     import pandas as pd  # noqa: PLC0415 - core dep, kept local for import cost
 
@@ -520,42 +555,68 @@ def _read_csv(path: str, opts: dict) -> Recording:
         raise ObsExtractError(f"{os.path.basename(path)}: no rows")
 
     warns: list[str] = []
+    sweep_col = opts.get("sweep_column")
+    cols = [c for c in df.columns if c != sweep_col]
+    units = dict(opts.get("units") or {})
+    t_scale = 1.0
     if has_header:
-        by_norm = {_norm_col(c): c for c in df.columns}
-        tcol = next((by_norm[n] for n in _CSV_COLUMNS["time"] if n in by_norm), None)
-        vcol = next((by_norm[n] for n in _CSV_COLUMNS[VOLTAGE] if n in by_norm), None)
-        icol = next((by_norm[n] for n in _CSV_COLUMNS[CURRENT] if n in by_norm), None)
-    else:
-        tcol = vcol = icol = None
-    if tcol is None:
-        # Positional [t, Vm, Im], the shape the sympathetic_neuron .txt files use.
-        cols = list(df.columns)
-        tcol = cols[0]
-        vcol = cols[1] if len(cols) > 1 else None
-        icol = cols[2] if len(cols) > 2 else None
-        warns.append(
-            "no recognised column names; read positionally as "
-            "[time, voltage, current].")
+        # Every column is kept under its own header; a unit suffix
+        # (``Vm_mV``, ``inflow_mL_per_s``, ``P [mmHg]``) becomes the channel's
+        # unit. Columns the patch-clamp synonyms recognise keep the names Vm and
+        # Im that saved configs and modifiers refer to.
+        by_norm = {_norm_col(c): c for c in cols}
+        by_base = {_norm_col(split_unit(str(c))[0]): c for c in cols}
+        tcol = next((by_norm.get(n) or by_base.get(n) for n in _CSV_COLUMNS["time"]
+                     if n in by_norm or n in by_base), None)
+        if tcol is None:
+            tcol = cols[0]
+            warns.append(f"no column is named as time; read {str(tcol)!r} as time.")
+        t_scale = _TIME_SCALES.get(split_unit(str(tcol))[1], 1.0)
+        rest = [c for c in cols if c != tcol]
+        canonical = {}
+        for role, name in ((VOLTAGE, "Vm"), (CURRENT, "Im")):
+            hit = next((c for c in rest if _norm_col(c) in _CSV_COLUMNS[role]
+                        or _norm_col(split_unit(str(c))[0]) in _CSV_COLUMNS[role]), None)
+            if hit is not None and hit not in canonical:
+                canonical[hit] = name
+        named = {canonical.get(c, str(c)): c for c in rest}
+        for name, c in named.items():
+            units.setdefault(name, split_unit(str(c))[1])
+    positional = False
+    if not has_header:
+        tcol, rest = cols[0], cols[1:]
+        names = list(opts.get("channels") or [])
+        if len(names) != len(rest):
+            # Two signal columns are read as [time, voltage, current], the shape
+            # the sympathetic_neuron .txt files use; any other count gets neutral
+            # names. Either way the dialog shows the guess and lets it be renamed.
+            names = ["Vm", "Im"][:len(rest)] if len(rest) <= 2 else [
+                f"col{i + 2}" for i in range(len(rest))]
+            positional = len(rest) <= 2
+            if positional:
+                warns.append(
+                    "no column names; read positionally as [time, voltage, "
+                    "current]. Check this: a file with the command first is "
+                    "read the wrong way round.")
+        named = dict(zip(names, rest))
 
-    t_all = np.asarray(df[tcol], dtype=float)
-    signals: dict[str, np.ndarray] = {}
-    if vcol is not None:
-        signals["Vm"] = np.asarray(df[vcol], dtype=float)
-    if icol is not None:
-        signals["Im"] = np.asarray(df[icol], dtype=float)
+    t_all = np.asarray(df[tcol], dtype=float) * t_scale
+    signals = {name: np.asarray(df[c], dtype=float) for name, c in named.items()}
     if not signals:
         raise ObsExtractError(f"{os.path.basename(path)}: no signal columns beside time")
 
-    sweep_col = opts.get("sweep_column")
     bounds = _sweep_bounds(
         t_all, np.asarray(df[sweep_col]) if sweep_col in df.columns else None)
     rate = _rate_from_time(t_all, bounds)
 
-    channels = [ChannelInfo(i, n, opts.get("units", {}).get(n, ""))
-                for i, n in enumerate(signals)]
+    channels = [ChannelInfo(i, n, units.get(n, "")) for i, n in enumerate(signals)]
     channels, rwarns = resolve_roles(
         channels, unit_objects=_myokit_units_from_strings([c.unit for c in channels]),
-        explicit=opts.get("roles"), name_patterns=opts.get("name_patterns"))
+        explicit=opts.get("roles"), name_patterns=opts.get("name_patterns"),
+        allow_positional=False)
+    if positional:
+        channels = [ChannelInfo(c.index, c.name, c.unit, c.role, "position")
+                    if c.role_source == "name" else c for c in channels]
 
     def load(i: int):
         lo, hi = bounds[i]
