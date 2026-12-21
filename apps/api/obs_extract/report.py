@@ -200,6 +200,8 @@ def _binding_section(config: dict) -> str:
         ("Measured voltage", binding.get("measured_voltage_variable")),
         ("Measured current", binding.get("measured_current_variable")),
     ]
+    rows += [(f"Command channel {ch}", q) for ch, q in (binding.get("commands") or {}).items()]
+    rows += [(f"Measured channel {ch}", q) for ch, q in (binding.get("measured") or {}).items()]
     out = ["\\section*{Model binding}\n\\begin{tabular}{ll}\n\\toprule\n",
            "Role & Model variable \\\\\n\\midrule\n"]
     for label, qname in rows:
