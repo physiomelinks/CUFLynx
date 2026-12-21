@@ -29,8 +29,17 @@ describe('StatusBar', () => {
       .not.toContain('Done')
   })
 
-  it('does not say Ready while a run is in flight', () => {
-    expect(mountBar({ status: 'running', startedAt: Date.now() }).text()).not.toContain('Ready')
+  it('says a run is in flight once it has taken 0.2 s, the last status until then', async () => {
+    vi.useFakeTimers()
+    const bar = mountBar({ status: 'ok', lastRunMs: 40 })
+    await bar.setProps({ status: 'running', startedAt: Date.now() })
+    await vi.advanceTimersByTimeAsync(190)
+    expect(bar.text()).toContain('Done in 40 ms')
+    expect(bar.find('[data-testid="status-running"]').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(bar.text()).toContain('Simulating')
+    expect(bar.text()).not.toMatch(/Done|Ready/)
+    vi.useRealTimers()
   })
 
   it('shows what was loaded beside the status, but not over an error that says it', () => {
@@ -81,12 +90,14 @@ describe('StatusBar slow runs', () => {
     expect(bar.emitted('cancel')).toHaveLength(1)
   })
 
-  it('says why a cancel did not stop the run', () => {
+  it('says why a cancel did not stop the run', async () => {
+    vi.useFakeTimers()
     const bar = mountBar({
       status: 'running',
       startedAt: Date.now(),
       cancelNote: 'Live runs in the app\'s own interpreter cannot be stopped',
     })
+    await vi.advanceTimersByTimeAsync(200)
     expect(bar.find('[data-testid="status-cancel-note"]').text()).toContain('cannot be stopped')
   })
 
