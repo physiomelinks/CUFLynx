@@ -5618,6 +5618,7 @@ def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False) -> 
     output_dir = workflow_manager.default_output_dir(
         path, outputs_dir, loaded["name"], str(UPLOAD_DIR))
     workflow.output_dir = output_dir
+    workflow.opened_in = os.path.abspath(outputs_dir) if outputs_dir else None
     if uploaded:
         workflow.upload_missing = workflow_manager.missing_relative_files(
             path, list(_module_library_dirs))
@@ -5650,6 +5651,7 @@ def workflow_load(req: WorkflowLoadRequest) -> dict:
     outputs_dir = _working_dir_arg(req.config_outputs_dir) or ""
     if req.run_dir.strip():
         _workflow_http(workflow.load_run, req.run_dir.strip(), list(_module_library_dirs))
+        workflow.opened_in = os.path.abspath(outputs_dir) if outputs_dir else None
         described = _workflow_http(workflow.describe)
     else:
         described = _open_workflow_file(req.path.strip(), outputs_dir)
@@ -5751,16 +5753,19 @@ def _stays_open_in(directory: str | None) -> bool:
     """Whether the open workflow stays open when ``directory`` is the working dir.
 
     A study workflow stays only if it is this folder's. A workflow the user opened stays
-    unless it runs in another folder (a run directory elsewhere) and this folder has a
-    study workflow of its own to show instead.
+    where it runs, and in the working dir it was opened in (a reload) unless that folder has
+    a study workflow of its own to show instead; another working dir closes it.
     """
     if not workflow.loaded:
         return False
     folder = study_workflow.working_dir_of(workflow.path)
     if folder:
         return bool(directory) and os.path.abspath(folder) == os.path.abspath(directory)
+    if _workflow_runs_in(directory):
+        return True
     own = study_workflow.workflow_path(directory) if directory else None
-    return _workflow_runs_in(directory) or not (own and os.path.isfile(own))
+    opened_here = bool(directory) and workflow.opened_in == os.path.abspath(directory)
+    return opened_here and not (own and os.path.isfile(own))
 
 
 @app.post("/api/workflow/working-dir")

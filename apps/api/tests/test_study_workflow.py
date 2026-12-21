@@ -1297,3 +1297,22 @@ def test_a_module_array_models_parameters_path_is_resolved_too(tmp_path):
     resolved = study_workflow.resolved_model(model, str(folder))
     assert resolved == {"module_array": str(tmp_path / "modules" / "m_module_array.json"),
                         "parameters": str(tmp_path / "modules" / "m_parameters.json")}
+
+
+def test_a_new_working_dir_closes_a_workflow_opened_in_another(client, tmp_path):
+    """A workflow opened from a folder of the working dir that is not a study workflow's
+    (check 28's working-dir/wf/) closes when another working dir is chosen, though that one
+    has no study workflow; returning to the one it was opened in (a reload) keeps it."""
+    work, other = tmp_path / "working-dir", tmp_path / "working-dir-prefix"
+    other.mkdir()
+    opened = work / "wf" / "calibration_workflow.json"
+    _open_elsewhere(opened, work / "wf" / "output")
+    main.workflow.opened_in = str(work)
+
+    client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(work)})
+    assert main.workflow.path == str(opened)
+
+    _open_elsewhere(opened, tmp_path / "runs")
+    main.workflow.opened_in = str(work)
+    client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(other)})
+    assert not main.workflow.loaded

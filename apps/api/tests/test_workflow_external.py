@@ -176,16 +176,15 @@ def test_an_external_step_tab_loads_its_py_with_the_step_s_values(
     assert body["workflow_view"]["view"] == "fit-k"
 
 
-def test_a_workflow_the_user_opened_stays_when_the_working_dir_changes(
+def test_a_workflow_the_user_opened_closes_when_another_working_dir_is_chosen(
         client, opened, study, tmp_path):
-    """Only a study workflow follows the working dir; one opened from the Workflow tab is
-    the user's choice and stays open."""
+    """A workflow opened from the Workflow tab, which runs in neither, closes when another
+    working dir is chosen, though that one has no study workflow (Finbar, check 28)."""
     other = tmp_path / "elsewhere"
     other.mkdir()
     r = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(other)})
     assert r.status_code == 200, r.text
-    assert r.json()["loaded"] is True
-    assert r.json()["path"] == str(study / "workflow.json")
+    assert r.json()["loaded"] is False
 
 
 @pytest.mark.parametrize("kind", ["calibration", "sensitivity"])

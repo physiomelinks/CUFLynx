@@ -466,6 +466,8 @@ class WorkflowManager:
         self.runner_path = RUNNER_PATH
         self.path: str | None = None
         self.output_dir: str | None = None
+        # the working dir the workflow was opened in (None: none was set): it stays open there
+        self.opened_in: str | None = None
         self.module_library_dirs: list[str] = []
         # model_id -> the tab it was loaded for, so the target's variable mapping can be
         # kept where CA's methods writer looks for it (beside the target's parameters file).
@@ -486,7 +488,7 @@ class WorkflowManager:
         with self._lock:
             job = self._job
             self._job = None
-            self.path = self.output_dir = None
+            self.path = self.output_dir = self.opened_in = None
             self.module_library_dirs = []
             self.view_models = {}
             self.module_views = {}
