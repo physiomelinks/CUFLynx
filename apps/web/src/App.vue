@@ -120,6 +120,7 @@ import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
 import WorkflowChoiceDialog from './components/WorkflowChoiceDialog.vue'
 import WorkingDirSwitchDialog from './components/WorkingDirSwitchDialog.vue'
+import WorkflowBringDialog from './components/WorkflowBringDialog.vue'
 import { useWorkingDirSwitch } from './stores/useWorkingDirSwitch'
 import { requestNotificationPermission } from './lib/notify'
 import { useRunNotifications } from './stores/useRunNotifications'
@@ -5532,6 +5533,11 @@ watch(() => obs.obsData.value, scheduleRun)
       @select="(d) => (workingDir = d)"
     />
 
+    <WorkflowBringDialog
+      :closing="dirSwitch.closing.value"
+      @bring="dirSwitch.bring()"
+      @close="dirSwitch.closeIt()"
+    />
     <WorkingDirSwitchDialog
       :ask="dirSwitch.ask.value"
       :url="dirSwitch.window.value.url"

@@ -13,6 +13,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - libCellML 0.7.2 or later is required. (#387, #410)
 
 ### Calibration workflows and the Workflow view
+- A new working dir asks before closing a workflow the user opened elsewhere (or with no working dir): **Bring it into <dir>** copies it, with the files beside it, into that working dir and reopens it there, so its runs go there; **Close it** closes it and opens the folder's own workflow, if any. Earlier results stay where they are. (#689)
 - Saving a step's obs_data or params_for_id in the editor re-reads the open workflow, so the Workflow view shows the step stale straight away instead of keeping its tick. (#686)
 - A step box says when a later step replaces a value it calibrates, sets or combines (`↻ n replaced later`), and when it and a step it takes from, or that takes from it, run with different values of a parameter (`≠ n values differ`); the tooltip names each parameter. Needs libcuflynx's `overwritten_by` / `value_differences` in the plan (CA #803).
 - The Workflow tab opens, runs and steps through a calibration workflow, from submodules to the supermodule. (#369)
