@@ -238,8 +238,12 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
   try {
     const found = await loadWorkingDir(
       dir, model.filePrefix.value || undefined, runDir, workflowPath)
-    // a model loaded while the folder was read is the study now: the answer is too late
-    if (model.modelId.value !== modelBefore) return
+    // a model loaded while the folder was read is the study now: the answer is too late,
+    // but the server may have opened the folder's workflow, which the page then shows
+    if (model.modelId.value !== modelBefore) {
+      if (found.study_workflow?.opened) await wf.refresh()
+      return
+    }
     loadedOutputs.value = found
     loadedOutputsWarnings.value = found.warnings ?? []
     // A calibration workflow's run directory holds no one study: its steps each
