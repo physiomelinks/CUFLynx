@@ -342,6 +342,23 @@ describe('WorkflowEdgeDetail', () => {
     expect(d.find('[data-testid="workflow-origin-bulk"]').text()).toContain('2 ticked')
   })
 
+  it('a search box shows only the values whose names match; Tick every value ticks only those', async () => {
+    const box = { ...UNRECORDED, values: [...UNRECORDED.values,
+      { name: 'm/gamma', value: 3, units: '', note: '', origin: null, data_reference: '', reason: '', calibrated_by: [] }] }
+    const d = mountIt({ origin: box, boxes: [box], originKinds: KINDS, saveOrigin: vi.fn(),
+      calibrateValue: vi.fn(), editValues: vi.fn() })
+    const names = () => d.findAll('.ed-name').map((c) => c.text())
+    expect(names()).toEqual(['m/delta', 'm/gamma'])
+    await d.find('[data-testid="workflow-origin-search"]').setValue('GAM')
+    expect(names()).toEqual(['m/gamma'])
+    await d.find('[data-testid="workflow-origin-tick-all"]').setValue(true)
+    expect(d.find('[data-testid="workflow-origin-bulk"]').text()).toContain('1 ticked')
+    await d.find('[data-testid="workflow-origin-search"]').setValue('')
+    expect(names()).toEqual(['m/delta', 'm/gamma'])
+    expect(d.find('[data-testid="workflow-origin-tick-m/gamma"]').element.checked).toBe(true)
+    expect(d.find('[data-testid="workflow-origin-tick-m/delta"]').element.checked).toBe(false)
+  })
+
   it("shows why an origin was not recorded, and keeps the form", async () => {
     const saveOrigin = vi.fn().mockResolvedValue('the target names no parameters file')
     const d = mountIt({ origin: UNRECORDED, boxes: [UNRECORDED], originKinds: KINDS, saveOrigin })

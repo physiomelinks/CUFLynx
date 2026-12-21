@@ -12,6 +12,8 @@ import Dialog from 'primevue/dialog'
 import { errorMessage, getWorkflowEdge } from '../lib/api'
 import { fmtSci } from '../lib/format'
 import WorkflowEdgeBody from './WorkflowEdgeBody.vue'
+import ParamSearch from './ParamSearch.vue'
+import { matchesSearch } from '../lib/paramSearch'
 import PythonDerivationForm from './PythonDerivationForm.vue'
 import { CONSTANTS, recognise, reference, unrecordedConstants } from '../lib/physicalConstants'
 
@@ -158,17 +160,21 @@ async function save() {
 
 // -- several values at once (#517): tick them, then one way for all of them --------------
 const ticked = ref([])
+const search = ref('')
+// the values the search box shows; Tick every value ticks only these
+const shownValues = computed(() => (props.origin?.values ?? []).filter((r) => matchesSearch(search.value, r.name)))
 const editable = (r) => !(r.set_in ?? []).length
 // the set steps that reset a value another source gives
 const replacers = (r) => (r.calibrated_by?.length ?? 0) + (r.estimated_by?.length ?? 0) + resets(r).length
 const resets = (r) => (r.replaced_by ?? []).filter((x) => x.how === 'reset').map((x) => x.step)
 // a derived value, or an obs_data input, is kept one at a time, from its own form
-const tickable = computed(() => (props.origin?.values ?? [])
+const tickable = computed(() => shownValues.value
   .filter((r) => editable(r) && !keepsOnly(r)).map((r) => r.name))
 const allTicked = computed(() => tickable.value.length > 0
   && tickable.value.every((n) => ticked.value.includes(n)))
 function tickAll(on) {
-  ticked.value = on ? [...tickable.value] : []
+  const rest = ticked.value.filter((n) => !tickable.value.includes(n))
+  ticked.value = on ? [...rest, ...tickable.value] : rest
 }
 // no value of its own, nor a constant, for several: each keeps its value
 const bulkHows = computed(() => hows.value.filter((h) => !['constant'].includes(h.id)))
@@ -224,6 +230,7 @@ watch(() => props.origin?.id, (id, before) => {
   if (id === before) return
   editing.value = null
   ticked.value = []
+  search.value = ''
   saveError.value = ''
   if (!id) saved.value = null
 })
@@ -341,7 +348,8 @@ function splitName(qname) {
       </form>
       <p v-if="saveError && !editing" class="ed-error" data-testid="workflow-origin-error">{{ saveError }}</p>
       <p v-if="!origin.values.length" class="ed-hint">No values are left in this box.</p>
-      <div v-else class="ed-scroll">
+      <ParamSearch v-if="origin.values.length > 1" v-model="search" testid="workflow-origin-search" />
+      <div v-if="origin.values.length" class="ed-scroll">
       <table class="ed-table" data-testid="workflow-origin-values">
         <tr>
           <th v-if="originKinds.length" class="ed-tick">
@@ -357,7 +365,7 @@ function splitName(qname) {
           <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>used in, then replaced by</th>
           <th v-if="originKinds.length" />
         </tr>
-        <template v-for="r in origin.values" :key="r.name">
+        <template v-for="r in shownValues" :key="r.name">
           <tr>
             <td v-if="originKinds.length" class="ed-tick">
               <input
