@@ -92,6 +92,19 @@ describe('a new working dir that would close a workflow the user opened (#689)',
     expect(s.closing.value).toBeNull()
   })
 
+  it('closes one only carried over a page reload without asking, if a working dir keeps it', async () => {
+    const { wf, s } = setup()
+    wf.carriedOver = () => true
+    wf.followWorkingDir.mockResolvedValueOnce({ loaded: true, would_close: { ...WOULD, opened_in: '/a' } })
+    await s.follow('/b')
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b', 'close')
+    expect(s.closing.value).toBeNull()
+    // opened with no working dir: closing would lose it, so it still asks
+    wf.followWorkingDir.mockResolvedValueOnce({ loaded: true, would_close: { ...WOULD, opened_in: null } })
+    await s.follow('/b')
+    expect(s.closing.value).toMatchObject({ opened_in: null })
+  })
+
   it('Close it closes the workflow', async () => {
     const { wf, s } = setup()
     wf.followWorkingDir.mockResolvedValueOnce({ loaded: true, would_close: WOULD })

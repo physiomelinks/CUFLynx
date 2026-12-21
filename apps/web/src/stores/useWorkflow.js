@@ -400,6 +400,18 @@ export function useWorkflow(options = {}) {
   let shown = 0
   watch(described, () => { shown += 1 }, { flush: 'sync' })
 
+  // The workflow the server still had open when the page loaded, until it is used here
+  // (`touch`: a step opened or run; an edit or another workflow sets the chart anew).
+  let carried = null
+  const touch = () => { carried = null }
+  const carriedOver = () => !!carried && described.value === carried
+  /** Set the chart to a re-read of the open workflow, which is not a use of it. */
+  function setReread(d, onLoad = false) {
+    const still = onLoad || carriedOver()
+    described.value = d
+    carried = still && d.path ? described.value : null
+  }
+
   /**
    * Re-read the open workflow in the background. It is not an edit, so it leaves `busy`
    * alone (that would grey out every box's controls for as long as the server takes, and
@@ -407,7 +419,7 @@ export function useWorkflow(options = {}) {
    * after an edit has set the chart is dropped: it was described before the edit, so it
    * would put back a box just deleted.
    */
-  async function refresh() {
+  async function refresh({ onLoad = false } = {}) {
     const at = shown
     error.value = ''
     let d
@@ -418,7 +430,7 @@ export function useWorkflow(options = {}) {
       return null
     }
     if (shown !== at) return described.value
-    if (d) described.value = d
+    if (d) setReread(d, onLoad)
     return d
   }
 
@@ -497,7 +509,7 @@ export function useWorkflow(options = {}) {
       view.value = null
       unset.value = null
     }
-    described.value = d
+    setReread(d)
     return d
   }
 
@@ -515,6 +527,7 @@ export function useWorkflow(options = {}) {
   /** Load one tab as the current study; returns the import-shaped response. */
   async function select(tabId, workingDir = '', options = {}) {
     busy.value = true
+    touch()
     error.value = ''
     try {
       const result = await openWorkflowView(tabId, workingDir, options)
@@ -561,6 +574,7 @@ export function useWorkflow(options = {}) {
 
   async function run({ fromStep = '', only = '', toStep = '', staleOnly = false,
     numCores = null, writeCalibrated = false } = {}) {
+    touch()
     resetJob()
     jobState.value = 'running'
     try {
@@ -941,6 +955,7 @@ export function useWorkflow(options = {}) {
     open,
     close,
     followWorkingDir,
+    carriedOver,
     select,
     saveStepInput,
     run,
