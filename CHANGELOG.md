@@ -22,6 +22,7 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 - The Workflow tab opens, runs and steps through a calibration workflow, from submodules to the supermodule. (#369)
 - Every calibration, sensitivity analysis and UQ run is a step of one growing workflow per working dir, with CA's provenance diagram shown as the workflow grows. (#414)
 - The Workflow view is an editable diagram of the study workflow; a run from a panel changes its step, and New step or New workflow adds one. (#417)
+- Clicking the dashed New step box on the workflow opens the choice of step, as the New step button does; with no model to choose, that choice says to open a workflow or import a model.
 - Workflow steps and targets can be external Python models, with step results and provenance shown. (#413)
 - Calibration workflows can use CellML models, `start_from`, UQ steps and per-step error vectors. (#414)
 - The LaTeX symbols dialog in the Variables panel edits a model's variable mapping for the generated methods text. (#370)
