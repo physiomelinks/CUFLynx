@@ -86,7 +86,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 ### Analyses
 - The Analysis tab's calibration best fit shows CA's best cost, not the last one in the cost history, which can be higher.
 - An operation in an Analysis label (`max_minus_min`) is plain text, not subscripts, and the sensitivity heatmap's headers wrap instead of being cut off.
-- The Surrogate tab shows a small RMSE in scientific notation, not as 0.000; the Laplace table fits its panel.
+- The Surrogate tab shows a small RMSE in scientific notation, not as 0.000; the Laplace table fits its panel and shows no relative Std where there is no Std.
 - **Emulator only**, below the parameter sliders while a trained emulator is loaded: moving a slider redraws the emulator's features and does not run the model; **Run full model** runs it once. (#361)
 - The Identifiability tab runs parameter reduction and identifiability analysis. (#412)
 - The Surrogate tab has a Reduced-order model section, built and fitted through libcuflynx. (#415, #416)

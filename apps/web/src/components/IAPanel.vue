@@ -179,7 +179,7 @@ function ciBound(profile, side) {
             <td>{{ p.qname }}</td>
             <td>{{ fmt(p.mean) }}</td>
             <td>{{ fmt(p.std) }}</td>
-            <td>{{ p.mean ? fmt(p.std / Math.abs(p.mean)) : '—' }}</td>
+            <td>{{ p.mean && p.std != null ? fmt(p.std / Math.abs(p.mean)) : '—' }}</td>
           </tr>
         </tbody>
       </table>
