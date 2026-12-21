@@ -76,7 +76,7 @@ def _build(cfg):
 
 
 # --- reading ---------------------------------------------------------------
-def test_a_headered_csv_keeps_every_column_by_name_with_its_unit(tmp_path):
+def test_a_headered_csv_keeps_every_column_by_name_with_its_unit(tmp_path, requires_myokit):
     rec = open_recording(str(_corpus(tmp_path) / "flow" / "200926_001.1.Steps.1.csv"))
     assert [(c.name, c.unit) for c in rec.channels] == [
         ("inflow_mL_per_s", "mL/s"), ("pressure_mmHg", "mmHg")]
@@ -166,7 +166,8 @@ def test_a_command_group_previews(tmp_path):
 
 
 # --- around the build ------------------------------------------------------
-def test_the_scan_suggests_channel_bindings_from_the_model(client, tmp_path, monkeypatch):
+def test_the_scan_suggests_channel_bindings_from_the_model(
+        client, tmp_path, monkeypatch, requires_myokit):
     import types
 
     import main
