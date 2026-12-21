@@ -67,6 +67,7 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 ### Data and obs_data
 - Each experiment's observables that no trace draws (a spike frequency, say) get figures like the pooled ones: the target a point with its ± std bar, the model's value a ring beside it, against the params_to_change entry that varies across sub-experiments (else the experiment). Frequency-spectrum items are not drawn yet. (#8)
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
+- Add from dataset reads recordings that are not patch clamp: CSV columns keep their header names and units, a group of **general channels** binds its command channel to a parameter and each measured channel to a variable, and a headerless file read by position says so and can be swapped. (#691)
 - A data modifier can read the recording's other channels, and validation recordings become held-out prediction items. (#380)
 - The Analysis tab validates the best fit against held-out data and shows the result. (#365)
 - Prediction items with an operation can be included as features in sensitivity analysis and emulator training. (#366)
