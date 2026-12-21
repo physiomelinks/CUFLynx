@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { nextTick } from 'vue'
-import { shallowMount, flushPromises } from '@vue/test-utils'
+import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 
 // Mock the API so the onMounted bootstrap doesn't hit the network. shallowMount
 // stubs every child component, so this test exercises App's own <script setup>
@@ -160,6 +160,9 @@ import App from './App.vue'
 import TourOverlay from './components/TourOverlay.vue'
 import { TOUR_STEPS } from './lib/tourSteps'
 import { NO_WORKING_DIR_MESSAGE } from './lib/workingDir'
+
+// Every App is unmounted after its test, so a run it scheduled cannot land in a later test.
+enableAutoUnmount(afterEach)
 
 // Auto-run is the only way a run starts, and it is debounced by 300ms. A test
 // that seeds its own displayed run has to let the run its study triggers happen
@@ -3587,6 +3590,17 @@ describe('App.vue Emulator only (#361)', () => {
     vi.advanceTimersByTime(1000)
     await flushPromises()
     expect(runProtocol).toHaveBeenCalledTimes(1)
+  })
+
+  it('a run scheduled before App unmounts never starts', async () => {
+    const wrapper = await setup({ trained: false })
+    runProtocol.mockClear()
+    wrapper.vm.sliders.setValue('a/alpha', 1.5)
+    await nextTick()
+    wrapper.unmount()
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+    expect(runProtocol).not.toHaveBeenCalled()
   })
 
   it('without it, a slider move runs the model as before', async () => {
