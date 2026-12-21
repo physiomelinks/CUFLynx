@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { nextTick } from 'vue'
-import { shallowMount, flushPromises } from '@vue/test-utils'
+import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 
 // Mock the API so the onMounted bootstrap doesn't hit the network. shallowMount
 // stubs every child component, so this test exercises App's own <script setup>
@@ -20,7 +20,9 @@ vi.mock('./lib/api', () => ({
   loadWorkflow: vi.fn().mockResolvedValue(null),
   uploadWorkflow: vi.fn().mockResolvedValue(null),
   closeWorkflow: vi.fn().mockResolvedValue(null),
-  followWorkingDir: vi.fn().mockResolvedValue({ loaded: false }),
+  // null leaves the open workflow alone: mounting follows the working dir 400 ms later, which on a
+  // slow machine lands after a test has opened its workflow. Tests of the follow set an answer.
+  followWorkingDir: vi.fn().mockResolvedValue(null),
   openWorkflowView: vi.fn().mockResolvedValue(null),
   runWorkflow: vi.fn().mockResolvedValue({ job_id: 'w1' }),
   getWorkflowStatus: vi.fn().mockResolvedValue({ state: 'done', lines: [], next_offset: 0 }),
@@ -158,6 +160,9 @@ import App from './App.vue'
 import TourOverlay from './components/TourOverlay.vue'
 import { TOUR_STEPS } from './lib/tourSteps'
 import { NO_WORKING_DIR_MESSAGE } from './lib/workingDir'
+
+// Every App is unmounted after its test, so a run it scheduled cannot land in a later test.
+enableAutoUnmount(afterEach)
 
 // Auto-run is the only way a run starts, and it is debounced by 300ms. A test
 // that seeds its own displayed run has to let the run its study triggers happen
@@ -3587,6 +3592,17 @@ describe('App.vue Emulator only (#361)', () => {
     expect(runProtocol).toHaveBeenCalledTimes(1)
   })
 
+  it('a run scheduled before App unmounts never starts', async () => {
+    const wrapper = await setup({ trained: false })
+    runProtocol.mockClear()
+    wrapper.vm.sliders.setValue('a/alpha', 1.5)
+    await nextTick()
+    wrapper.unmount()
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+    expect(runProtocol).not.toHaveBeenCalled()
+  })
+
   it('without it, a slider move runs the model as before', async () => {
     const wrapper = await setup()
     runProtocol.mockClear()
@@ -4638,12 +4654,9 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     vi.clearAllMocks()
     openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
     runProtocol.mockResolvedValue({ experiments: [] })
-    // the working dir followed (debounced) while a test waits: the same workflow
-    followWorkingDir.mockResolvedValue(DESCRIBED)
   })
   afterEach(() => {
     openWorkflowView.mockReset().mockResolvedValue(null)
-    followWorkingDir.mockResolvedValue({ loaded: false })
   })
 
   // #598: what the open tab is waiting for is read again once a run has finished steps

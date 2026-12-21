@@ -2190,6 +2190,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearTimeout(timer)
+  clearTimeout(followTimer)
   window.removeEventListener('dragenter', onWindowDragEnter)
   window.removeEventListener('dragleave', onWindowDragLeave)
   window.removeEventListener('dragover', onWindowDragOver)
