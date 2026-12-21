@@ -31,6 +31,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - Workflows' **Open file…** opens the file browser straight away, in the working dir, with a box to type or paste a path (a folder opens, a file is opened).
 - A step opened on its saved results keeps the Output plots its Simulate drew: opened again at the same values, it shows them with no new run (the last few steps are kept, without copying their arrays).
 - In a step's set-up dialog, a missing obs_data or params_for_id offers **Create** (the same editor, starting empty) in place of a greyed **Edit**; once the step has the file it reads Edit again.
+- A calibration step's Configure dialog (the parameters it calibrates), Choose parameters and a value-origin box (e.g. "Origin not recorded") have a **Search parameters…** box, as the params_for_id window has: it shows only the parameters whose names match, and a ticked one it hides stays ticked; **Tick every value** ticks only those shown.
 
 ### PhLynx exchange
 - Send to PhLynx carries the study's observations and protocol, edits included, replacing the archive's copy under its own name. (#371)

@@ -18,6 +18,8 @@ import IASettingsForm from './IASettingsForm.vue'
 import ReductionSettingsForm from './ReductionSettingsForm.vue'
 import SensitivitySettingsForm from './SensitivitySettingsForm.vue'
 import UQSettingsForm from './UQSettingsForm.vue'
+import ParamSearch from './ParamSearch.vue'
+import { matchesSearch } from '../lib/paramSearch'
 
 const props = defineProps({
   // The box being set up, or null: {id, form, mode: 'draft' | 'step', initial}. `form`: one
@@ -82,7 +84,11 @@ const start = ref('model')
 const ticked = ref([])
 const showsTicks = computed(() => formName.value === 'calibration' && !props.inputs.fits
   && props.fitChoices.length > 0)
+// the choices the search box shows; a ticked one it hides stays ticked
+const fitSearch = ref('')
+const shownChoices = computed(() => props.fitChoices.filter((c) => matchesSearch(fitSearch.value, c.label, c.key)))
 watch(() => [props.box?.id, props.fitChoices.map((c) => c.key).join('|')], () => {
+  fitSearch.value = ''
   ticked.value = props.fitChoices.map((c) => c.key)
 }, { immediate: true })
 function fmt(v) {
@@ -193,7 +199,8 @@ async function onSave(run) {
         <div v-if="showsTicks" class="wc-fits" data-testid="workflow-configure-ticks">
           <span>calibrates</span>
           <div class="wc-tick-list">
-            <label v-for="c in fitChoices" :key="c.key" class="wc-tick">
+            <ParamSearch v-if="fitChoices.length > 1" v-model="fitSearch" testid="workflow-configure-ticks-search" />
+            <label v-for="c in shownChoices" :key="c.key" class="wc-tick">
               <input v-model="ticked" type="checkbox" :value="c.key"
                      :data-testid="`workflow-configure-tick-${c.key}`" />
               <code>{{ c.label }}</code>
