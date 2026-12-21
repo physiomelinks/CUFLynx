@@ -187,6 +187,7 @@ def test_a_workflow_the_user_opened_is_asked_about_when_another_working_dir_is_c
     assert r.status_code == 200, r.text
     asked = r.json()["would_close"]
     assert asked["to"] == str(other) and asked["study_workflow"] is None
+    assert asked["opened_in"] == str(opened)
     assert main.workflow.path == str(study / "workflow.json")
 
     r = client.post("/api/workflow/working-dir",
@@ -227,20 +228,43 @@ def test_bring_copies_a_workflow_into_the_new_working_dir_and_runs_it_there(
     assert "would_close" not in r and main.workflow.path == str(kept)
 
 
-def test_bring_takes_only_the_workflow_from_a_folder_holding_its_results(
+def test_bring_takes_the_files_beside_the_workflow_but_not_its_results(
         client, opened, study, tmp_path):
-    """A workflow whose own folder holds its results (a run's snapshot) is brought alone:
-    the results stay where they are, and the dialog says where."""
-    main.workflow.output_dir = str(study / "run")
-    (study / "run").mkdir()
-    (study / "run" / "big_result.npy").write_bytes(b"0")
+    """Its results folder beside it (where a workflow in a working dir runs, made or not) stays
+    where it is; the files it names relative to its own folder come with it."""
+    main.workflow.output_dir = str(study / "output")
+    (study / "output").mkdir()
+    (study / "output" / "big_result.npy").write_bytes(b"0")
     new = tmp_path / "new"
     new.mkdir()
     asked = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(new)}).json()
-    assert asked["would_close"]["results"] == str(study / "run")
+    assert asked["would_close"]["results"] == str(study / "output")
 
     kept = _brought(client, new)
-    assert sorted(p.name for p in kept.parent.iterdir()) == ["workflow.json"]
+    assert sorted(p.name for p in kept.parent.iterdir()) == [
+        "heat_k_params_for_id.json", "heat_model.py", "heat_obs_data.json", "workflow.json"]
+
+
+@pytest.mark.parametrize("at", ["beside", "above"])
+def test_bring_keeps_finding_files_it_does_not_copy(client, opened, study, tmp_path, at):
+    """A workflow in its own results folder comes alone, and one can name files above its
+    folder ("../"): those paths are made absolute, so the copy still finds them."""
+    raw = json.loads((study / "workflow.json").read_text())
+    if at == "beside":
+        main.workflow.output_dir = str(study)
+        name = "heat_model.py"
+    else:
+        (tmp_path / "heat_model.py").write_text(MODEL_SRC)
+        name = "../heat_model.py"
+    raw["target"] = {"external_model_path": name}
+    (study / "workflow.json").write_text(json.dumps(raw))
+    new = tmp_path / "new"
+    new.mkdir()
+    kept = _brought(client, new)
+    model = json.loads(kept.read_text())["target"]["external_model_path"]
+    assert model == str((study if at == "beside" else tmp_path) / "heat_model.py")
+    if at == "beside":
+        assert [p.name for p in kept.parent.iterdir()] == ["workflow.json"]
 
 
 def test_a_running_workflow_is_not_asked_about(client, opened, tmp_path, monkeypatch):
