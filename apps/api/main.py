@@ -4276,6 +4276,30 @@ def reveal_file(req: RevealRequest) -> dict:
     return editor_launch.reveal(req.path)
 
 
+def _stored_study_archive(directory: str, record: "_ModelRecord",
+                          model_path: str | None) -> Path | None:
+    """The ``<prefix>.omex`` the study was imported as, kept in ``directory``, or None.
+
+    The three repacked files carry none of PhLynx's editor state; the stored archive does
+    (#692). It is taken only when it was stored after the model, as an import stores them,
+    so a model stored since never travels with an earlier canvas.
+
+    :param directory: the working dir the study is reopened from.
+    :param record: the reopened study's model record.
+    :param model_path: the model file the study was reopened with.
+    :returns: the stored archive's path, or None.
+    """
+    try:
+        archive = working_dir.latest(directory, "model", f"{_record_prefix(record)}.omex")
+        if archive is None or not model_path:
+            return None
+        model_stored = working_dir.stored_at(model_path)
+        archive_stored = working_dir.stored_at(archive)
+    except (working_dir.WorkingDirUnavailable, OSError):
+        return None
+    return archive if model_stored and archive_stored >= model_stored else None
+
+
 @app.post("/api/working-dir/study")
 def open_study_from_outputs(req: OpenStudyRequest) -> dict:
     """Load the model, obs_data and params_for_id a finished run was made from.
@@ -4337,6 +4361,9 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
         record.working_model = Path(model_path)
     else:
         _bind_working_dir(record, _working_dir_arg(req.dir))
+    stored_archive = _stored_study_archive(req.dir, record, model_path)
+    if stored_archive is not None:
+        record.archive_path = _save_model_archive(record.model_id, stored_archive.read_bytes())
     # Where each part came from, so the UI can say which run it reopened rather
     # than implying the user dropped these files.
     result["study_paths"] = {
