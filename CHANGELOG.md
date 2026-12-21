@@ -30,6 +30,8 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 - Values ticked in an origin box are recorded, or sent to be calibrated, as one edit with one CA check, not one check (about 10 s) per value; a value CA refuses is named. (#554)
 - When CA refuses Calibrate it, the params_for_id and obs_data files it wrote are removed, or put back as they were. (#555)
 - When a workflow run finishes steps, the open tab is read again, so the line above the chart no longer says they are not yet calibrated. (#598)
+- Going back to a step whose Output plots are kept no longer flashes its saved-results note: the plots on screen stay until its own replace them, and the top bar no longer shifts for a "Load an obs_data" message while a step loads.
+- A loader (a spinner, "Loading…", "Simulating…", a dimmed panel) appears only once the work has taken 0.2 s; quicker work shows none.
 - In a step's set-up dialog, a missing obs_data or params_for_id offers **Create** (the same editor, starting empty) in place of a greyed **Edit**; once the step has the file it reads Edit again.
 - A step opened on its saved results keeps the Output plots its Simulate drew: opened again at the same values, it shows them with no new run (the last few steps are kept, without copying their arrays).
 - Moving from step to step no longer shakes the screen: while the next step loads, the sliders and Imports keep their place (dimmed), a step that has run shows its saved-results note at once instead of flashing the last plots, and the loading note sits on the Imports heading line.

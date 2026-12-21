@@ -13,6 +13,8 @@ export function createStepRuns(limit = 4) {
       runs.set(step, { sig, run })
       if (runs.size > limit) runs.delete(runs.keys().next().value)
     },
+    /** Whether the step has a kept run, at any values. */
+    has: (step) => runs.has(step),
     /** The step's run at `sig`, else null (an entry at other values is dropped). */
     recall(step, sig) {
       const hit = runs.get(step)
