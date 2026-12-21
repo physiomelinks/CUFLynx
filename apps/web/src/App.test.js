@@ -4416,8 +4416,14 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
 
   // a workflow loaded, which shows its chart
   async function atChart() {
+    // mounting follows the working dir after 400 ms, and its answer (no workflow) would
+    // replace the one set here on a slow machine: let it answer first
+    vi.useFakeTimers()
     const wrapper = shallowMount(App)
+    vi.runOnlyPendingTimers()
+    vi.useRealTimers()
     await flushPromises()
+    expect(followWorkingDir).toHaveBeenCalled()
     wrapper.vm.wf.described.value = DESCRIBED
     await flushPromises()
     // a workflow loaded opens nothing by itself: the user goes in, as with the bar's entry
@@ -4478,11 +4484,10 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     expect(bar(wrapper).props('level')).toBe('chart')
   })
 
-  it('a loaded workflow is always shown: nothing but Close workflow leaves it', async () => {
+  it('a loaded workflow is always shown: only the chart or a step', async () => {
     const wrapper = await atChart()
     expect(bar(wrapper).props('loaded')).toBe(true)
-    // the root crumb at the chart is plain text; the entry's and leave's events do nothing
-    bar(wrapper).vm.$emit('leave')
+    // the root crumb at the chart is plain text; the entry's event does nothing
     bar(wrapper).vm.$emit('enter')
     await flushPromises()
     expect(bar(wrapper).props('level')).toBe('chart')
@@ -4498,61 +4503,55 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     }
   })
 
-  it('Close workflow closes it and goes back to the plain study', async () => {
-    const { closeWorkflow } = await import('./lib/api')
-    closeWorkflow.mockResolvedValueOnce({ loaded: false })
-    const wrapper = await atChart()
-    await intoStep(wrapper)
-    bar(wrapper).vm.$emit('close')
-    await flushPromises()
-    expect(closeWorkflow).toHaveBeenCalledTimes(1)
-    expect(wrapper.vm.wf.loaded.value).toBe(false)
-    expect(bar(wrapper).props('level')).toBe(null)
-    expect(view(wrapper).exists()).toBe(false)
-    expect(miniMap(wrapper).exists()).toBe(false)
-    expect(centre(wrapper).classes()).not.toContain('wf-open')
-  })
-
-  describe('Close workflow while it runs', () => {
-    async function running() {
-      const { getWorkflowStatus } = await import('./lib/api')
-      getWorkflowStatus.mockResolvedValueOnce({ state: 'running', lines: [], next_offset: 0,
-        current_step: 'fit_a', step_states: { fit_a: 'running' } })
-      const wrapper = await atChart()
-      await wrapper.vm.wf.run()
+  describe("the bar's Step view, at the chart", () => {
+    const stepView = async (wrapper) => {
+      bar(wrapper).vm.$emit('step-view')
       await flushPromises()
-      expect(wrapper.vm.wf.running.value).toBe(true)
-      bar(wrapper).vm.$emit('close')
-      await flushPromises()
-      return wrapper
     }
-    const ask = (wrapper) => wrapper.findComponent({ name: 'CloseWorkflowDialog' })
 
-    it('asks first, naming the running step; Keep running leaves it open and running', async () => {
-      const { closeWorkflow, cancelWorkflow } = await import('./lib/api')
-      const wrapper = await running()
-      expect(ask(wrapper).props('running')).toBe('step "fit_a"')
-      expect(closeWorkflow).not.toHaveBeenCalled()
-      ask(wrapper).vm.$emit('keep')
-      await flushPromises()
-      expect(ask(wrapper).props('running')).toBe('')
-      expect(cancelWorkflow).not.toHaveBeenCalled()
-      expect(closeWorkflow).not.toHaveBeenCalled()
+    it('with no step picked or open, goes into the first step: its mini map and tabs', async () => {
+      const { openWorkflowView } = await import('./lib/api')
+      const wrapper = await atChart()
+      await stepView(wrapper)
+      expect(openWorkflowView).toHaveBeenCalledWith('calib-1', expect.anything(), {})
+      expect(bar(wrapper).props('level')).toBe('step')
+      expect(bar(wrapper).props('step')).toBe('calib-1')
+      expect(miniMap(wrapper).exists()).toBe(true)
+      expect(view(wrapper).exists()).toBe(false)
+      // the workflow stays loaded: Step view closes nothing
       expect(wrapper.vm.wf.loaded.value).toBe(true)
     })
 
-    it('Cancel run and close cancels the run, then closes the workflow', async () => {
-      const { closeWorkflow, cancelWorkflow } = await import('./lib/api')
-      closeWorkflow.mockResolvedValueOnce({ loaded: false })
-      const wrapper = await running()
-      ask(wrapper).vm.$emit('cancel-and-close')
+    it('goes back into the step last open', async () => {
+      const wrapper = await atChart()
+      await intoStep(wrapper, 'sobol-1')
+      bar(wrapper).vm.$emit('back')
       await flushPromises()
-      expect(cancelWorkflow).toHaveBeenCalledWith('w1')
-      expect(closeWorkflow).toHaveBeenCalledTimes(1)
-      expect(cancelWorkflow.mock.invocationCallOrder[0])
-        .toBeLessThan(closeWorkflow.mock.invocationCallOrder[0])
-      expect(wrapper.vm.wf.loaded.value).toBe(false)
+      await stepView(wrapper)
+      expect(bar(wrapper).props('step')).toBe('sobol-1')
+    })
+
+    it('goes into the box last clicked on the chart', async () => {
+      const wrapper = await atChart()
+      await intoStep(wrapper, 'calib-1')
+      bar(wrapper).vm.$emit('back')
+      await flushPromises()
+      view(wrapper).vm.$emit('pick', 'sobol-1')
+      await flushPromises()
+      await stepView(wrapper)
+      expect(bar(wrapper).props('step')).toBe('sobol-1')
+    })
+
+    it('with a workflow of no steps, goes back to the study, the workflow still loaded', async () => {
+      const wrapper = shallowMount(App)
+      await flushPromises()
+      wrapper.vm.wf.described.value = { ...DESCRIBED, workflow: { ...DESCRIBED.workflow, steps: [] } }
+      await flushPromises()
+      wrapper.vm.workflowOpen = true
+      await flushPromises()
+      await stepView(wrapper)
       expect(bar(wrapper).props('level')).toBe(null)
+      expect(wrapper.vm.wf.loaded.value).toBe(true)
     })
   })
 
@@ -4571,7 +4570,7 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     expect(view(wrapper).exists()).toBe(true)
   })
 
-  it('with none loaded, the entry opens the chart, and Back to the study leaves it', async () => {
+  it('with none loaded, the entry opens the chart, and Step view leaves it for the study', async () => {
     const wrapper = shallowMount(App)
     await flushPromises()
     bar(wrapper).vm.$emit('enter')
@@ -4579,7 +4578,7 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     expect(bar(wrapper).props('level')).toBe('chart')
     expect(bar(wrapper).props('loaded')).toBe(false)
     expect(view(wrapper).exists()).toBe(true)
-    bar(wrapper).vm.$emit('leave')
+    bar(wrapper).vm.$emit('step-view')
     await flushPromises()
     expect(bar(wrapper).props('level')).toBe(null)
     expect(view(wrapper).exists()).toBe(false)
