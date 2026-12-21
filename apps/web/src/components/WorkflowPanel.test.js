@@ -3,10 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import fs from 'node:fs'
 
 vi.mock('../lib/api', () => ({
-  exportWorkflow: vi.fn(async () => ({
-    filename: 'chain_analysed.omex', download_url: '/api/phlynx/archive/t/chain_analysed.omex',
-    member_count: 31,
-  })),
+  workflowExportUrl: (dir) => `/api/workflow/export.omex?output_dir=${encodeURIComponent(dir)}`,
   errorMessage: (e) => String(e?.message || e),
 }))
 
@@ -15,14 +12,14 @@ import WorkflowPanel from './WorkflowPanel.vue'
 // these tests read the explanatory text, which is hidden until Details is on
 beforeEach(() => localStorage.setItem('cuflynx-workflow-details', '1'))
 afterEach(() => localStorage.clear())
-import { exportWorkflow } from '../lib/api'
 
 const stubs = {
   Message: { template: '<div class="msg" v-bind="$attrs"><slot /></div>' },
   Button: {
-    props: ['label', 'disabled'],
+    props: ['label', 'disabled', 'as'],
     emits: ['click'],
-    template: '<button v-bind="$attrs" :disabled="disabled" @click="$emit(\'click\')">{{ label }}</button>',
+    template: '<a v-if="as === \'a\'" v-bind="$attrs">{{ label }}</a>'
+      + '<button v-else v-bind="$attrs" :disabled="disabled" @click="$emit(\'click\')">{{ label }}</button>',
   },
   InputText: {
     props: ['modelValue', 'size'],
@@ -93,15 +90,27 @@ describe('WorkflowPanel', () => {
     expect(wrapper.find('[data-testid="workflow-warm-up"]').exists()).toBe(false)
   })
 
-  it('exports the workflow as an archive, offered as a plain link', async () => {
-    const panel = mountPanel({ described, tabs, workingDir: '/out' })
-    await panel.find('[data-testid="workflow-export"]').trigger('click')
-    await flushPromises()
-    expect(exportWorkflow).toHaveBeenCalledWith('/out')
-    const link = panel.find('[data-testid="workflow-exported"] a')
-    expect(link.attributes('href')).toBe('/api/phlynx/archive/t/chain_analysed.omex')
-    expect(link.attributes('download')).toBe('chain_analysed.omex')
-    expect(panel.find('[data-testid="workflow-exported"]').text()).toContain('31 files')
+  it('Export .omex is one plain download link, carrying the working dir', () => {
+    const panel = mountPanel({ described, tabs, workingDir: '/out dir' })
+    const link = panel.find('[data-testid="workflow-export"]')
+    expect(link.element.tagName).toBe('A')
+    expect(link.attributes('href')).toBe('/api/workflow/export.omex?output_dir=%2Fout%20dir')
+    expect(link.attributes('download')).toBe('')
+  })
+
+  it.each([
+    ['a run is going', { jobState: 'running', currentStep: 'rest' }, 'Wait for the run to finish'],
+    ['the plan has an error', { described: { ...described, plan_error: 'no lin_a' } }, 'fix it first'],
+    ['the target is external Python',
+      { described: { ...described, plan: { target: { external_model_path: '/w/heat1d_model.py' } } } },
+      'external Python model'],
+  ])('Export .omex is a disabled button with the reason when %s', (_, extra, reason) => {
+    const panel = mountPanel({ described, tabs, ...extra })
+    const button = panel.find('[data-testid="workflow-export"]')
+    expect(button.element.tagName).toBe('BUTTON')
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(button.attributes('href')).toBeUndefined()
+    expect(button.attributes('title')).toContain(reason)
   })
 
   it('opens a workflow by path, and says when no library is set', async () => {

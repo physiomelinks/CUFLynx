@@ -473,8 +473,32 @@ def test_an_external_target_is_not_exported_as_an_archive(client, opened, monkey
     monkeypatch.setattr(workflow_mod.workflow, "target_model", lambda work_dir: {
         "model": {"external_model_path": "/x/heat_model.py"}, "model_path": "/x/heat_model.py",
         "flat_model_path": None})
-    r = client.post("/api/workflow/export", json={"output_dir": str(opened)})
+    r = client.get("/api/workflow/export.omex", params={"output_dir": str(opened)})
     assert r.status_code == 422 and "external Python model" in r.json()["detail"]
+
+
+def test_export_is_one_download_carrying_the_working_dirs_funcs(
+        client, opened, monkeypatch, tmp_path):
+    cellml = tmp_path / "heat.cellml"
+    cellml.write_text("<model/>")
+    ops = tmp_path / "ops.py"
+    ops.write_text("CUFLYNX_OPERATIONS = []")
+    monkeypatch.setattr(workflow_mod.workflow, "target_model", lambda work_dir: {
+        "model": {}, "model_path": str(cellml), "flat_model_path": None})
+    monkeypatch.setattr(main, "_packed_workflow", lambda: {"workflow/w.json": b"{}"})
+    # the funcs are found only under the working dir the request names
+    monkeypatch.setattr(main, "user_func_path", lambda kind, d: str(ops)
+                        if kind == "operation" and d == str(opened) else None)
+    built = {}
+    monkeypatch.setattr(main.omex_export, "build_archive",
+                        lambda **kw: built.update(kw) or (b"PK-archive", {"members": []}))
+
+    r = client.get("/api/workflow/export.omex", params={"output_dir": str(opened)})
+    assert r.status_code == 200, r.text
+    assert r.content == b"PK-archive"
+    assert r.headers["content-type"] == "application/zip"
+    assert r.headers["content-disposition"] == 'attachment; filename="heat.omex"'
+    assert list(built["funcs"]) == ["operation"]
 
 
 # ---------------------------------------------------------------------------
