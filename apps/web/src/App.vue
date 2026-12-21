@@ -3802,7 +3802,19 @@ async function onPickSavedParams(path) {
   }
 }
 
+/**
+ * Re-read the open workflow after an editor's save, in the background: the file saved may be
+ * one a step names, which CA then reports stale, and the Workflow view would keep its tick.
+ *
+ * @param {Object} data - What the save answered; an editor's save holds `saved_path`.
+ * @returns {void}
+ */
+function refreshWorkflowAfterSave(data) {
+  if (data?.saved_path && wf.loaded.value) wf.refresh()
+}
+
 function onParamsLoaded(data) {
+  refreshWorkflowAfterSave(data)
   paramsForId.importParams(data.params, data.filename)
   // Keep the raw entries (with param_type) + filename for the Edit dialog.
   loadedParamsRaw.value = data.params
@@ -3835,6 +3847,7 @@ function applyBaselines(baselines) {
 }
 
 function onObsDataLoaded(payload) {
+  refreshWorkflowAfterSave(payload)
   obs.setObsData(payload)
   if (payload?.filename) loadedObsFilename.value = payload.filename
   // The experiment grouping changes with the obs_data, so per-experiment added
