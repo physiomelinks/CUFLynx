@@ -4358,8 +4358,14 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
 
   // a workflow loaded, which shows its chart
   async function atChart() {
+    // mounting follows the working dir after 400 ms, and its answer (no workflow) would
+    // replace the one set here on a slow machine: let it answer first
+    vi.useFakeTimers()
     const wrapper = shallowMount(App)
+    vi.runOnlyPendingTimers()
+    vi.useRealTimers()
     await flushPromises()
+    expect(followWorkingDir).toHaveBeenCalled()
     wrapper.vm.wf.described.value = DESCRIBED
     await flushPromises()
     // a workflow loaded opens nothing by itself: the user goes in, as with the bar's entry
