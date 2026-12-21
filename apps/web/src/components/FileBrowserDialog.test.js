@@ -179,4 +179,59 @@ describe('FileBrowserDialog', () => {
     expect(listDir.mock.calls).toEqual([['/gone', true], [null, true]])
     expect(wrapper.text()).not.toContain('not a directory')
   })
+
+  describe('the path box', () => {
+    const WD = { path: '/wd', parent: '/', entries: [{ name: 'w.json', path: '/wd/w.json', is_dir: false }] }
+    const open = () => mount(FileBrowserDialog, {
+      props: { visible: true, mode: 'file', startDir: '/wd', pathBox: true },
+      global: { stubs },
+    })
+
+    it('is shown only when asked for', async () => {
+      listDir.mockResolvedValue(WD)
+      const plain = mount(FileBrowserDialog, { props: { visible: true, mode: 'file' }, global: { stubs } })
+      await flushPromises()
+      expect(plain.find('[data-testid="fb-typed-path"]').exists()).toBe(false)
+      const boxed = open()
+      await flushPromises()
+      expect(boxed.find('[data-testid="fb-typed-path"]').exists()).toBe(true)
+    })
+
+    it('a typed file path is selected with Enter, and the dialog closes', async () => {
+      listDir.mockResolvedValueOnce(WD)
+        .mockRejectedValueOnce({ response: { data: { detail: 'not a directory' } } })
+      const wrapper = open()
+      await flushPromises()
+      const box = wrapper.find('[data-testid="fb-typed-path"]')
+      await box.setValue(' /else/calibration_workflow.json ')
+      await box.trigger('keyup.enter')
+      await flushPromises()
+      expect(wrapper.emitted('select')).toEqual([['/else/calibration_workflow.json']])
+      expect(wrapper.emitted('update:visible')).toEqual([[false]])
+    })
+
+    it('a typed folder opens in the list, selecting nothing', async () => {
+      listDir.mockResolvedValueOnce(WD).mockResolvedValueOnce({ path: '/other', parent: '/', entries: [] })
+      const wrapper = open()
+      await flushPromises()
+      await wrapper.find('[data-testid="fb-typed-path"]').setValue('/other')
+      await wrapper.find('[data-testid="fb-confirm"]').trigger('click')
+      await flushPromises()
+      expect(listDir).toHaveBeenLastCalledWith('/other', false)
+      expect(wrapper.find('.fb-path').text()).toBe('/other')
+      expect(wrapper.emitted('select')).toBeUndefined()
+    })
+
+    it('a file clicked in the list fills it, and Select picks it without listing it', async () => {
+      listDir.mockResolvedValueOnce(WD)
+      const wrapper = open()
+      await flushPromises()
+      await wrapper.find('li').trigger('click')
+      expect(wrapper.find('[data-testid="fb-typed-path"]').element.value).toBe('/wd/w.json')
+      await wrapper.find('[data-testid="fb-confirm"]').trigger('click')
+      await flushPromises()
+      expect(listDir).toHaveBeenCalledTimes(1)
+      expect(wrapper.emitted('select')).toEqual([['/wd/w.json']])
+    })
+  })
 })

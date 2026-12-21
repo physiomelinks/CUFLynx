@@ -1821,6 +1821,26 @@ describe('App.vue trace plots, slide 35', () => {
   })
 })
 
+// #8: a scalar observable no trace draws (a spike frequency, plot_type "None") gets a figure like the pooled ones, per
+// experiment, with the model value the backend scored.
+describe('App.vue observables without a trace', () => {
+  it("adds a figure to the item's experiment, carrying the backend's model value", async () => {
+    const FREQ = { data_type: 'constant', operation: 'calc_spike_frequency_windowed', operands: ['time', 'm/V'], value: 4, std: 0.4, unit: 'per_s', plot_type: 'None' }
+    const PEAK = { data_type: 'constant', operation: 'max', operands: ['m/V'], value: 1, std: 0.1 }
+    listSavedRuns.mockResolvedValue({ runs: [] })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.obs.setObsData({ protocol_info: { pre_times: [0], sim_times: [[1]] }, data_items: [FREQ, PEAK] })
+    await drainAutoRun()
+    wrapper.vm.sim.setExperiments([{ time: [0, 1], outputs: { 'm/V': [1, 2] } }], [], 1, { cost: 1, items: [{ model: 3.5 }, { model: 2 }] })
+    await nextTick()
+    const cells = wrapper.vm.plotGroups.find((g) => g.key === 'exp0').cells
+    const metric = cells.at(-1)
+    expect(metric.key).toMatch(/^0:metric:/)
+    expect(metric.featureItems).toMatchObject([{ operation: 'calc_spike_frequency_windowed', value: 4, std: 0.4, model_value: 3.5 }])
+  })
+})
+
 // A feature scored in other units than its operand's trace (a ratio of a current)
 // gets its own chart, carrying the model value the backend scored.
 describe('App.vue off-scale feature cells', () => {

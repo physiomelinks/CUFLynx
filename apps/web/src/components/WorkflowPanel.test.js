@@ -113,21 +113,21 @@ describe('WorkflowPanel', () => {
     expect(button.attributes('title')).toContain(reason)
   })
 
-  it('opens a workflow by path, and says when no library is set', async () => {
+  it("Open file… opens the file browser in the working dir, and opens what it selects", async () => {
     const panel = mount(WorkflowPanel, {
-      props: { described: { loaded: false }, moduleLibraryDirs: [] },
+      props: { described: { loaded: false }, moduleLibraryDirs: [], workingDir: '/wd' },
       global: { stubs },
-      // the host's picker, whose "Open file…" reveals the path box
+      // the host's picker, whose "Open file…" opens the browser
       slots: { header: '<template #header="file"><button data-testid="reveal" @click="file.openFile()" /></template>' },
     })
     expect(panel.find('[data-testid="workflow-open-settings"]').exists()).toBe(true)
-    expect(panel.find('[data-testid="workflow-path"]').exists()).toBe(false)
+    const browser = () => panel.findAllComponents({ name: 'FileBrowserDialog' })
+      .find((d) => d.props('mode') === 'file')
+    expect(browser().props('visible')).toBe(false)
     await panel.find('[data-testid="reveal"]').trigger('click')
-    await panel.find('[data-testid="workflow-path"]').setValue(' /w/calibration_workflow.json ')
-    await panel.find('[data-testid="workflow-open"]').trigger('click')
+    expect(browser().props()).toMatchObject({ visible: true, startDir: '/wd', pathBox: true })
+    browser().vm.$emit('select', ' /w/calibration_workflow.json ')
     expect(panel.emitted('open')).toEqual([[{ path: '/w/calibration_workflow.json' }]])
-    // opening hides the box again
-    expect(panel.find('[data-testid="workflow-path"]').exists()).toBe(false)
   })
 
   it('offers the workflow an imported archive carried', async () => {
