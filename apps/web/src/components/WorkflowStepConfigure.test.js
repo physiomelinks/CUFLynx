@@ -142,6 +142,22 @@ describe('WorkflowStepConfigure: what a calibration fits', () => {
     expect(save.mock.calls[1][0].fit).toEqual(['ip/K__OC'])
   })
 
+  it('a search box shows only the matching entries; one it hides keeps its tick', async () => {
+    const save = vi.fn(async () => '')
+    const d = dialog({ box: { id: 'new-2', form: 'calibration', mode: 'draft' }, save,
+      fitChoices: CHOICES, inputs: { obsData: 'o.json', params: 'p.json' } })
+    await d.find('[data-testid="workflow-configure-ticks-search"]').setValue('KAPPA')
+    const ticks = d.find('[data-testid="workflow-configure-ticks"]').text()
+    expect(ticks).toContain('ip/kappa')
+    expect(ticks).not.toContain('ip/K__OC')
+    await d.find('[data-testid="workflow-configure-tick-ip/kappa"]').setValue(false)
+    await d.find('[data-testid="workflow-configure-save"]').trigger('click')
+    await flushPromises()
+    expect(save.mock.calls[0][0].fit).toEqual(['ip/K__OC'])
+    await d.setProps({ box: { id: 'new-3', form: 'calibration', mode: 'draft' } })
+    expect(d.find('[data-testid="workflow-configure-ticks-search"]').element.value).toBe('')
+  })
+
   it('refuses none ticked, and shows no ticks when an orange box chooses them', async () => {
     const save = vi.fn(async () => '')
     const d = dialog({ box: { id: 'new-2', form: 'calibration', mode: 'draft' }, save,
