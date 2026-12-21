@@ -1324,6 +1324,58 @@ def fs_list(
     }
 
 
+#: What ``GET /api/fs/model`` serves: the CellML box's own formats and a study manifest.
+_MODEL_PICK_SUFFIXES = (
+    ".cellml", ".xml", ".mmt", ".model", ".py", ".omex", ".zip", "cuflynx_study.json",
+)
+
+
+@app.get("/api/fs/model")
+def fs_model(path: str = Query(...)) -> Response:
+    """The bytes of a model file picked in the in-app browser, or a folder as a zip.
+
+    The client loads them as it loads a dropped file, so a picked model and a dropped
+    one cannot differ. A folder's hidden files are left out, and one over the archive
+    limit is refused before anything is read. Localhost tool, as ``fs_list`` is.
+    """
+    target = Path(path).expanduser()
+    if not target.is_absolute():
+        raise HTTPException(status_code=422, detail="path must be absolute")
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"no such file or folder: {target}")
+    try:
+        if not target.is_dir():
+            if not target.name.lower().endswith(_MODEL_PICK_SUFFIXES):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f'Expected a .cellml, .mmt, .model, .py, .omex or .zip file, got "{target.name}"',
+                )
+            return Response(target.read_bytes(), media_type="application/octet-stream")
+        found: list[Path] = []
+        size = 0
+        for root, dirs, names in os.walk(target):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in names:
+                file = Path(root) / name
+                if name.startswith(".") or not file.is_file():
+                    continue
+                size += file.stat().st_size
+                if size > omex_import.MAX_UNCOMPRESSED_BYTES:
+                    limit = omex_import.MAX_UNCOMPRESSED_BYTES // (1024 * 1024)
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"{target} holds more than {limit} MB. Pick the model file, "
+                               "or a folder with only the model's files.",
+                    )
+                found.append(file)
+        if not found:
+            raise HTTPException(status_code=422, detail=f"{target} has no files in it")
+        files = {f.relative_to(target).as_posix(): f.read_bytes() for f in found}
+    except OSError as exc:
+        raise _fs_error(exc, "read", target, user_dir=True) from exc
+    return Response(omex_import.bundle_zip(files), media_type="application/zip")
+
+
 class MkdirRequest(BaseModel):
     parent: str
     name: str

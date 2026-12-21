@@ -9,6 +9,7 @@ import {
   runWorkflow,
   checkHealth,
   uploadCellML,
+  fetchModelFile,
   simulate,
   uploadParamsForId,
   startCalibration,
@@ -309,5 +310,20 @@ describe('stopped live runs', () => {
     axios.post.mockResolvedValue({ data: { cancelled: true } })
     expect(await cancelLiveRun()).toEqual({ cancelled: true })
     expect(axios.post.mock.calls[0][0]).toMatch(/\/api\/simulate\/cancel$/)
+  })
+
+  it('fetches a picked model as a File with its server path, a folder as a zip', async () => {
+    axios.get.mockResolvedValue({ data: new Blob(['x']) })
+    const file = await fetchModelFile('/study/m.cellml')
+    expect([file.name, file.path]).toEqual(['m.cellml', '/study/m.cellml'])
+    expect((await fetchModelFile('/study/decay/', true)).name).toBe('decay.zip')
+  })
+
+  it("reads a failed pick's detail out of its blob", async () => {
+    const data = { text: async () => '{"detail":"no such file"}' }
+    axios.get.mockRejectedValue({ response: { data } })
+    await expect(fetchModelFile('/nope.cellml')).rejects.toMatchObject({
+      response: { data: { detail: 'no such file' } },
+    })
   })
 })

@@ -12,6 +12,7 @@ import StartDialog from './StartDialog.vue'
 import PrepareExportDialog from './PrepareExportDialog.vue'
 import {
   uploadCellML,
+  fetchModelFile,
   uploadObsData,
   uploadParamsForId,
   fetchExampleModel,
@@ -504,8 +505,9 @@ onUnmounted(() => {
   if (inboxTimer) clearInterval(inboxTimer)
 })
 
-// The hidden folder picker (`webkitdirectory`) behind the CellML box's folder button.
-const folderInput = ref(null)
+// The in-app browser behind the CellML box's folder button, opened at the working dir
+// (a browser's own picker cannot be told where to start).
+const modelBrowserOpen = ref(false)
 // The CellML box's own file picker, opened again to pick a model with its sister files.
 const cellmlInput = ref(null)
 // A model picked without the files it imports: the server names them (#214). Shown
@@ -620,12 +622,12 @@ async function handleOmex(files) {
   return true
 }
 
-async function importOmexFile(omex) {
+async function importOmexFile(omex, label = omex.name) {
   error.value = ''
   warnings.value = []
   try {
     const data = await uploadOmex(omex, props.workingDir)
-    applyImportedStudy(data, omex.name)
+    applyImportedStudy(data, label)
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)
   }
@@ -789,6 +791,19 @@ async function onManifestPick(event) {
   await handleStudyManifest(files)
 }
 
+// A model picked in the in-app browser loads as if it were dropped; a folder as an archive.
+async function onModelPicked(path, isDir = false) {
+  error.value = ''
+  warnings.value = []
+  try {
+    const file = await fetchModelFile(path, isDir)
+    if (isDir) await importOmexFile(file, file.name.replace(/\.zip$/, ''))
+    else await onCellmlDrop({ target: { files: [file] } })
+  } catch (e) {
+    error.value = e?.response?.data?.detail || String(e)
+  }
+}
+
 async function onCellmlDrop(event) {
   event.preventDefault?.()
   // Claimed, so the page-wide handler in App.vue leaves it alone. An explicit
@@ -803,9 +818,9 @@ async function onCellmlDrop(event) {
   const files = await droppedFiles(event)
   resetPicker(event)
   if (!files.length) return
-  // A folder (dropped, or chosen with "Choose a folder") goes whole: the server reads it
-  // as an archive, so a modular model keeps its module and units files (#524), and an
-  // obs_data or params_for_id in it loads too.
+  // A dropped folder goes whole: the server reads it as an archive, so a modular model
+  // keeps its module and units files (#524), and an obs_data or params_for_id in it
+  // loads too.
   if (fromFolder(files)) {
     await uploadBundle(files, folderName(files) || relativePath(files[0]))
     return
@@ -995,17 +1010,9 @@ async function onParamsDrop(event) {
         size="small"
         class="params-edit-btn"
         data-testid="cellml-folder-pick"
-        title="Choose a folder: a modular CellML model (its main model, modules and units/), loaded with its files kept"
-        aria-label="Choose a model folder"
-        @click="folderInput?.click()"
-      />
-      <input
-        ref="folderInput"
-        type="file"
-        webkitdirectory
-        hidden
-        data-testid="cellml-folder-input"
-        @change="onCellmlDrop"
+        title="Choose a model file, or a modular CellML model's folder (its main model, modules and units/, kept with it), starting in the working dir"
+        aria-label="Choose a model file or folder"
+        @click="modelBrowserOpen = true"
       />
       <Button
         :label="startEditLabel"
@@ -1102,7 +1109,7 @@ async function onParamsDrop(event) {
         label="Choose the folder"
         size="small"
         data-testid="missing-sisters-folder"
-        @click="folderInput?.click()"
+        @click="modelBrowserOpen = true"
       />
       <Button
         icon="pi pi-file"
@@ -1381,6 +1388,16 @@ async function onParamsDrop(event) {
       mode="dir"
       title="Select the folder to put the study in"
       @select="onZipParentPicked"
+    />
+
+    <FileBrowserDialog
+      v-model:visible="modelBrowserOpen"
+      mode="any"
+      title="Choose a model file, or a model's folder"
+      :start-dir="workingDir"
+      data-testid="model-browser"
+      @select="onModelPicked($event)"
+      @select-dir="onModelPicked($event, true)"
     />
 
     <FileBrowserDialog

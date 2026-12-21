@@ -49,6 +49,32 @@ export async function listDir(path = null, dirsOnly = false) {
   return data
 }
 
+/**
+ * A model file picked in the in-app browser, as a File, or a folder as a zip File. It
+ * carries its server path, which a study manifest and a working-dir zip open by.
+ */
+export async function fetchModelFile(path, isDir = false) {
+  let data
+  try {
+    ;({ data } = await axios.get(url('/api/fs/model'), { params: { path }, responseType: 'blob' }))
+  } catch (e) {
+    // An error's JSON arrives as a blob too: read it, so its detail can be shown.
+    const text = await e?.response?.data?.text?.()
+    if (text) {
+      try {
+        e.response.data = JSON.parse(text)
+      } catch {
+        // not JSON: the axios error says enough
+      }
+    }
+    throw e
+  }
+  const name = path.split(/[/\\]/).filter(Boolean).pop() || 'folder'
+  const file = new File([data], isDir ? `${name}.zip` : name)
+  file.path = path
+  return file
+}
+
 export async function makeDir(parent, name) {
   const { data } = await axios.post(url('/api/fs/mkdir'), { parent, name })
   return data

@@ -57,6 +57,27 @@ describe('FileBrowserDialog', () => {
     expect(wrapper.text()).toContain('run.py')
   })
 
+  it("picks either a file or the open folder in 'any' mode", async () => {
+    listDir.mockResolvedValue({
+      path: '/study',
+      parent: '/',
+      entries: [{ name: 'm.cellml', path: '/study/m.cellml', is_dir: false }],
+    })
+    const wrapper = mount(FileBrowserDialog, {
+      props: { visible: true, mode: 'any', startDir: '/study' },
+      global: { stubs },
+    })
+    await flushPromises()
+    expect(listDir).toHaveBeenCalledWith('/study', false) // files are listed
+    expect(wrapper.find('[data-testid="fb-confirm"]').element.disabled).toBe(true)
+    await wrapper.find('.fb-list li').trigger('click')
+    await wrapper.find('[data-testid="fb-confirm"]').trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['/study/m.cellml']])
+    // with a file selected, its folder can still be chosen
+    await wrapper.find('[data-testid="fb-confirm-dir"]').trigger('click')
+    expect(wrapper.emitted('select-dir')).toEqual([['/study']])
+  })
+
   it('emits the selected file path and closes', async () => {
     listDir.mockResolvedValue({
       path: '/home/u',
