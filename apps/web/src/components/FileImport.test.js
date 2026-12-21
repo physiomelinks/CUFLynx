@@ -505,6 +505,30 @@ describe('FileImport', () => {
     })
   })
 
+  // A workflow tab is a new model that brings its own inputs: a file loaded on
+  // the previous model must not replace them, nor one already attached once.
+  it('attaches a loaded obs_data or params_for_id to no later model', async () => {
+    uploadObsData.mockResolvedValue({ model_id: 'abc', experiment_count: 1 })
+    uploadParamsForId.mockResolvedValue({ params: [] })
+    const wrapper = mount(FileImport, { global: { stubs } })
+    const queued = jsonFile('queued.json', '{"protocol_info":{}}')
+    await wrapper.find('[data-testid="obs-drop"]').trigger('drop', { dataTransfer: { files: [queued] } })
+    await wrapper.setProps({ modelId: 'abc' })
+    await flushPromises()
+    const obs = jsonFile('old.json', '{"protocol_info":{}}')
+    await wrapper.find('[data-testid="obs-drop"]').trigger('drop', { dataTransfer: { files: [obs] } })
+    const csv = new File(['vessel_name,param_name\n'], 'p.csv', { type: 'text/csv' })
+    await wrapper.find('[data-testid="params-drop"]').trigger('drop', { dataTransfer: { files: [csv] } })
+    await flushPromises()
+    expect(uploadObsData).toHaveBeenCalledTimes(2)
+    expect(uploadParamsForId).toHaveBeenCalledTimes(1)
+
+    await wrapper.setProps({ modelId: 'katp-tab' })
+    await flushPromises()
+    expect(uploadObsData).toHaveBeenCalledTimes(2)
+    expect(uploadParamsForId).toHaveBeenCalledTimes(1)
+  })
+
   it('test_params_dropped_before_model_is_queued_then_attached', async () => {
     uploadParamsForId.mockResolvedValue({ params: [{ name: 'p' }] })
     const wrapper = mount(FileImport, { global: { stubs } })

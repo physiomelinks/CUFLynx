@@ -359,9 +359,9 @@ function onObsEditSaved(payload) {
 }
 
 // obs_data / params depend on a model_id to attach server-side (and params is
-// parsed against the model's initial_values). Remember the last dropped inputs
-// so they can be (re)attached once a CellML model is present — making the drop
-// order irrelevant. See issue #16.
+// parsed against the model's initial_values). One dropped before any model waits
+// for the next model and attaches to it once, so the drop order is irrelevant
+// (#16). It is not attached to later models: a workflow tab brings its own inputs.
 const pendingObs = ref(null) // parsed obs_data object
 const pendingParams = ref(null) // params_for_id File
 
@@ -388,20 +388,24 @@ async function attachParams(file) {
   emit('params-loaded', { ...data, filename: file.name })
 }
 
-// When a model is (re)loaded, flush any remembered obs/params onto it. The
-// parent clears its obs/params stores on model load, so this repopulates them.
+// When a model is loaded, attach the obs/params queued for it, once.
 watch(
   () => props.modelId,
   async (id, prev) => {
     if (!id || id === prev) return
     error.value = ''
+    const queuedObs = pendingObs.value
+    const queuedParams = pendingParams.value
+    pendingObs.value = null
+    pendingParams.value = null
     try {
-      if (pendingObs.value) await attachObs(pendingObs.value.obsData, pendingObs.value.filename)
-      if (pendingParams.value) await attachParams(pendingParams.value)
+      if (queuedObs) await attachObs(queuedObs.obsData, queuedObs.filename)
+      if (queuedParams) await attachParams(queuedParams)
       notice.value = ''
-      // After the pending flush, so an obs_data the user dropped always wins
+      // After the queued ones, so an obs_data the user dropped always wins
       // over one derived from the .mmt's protocol.
-      await adoptDerivedObs()
+      if (!queuedObs) await adoptDerivedObs()
+      else derivedObs.value = null
     } catch (e) {
       error.value = e?.response?.data?.detail || String(e)
     }
@@ -420,7 +424,6 @@ async function adoptDerivedObs() {
     if (derived.reason) notice.value = `No protocol taken from the .mmt: ${derived.reason}`
     return
   }
-  if (pendingObs.value) return // the user dropped their own
   await attachObs(derived.obs_data, derived.filename)
   const notes = (derived.notes || []).join(' ')
   notice.value =
@@ -892,10 +895,10 @@ async function onObsDrop(event) {
   }
   try {
     const obsData = JSON.parse(await file.text())
-    pendingObs.value = { obsData, filename: file.name }
     if (props.modelId) {
       await attachObs(obsData, file.name)
     } else {
+      pendingObs.value = { obsData, filename: file.name }
       notice.value = 'obs_data queued — it will attach once a CellML model is loaded.'
     }
   } catch (e) {
@@ -928,10 +931,10 @@ async function onParamsDrop(event) {
     return
   }
   try {
-    pendingParams.value = file
     if (props.modelId) {
       await attachParams(file)
     } else {
+      pendingParams.value = file
       notice.value =
         'params_for_id queued — it will attach once a CellML model is loaded.'
     }
