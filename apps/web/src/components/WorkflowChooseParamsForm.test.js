@@ -25,6 +25,22 @@ describe('WorkflowChooseParamsForm', () => {
     expect(f.text()).toContain('lv_params_for_id.json')
   })
 
+  it('a search box shows only the matching parameters; one ticked and hidden is still saved', async () => {
+    const save = vi.fn(async () => '')
+    const f = form({ save })
+    await flushPromises()
+    await f.find('[data-testid="workflow-choose-param-m/alpha"]').setValue(true)
+    await f.find('[data-testid="workflow-choose-params-search"]').setValue('BET')
+    const list = f.find('[data-testid="workflow-choose-params-list"]').text()
+    expect(list).toContain('m/beta')
+    expect(list).not.toContain('m/alpha')
+    await f.find('[data-testid="workflow-choose-param-m/beta"]').setValue(true)
+    await f.find('[data-testid="workflow-choose-params-reason"]').setValue('both')
+    await f.find('[data-testid="workflow-choose-params-save"]').trigger('click')
+    await flushPromises()
+    expect(save.mock.calls[0][0].parameters).toEqual(['m/alpha', 'm/beta'])
+  })
+
   it('makes the step only with a parameter ticked and a reason, and sends both', async () => {
     const save = vi.fn(async () => '')
     const f = form({ save })
