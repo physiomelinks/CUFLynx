@@ -36,6 +36,7 @@ import uuid
 import zipfile
 from collections import OrderedDict
 from pathlib import Path
+from typing import Literal
 
 import yaml
 
@@ -5738,6 +5739,9 @@ def workflow_close() -> dict:
 class WorkflowWorkingDirRequest(BaseModel):
     #: The working dir the user has just chosen; "" when it was cleared.
     config_outputs_dir: str = ""
+    #: What to do with a workflow the user opened that would close: "" asks (``would_close``),
+    #: "bring" copies it into the new working dir and reopens it there, "close" closes it.
+    action: Literal["", "bring", "close"] = ""
 
 
 def _workflow_runs_in(directory: str | None) -> bool:
@@ -5773,19 +5777,53 @@ def workflow_working_dir(req: WorkflowWorkingDirRequest) -> dict:
     """Follow a change of working dir: the workflow open is that folder's.
 
     An open workflow that does not stay (``_stays_open_in``) is closed, and this folder's
-    study workflow opened when it has one. A running workflow stays open.
+    study workflow opened when it has one. A running workflow stays open. A workflow the
+    user opened is not closed without asking: with no ``action`` it stays open and the
+    answer carries ``would_close`` for the app to ask "bring" or "close".
     """
     directory = _working_dir_arg(req.config_outputs_dir)
     own = study_workflow.workflow_path(directory) if directory else None
-    if not workflow.busy:
-        if workflow.loaded and not _stays_open_in(directory):
-            workflow.reset()
-        if own and os.path.isfile(own) and not workflow.loaded:
-            try:
-                _open_workflow_file(own, directory)
-            except HTTPException:
-                pass
+    own = own if own and os.path.isfile(own) else None
+    if workflow.busy:
+        return _workflow_http(workflow.describe)
+    if workflow.loaded and not _stays_open_in(directory):
+        user_opened = not study_workflow.working_dir_of(workflow.path)
+        if user_opened and directory and req.action == "":
+            return {**_workflow_http(workflow.describe), "would_close": {
+                "to": os.path.abspath(directory),
+                "name": workflow.name or Path(workflow.path).stem,
+                "results": workflow.output_dir if workflow.output_dir
+                and os.path.isdir(workflow.output_dir) else None,
+                "study_workflow": own}}
+        if user_opened and directory and req.action == "bring":
+            return _bring_workflow(directory)
+        workflow.reset()
+    if own and not workflow.loaded:
+        try:
+            _open_workflow_file(own, directory)
+        except HTTPException:
+            pass
     return _workflow_http(workflow.describe)
+
+
+def _bring_workflow(directory: str) -> dict:
+    """Copy the open workflow into ``directory`` (``inputs/workflows/<name>/<stamp>/``,
+    with the files beside it, or alone when its folder holds its results) and reopen it
+    there, so its runs go to that working dir. Earlier results stay where they are."""
+    path = Path(workflow.path)
+    results = workflow.output_dir
+    holds_results = bool(results) and os.path.commonpath(
+        [str(path.parent), os.path.abspath(results)]) == str(path.parent)
+    name = _display_stem(workflow.name or path.stem, "workflow")
+    try:
+        if holds_results:
+            kept = working_dir.store(directory, f"workflows/{name}", path.read_bytes(), path.name)
+        else:
+            kept = _keep_workflow(directory, name, path)
+    except (OSError, ValueError, working_dir.WorkingDirUnavailable) as exc:
+        raise HTTPException(status_code=422, detail=f"could not copy the workflow: {exc}") from exc
+    workflow.reset()
+    return _with_warm_up(_open_workflow_file(str(kept), directory))
 
 
 class WorkflowUpdateRequest(BaseModel):
