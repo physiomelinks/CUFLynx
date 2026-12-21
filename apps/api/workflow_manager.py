@@ -468,6 +468,7 @@ class WorkflowManager:
         self.output_dir: str | None = None
         # the working dir the workflow was opened in (None: none was set): it stays open there
         self.opened_in: str | None = None
+        self.name: str | None = None
         self.module_library_dirs: list[str] = []
         # model_id -> the tab it was loaded for, so the target's variable mapping can be
         # kept where CA's methods writer looks for it (beside the target's parameters file).
@@ -488,7 +489,7 @@ class WorkflowManager:
         with self._lock:
             job = self._job
             self._job = None
-            self.path = self.output_dir = self.opened_in = None
+            self.path = self.output_dir = self.opened_in = self.name = None
             self.module_library_dirs = []
             self.view_models = {}
             self.module_views = {}
@@ -533,6 +534,7 @@ class WorkflowManager:
                 raise
             name = raw.get("workflow_name") or Path(path).stem
         self.path = path
+        self.name = name
         self.output_dir = os.path.abspath(output_dir) if output_dir else None
         self.module_library_dirs = list(module_library_dirs)
         self.upload_missing = []
