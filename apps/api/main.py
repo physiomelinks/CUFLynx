@@ -40,7 +40,7 @@ from typing import Literal
 
 import yaml
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -151,6 +151,9 @@ from uq import uq
 
 app = FastAPI(title="CUFLynx API", version=__version__)
 
+#: The Vite dev server: the app's own frontend on another port.
+DEV_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
+
 #: Origins allowed to reach the API from a *page* rather than from the app's own
 #: frontend. The first two are the Vite dev server; the rest are PhLynx, which
 #: hands a study to a running CUFLynx by posting it to the inbox (#287).
@@ -159,8 +162,7 @@ app = FastAPI(title="CUFLynx API", version=__version__)
 #: otherwise trusted because nothing off-machine can reach it, and widening it is
 #: meant to be one reviewable line.
 ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
+    *DEV_ORIGINS,
     "https://www.phlynx.com",
     "https://phlynx.com",
 ]
@@ -1330,13 +1332,26 @@ _MODEL_PICK_SUFFIXES = (
 )
 
 
-@app.get("/api/fs/model")
+def _own_page_only(request: Request) -> None:
+    """Refuse a request from any page but CUFLynx's own (403), PhLynx's included.
+
+    A browser names the page in ``Origin`` on every cross-origin read, and leaves it out
+    of a same-origin GET.
+    """
+    origin = request.headers.get("origin")
+    own = f"{request.url.scheme}://{request.headers.get('host')}"
+    if origin is not None and origin != own and origin not in DEV_ORIGINS:
+        raise HTTPException(status_code=403, detail="only CUFLynx's own page may read local files")
+
+
+@app.get("/api/fs/model", dependencies=[Depends(_own_page_only)])
 def fs_model(path: str = Query(...)) -> Response:
     """The bytes of a model file picked in the in-app browser, or a folder as a zip.
 
     The client loads them as it loads a dropped file, so a picked model and a dropped
     one cannot differ. A folder's hidden files are left out, and one over the archive
-    limit is refused before anything is read. Localhost tool, as ``fs_list`` is.
+    limit is refused before anything is read. Localhost tool, as ``fs_list`` is, and for
+    CUFLynx's own page only: it returns what files hold.
     """
     target = Path(path).expanduser()
     if not target.is_absolute():
