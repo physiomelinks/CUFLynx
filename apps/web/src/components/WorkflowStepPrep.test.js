@@ -50,6 +50,13 @@ describe('WorkflowStepPrep', () => {
     prep.unmount()
   })
 
+  it('says where models come from when there are none to choose', () => {
+    const models = mount(WorkflowStepPrep, { props: { workflow: null, stepKinds: ['calibration'] } })
+      .find('[data-testid="workflow-prep-models"]')
+    expect(models.text()).toContain('open a workflow, or import a model')
+    expect(models.text()).not.toContain('0 to choose from')
+  })
+
   it('drop-downs drawn as the boxes they give; the chosen box drags from the drop-down', async () => {
     const prep = mount(WorkflowStepPrep, { props: { workflow, stepKinds: ['calibration', 'set'] },
       attachTo: document.body })
