@@ -59,7 +59,7 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 
 ### Studies and working directories
 - The folder button beside the CellML box opens CUFLynx's own file browser in the working dir (the home folder when there is none), and picks one model file or a whole model folder; it opened the browser's folder picker, wherever that was last.
-- A model dropped while a working dir is still being read is kept: the working dir's late answer no longer replaces it or its status message.
+- A model dropped while a working dir is still being read is kept: the working dir's late answer no longer replaces it or its status message. A workflow the working dir opened meanwhile is shown.
 - The notice about an obs_data made from a Myokit protocol goes away once another obs_data replaces it, and a long path in it wraps.
 - A calibration run saves no figures in the working dir, only its data: the app draws the fits itself, and a study of many runs held thousands of image files. Needs a libcuflynx with `run_calibration_workflow(trace_plots=)`.
 - The Working dir holds every input and output of a study; each input version is stored under a dated folder and `inputs/index.json` lists them. (#397)
