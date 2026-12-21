@@ -2417,16 +2417,15 @@ def _offer_archive(filename: str, blob: bytes) -> str:
     return f"/api/phlynx/archive/{token}/{filename}"
 
 
-class WorkflowExportRequest(BaseModel):
-    #: Where the study's user funcs are (the working dir), as for a send.
-    output_dir: str = ""
+@app.get("/api/workflow/export.omex")
+def workflow_export(output_dir: str = "") -> Response:
+    """The open workflow as a COMBINE archive that reruns it, served as a download: the
+    target model (as the workflow names it, no calibrated values), the workflow packed by
+    CA under ``workflow/`` and a study manifest pointing at it. No results.
 
-
-@app.post("/api/workflow/export")
-def workflow_export(req: WorkflowExportRequest) -> dict:
-    """The open workflow as a COMBINE archive that reruns it: the target model (as the
-    workflow names it, no calibrated values), the workflow packed by CA under
-    ``workflow/`` and a study manifest pointing at it. No results."""
+    A GET, so the Export .omex button is a plain link and one click saves the file in
+    the browser and the desktop app alike (#340). ``output_dir`` is where the study's
+    user funcs are (the working dir), as for a send."""
     if not workflow.loaded:
         raise HTTPException(status_code=422, detail="no workflow is open")
     work_dir = UPLOAD_DIR / "workflow_exports" / uuid.uuid4().hex
@@ -2442,20 +2441,19 @@ def workflow_export(req: WorkflowExportRequest) -> dict:
             encoding="utf-8")
         name = _workflow_http(workflow.describe).get("workflow", {}).get("workflow_name") \
             or "workflow"
-        funcs, study = _study_for_archive(name, req.output_dir)
+        funcs, study = _study_for_archive(name, output_dir)
         workflow_files = _packed_workflow()
         study["workflow_origin"] = workflow_origin.record(workflow.path, workflow_files)
-        blob, report = omex_export.build_archive(
+        blob, _report = omex_export.build_archive(
             cellml_text=cellml, values={}, model_name=f"{name}.cellml", study=study,
             funcs=funcs, workflow_files=workflow_files)
     except omex_export.OmexExportError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
-    filename = f"{name}.omex"
-    return {"filename": filename, "bytes": len(blob),
-            "download_url": _offer_archive(filename, blob),
-            "members": report["members"], "member_count": len(report["members"])}
+    filename = f"{_display_stem(name, 'workflow')}.omex"
+    return Response(content=blob, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @app.get("/api/phlynx/archive/{token}/{filename}")
