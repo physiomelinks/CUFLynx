@@ -28,7 +28,9 @@ export function defaultRange(initialValue) {
  * @param {{params?: string[], initial_values?: Record<string, number>}} modelVariables
  */
 export function mergedRows(currentParams = [], modelVariables = {}) {
-  const initials = modelVariables.initial_values || {}
+  const written = writtenNames(modelVariables)
+  const initials = { ...(modelVariables.initial_values || {}) }
+  for (const [flat, name] of written) initials[name] ??= initials[flat]
   // Keyed by qname, except a modifier, which is keyed by its name: its qname is
   // its first target's, and that target has a row of its own.
   const byQname = new Map()
@@ -104,7 +106,8 @@ export function mergedRows(currentParams = [], modelVariables = {}) {
     })
   }
 
-  for (const qname of modelVariables.params || []) {
+  for (const flat of modelVariables.params || []) {
+    const qname = written.get(flat) ?? flat
     if (byQname.has(qname)) continue
     byQname.set(qname, modelParamRow(qname, initials[qname] ?? null))
   }
@@ -113,6 +116,30 @@ export function mergedRows(currentParams = [], modelVariables = {}) {
     if (a.included !== b.included) return a.included ? -1 : 1
     return a.qname.localeCompare(b.qname)
   })
+}
+
+/**
+ * The names params_for_id gives the constants a generated model hoisted, as CA's
+ * `utilities.parameter_names` writes them: `parameters/<var>_<vessel>` is `<vessel>/<var>`,
+ * `parameters_global/<var>` is `global/<var>`. The vessel comes from the model's own
+ * connection to the constant (`aliases`), since `<var>_<vessel>` cannot be split reliably.
+ *
+ * @param {{params?: string[], aliases?: Record<string, string>}} modelVariables
+ * @returns {Map<string, string>} Flat model name -> written name, for the hoisted constants.
+ */
+export function writtenNames(modelVariables = {}) {
+  const hoisted = new Set(modelVariables.params || [])
+  const written = new Map()
+  for (const flat of hoisted) {
+    const [component, variable] = flat.split('/')
+    if (component === 'parameters_global' && variable) written.set(flat, `global/${variable}`)
+  }
+  for (const [alias, flat] of Object.entries(modelVariables.aliases || {})) {
+    if (!hoisted.has(flat) || !flat.startsWith('parameters/')) continue
+    const [vessel, variable] = alias.split('/')
+    if (flat === `parameters/${variable}_${vessel}`) written.set(flat, alias)
+  }
+  return written
 }
 
 /** A row for a model parameter no loaded entry names: unticked, ±10% range. */
