@@ -35,6 +35,7 @@ from .errors import ObsExtractError
 #: Both are config values -- these are the defaults the CLI uses.
 DEFAULT_CURRENT_THRESHOLD = 10.0
 DEFAULT_VOLTAGE_THRESHOLD = 5.0
+DEFAULT_COMMAND_FRACTION = 0.05
 
 
 @dataclass(frozen=True)
@@ -63,12 +64,17 @@ def detect_stim_window(
     *,
     current_threshold: float = DEFAULT_CURRENT_THRESHOLD,
     voltage_threshold: float = DEFAULT_VOLTAGE_THRESHOLD,
+    command_fraction: float = DEFAULT_COMMAND_FRACTION,
 ) -> StimWindow:
     """Find where the stimulus is applied in one sweep.
 
     ``kind`` is the *stimulus* kind: ``"current"`` means the cell was current
     clamped and ``signal`` is the recorded current, ``"voltage"`` means voltage
     clamped and ``signal`` is the recorded voltage command.
+
+    ``"command"`` is any other recorded command (a flow, a concentration): it
+    has no natural threshold, so a step is a deviation from the sweep's baseline
+    larger than ``command_fraction`` of the sweep's largest deviation.
 
     Current is judged against zero -- an injected current is zero between steps.
     Voltage is judged against the sweep's own baseline, because a voltage clamp
@@ -90,21 +96,31 @@ def detect_stim_window(
 
     if kind == "current":
         above = np.abs(values) > float(current_threshold)
-    elif kind == "voltage":
-        # Baseline from the leading samples, before any step. 5% of the sweep,
-        # floored at 50 samples so a short sweep still averages something.
-        head = max(50, n // 20)
-        baseline = float(np.mean(values[:head])) if n else 0.0
-        above = np.abs(values - baseline) > float(voltage_threshold)
+    elif kind in ("voltage", "command"):
+        deviation = np.abs(values - command_baseline(values))
+        if kind == "voltage":
+            above = deviation > float(voltage_threshold)
+        else:
+            largest = float(deviation.max())
+            above = (deviation > float(command_fraction) * largest if largest > 0
+                     else np.zeros(n, dtype=bool))
     else:
         raise ObsExtractError(
-            f"unknown stimulus kind {kind!r}; expected 'current' or 'voltage'")
+            f"unknown stimulus kind {kind!r}; expected 'current', 'voltage' or "
+            f"'command'")
 
     idx = np.flatnonzero(above)
     if idx.size == 0:
         return StimWindow(0, n, float(t[0]), float(t[-1]), detected=False)
     start, stop = int(idx[0]), int(idx[-1]) + 1
     return StimWindow(start, stop, float(t[start]), float(t[min(stop, n - 1)]))
+
+
+def command_baseline(values) -> float:
+    """The level a command holds before its step: the mean of the leading 5% of
+    the sweep, floored at 50 samples so a short sweep still averages something."""
+    values = np.asarray(values, dtype=float)
+    return float(np.mean(values[:max(50, values.size // 20)])) if values.size else 0.0
 
 
 def seconds_to_fractions(

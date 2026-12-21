@@ -34,6 +34,7 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from .errors import ObsExtractError
+from .readers import split_unit
 
 #: role -> (leaf patterns, best first). Anchored, so ``^v$`` matches a variable
 #: actually called ``V`` and not every name containing a v.
@@ -89,6 +90,11 @@ class ModelBinding:
     voltage_command_scale: float = 1.0
     #: qname -> unit string, for pre-filling a feature's unit.
     units: dict = field(default_factory=dict)
+    #: Recordings that are not patch clamp (group input ``"command"``): channel
+    #: name -> the parameter that channel's samples are written to, and channel
+    #: name -> the variable a feature measured on that channel is compared with.
+    commands: dict = field(default_factory=dict)
+    measured: dict = field(default_factory=dict)
 
     def measured_variable(self, stimulus: str) -> str | None:
         """What an observable reads, given what is being commanded.
@@ -194,6 +200,28 @@ def suggest(variables: dict | None) -> dict:
     return out
 
 
+def suggest_channels(variables: dict | None, channels) -> dict:
+    """``{"commands": {channel: param}, "measured": {channel: variable}}``.
+
+    A channel is pre-bound only when its name, without a unit suffix, is the
+    leaf of a model variable (``glucose_mM`` to ``cell/glucose``): a parameter
+    makes it a command, a state or algebraic variable a measurement. Anything
+    else is left for the user, since a wrong guess here measures the wrong thing.
+    """
+    variables = variables or {}
+    params = list(variables.get("params") or [])
+    computed = list(variables.get("odes") or []) + list(variables.get("algebraic") or [])
+    out = {"commands": {}, "measured": {}}
+    for channel in channels or ():
+        key = split_unit(str(channel))[0].strip().lower()
+        for kind, names in (("commands", params), ("measured", computed)):
+            hits = sorted(n for n in names if str(n).rsplit("/", 1)[-1].lower() == key)
+            if hits:
+                out[kind][channel] = hits[0]
+                break
+    return out
+
+
 def _score(qname: str, patterns: tuple[str, ...]) -> int | None:
     """Index of the first matching pattern, or None. Lower is better."""
     leaf = str(qname).rsplit("/", 1)[-1].strip().lower()
@@ -251,7 +279,38 @@ def validate(binding: ModelBinding, variables: dict | None, *, stimulus_kinds=()
                 f"{role} is bound to {qname!r}, which is a parameter rather than "
                 f"a computed variable; observing it will give a constant.")
 
+    for role, table in (("command", binding.commands), ("measured", binding.measured)):
+        for channel, qname in (table or {}).items():
+            if not qname:
+                continue
+            target = aliases.get(qname, qname)
+            if all_names and target not in all_names:
+                raise ObsExtractError(
+                    f"channel {channel!r} is bound to {qname!r}, which this model "
+                    f"does not have.")
+            if role == "command" and params and target not in params:
+                raise ObsExtractError(
+                    f"channel {channel!r} is a command bound to {qname!r}, which is "
+                    f"not a parameter of this model; a protocol can only change "
+                    f"parameters.")
+    both = sorted(c for c in (binding.commands or {})
+                  if (binding.commands or {}).get(c) and (binding.measured or {}).get(c))
+    if both:
+        raise ObsExtractError(
+            f"channel {both[0]!r} is bound both as a command and as a measured "
+            f"signal; a channel is one or the other.")
+
     kinds = set(stimulus_kinds or ())
+    if "command" in kinds:
+        if not any((binding.commands or {}).values()):
+            raise ObsExtractError(
+                "a command group is included, but no command channel is bound to a "
+                "parameter -- there is nothing to write the stimulus to.")
+        if not any((binding.measured or {}).values()):
+            raise ObsExtractError(
+                "a command group is included, but no measured channel is bound to "
+                "a model variable.")
+    kinds.discard("command")
     for kind in sorted(kinds):
         if not binding.command_param(kind):
             raise ObsExtractError(

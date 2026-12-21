@@ -14,10 +14,13 @@ import io
 
 from . import config as config_mod
 from . import figures
-from .build import _group_for, _reader_opts, _sweep_indices, prepare_sweep
+from .binding import ModelBinding
+from .build import (
+    _group_for, _reader_opts, _sweep_indices, prepare_sweep, resolve_channels,
+)
 from .errors import ObsExtractError
 from .modifiers import check_references, load_modifiers
-from .readers import CURRENT, VOLTAGE, open_recording
+from .readers import open_recording
 from .windows import fractions_to_seconds, resolve_range
 
 
@@ -47,11 +50,11 @@ def preview(config: dict, case_name: str) -> dict:
     group = _group_for(config, dataset) or config_mod.default_subprotocol()
     stimulus = group.get("input") or "current"
     recording = open_recording(dataset.get("path"), **_reader_opts(config, dataset))
-    command_name = recording.name_for_role(CURRENT if stimulus == "current" else VOLTAGE)
-    if command_name is None:
-        raise ObsExtractError(
-            f"{case_name} has no {'current' if stimulus == 'current' else 'voltage'} "
-            f"channel to find the stimulus in; is the group's clamp mode right?")
+    try:
+        command_name, _ = resolve_channels(
+            group, recording, ModelBinding.from_dict(config.get("model_binding")))
+    except ObsExtractError as exc:
+        raise ObsExtractError(f"{case_name}: {exc}") from exc
     roles = {c.name: c.role for c in recording.channels}
     modifiers = load_modifiers(config.get("data_modifiers"))
     check_references(modifiers, roles)
