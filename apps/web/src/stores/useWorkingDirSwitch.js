@@ -27,6 +27,9 @@ export function useWorkingDirSwitch(workingDir, wf) {
 
   // the server's `would_close` while asking, else null
   const closing = ref(null)
+  // Another workflow opened (or this one closed) answers the question: it named the old one,
+  // and its buttons act on the open one.
+  watch(() => wf.described?.value?.path, () => { closing.value = null }, { flush: 'sync' })
 
   async function switchTo(dir, action = '') {
     closing.value = null

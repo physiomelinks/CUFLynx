@@ -108,4 +108,17 @@ describe('a new working dir that would close a workflow the user opened (#689)',
     await s.follow('/b')
     expect(s.closing.value).toBeNull()
   })
+
+  it('drops the question when another workflow opens, so its Close cannot close that one', async () => {
+    const { wf } = setup()
+    wf.described = ref({ loaded: true, path: '/elsewhere/old.json' })
+    const sw = useWorkingDirSwitch(ref('/a'), wf)
+    wf.followWorkingDir.mockResolvedValueOnce({ loaded: true, would_close: WOULD })
+    await sw.follow('/b')
+    expect(sw.closing.value).toEqual(WOULD)
+    wf.described.value = { loaded: true, path: '/elsewhere/old.json', status: {} }
+    expect(sw.closing.value).toEqual(WOULD)
+    wf.described.value = { loaded: true, path: '/copies/heat1d.json' }
+    expect(sw.closing.value).toBeNull()
+  })
 })

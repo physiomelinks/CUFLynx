@@ -13,6 +13,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - libCellML 0.7.2 or later is required. (#387, #410)
 
 ### Calibration workflows and the Workflow view
+- The question about bringing the open workflow into a new working dir goes away when another workflow is opened, instead of blocking the page and acting on that one.
 - A new working dir asks before closing a workflow the user opened elsewhere (or with no working dir): **Bring it into <dir>** copies it, with the files beside it, into that working dir and reopens it there, so its runs go there; **Close it** closes it and opens the folder's own workflow, if any. Earlier results stay where they are. (#689)
 - Saving a step's obs_data or params_for_id in the editor re-reads the open workflow, so the Workflow view shows the step stale straight away instead of keeping its tick. (#686)
 - A step box says when a later step replaces a value it calibrates, sets or combines (`↻ n replaced later`), and when it and a step it takes from, or that takes from it, run with different values of a parameter (`≠ n values differ`); the tooltip names each parameter. Needs libcuflynx's `overwritten_by` / `value_differences` in the plan (CA #803).
@@ -50,6 +51,8 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A nightly and on-demand round trip against PhLynx checks the exchange in both directions. (#427)
 
 ### Studies and working directories
+- A model dropped while a working dir is still being read is kept: the working dir's late answer no longer replaces it or its status message.
+- The notice about an obs_data made from a Myokit protocol goes away once another obs_data replaces it, and a long path in it wraps.
 - A calibration run saves no figures in the working dir, only its data: the app draws the fits itself, and a study of many runs held thousands of image files. Needs a libcuflynx with `run_calibration_workflow(trace_plots=)`.
 - The Working dir holds every input and output of a study; each input version is stored under a dated folder and `inputs/index.json` lists them. (#397)
 - A study opens from libcuflynx's study manifest, which the OMEX also carries. (#385)
@@ -80,6 +83,9 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
+- The Analysis tab's calibration best fit shows CA's best cost, not the last one in the cost history, which can be higher.
+- An operation in an Analysis label (`max_minus_min`) is plain text, not subscripts, and the sensitivity heatmap's headers wrap instead of being cut off.
+- The Surrogate tab shows a small RMSE in scientific notation, not as 0.000; the Laplace table fits its panel.
 - **Emulator only**, below the parameter sliders while a trained emulator is loaded: moving a slider redraws the emulator's features and does not run the model; **Run full model** runs it once. (#361)
 - The Identifiability tab runs parameter reduction and identifiability analysis. (#412)
 - The Surrogate tab has a Reduced-order model section, built and fitted through libcuflynx. (#415, #416)

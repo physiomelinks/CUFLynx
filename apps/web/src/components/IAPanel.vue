@@ -269,4 +269,11 @@ function ciBound(profile, side) {
   overflow-y: auto;
   white-space: pre-wrap;
 }
+/* a long qname wraps, so every column fits the panel */
+.tbl {
+  width: 100%;
+}
+.tbl td:first-child {
+  overflow-wrap: anywhere;
+}
 </style>

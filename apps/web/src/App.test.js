@@ -3830,6 +3830,34 @@ describe('App.vue reopening a working dir', () => {
     expect(wrapper.vm.calib.paramHistory.value.paramNames).toEqual(['a/alpha'])
   })
 
+  it("shows CA's best cost as the best fit's, not the last one in the history", async () => {
+    const base = FOUND()
+    const wrapper = await load({
+      ...base, calibration: { best: { params: { 'a/alpha': 2 }, cost: 0.4 }, modifiers: [] } })
+    wrapper.vm.calib.percentError.value = [1]
+    wrapper.vm.calib.errorLabels.value = ['x (max)']
+    expect(wrapper.vm.bestFitBaseline.cost).toBe(0.4)
+    wrapper.vm.calib.cost.value = null
+    expect(wrapper.vm.bestFitBaseline.cost).toBe(0.5)
+  })
+
+  it('drops the answer when a model was loaded while the folder was read', async () => {
+    let answer
+    loadWorkingDir.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.workingDir = '/out'
+    await nextTick()
+    const reading = wrapper.vm.loadOutputsFromDirectory()
+    await wrapper.vm.onModelLoaded({ model_id: 'dropped', name: 'mine' })
+    answer(FOUND())
+    await reading
+    await flushPromises()
+    expect(openStudyFromOutputs).not.toHaveBeenCalled()
+    expect(wrapper.vm.model.modelId.value).toBe('dropped')
+    expect(wrapper.vm.loadedOutputsSummary).toBe('')
+  })
+
   it('fills the Progress tab from a run that recorded parameters and no costs (CMA-ES)', async () => {
     const base = FOUND()
     const wrapper = await load({ ...base, progress: { ...base.progress, cost_history: [] } })
