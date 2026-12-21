@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 
 import omex_import
+import pytest
 
 
 def test_fs_list_directory(client, tmp_path):
@@ -101,3 +102,20 @@ def test_fs_model_refuses_what_is_not_a_model(client, tmp_path, monkeypatch):
     resp = client.get("/api/fs/model", params={"path": str(tmp_path)})
     assert resp.status_code == 422
     assert "holds more than" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("origin", ["https://phlynx.com", "https://www.phlynx.com", "null"])
+@pytest.mark.parametrize("name", ["m.cellml", ""])  # a file, and its folder
+def test_fs_model_refuses_other_pages(client, tmp_path, origin, name):
+    (tmp_path / "m.cellml").write_text("<model/>")
+    resp = client.get("/api/fs/model", params={"path": str(tmp_path / name)}, headers={"Origin": origin})
+    assert resp.status_code == 403
+    assert b"<model/>" not in resp.content
+
+
+@pytest.mark.parametrize("origin", ["http://testserver", "http://localhost:5173", "http://127.0.0.1:5173"])
+def test_fs_model_serves_its_own_page(client, tmp_path, origin):
+    (tmp_path / "m.cellml").write_text("<model/>")
+    resp = client.get(
+        "/api/fs/model", params={"path": str(tmp_path / "m.cellml")}, headers={"Origin": origin})
+    assert resp.status_code == 200, resp.text
