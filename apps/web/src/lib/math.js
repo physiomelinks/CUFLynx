@@ -30,24 +30,16 @@ export function renderMath(s) {
   }
 }
 
-/** Render a sensitivity output label `var^{e,s} [operation]`: the `var^{e,s}`
- * part is typeset as math, but the trailing `[operation]` is kept as plain text
- * (its underscores are operation-name separators, not LaTeX subscripts). */
-export function renderOutputLabel(s) {
-  if (!s) return ''
-  const m = String(s).match(/^(.*?)\s*\[([^\]]*)\]\s*$/)
-  if (!m) return renderMath(s)
-  return `${renderMath(m[1])} <span class="op-label">[${escapeHtml(m[2])}]</span>`
-}
-
-/** Render a chart title `subject (operation)`: the subject is typeset as math,
- * but a trailing `(operation)` of plain words is kept as plain text (its
- * underscores, as in `ratio_to`, are not LaTeX subscripts). */
-export function renderChartTitle(s) {
-  if (!s) return ''
-  const m = String(s).match(/^(.*\S)\s+\(([\w ]+)\)\s*$/)
-  if (!m) return renderMath(s)
-  return `${renderMath(m[1])} <span class="op-label">(${escapeHtml(m[2])})</span>`
+/** Render a label `subject (operation) (Exp0, Sub0)` or `subject [operation]`: the
+ * subject is typeset as math, each trailing group of plain words is kept as plain text
+ * (its underscores, as in `max_minus_min`, are not LaTeX subscripts). */
+export function renderLabel(s) {
+  let subject = String(s ?? '')
+  let groups = ''
+  for (let m; (m = subject.match(/^(.*\S)\s+(\([\w ,]+\)|\[[^\]]*\])\s*$/)); subject = m[1]) {
+    groups = ` <span class="op-label">${escapeHtml(m[2])}</span>${groups}`
+  }
+  return renderMath(subject) + groups
 }
 
 /** A variable's LaTeX symbol (always math, even a bare `V`), or '' when it is empty.
