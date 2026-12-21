@@ -12,7 +12,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { KIND_WORDS, SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { errorMessage, workflowExportUrl } from '../lib/api'
 import Button from 'primevue/button'
-import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Textarea from 'primevue/textarea'
 import FileBrowserDialog from './FileBrowserDialog.vue'
@@ -77,19 +76,11 @@ function duration(seconds) {
   return seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`
 }
 
-const path = ref('')
+// the picker's "Open file…": a file browser in the working dir, with a box for a typed path
 const browseFile = ref(false)
 const browseRun = ref(false)
 const showLog = ref(false)
 const fileInput = ref(null)
-// the path box, Browse and Open: hidden until the picker's "Open file…"
-const openFileShown = ref(false)
-const pathInput = ref(null)
-async function revealOpenFile() {
-  openFileShown.value = true
-  await nextTick()
-  pathInput.value?.$el?.focus?.()
-}
 const loaded = computed(() => !!props.described?.loaded)
 // An archive's workflow (#636), offered whether or not another is open, until it is the open one.
 const showOffer = computed(() => !!props.offered && props.described?.path !== props.offered.path)
@@ -279,10 +270,8 @@ const STATE_WORDS = {
 }
 
 function openPath(p) {
-  const value = (p ?? path.value).trim()
-  if (!value) return
-  emit('open', { path: value })
-  openFileShown.value = false
+  const value = p.trim()
+  if (value) emit('open', { path: value })
 }
 
 function onFile(event) {
@@ -364,7 +353,7 @@ const progressText = computed(() => {
              the file controls are not a row of their own -->
         <slot
           name="header"
-          :open-file="revealOpenFile"
+          :open-file="() => (browseFile = true)"
           :upload="() => fileInput?.click()"
           :history="() => (browseRun = true)"
         />
@@ -476,43 +465,6 @@ const progressText = computed(() => {
             />
           </div>
         </div>
-      </div>
-      <div v-if="openFileShown" class="wf-row wf-open-controls" data-testid="workflow-open-file">
-        <InputText
-          id="wf-path"
-          ref="pathInput"
-          v-model="path"
-          size="small"
-          class="wf-grow"
-          placeholder="/path/to/calibration_workflow.json"
-          data-testid="workflow-path"
-          @keyup.enter="openPath()"
-          @keyup.esc="openFileShown = false"
-        />
-        <Button
-          icon="pi pi-folder-open"
-          size="small"
-          text
-          title="Browse for a calibration_workflow.json"
-          @click="browseFile = true"
-        />
-        <Button
-          label="Open"
-          size="small"
-          outlined
-          :disabled="!path.trim() || busy || running"
-          data-testid="workflow-open"
-          @click="openPath()"
-        />
-        <Button
-          icon="pi pi-times"
-          size="small"
-          text
-          title="Hide the file box"
-          aria-label="Hide the file box"
-          data-testid="workflow-open-file-close"
-          @click="openFileShown = false"
-        />
       </div>
       <input
         ref="fileInput"
@@ -974,8 +926,10 @@ const progressText = computed(() => {
     <FileBrowserDialog
       v-model:visible="browseFile"
       mode="file"
-      title="Select a calibration_workflow.json"
-      @select="(p) => { path = p; openPath(p) }"
+      title="Open a calibration_workflow.json"
+      :start-dir="workingDir"
+      path-box
+      @select="openPath"
     />
     <FileBrowserDialog
       v-model:visible="browseRun"
@@ -1131,10 +1085,6 @@ const progressText = computed(() => {
   .wf-export :deep(.p-button-label) {
     display: none;
   }
-}
-.wf-open-controls {
-  flex: 1 0 100%;
-  min-width: 18rem;
 }
 .wf-steps {
   margin: 0;
