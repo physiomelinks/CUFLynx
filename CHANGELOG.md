@@ -13,6 +13,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - libCellML 0.7.2 or later is required. (#387, #410)
 
 ### Calibration workflows and the Workflow view
+- Saving a step's obs_data or params_for_id in the editor re-reads the open workflow, so the Workflow view shows the step stale straight away instead of keeping its tick. (#686)
 - A step box says when a later step replaces a value it calibrates, sets or combines (`↻ n replaced later`), and when it and a step it takes from, or that takes from it, run with different values of a parameter (`≠ n values differ`); the tooltip names each parameter. Needs libcuflynx's `overwritten_by` / `value_differences` in the plan (CA #803).
 - The Workflow tab opens, runs and steps through a calibration workflow, from submodules to the supermodule. (#369)
 - Every calibration, sensitivity analysis and UQ run is a step of one growing workflow per working dir, with CA's provenance diagram shown as the workflow grows. (#414)
@@ -28,6 +29,11 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - When CA refuses Calibrate it, the params_for_id and obs_data files it wrote are removed, or put back as they were. (#555)
 - When a workflow run finishes steps, the open tab is read again, so the line above the chart no longer says they are not yet calibrated. (#598)
 - The Workflow bar's **Step view**, beside the Workflow crumb at the chart, minimises the chart into the step view (the step last clicked or open, else the first); **New workflow** sits at the chart's bottom right. **Exit workflows** is gone: a loaded workflow is not closed from the bar.
+- Moving from step to step no longer shakes the screen: while the next step loads, the sliders and Imports keep their place (dimmed), a step that has run shows its saved-results note at once instead of flashing the last plots, and the loading note sits on the Imports heading line.
+- Workflows' **Open file…** opens the file browser straight away, in the working dir, with a box to type or paste a path (a folder opens, a file is opened).
+- A step opened on its saved results keeps the Output plots its Simulate drew: opened again at the same values, it shows them with no new run (the last few steps are kept, without copying their arrays).
+- In a step's set-up dialog, a missing obs_data or params_for_id offers **Create** (the same editor, starting empty) in place of a greyed **Edit**; once the step has the file it reads Edit again.
+- A calibration step's Configure dialog (the parameters it calibrates), Choose parameters and a value-origin box (e.g. "Origin not recorded") have a **Search parameters…** box, as the params_for_id window has: it shows only the parameters whose names match, and a ticked one it hides stays ticked; **Tick every value** ticks only those shown.
 
 ### PhLynx exchange
 - Send to PhLynx carries the study's observations and protocol, edits included, replacing the archive's copy under its own name. (#371)
@@ -53,9 +59,11 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - On Linux, the process and its temporary files are removed when the last browser tab closes. (#379)
 - A study manifest dropped from the browser that records no `study_dir` opens the working dir when that holds it. (#599)
 - A CellML model picked without the files it imports is refused with those files named, and the CellML box offers the folder picker or a fresh pick of the model with its files. (#214)
+- **Export .omex** in the Workflow view downloads the archive in one click, and carries the working dir's user funcs; it is greyed, with the reason, while a run goes, while the workflow has an error, or for an external Python target.
 - Browsing for a working dir starts in the one already set, or in the home folder when that folder does not exist yet.
 
 ### Data and obs_data
+- Each experiment's observables that no trace draws (a spike frequency, say) get figures like the pooled ones: the target a point with its ± std bar, the model's value a ring beside it, against the params_to_change entry that varies across sub-experiments (else the experiment). Frequency-spectrum items are not drawn yet. (#8)
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
 - A data modifier can read the recording's other channels, and validation recordings become held-out prediction items. (#380)
 - The Analysis tab validates the best fit against held-out data and shows the result. (#365)

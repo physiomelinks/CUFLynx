@@ -116,8 +116,21 @@ function onDragLeave(zone) {
 // a single line naming what is loaded, and the Edit button beside it -- now the
 // thing the user actually wants -- takes the space (#137).
 const cellmlLoaded = computed(() => !!props.modelId)
-const obsLoaded = computed(() => !!props.loadedObsFilename)
-const paramsLoaded = computed(() => !!props.loadedFilename)
+// While a workflow box's study loads (`loading`), its inputs are cleared before its own arrive:
+// the rows keep showing the previous file until then, so they do not grow and shrink back.
+function heldWhileLoading(get) {
+  let last = null
+  return computed(() => {
+    const now = get()
+    if (props.loading && !now) return last
+    last = now
+    return now
+  })
+}
+const shownObsFilename = heldWhileLoading(() => props.loadedObsFilename)
+const shownParamsFilename = heldWhileLoading(() => props.loadedFilename)
+const obsLoaded = computed(() => !!shownObsFilename.value)
+const paramsLoaded = computed(() => !!shownParamsFilename.value)
 
 // PhLynx is a *CellML* model builder, so it is only ever the right thing to open
 // for a CellML model. An external python model's source is its .py, and a Myokit
@@ -346,9 +359,9 @@ function onObsEditSaved(payload) {
 }
 
 // obs_data / params depend on a model_id to attach server-side (and params is
-// parsed against the model's initial_values). Remember the last dropped inputs
-// so they can be (re)attached once a CellML model is present — making the drop
-// order irrelevant. See issue #16.
+// parsed against the model's initial_values). One dropped before any model waits
+// for the next model and attaches to it once, so the drop order is irrelevant
+// (#16). It is not attached to later models: a workflow tab brings its own inputs.
 const pendingObs = ref(null) // parsed obs_data object
 const pendingParams = ref(null) // params_for_id File
 
@@ -375,20 +388,24 @@ async function attachParams(file) {
   emit('params-loaded', { ...data, filename: file.name })
 }
 
-// When a model is (re)loaded, flush any remembered obs/params onto it. The
-// parent clears its obs/params stores on model load, so this repopulates them.
+// When a model is loaded, attach the obs/params queued for it, once.
 watch(
   () => props.modelId,
   async (id, prev) => {
     if (!id || id === prev) return
     error.value = ''
+    const queuedObs = pendingObs.value
+    const queuedParams = pendingParams.value
+    pendingObs.value = null
+    pendingParams.value = null
     try {
-      if (pendingObs.value) await attachObs(pendingObs.value.obsData, pendingObs.value.filename)
-      if (pendingParams.value) await attachParams(pendingParams.value)
+      if (queuedObs) await attachObs(queuedObs.obsData, queuedObs.filename)
+      if (queuedParams) await attachParams(queuedParams)
       notice.value = ''
-      // After the pending flush, so an obs_data the user dropped always wins
+      // After the queued ones, so an obs_data the user dropped always wins
       // over one derived from the .mmt's protocol.
-      await adoptDerivedObs()
+      if (!queuedObs) await adoptDerivedObs()
+      else derivedObs.value = null
     } catch (e) {
       error.value = e?.response?.data?.detail || String(e)
     }
@@ -407,7 +424,6 @@ async function adoptDerivedObs() {
     if (derived.reason) notice.value = `No protocol taken from the .mmt: ${derived.reason}`
     return
   }
-  if (pendingObs.value) return // the user dropped their own
   await attachObs(derived.obs_data, derived.filename)
   const notes = (derived.notes || []).join(' ')
   notice.value =
@@ -879,10 +895,10 @@ async function onObsDrop(event) {
   }
   try {
     const obsData = JSON.parse(await file.text())
-    pendingObs.value = { obsData, filename: file.name }
     if (props.modelId) {
       await attachObs(obsData, file.name)
     } else {
+      pendingObs.value = { obsData, filename: file.name }
       notice.value = 'obs_data queued — it will attach once a CellML model is loaded.'
     }
   } catch (e) {
@@ -915,10 +931,10 @@ async function onParamsDrop(event) {
     return
   }
   try {
-    pendingParams.value = file
     if (props.modelId) {
       await attachParams(file)
     } else {
+      pendingParams.value = file
       notice.value =
         'params_for_id queued — it will attach once a CellML model is loaded.'
     }
@@ -930,11 +946,16 @@ async function onParamsDrop(event) {
 
 <template>
   <section class="file-import" :class="{ 'is-loading': loading }">
-    <h2>Imports</h2>
-    <p v-if="loading" class="import-loading" data-testid="import-loading">
-      <i class="pi pi-spin pi-spinner" /> Loading {{ loading }}: its model, obs_data and
-      params_for_id replace these when it arrives.
-    </p>
+    <!-- the note sits on the heading's line, so a box's study loading moves nothing below -->
+    <h2 class="imports-heading">
+      Imports
+      <span
+        v-if="loading"
+        class="import-loading"
+        data-testid="import-loading"
+        :title="`Loading ${loading}: its model, obs_data and params_for_id replace these when it arrives.`"
+      ><i class="pi pi-spin pi-spinner" /> Loading {{ loading }}…</span>
+    </h2>
 
     <div class="import-rows">
     <div class="params-row">
@@ -1007,7 +1028,7 @@ async function onParamsDrop(event) {
       >
         <template v-if="obsLoaded">
           <i class="pi pi-check" />
-          <span class="dz-loaded" data-testid="obs-loaded">{{ loadedObsFilename }}</span>
+          <span class="dz-loaded" data-testid="obs-loaded">{{ shownObsFilename }}</span>
           <small>drop another to replace</small>
         </template>
         <template v-else>
@@ -1040,7 +1061,7 @@ async function onParamsDrop(event) {
       >
         <template v-if="paramsLoaded">
           <i class="pi pi-check" />
-          <span class="dz-loaded" data-testid="params-loaded">{{ loadedFilename }}</span>
+          <span class="dz-loaded" data-testid="params-loaded">{{ shownParamsFilename }}</span>
           <small>drop another to replace</small>
         </template>
         <template v-else>
@@ -1469,10 +1490,20 @@ async function onParamsDrop(event) {
   font-size: 0.85em;
 }
 /* a workflow box's study on its way: the files shown are the previous box's */
+.imports-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
 .import-loading {
-  margin: 0;
-  font-size: 0.85em;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 0.7em;
+  font-weight: normal;
   color: var(--p-primary-color, #10b981);
+  line-height: 1;
 }
 .is-loading .params-row > * {
   opacity: 0.45;

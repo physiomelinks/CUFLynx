@@ -205,6 +205,21 @@ describe('FileImport', () => {
     expect(wrapper.find('[data-testid="obs-needed"]').exists()).toBe(false)
   })
 
+  it("keeps showing the files cleared for a loading box's study until its own arrive", async () => {
+    const wrapper = mount(FileImport, {
+      props: { modelId: 'm1', loadedObsFilename: 'a_obs.json', loadedFilename: 'a_params.json' },
+      global: { stubs },
+    })
+    await wrapper.setProps({ loading: 'fit-b', loadedObsFilename: null, loadedFilename: null })
+    expect(wrapper.find('[data-testid="obs-loaded"]').text()).toBe('a_obs.json')
+    expect(wrapper.find('[data-testid="params-loaded"]').text()).toBe('a_params.json')
+    await wrapper.setProps({ loadedObsFilename: 'b_obs.json' })
+    expect(wrapper.find('[data-testid="obs-loaded"]').text()).toBe('b_obs.json')
+    // loaded with no params_for_id: the row says so once the load is over
+    await wrapper.setProps({ loading: '' })
+    expect(wrapper.find('[data-testid="params-loaded"]').exists()).toBe(false)
+  })
+
   it("names the workflow box whose study is loading, its files dimmed until it arrives", async () => {
     const wrapper = mount(FileImport, { props: { loading: 'fig16_sweep', modelId: 'm1' }, global: { stubs } })
     expect(wrapper.find('[data-testid="import-loading"]').text()).toContain('Loading fig16_sweep')
@@ -488,6 +503,30 @@ describe('FileImport', () => {
       experiment_count: 1,
       filename: 'obs.json', // attachObs now carries the filename for versioning
     })
+  })
+
+  // A workflow tab is a new model that brings its own inputs: a file loaded on
+  // the previous model must not replace them, nor one already attached once.
+  it('attaches a loaded obs_data or params_for_id to no later model', async () => {
+    uploadObsData.mockResolvedValue({ model_id: 'abc', experiment_count: 1 })
+    uploadParamsForId.mockResolvedValue({ params: [] })
+    const wrapper = mount(FileImport, { global: { stubs } })
+    const queued = jsonFile('queued.json', '{"protocol_info":{}}')
+    await wrapper.find('[data-testid="obs-drop"]').trigger('drop', { dataTransfer: { files: [queued] } })
+    await wrapper.setProps({ modelId: 'abc' })
+    await flushPromises()
+    const obs = jsonFile('old.json', '{"protocol_info":{}}')
+    await wrapper.find('[data-testid="obs-drop"]').trigger('drop', { dataTransfer: { files: [obs] } })
+    const csv = new File(['vessel_name,param_name\n'], 'p.csv', { type: 'text/csv' })
+    await wrapper.find('[data-testid="params-drop"]').trigger('drop', { dataTransfer: { files: [csv] } })
+    await flushPromises()
+    expect(uploadObsData).toHaveBeenCalledTimes(2)
+    expect(uploadParamsForId).toHaveBeenCalledTimes(1)
+
+    await wrapper.setProps({ modelId: 'katp-tab' })
+    await flushPromises()
+    expect(uploadObsData).toHaveBeenCalledTimes(2)
+    expect(uploadParamsForId).toHaveBeenCalledTimes(1)
   })
 
   it('test_params_dropped_before_model_is_queued_then_attached', async () => {

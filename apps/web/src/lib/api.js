@@ -1443,9 +1443,10 @@ export async function getWorkflowStatus(jobId, offset = 0) {
  * packed by CA (every step's files and the modules it uses, no results) and a study
  * manifest naming it. Returns `{filename, download_url, member_count}`, for a link.
  */
-export async function exportWorkflow(workingDir = '') {
-  const { data } = await axios.post(url('/api/workflow/export'), { working_dir: workingDir })
-  return data
+/** Download URL of the open workflow as a .omex that reruns it: a plain link, so one
+ * click saves it in the browser and the desktop app (#340). */
+export function workflowExportUrl(workingDir = '') {
+  return url(`/api/workflow/export.omex?output_dir=${encodeURIComponent(workingDir)}`)
 }
 
 export async function cancelWorkflow(jobId) {

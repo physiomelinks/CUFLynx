@@ -10,9 +10,8 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { KIND_WORDS, SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
-import { errorMessage, exportWorkflow } from '../lib/api'
+import { errorMessage, workflowExportUrl } from '../lib/api'
 import Button from 'primevue/button'
-import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Textarea from 'primevue/textarea'
 import FileBrowserDialog from './FileBrowserDialog.vue'
@@ -77,36 +76,11 @@ function duration(seconds) {
   return seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`
 }
 
-const path = ref('')
+// the picker's "Open file…": a file browser in the working dir, with a box for a typed path
 const browseFile = ref(false)
 const browseRun = ref(false)
 const showLog = ref(false)
 const fileInput = ref(null)
-// the path box, Browse and Open: hidden until the picker's "Open file…"
-const openFileShown = ref(false)
-const pathInput = ref(null)
-async function revealOpenFile() {
-  openFileShown.value = true
-  await nextTick()
-  pathInput.value?.$el?.focus?.()
-}
-// The last export: {filename, download_url, member_count}, or {error}.
-const exported = ref(null)
-const exporting = ref(false)
-
-/** Pack the workflow into an archive, for a plain download link (never a scripted one). */
-async function exportArchive() {
-  exporting.value = true
-  exported.value = null
-  try {
-    exported.value = await exportWorkflow(props.workingDir)
-  } catch (e) {
-    exported.value = { error: errorMessage(e) }
-  } finally {
-    exporting.value = false
-  }
-}
-
 const loaded = computed(() => !!props.described?.loaded)
 // An archive's workflow (#636), offered whether or not another is open, until it is the open one.
 const showOffer = computed(() => !!props.offered && props.described?.path !== props.offered.path)
@@ -266,6 +240,13 @@ const coresInvalid = computed(() => props.globalCores > 1 && !props.mpiexecAvail
 const target = computed(() => props.described?.plan?.target ?? workflow.value.target ?? null)
 const targetFile = computed(() => externalFile(target.value))
 const targetCellml = computed(() => cellmlFile(target.value))
+// Export .omex is a plain download link; why it can't be used now, else ''.
+const exportBlocked = computed(() =>
+  running.value ? 'Wait for the run to finish'
+  : props.described?.plan_error ? 'The workflow has an error: fix it first'
+  : targetFile.value ? 'An exported archive carries a CellML model, and the target is an external Python model: share the workflow\'s folder instead'
+  : '',
+)
 // Whether a complete run writes the merged values beside the target. On by default for an
 // external Python model, whose values file is how it is run calibrated, and for a CellML
 // model, which gets its calibrated CellML; a library or module-array target is left
@@ -289,10 +270,8 @@ const STATE_WORDS = {
 }
 
 function openPath(p) {
-  const value = (p ?? path.value).trim()
-  if (!value) return
-  emit('open', { path: value })
-  openFileShown.value = false
+  const value = p.trim()
+  if (value) emit('open', { path: value })
 }
 
 function onFile(event) {
@@ -374,7 +353,7 @@ const progressText = computed(() => {
              the file controls are not a row of their own -->
         <slot
           name="header"
-          :open-file="revealOpenFile"
+          :open-file="() => (browseFile = true)"
           :upload="() => fileInput?.click()"
           :history="() => (browseRun = true)"
         />
@@ -471,57 +450,21 @@ const progressText = computed(() => {
               </div>
             </div>
             <Button
+              :as="exportBlocked ? 'button' : 'a'"
+              :href="exportBlocked ? undefined : workflowExportUrl(workingDir)"
+              :download="exportBlocked ? undefined : ''"
               label="Export .omex"
               icon="pi pi-download"
               size="small"
               text
-              :loading="exporting"
-              :disabled="running || !!described?.plan_error"
-              title="Export .omex: the workflow and every file it needs to run again (no results), as one archive"
+              :disabled="!!exportBlocked"
+              :title="exportBlocked || 'Export .omex: the workflow and every file it needs to run again (no results), as one archive, saved to your downloads'"
               aria-label="Export .omex"
               class="wf-export"
               data-testid="workflow-export"
-              @click="exportArchive()"
             />
           </div>
         </div>
-      </div>
-      <div v-if="openFileShown" class="wf-row wf-open-controls" data-testid="workflow-open-file">
-        <InputText
-          id="wf-path"
-          ref="pathInput"
-          v-model="path"
-          size="small"
-          class="wf-grow"
-          placeholder="/path/to/calibration_workflow.json"
-          data-testid="workflow-path"
-          @keyup.enter="openPath()"
-          @keyup.esc="openFileShown = false"
-        />
-        <Button
-          icon="pi pi-folder-open"
-          size="small"
-          text
-          title="Browse for a calibration_workflow.json"
-          @click="browseFile = true"
-        />
-        <Button
-          label="Open"
-          size="small"
-          outlined
-          :disabled="!path.trim() || busy || running"
-          data-testid="workflow-open"
-          @click="openPath()"
-        />
-        <Button
-          icon="pi pi-times"
-          size="small"
-          text
-          title="Hide the file box"
-          aria-label="Hide the file box"
-          data-testid="workflow-open-file-close"
-          @click="openFileShown = false"
-        />
       </div>
       <input
         ref="fileInput"
@@ -880,12 +823,6 @@ const progressText = computed(() => {
       </ol>
       </slot>
 
-      <p v-if="exported" class="wf-hint" data-testid="workflow-exported">
-        <template v-if="exported.error">{{ exported.error }}</template>
-        <a v-else :href="exported.download_url" :download="exported.filename">
-          Download {{ exported.filename }}</a>
-        <template v-if="!exported.error"> ({{ exported.member_count }} files)</template>
-      </p>
       <a v-if="lines.length" href="#" class="wf-hint" @click.prevent="showLog = !showLog">
         {{ showLog ? 'Hide' : 'Show' }} the run's output ({{ lines.length }} lines)
       </a>
@@ -989,8 +926,10 @@ const progressText = computed(() => {
     <FileBrowserDialog
       v-model:visible="browseFile"
       mode="file"
-      title="Select a calibration_workflow.json"
-      @select="(p) => { path = p; openPath(p) }"
+      title="Open a calibration_workflow.json"
+      :start-dir="workingDir"
+      path-box
+      @select="openPath"
     />
     <FileBrowserDialog
       v-model:visible="browseRun"
@@ -1146,10 +1085,6 @@ const progressText = computed(() => {
   .wf-export :deep(.p-button-label) {
     display: none;
   }
-}
-.wf-open-controls {
-  flex: 1 0 100%;
-  min-width: 18rem;
 }
 .wf-steps {
   margin: 0;

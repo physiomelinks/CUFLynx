@@ -117,6 +117,24 @@ describe('EditParamsDialog', () => {
     expect(wrapper.text()).toContain('1 included')
   })
 
+  it("offers a generated model's hoisted constants by vessel, as CA writes them (#673)", () => {
+    const wrapper = mountDialog({
+      currentParams: [],
+      modelVariables: {
+        params: ['parameters/kappa_ATP_ATP_diffusion', 'parameters_global/F'],
+        aliases: {
+          'ATP_diffusion_module/kappa_ATP': 'parameters/kappa_ATP_ATP_diffusion',
+          'ATP_diffusion/kappa_ATP': 'parameters/kappa_ATP_ATP_diffusion',
+        },
+        initial_values: { 'parameters/kappa_ATP_ATP_diffusion': 4 },
+      },
+    })
+    const text = wrapper.findAll('[data-testid="ep-row"]').map((r) => r.text()).join(' ')
+    expect(text).toContain('ATP_diffusion/kappa_ATP')
+    expect(text).toContain('global/F')
+    expect(text).not.toContain('parameters')
+  })
+
   it('filters the visible rows by the search box (qname / plot label)', async () => {
     const wrapper = mountDialog()
     expect(wrapper.findAll('[data-testid="ep-row"]')).toHaveLength(2)

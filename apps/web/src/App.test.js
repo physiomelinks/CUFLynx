@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { nextTick } from 'vue'
-import { shallowMount, flushPromises } from '@vue/test-utils'
+import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 
 // Mock the API so the onMounted bootstrap doesn't hit the network. shallowMount
 // stubs every child component, so this test exercises App's own <script setup>
@@ -20,7 +20,9 @@ vi.mock('./lib/api', () => ({
   loadWorkflow: vi.fn().mockResolvedValue(null),
   uploadWorkflow: vi.fn().mockResolvedValue(null),
   closeWorkflow: vi.fn().mockResolvedValue(null),
-  followWorkingDir: vi.fn().mockResolvedValue({ loaded: false }),
+  // null leaves the open workflow alone: mounting follows the working dir 400 ms later, which on a
+  // slow machine lands after a test has opened its workflow. Tests of the follow set an answer.
+  followWorkingDir: vi.fn().mockResolvedValue(null),
   openWorkflowView: vi.fn().mockResolvedValue(null),
   runWorkflow: vi.fn().mockResolvedValue({ job_id: 'w1' }),
   getWorkflowStatus: vi.fn().mockResolvedValue({ state: 'done', lines: [], next_offset: 0 }),
@@ -158,6 +160,9 @@ import App from './App.vue'
 import TourOverlay from './components/TourOverlay.vue'
 import { TOUR_STEPS } from './lib/tourSteps'
 import { NO_WORKING_DIR_MESSAGE } from './lib/workingDir'
+
+// Every App is unmounted after its test, so a run it scheduled cannot land in a later test.
+enableAutoUnmount(afterEach)
 
 // Auto-run is the only way a run starts, and it is debounced by 300ms. A test
 // that seeds its own displayed run has to let the run its study triggers happen
@@ -1818,6 +1823,26 @@ describe('App.vue trace plots, slide 35', () => {
     ])
     // the file's reference_key is not a target's source
     expect(trace.defaultSource).toBeUndefined()
+  })
+})
+
+// #8: a scalar observable no trace draws (a spike frequency, plot_type "None") gets a figure like the pooled ones, per
+// experiment, with the model value the backend scored.
+describe('App.vue observables without a trace', () => {
+  it("adds a figure to the item's experiment, carrying the backend's model value", async () => {
+    const FREQ = { data_type: 'constant', operation: 'calc_spike_frequency_windowed', operands: ['time', 'm/V'], value: 4, std: 0.4, unit: 'per_s', plot_type: 'None' }
+    const PEAK = { data_type: 'constant', operation: 'max', operands: ['m/V'], value: 1, std: 0.1 }
+    listSavedRuns.mockResolvedValue({ runs: [] })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.obs.setObsData({ protocol_info: { pre_times: [0], sim_times: [[1]] }, data_items: [FREQ, PEAK] })
+    await drainAutoRun()
+    wrapper.vm.sim.setExperiments([{ time: [0, 1], outputs: { 'm/V': [1, 2] } }], [], 1, { cost: 1, items: [{ model: 3.5 }, { model: 2 }] })
+    await nextTick()
+    const cells = wrapper.vm.plotGroups.find((g) => g.key === 'exp0').cells
+    const metric = cells.at(-1)
+    expect(metric.key).toMatch(/^0:metric:/)
+    expect(metric.featureItems).toMatchObject([{ operation: 'calc_spike_frequency_windowed', value: 4, std: 0.4, model_value: 3.5 }])
   })
 })
 
@@ -3567,6 +3592,17 @@ describe('App.vue Emulator only (#361)', () => {
     expect(runProtocol).toHaveBeenCalledTimes(1)
   })
 
+  it('a run scheduled before App unmounts never starts', async () => {
+    const wrapper = await setup({ trained: false })
+    runProtocol.mockClear()
+    wrapper.vm.sliders.setValue('a/alpha', 1.5)
+    await nextTick()
+    wrapper.unmount()
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+    expect(runProtocol).not.toHaveBeenCalled()
+  })
+
   it('without it, a slider move runs the model as before', async () => {
     const wrapper = await setup()
     runProtocol.mockClear()
@@ -4093,6 +4129,28 @@ describe('App.vue: calibrating PhLynx selections (PhLynx #492)', () => {
     expect(wrapper.findComponent({ name: 'WorkflowView' }).exists()).toBe(true)
   })
 
+  it('re-reads the open workflow after an editor saves a params_for_id or obs_data', async () => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    getWorkflow.mockResolvedValueOnce({ loaded: true, workflow: { workflow_name: 'w' } })
+    await wrapper.vm.wf.refresh()
+    const fileImport = wrapper.findComponent({ name: 'FileImport' })
+    const before = getWorkflow.mock.calls.length
+    // a params file loaded from disk is not a save: nothing it names changed
+    fileImport.vm.$emit('params-loaded', { params: [], filename: 'p.json' })
+    await flushPromises()
+    expect(getWorkflow.mock.calls.length).toBe(before)
+    getWorkflow.mockResolvedValue({ loaded: true, workflow: { workflow_name: 'w' } })
+    fileImport.vm.$emit('params-loaded', { params: [], filename: 'p.json', saved_path: '/w/p.json' })
+    await flushPromises()
+    expect(getWorkflow.mock.calls.length).toBe(before + 1)
+    fileImport.vm.$emit('obs-data-loaded', { filename: 'o.json', saved_path: '/w/o.json' })
+    await flushPromises()
+    expect(getWorkflow.mock.calls.length).toBe(before + 2)
+    getWorkflow.mockResolvedValue(null)
+    wrapper.unmount()
+  })
+
   it('re-reads the study workflow when the Workflow view is opened', async () => {
     const wrapper = shallowMount(App)
     await flushPromises()
@@ -4595,12 +4653,9 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     vi.clearAllMocks()
     openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
     runProtocol.mockResolvedValue({ experiments: [] })
-    // the working dir followed (debounced) while a test waits: the same workflow
-    followWorkingDir.mockResolvedValue(DESCRIBED)
   })
   afterEach(() => {
     openWorkflowView.mockReset().mockResolvedValue(null)
-    followWorkingDir.mockResolvedValue({ loaded: false })
   })
 
   // #598: what the open tab is waiting for is read again once a run has finished steps
@@ -4801,26 +4856,51 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     view(wrapper).vm.$emit('open-step', 'calib-1')
     await flushPromises()
     await settle()
+    const simulated = [{ time: [0, 1], outputs: {} }]
+    runProtocol.mockResolvedValueOnce({ experiments: simulated })
     await wrapper.find('[data-testid="workflow-step-simulate"]').trigger('click')
     await flushPromises()
     expect(runsOfStep()).toHaveLength(1)
     expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+    expect(wrapper.vm.sim.experiments.value).toBe(simulated)
 
-    // opened again (another step, then back): held again, until a value is changed
+    // opened again (another step, then back): its Simulate run is shown again, with no new
+    // run, until a value is changed
     miniMap(wrapper).vm.$emit('open', 'calib-2')
     await flushPromises()
     await settle()
+    expect(wrapper.vm.sim.experiments.value).not.toBe(simulated)
     runProtocol.mockClear()
     miniMap(wrapper).vm.$emit('open', 'calib-1')
     await flushPromises()
     await settle()
     expect(runsOfStep()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+    expect(wrapper.vm.sim.experiments.value).toBe(simulated)
     wrapper.vm.sliders.setValue('m/a', 1.5)
     await flushPromises()
     await settle()
     await flushPromises()
     expect(runsOfStep()).toHaveLength(1)
     expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+  })
+
+  it('a step that has run says so while it loads, not showing the plots of the step left', async () => {
+    const wrapper = await atChart()
+    view(wrapper).vm.$emit('open-step', 'calib-2')
+    await flushPromises()
+    await settle()
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+    miniMap(wrapper).vm.$emit('open', 'calib-1')
+    for (let i = 0; i < 20 && !wrapper.vm.loadingStudy; i++) await nextTick()
+    expect(wrapper.vm.loadingStudy).toBe('calib-1')
+    await nextTick()
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').text()).toContain('calib-1')
+    expect(wrapper.find('[data-testid="workflow-step-simulate"]').attributes('disabled')).toBe('true')
+    await flushPromises()
+    await settle()
+    expect(wrapper.vm.loadingStudy).toBe('')
+    expect(wrapper.find('[data-testid="workflow-step-simulate"]').attributes('disabled')).not.toBe('true')
   })
 
   it('a step that has not run loads and runs live, as before', async () => {
