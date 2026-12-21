@@ -477,14 +477,17 @@ export function useWorkflow(options = {}) {
     return d
   }
 
-  /** The working dir changed: show its study workflow, not another folder's. */
-  async function followWorkingDir(dir) {
+  /**
+   * The working dir changed: show its study workflow, not another folder's. The server's
+   * answer is returned: its `would_close` asks what to do with a workflow the user opened.
+   */
+  async function followWorkingDir(dir, action = '') {
     const before = described.value?.path ?? null
     // the server opens the folder's workflow, which takes as long as any open
     opening.value = "the working dir's workflow"
     let d
     try {
-      d = await guarded(() => postWorkingDir(dir))
+      d = await guarded(() => postWorkingDir(dir, action))
     } finally {
       opening.value = ''
     }
@@ -495,6 +498,7 @@ export function useWorkflow(options = {}) {
       unset.value = null
     }
     described.value = d
+    return d
   }
 
   async function close() {

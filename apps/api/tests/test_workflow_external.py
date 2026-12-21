@@ -176,16 +176,79 @@ def test_an_external_step_tab_loads_its_py_with_the_step_s_values(
     assert body["workflow_view"]["view"] == "fit-k"
 
 
-def test_a_workflow_the_user_opened_stays_when_the_working_dir_changes(
+def test_a_workflow_the_user_opened_is_asked_about_when_another_working_dir_is_chosen(
         client, opened, study, tmp_path):
-    """Only a study workflow follows the working dir; one opened from the Workflow tab is
-    the user's choice and stays open."""
+    """A workflow opened from the Workflow tab, which runs in neither, is not closed without
+    asking when another working dir is chosen (#689): it stays open with ``would_close``,
+    and "close" closes it, though that folder has no study workflow (Finbar, check 28)."""
     other = tmp_path / "elsewhere"
     other.mkdir()
     r = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(other)})
     assert r.status_code == 200, r.text
-    assert r.json()["loaded"] is True
-    assert r.json()["path"] == str(study / "workflow.json")
+    asked = r.json()["would_close"]
+    assert asked["to"] == str(other) and asked["study_workflow"] is None
+    assert main.workflow.path == str(study / "workflow.json")
+
+    r = client.post("/api/workflow/working-dir",
+                    json={"config_outputs_dir": str(other), "action": "close"})
+    assert r.status_code == 200, r.text
+    assert r.json()["loaded"] is False
+
+
+def _brought(client, to):
+    r = client.post("/api/workflow/working-dir",
+                    json={"config_outputs_dir": str(to), "action": "bring"})
+    assert r.status_code == 200, r.text
+    return Path(r.json()["path"])
+
+
+@pytest.mark.parametrize("opened_in", ["none", "another"])
+def test_bring_copies_a_workflow_into_the_new_working_dir_and_runs_it_there(
+        client, opened, study, tmp_path, opened_in):
+    """"Bring it into <dir>": a workflow dropped in with no working dir set, or opened in
+    another one, is copied with the files beside it into the new working dir's
+    inputs/workflows/ and reopened there; its runs go to that working dir."""
+    if opened_in == "none":
+        main.workflow.opened_in = None
+    new = tmp_path / "new"
+    new.mkdir()
+    asked = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(new)}).json()
+    assert asked["would_close"]["name"]
+
+    kept = _brought(client, new)
+    assert str(kept).startswith(str(new / "inputs" / "workflows"))
+    assert (kept.parent / "heat_obs_data.json").is_file()
+    assert main.workflow.opened_in == str(new)
+    assert main.workflow.output_dir.startswith(str(new))
+    # the original is left where it was
+    assert (study / "workflow.json").is_file()
+    # a reload into the same working dir keeps it, with nothing to ask
+    r = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(new)}).json()
+    assert "would_close" not in r and main.workflow.path == str(kept)
+
+
+def test_bring_takes_only_the_workflow_from_a_folder_holding_its_results(
+        client, opened, study, tmp_path):
+    """A workflow whose own folder holds its results (a run's snapshot) is brought alone:
+    the results stay where they are, and the dialog says where."""
+    main.workflow.output_dir = str(study / "run")
+    (study / "run").mkdir()
+    (study / "run" / "big_result.npy").write_bytes(b"0")
+    new = tmp_path / "new"
+    new.mkdir()
+    asked = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(new)}).json()
+    assert asked["would_close"]["results"] == str(study / "run")
+
+    kept = _brought(client, new)
+    assert sorted(p.name for p in kept.parent.iterdir()) == ["workflow.json"]
+
+
+def test_a_running_workflow_is_not_asked_about(client, opened, tmp_path, monkeypatch):
+    monkeypatch.setattr(type(main.workflow), "busy", property(lambda self: True))
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    r = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(other)}).json()
+    assert r["loaded"] and "would_close" not in r
 
 
 @pytest.mark.parametrize("kind", ["calibration", "sensitivity"])

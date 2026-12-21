@@ -1357,10 +1357,15 @@ export async function closeWorkflow() {
   return data
 }
 
-/** The working dir changed: the server opens its study workflow in place of another's. */
-export async function followWorkingDir(workingDir) {
+/**
+ * The working dir changed: the server opens its study workflow in place of another's. A
+ * workflow the user opened stays open with `would_close` until `action` says 'bring' (copy
+ * it into the working dir and reopen it there) or 'close'.
+ */
+export async function followWorkingDir(workingDir, action = '') {
   const { data } = await axios.post(url('/api/workflow/working-dir'), {
     config_outputs_dir: workingDir,
+    action,
   })
   return data
 }

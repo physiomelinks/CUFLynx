@@ -425,7 +425,7 @@ describe('useWorkflow', () => {
 
     followWorkingDir.mockResolvedValueOnce({ loaded: false })
     await wf.followWorkingDir('/new')
-    expect(followWorkingDir).toHaveBeenCalledWith('/new')
+    expect(followWorkingDir).toHaveBeenCalledWith('/new', '')
     expect(wf.loaded.value).toBe(false)
     expect(wf.selected.value).toBeNull()
     expect(wf.view.value).toBeNull()

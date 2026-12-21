@@ -6,6 +6,10 @@
  * `workingDir`: the working dir ref (its field changes on every keystroke, so the asking is
  * done by `follow`, which App calls where it would switch the workflow); `wf`: the workflow
  * store (`running`, `cancel`, `followWorkingDir`).
+ *
+ * A workflow the user opened would close in the new working dir: the server leaves it open
+ * with `would_close`, and WorkflowBringDialog asks (`closing`) whether to bring it into the
+ * new working dir (`bring`) or close it (`closeIt`).
  */
 import { ref, watch } from 'vue'
 import { errorMessage, openNewWindow } from '../lib/api'
@@ -21,6 +25,15 @@ export function useWorkingDirSwitch(workingDir, wf) {
     if (on) runDir.value = (workingDir.value || '').trim()
   }, { immediate: true })
 
+  // the server's `would_close` while asking, else null
+  const closing = ref(null)
+
+  async function switchTo(dir, action = '') {
+    closing.value = null
+    const d = await wf.followWorkingDir(dir, action)
+    if (d?.would_close) closing.value = d.would_close
+  }
+
   /** Switch the workflow to `dir`, unless that has to be asked first. */
   function follow(dir) {
     if (wf.running.value && runDir.value && dir !== runDir.value) {
@@ -28,14 +41,24 @@ export function useWorkingDirSwitch(workingDir, wf) {
       window.value = { url: '', starting: false, error: '' }
       return
     }
-    wf.followWorkingDir(dir)
+    return switchTo(dir)
   }
 
   async function cancelAndSwitch() {
     const to = ask.value?.to
     ask.value = null
     await wf.cancel()
-    if (to) wf.followWorkingDir(to)
+    if (to) await switchTo(to)
+  }
+
+  /** Copy the open workflow into the new working dir and reopen it there. */
+  function bring() {
+    return closing.value && switchTo(closing.value.to, 'bring')
+  }
+
+  /** Close the open workflow (the new working dir's own workflow opens, if it has one). */
+  function closeIt() {
+    return closing.value && switchTo(closing.value.to, 'close')
   }
 
   async function newWindow() {
@@ -57,5 +80,5 @@ export function useWorkingDirSwitch(workingDir, wf) {
     ask.value = null
   }
 
-  return { ask, window, follow, cancelAndSwitch, newWindow, close }
+  return { ask, window, closing, follow, cancelAndSwitch, newWindow, close, bring, closeIt }
 }
