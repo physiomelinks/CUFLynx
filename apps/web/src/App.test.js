@@ -20,7 +20,9 @@ vi.mock('./lib/api', () => ({
   loadWorkflow: vi.fn().mockResolvedValue(null),
   uploadWorkflow: vi.fn().mockResolvedValue(null),
   closeWorkflow: vi.fn().mockResolvedValue(null),
-  followWorkingDir: vi.fn().mockResolvedValue({ loaded: false }),
+  // null leaves the open workflow alone: mounting follows the working dir 400 ms later, which on a
+  // slow machine lands after a test has opened its workflow. Tests of the follow set an answer.
+  followWorkingDir: vi.fn().mockResolvedValue(null),
   openWorkflowView: vi.fn().mockResolvedValue(null),
   runWorkflow: vi.fn().mockResolvedValue({ job_id: 'w1' }),
   getWorkflowStatus: vi.fn().mockResolvedValue({ state: 'done', lines: [], next_offset: 0 }),
@@ -4596,12 +4598,9 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     vi.clearAllMocks()
     openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
     runProtocol.mockResolvedValue({ experiments: [] })
-    // the working dir followed (debounced) while a test waits: the same workflow
-    followWorkingDir.mockResolvedValue(DESCRIBED)
   })
   afterEach(() => {
     openWorkflowView.mockReset().mockResolvedValue(null)
-    followWorkingDir.mockResolvedValue({ loaded: false })
   })
 
   // #598: what the open tab is waiting for is read again once a run has finished steps
