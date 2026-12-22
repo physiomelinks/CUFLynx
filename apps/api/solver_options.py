@@ -1351,7 +1351,9 @@ def _introspect_param_modifier_operations(output_dir: str | None = None) -> dict
 
     import user_funcs
 
-    registry = param_modifiers(user_funcs.external_path("modifier", output_dir))
+    path = user_funcs.external_path("modifier", output_dir)
+    user_funcs.modifier_funcs(path)  # so param_modifiers sees the file as it is now
+    registry = param_modifiers(path)
 
     return {
         "default": DEFAULT_PARAM_MODIFIER,
@@ -1380,15 +1382,27 @@ def _introspect_param_modifier_operations(output_dir: str | None = None) -> dict
     }
 
 
+def _modifier_file_version(output_dir: str | None) -> tuple | None:
+    """What identifies the content of the user's modifier file, or None without one."""
+    import user_funcs
+
+    path = user_funcs.external_path("modifier", output_dir)
+    try:
+        stat = os.stat(path) if path else None
+    except OSError:
+        return None
+    return (path, stat.st_mtime_ns, stat.st_size) if stat else None
+
+
 def get_param_modifier_operations(
     refresh: bool = False, output_dir: str | None = None
 ) -> dict:
     """The modifier vocabulary from CA's registry (introspected, not hardcoded).
 
     Degrades to :data:`_FALLBACK_PARAM_MODIFIER_OPERATIONS` on a CA predating
-    modifiers. Caches a successful introspection (keyed on ``output_dir``, since
-    the user's own modifier file lives under it); returns the fallback uncached
-    so a later CA-dir change can still pick it up.
+    modifiers. Caches a successful introspection per ``output_dir``, where the
+    user's own modifier file lives, until that file changes; returns the fallback
+    uncached so a later CA-dir change can still pick it up.
     """
     global _modifier_cache
     # Keyed by output_dir rather than holding one entry: the UI asks both with a
@@ -1397,14 +1411,17 @@ def get_param_modifier_operations(
     # and re-introspect CA on every alternating call.
     if _modifier_cache is None:
         _modifier_cache = {}
+    version = _modifier_file_version(output_dir)
     if not refresh and output_dir in _modifier_cache:
-        return _modifier_cache[output_dir]
+        cached_version, ops = _modifier_cache[output_dir]
+        if cached_version == version:
+            return ops
     ops, ok = _safe(
         functools.partial(_introspect_param_modifier_operations, output_dir),
         copy.deepcopy(_FALLBACK_PARAM_MODIFIER_OPERATIONS),
     )
     if ok:
-        _modifier_cache[output_dir] = ops
+        _modifier_cache[output_dir] = (version, ops)
     return ops
 
 
