@@ -391,6 +391,14 @@ export async function sendToPhlynx(modelId, { source = 'current', values = {}, w
   return data
 }
 
+// Whether `source: 'best_fit'` above has a calibration's best fit to send.
+export async function phlynxBestFitAvailable(modelId, workingDir = '') {
+  const { data } = await axios.get(url('/api/phlynx/best-fit'), {
+    params: { model_id: modelId, working_dir: workingDir },
+  })
+  return data.available
+}
+
 export async function uploadObsData(modelId, obsData, save = null) {
   const { data } = await axios.post(
     url('/api/obs_data/upload'),

@@ -19,6 +19,7 @@ import {
   fetchExampleModel,
   editModelSource,
   uploadOmex,
+  phlynxBestFitAvailable,
   sendToPhlynx,
   peekInbox,
   acceptInbox,
@@ -206,6 +207,7 @@ async function onStartEdit() {
   // bytes, and offering those again would silently send the wrong thing.
   sendResult.value = null
   sendOpen.value = true
+  checkBestFit()
 }
 
 // Which values are written into the model on the way out. "As imported" is the
@@ -222,10 +224,19 @@ const sendSource = ref('current')
 const sending = ref(false)
 const showSending = useLate(sending)
 
-// A best fit is read from the working dir, so without one there is
-// nowhere to read it from. It can come from a *previous* session's run, which
-// is why this is not gated on a calibration having finished in this one.
-const bestFitAvailable = computed(() => !!props.workingDir.trim())
+// Asked when the dialog opens: the server knows the fits of this session, of the opened
+// workflow step and of the working dir. null while it answers.
+const bestFitAvailable = ref(null)
+
+async function checkBestFit() {
+  bestFitAvailable.value = null
+  try {
+    bestFitAvailable.value = await phlynxBestFitAvailable(props.modelId, props.workingDir.trim())
+  } catch {
+    bestFitAvailable.value = false
+  }
+  if (!bestFitAvailable.value && sendSource.value === 'best_fit') sendSource.value = 'current'
+}
 
 function sendSourceDisabled(value) {
   return value === 'best_fit' && !bestFitAvailable.value
@@ -1242,8 +1253,8 @@ async function onParamsDrop(event) {
             <span :class="{ disabled: sendSourceDisabled(opt.value) }">{{ opt.label }}</span>
           </label>
         </div>
-        <p v-if="!bestFitAvailable" class="send-hint">
-          Set a working dir to send a calibration best fit.
+        <p v-if="bestFitAvailable === false" class="send-hint">
+          No calibration best fit was found for this model, in this session or in the working dir.
         </p>
       </template>
 
