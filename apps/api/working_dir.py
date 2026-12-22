@@ -44,6 +44,7 @@ old place of each file (``user_funcs/``, ``generated_models/`` and the top level
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from ca_imports import CaImportError, ca_from
@@ -270,3 +271,20 @@ def set_one_copy(working_dir: str | os.PathLike, on: bool) -> None:
     :returns: None.
     """
     _ca("keep_one_copy", NEEDS_ONE_COPY)(str(working_dir), on)
+
+
+#: The ``_<yymmdd>`` suffixes the config editors add to a saved file's stem, one per save.
+_DATE_SUFFIXES = re.compile(r"(?:_\d{6})+$")
+
+
+def undated_name(name: str) -> str:
+    """``name`` without the ``_<yymmdd>`` suffixes the editors add to its stem
+    (``katp_obs_data_261217_261221.json`` -> ``katp_obs_data.json``); unchanged when the stem
+    is nothing but a date.
+
+    :param name: a file name.
+    :returns: the name without them.
+    """
+    stem, suffix = os.path.splitext(name)
+    undated = _DATE_SUFFIXES.sub("", stem)
+    return f"{undated}{suffix}" if undated else name

@@ -59,6 +59,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 
 ### Studies and working directories
 - A working dir tracked by git can keep one copy of each input: tick **Keep one copy of each input** under Working dir. Inputs in the working dir are used where they are, others are overwritten in one folder each, and no dated folders are added. Needs libcuflynx's `keep_one_copy` (CA #896). (#676)
+- In a working dir keeping one copy per input, saving in the obs_data or params_for_id editor drops the `_<yymmdd>` suffixes from the file name, so a save overwrites the input's one copy instead of adding a dated duplicate, and the editors say so. (#605)
 - A model dropped while a working dir is still being read is kept: the working dir's late answer no longer replaces it or its status message. A workflow the working dir opened meanwhile is shown.
 - The notice about an obs_data made from a Myokit protocol goes away once another obs_data replaces it, and a long path in it wraps.
 - The folder button beside the CellML box opens CUFLynx's own file browser in the working dir (the home folder when there is none), and picks one model file or a whole model folder; it opened the browser's folder picker, wherever that was last.

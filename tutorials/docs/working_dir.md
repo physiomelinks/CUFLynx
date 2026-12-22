@@ -99,6 +99,8 @@ the history)** under Working dir. Then git keeps the history instead of dated fo
 - an input from outside it has one folder, `inputs/<kind>/<its name>/`, overwritten
   when it changes;
 - a calibration workflow in the working dir is not packed into `inputs/workflows/`.
+- a save in the obs_data or params_for_id editor drops its `_<yymmdd>` suffix, so
+  it overwrites the input's one copy.
 
 Commit after a run to keep that run's inputs. The setting is kept in
 `inputs/index.json`, so it applies to every study inside the working dir. Folders
