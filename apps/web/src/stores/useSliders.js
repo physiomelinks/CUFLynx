@@ -99,12 +99,14 @@ export function useSliders() {
       // started from different values); null for the ordinary case.
       warning: opts.warning ?? null,
       // 'modifier' when this slider carries a dimensionless θ that expands to
-      // θ·baseline per member (#208); 'free' otherwise.
+      // a·θ + b per member (#208); 'free' otherwise.
       kind: opts.kind ?? 'free',
       operation: opts.operation ?? null,
-      // Per-member model default ({qname: baseline}); the baselineᵢ of
-      // θ·baselineᵢ. Members absent here are unresolved and skipped.
+      // Per-member model default ({qname: baseline}).
       baselines: opts.baselines ? { ...opts.baselines } : null,
+      // Per-member [a, b] of a·θ + b, worked out by the server ([baseline, 0] for
+      // scale). Members absent here are unresolved and skipped.
+      affine: opts.affine ? { ...opts.affine } : null,
     }
     return sliders[qname]
   }
@@ -179,12 +181,12 @@ export function useSliders() {
     for (const key of Object.keys(sliders)) {
       const s = sliders[key]
       if (s.kind === 'modifier') {
-        // The slider's value is θ; the model gets θ·baseline per member. A
-        // member with no resolved baseline is skipped (the row already warned)
+        // The slider's value is θ; the model gets a·θ + b per member. A
+        // member with no coefficients is skipped (the row already warned)
         // rather than handed θ as if it were a physical value.
         for (const qname of s.qnames ?? [key]) {
-          const baseline = s.baselines?.[qname]
-          if (baseline != null) out[qname] = s.value * baseline
+          const ab = s.affine?.[qname]
+          if (ab) out[qname] = ab[0] * s.value + ab[1]
         }
         continue
       }
@@ -222,6 +224,7 @@ export function useSliders() {
         targets: [...(s.qnames ?? [key])],
         operation: s.operation ?? 'scale',
         baselines: { ...(s.baselines ?? {}) },
+        affine: { ...(s.affine ?? {}) },
         value: s.value,
         bounds: [s.min, s.max],
       })

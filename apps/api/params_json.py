@@ -82,7 +82,7 @@ def looks_like_json(data: bytes | str) -> bool:
     return data.lstrip()[:1] in ("{", "[")
 
 
-def load_doc(data: bytes | str | dict) -> dict:
+def load_doc(data: bytes | str | dict, modifiers_path: str | None = None) -> dict:
     """Parse and normalise a params_for_id JSON payload.
 
     Validation and defaults-folding are **CA's** whenever it is importable
@@ -90,7 +90,8 @@ def load_doc(data: bytes | str | dict) -> dict:
     targets-XOR-modifies and the modifier relationship rules, with CA's own
     wording -- the same verdict a calibration would give later. Without CA the
     local fold runs with the minimal structural checks the sliders need;
-    everything deeper re-runs at calibration time anyway.
+    everything deeper re-runs at calibration time anyway. ``modifiers_path`` is the
+    user's own modifier functions file, whose names are accepted beside CA's.
     """
     if isinstance(data, (dict, list)):
         doc = data
@@ -123,8 +124,15 @@ def load_doc(data: bytes | str | dict) -> dict:
     version = doc.get("version", SCHEMA_VERSION)
     resolve = _ca_doc_resolver()
     if resolve is not None and params:
+        own = {}
+        if modifiers_path:
+            from ca_imports import ca_from  # noqa: PLC0415
+
+            get_modifier_funcs = ca_from("param_id.modifier_funcs", "get_modifier_funcs")
+            own = {"modifier_funcs": get_modifier_funcs(modifiers_path)}
         try:
-            resolved = resolve({"version": version, "defaults": defaults, "params": params})
+            resolved = resolve({"version": version, "defaults": defaults, "params": params},
+                               **own)
         except ValueError as exc:
             raise ParamsJsonError(str(exc)) from exc
         return {"version": version, "defaults": defaults, "params": resolved}

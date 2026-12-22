@@ -127,8 +127,8 @@ def evaluate(
     one computed here.
 
     ``modifiers`` rows are differenced **in θ**: each is ``{name, anchor,
-    targets, baselines: {qname: baseline}, value: θ, bounds: [θmin, θmax]}``,
-    and a perturbed run writes ``(θ±h)·baseline_t`` over every target while
+    targets, affine: {qname: [a, b]}, value: θ, bounds: [θmin, θmax]}``,
+    and a perturbed run writes ``a·(θ±h) + b`` over every target while
     ``params`` (the physical base point) supplies everything else. The row is
     keyed by the *anchor* so the panel's bars line up with the slider keys.
 
@@ -244,20 +244,20 @@ def _free_setter(name: str):
 
 
 def _modifier_setter(mod: dict):
-    """Write a modifier's perturbed θ as ``θ·baseline_t`` over every target.
+    """Write a modifier's perturbed θ as ``a·θ + b`` over every target.
 
     θ itself never enters the params dict -- the live routes take physical
     values only, and the whole point of differencing in θ is that one step
-    moves every target in proportion.
+    moves every target together.
     """
     targets = list(mod.get("targets") or [])
-    baselines = dict(mod.get("baselines") or {})
+    affine = dict(mod.get("affine") or {})
 
     def set_point(perturbed: dict, theta: float) -> None:
         for target in targets:
-            baseline = baselines.get(target)
-            if baseline is not None:
-                perturbed[target] = theta * float(baseline)
+            if affine.get(target):
+                a, b = affine[target]
+                perturbed[target] = float(a) * theta + float(b)
 
     return set_point
 
