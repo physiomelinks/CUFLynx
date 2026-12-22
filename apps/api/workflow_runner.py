@@ -73,12 +73,9 @@ def unset_parameters(exc: BaseException) -> dict | None:
 
 
 def _rank() -> int:
-    try:
-        from mpi4py import MPI
-
-        return MPI.COMM_WORLD.Get_rank()
-    except Exception:
-        return 0
+    """This process's MPI rank, by CA's function: it leaves MPI unstarted in a one-core run,
+    where a network card MPI cannot use would abort a run whose results are saved."""
+    return ca_from("utilities.mpi_utils", "rank")()
 
 
 def _target_overlap(config: dict) -> str | None:
