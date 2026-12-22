@@ -18,6 +18,14 @@ on:
 permissions:
   contents: write
 
+# Shared memory only, so UCX opens no network device. On some GitHub runners it cannot use
+# the one it finds and MPI_Init aborts, even for one process; `tcp` does so too, when a
+# card reports speed 0 ("invalid bandwidth 0.00"). Set for every job, since both the build
+# (which imports mpi4py) and the analysis e2e (which runs it) start MPI. It is not built
+# into the app.
+env:
+  UCX_TLS: "self,sm"
+
 jobs:
   build:
     name: Build (${{ matrix.os }})
@@ -315,10 +323,6 @@ jobs:
           # which makes both platforms safe either way — but the pin here is
           # `libcuflynx>=0.4.0`, so the build must not depend on that landing.
           MPI4PY_RC_INITIALIZE: ${{ runner.os == 'Windows' && '1' || '0' }}
-          # Belt and braces: if mpi4py is too old to honour the rc env var
-          # (added in 3.1; the extra pins only >=3.0), keep UCX off the device
-          # probe that fails. Harmless where UCX isn't present.
-          UCX_TLS: "tcp,self"
 
       # circulatory_autogen isn't bundled (it's picked at runtime), but the smoke
       # test needs it to run a real simulation — see below.
