@@ -958,13 +958,18 @@ class WorkflowManager:
         except OSError as exc:
             raise WorkflowError(f'step "{step_id}": cannot read its {role} {path}: {exc}') from exc
 
+    def step(self, step_id: str) -> dict:
+        """The step ``step_id`` (or ``step/part``) as the workflow file has it."""
+        step = raw_step(self._read_raw(), step_id)
+        if step is None:
+            raise WorkflowError(f'the workflow has no step "{step_id}"')
+        return step
+
     def step_input_paths(self, step_id: str) -> dict:
         """``{obs_data_path, params_for_id_path}`` the step names, resolved; None for one it
         names none of (a step that fits what another kept names no params_for_id). What a step
         run on the target is opened with: the target's model and these (``view``'s keys)."""
-        step = raw_step(self._read_raw(), step_id)
-        if step is None:
-            raise WorkflowError(f'the workflow has no step "{step_id}"')
+        step = self.step(step_id)
         return {f"{role}_path": self._resolve(step[role])
                 if isinstance(step.get(role), str) and step[role] else None
                 for role in STEP_INPUTS}
