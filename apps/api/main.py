@@ -7665,7 +7665,7 @@ def _emulator_dir_for(model_id: str, settings: dict) -> str:
     found = ca_run_history.default_emulator_dir(output_dir, prefix, obs, choices, declared,
                                                 settings.get("emulator_dir"))
     # A missing emulator still reports where training would put it, which is
-    # what makes "train one in the Emulator tab" actionable.
+    # what makes "train one in the Surrogate tab" actionable.
     return found or ca_run_history.emulator_dir(output_dir, prefix, obs)
 
 
@@ -7687,7 +7687,7 @@ def _emulator_run_config(model_id: str, settings: dict) -> dict:
         raise HTTPException(
             status_code=422,
             detail="'use the emulator' is on but no emulator has been trained for "
-            "this study; train one in the Emulator tab first",
+            "this study; train one in the Surrogate tab first",
         )
     return {
         "use_emulator": True,
@@ -7875,7 +7875,7 @@ def emulator_predict(req: EmulatorPredictRequest) -> dict:
     if metadata is None:
         raise HTTPException(
             status_code=404,
-            detail="no trained emulator for this study; train one in the Emulator tab",
+            detail="no trained emulator for this study; train one in the Surrogate tab",
         )
     theta = _emulator_theta(req.model_id, req.params, metadata)
     try:

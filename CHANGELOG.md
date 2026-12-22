@@ -13,6 +13,8 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - libCellML 0.7.2 or later is required. (#387, #410)
 
 ### Calibration workflows and the Workflow view
+- A workflow's warnings are no longer shown on another workflow described at the same time.
+- The question about bringing the open workflow into a new working dir goes away when another workflow is opened, instead of blocking the page and acting on that one.
 - A new working dir asks before closing a workflow the user opened elsewhere (or with no working dir): **Bring it into <dir>** copies it, with the files beside it, into that working dir and reopens it there, so its runs go there; **Close it** closes it and opens the folder's own workflow, if any. Earlier results stay where they are. (#689)
 - **Bring it into <dir>** brings the files beside the workflow even when it runs beside them, leaving only its results behind, and paths to files outside its folder still find them; it copied the workflow alone, so its model was "does not exist".
 - After a page refresh, a new working dir closes a workflow left open from before it without asking, unless it has been used since or was opened with no working dir.
@@ -55,6 +57,8 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A nightly and on-demand round trip against PhLynx checks the exchange in both directions. (#427)
 
 ### Studies and working directories
+- A model dropped while a working dir is still being read is kept: the working dir's late answer no longer replaces it or its status message.
+- The notice about an obs_data made from a Myokit protocol goes away once another obs_data replaces it, and a long path in it wraps.
 - The folder button beside the CellML box opens CUFLynx's own file browser in the working dir (the home folder when there is none), and picks one model file or a whole model folder; it opened the browser's folder picker, wherever that was last.
 - A calibration run saves no figures in the working dir, only its data: the app draws the fits itself, and a study of many runs held thousands of image files. Needs a libcuflynx with `run_calibration_workflow(trace_plots=)`.
 - The Working dir holds every input and output of a study; each input version is stored under a dated folder and `inputs/index.json` lists them. (#397)
@@ -86,6 +90,9 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
+- The Analysis tab's calibration best fit shows CA's best cost, not the last one in the cost history, which can be higher.
+- An operation in an Analysis label (`max_minus_min`) is plain text, not subscripts, and the sensitivity heatmap's headers wrap instead of being cut off.
+- The Surrogate tab shows a small RMSE in scientific notation, not as 0.000; the Laplace table fits its panel and shows no relative Std where there is no Std.
 - **Emulator only**, below the parameter sliders while a trained emulator is loaded: moving a slider redraws the emulator's features and does not run the model; **Run full model** runs it once. (#361)
 - The Identifiability tab runs parameter reduction and identifiability analysis. (#412)
 - The Surrogate tab has a Reduced-order model section, built and fitted through libcuflynx. (#415, #416)

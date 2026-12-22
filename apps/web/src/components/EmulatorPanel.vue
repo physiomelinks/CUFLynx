@@ -6,6 +6,7 @@ import Checkbox from 'primevue/checkbox'
 import EmulatorBundleDialog from './EmulatorBundleDialog.vue'
 import EmulatorSettingsForm from './EmulatorSettingsForm.vue'
 import { EXTERNAL_PYTHON_INSTALL_URL } from '../lib/examples'
+import { fmtSigFigs } from '../lib/format'
 import RomSection from './RomSection.vue'
 
 /**
@@ -305,7 +306,7 @@ function onRun(coresInvalid, buildSettings, which = null) {
                 <span v-if="f.prediction" class="pred-tag" data-testid="emu-prediction-tag" title="A prediction item's feature (include_prediction_items)">prediction</span>
               </td>
               <td :class="{ bad: f.r2 != null && f.r2 < minR2 }">{{ fmt(f.r2) }}</td>
-              <td>{{ fmt(f.rmse, 3) }}</td>
+              <td>{{ fmtSigFigs(f.rmse) || '—' }}</td>
             </tr>
           </tbody>
         </table>

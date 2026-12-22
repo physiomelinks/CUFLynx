@@ -1219,6 +1219,16 @@ describe('FileImport adopts the .mmt protocol as obs_data (#27)', () => {
     expect(wrapper.vm.notice).toContain('repeats indefinitely')
   })
 
+  it('drops that notice once the user replaces the created obs_data', async () => {
+    const wrapper = await dropMmt()
+    const obs = jsonFile('mine.json', '{"data_items":[{}]}')
+    await wrapper
+      .find('[data-testid="obs-drop"]')
+      .trigger('drop', { dataTransfer: { files: [obs] } })
+    await flushPromises()
+    expect(wrapper.vm.notice).toBe('')
+  })
+
   // The one that matters: a protocol the user wrote must survive.
   it('never overwrites an obs_data the user dropped', async () => {
     uploadCellML.mockResolvedValue({

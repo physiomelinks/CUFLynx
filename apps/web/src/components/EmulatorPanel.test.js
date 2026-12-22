@@ -106,6 +106,12 @@ describe('EmulatorPanel', () => {
     expect(wrapper.find('[data-testid="emu-none"]').exists()).toBe(true)
   })
 
+  it('shows a small RMSE in scientific notation, not as 0.000', () => {
+    const wrapper = mountPanel({
+      metadata: METADATA, features: [{ label: 'x', r2: 1, rmse: 2.1e-7 }] })
+    expect(wrapper.find('[data-testid="emu-summary"]').text()).toContain('2.1e-7')
+  })
+
   it('shows the held-out R2 per feature once one is trained', () => {
     const wrapper = mountPanel({
       metadata: METADATA,
