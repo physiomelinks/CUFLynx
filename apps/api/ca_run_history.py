@@ -53,8 +53,16 @@ def _ca_run_history():
         pass
     try:
         return ca_import("param_id.run_history")
-    except ImportError:
+    except Exception:  # noqa: BLE001 - a broken install must not stop a job from ending
         return None
+
+
+def preload() -> None:
+    """Import now the CA modules that finding a run's directory needs. The first import
+    takes seconds (``paramID`` loads Matplotlib, which builds its font cache on a fresh
+    install), so a job calls this before it takes the lock its status requests wait on."""
+    _ca_run_history()
+    uq_case_method()
 
 
 #: CA's ``paramID.UQ_CASE_METHOD`` and ``MCMC_CHAIN_FILE``, for a CA that predates them.
