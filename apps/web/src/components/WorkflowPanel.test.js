@@ -181,6 +181,21 @@ describe('WorkflowPanel', () => {
     expect(text).toContain('Also changed here since it was sent, and updated: b.json')
   })
 
+  it('names the values changed in PhLynx that a step gives, which are not written (#708)', () => {
+    const held = [{ name: 'C/k', value: '6', units: 'per_s', steps: ['scale-k'] },
+      { name: 'C/q', value: '2', units: '', steps: ['fit', 'set-q'] }]
+    const offered = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json',
+      origin: { path: '/w/sys/wf.json', name: 'wf.json', changed: false, held } }
+    const panel = mountPanel({ described, tabs, offered,
+      updated: { written: ['/w/a.json'], added: [], conflicts: [], held, backup: null } })
+    const text = panel.find('[data-testid="workflow-offered"]').text()
+    expect(text).not.toContain('nothing changed')
+    expect(panel.find('[data-testid="workflow-update-offered"]').exists()).toBe(false)
+    const named = 'C/k = 6 per_s (scale-k); C/q = 2 (fit, set-q). Change it in that step.'
+    expect(text).toContain(named)
+    expect(panel.find('[data-testid="workflow-updated-held"]').text()).toContain(named)
+  })
+
   it('has no header of its own: the Workflow bar names the workflow and is the way out', () => {
     const panel = mountPanel({ described, tabs })
     expect(panel.find('[data-testid="workflow-name"]').exists()).toBe(false)

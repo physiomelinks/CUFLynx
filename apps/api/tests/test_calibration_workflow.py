@@ -2106,6 +2106,13 @@ def test_a_scaled_value_is_not_scaled_again_after_phlynx(client, requires_simula
     assert after == {"A/p": 2.5, "C/k": 1.0}
     assert scaled_k()[1] == pytest.approx(first)
 
+    # one changed there that a step scales is named, not written: the step would scale it again
+    offered = _import(client, _returned_by_phlynx(omex, {("A", "p"): 2.5, ("C", "k"): 6}), work)
+    assert offered["origin"]["changed"] is False
+    (held,) = offered["origin"]["held"]
+    assert (held["name"], float(held["value"]), held["steps"]) == ("C/k", 6.0, ["scale-k"])
+    assert {n: float(r["value"]) for n, r in _rows(params).items()} == after
+
 
 @pytest.mark.slow
 def test_an_exported_workflow_records_the_defaults_phlynx_fills_in(
