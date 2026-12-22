@@ -39,6 +39,7 @@ their errors and solver warnings (#465), only while there is any.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import warnings
@@ -350,6 +351,18 @@ def _strings(obj, seen: set | None = None):
         yield from _strings(item, seen)
 
 
+_WARNINGS_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _ca_warnings(action: str):
+    """``warnings.catch_warnings`` with CA's UserWarnings set to ``action``, for one request at a
+    time: it swaps process-wide state, so two at once would record each other's warnings."""
+    with _WARNINGS_LOCK, warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter(action, UserWarning)
+        yield caught
+
+
 def _ca_call(name: str, *args, **kwargs):
     """Call a CA workflow function, turning CA's refusal into a WorkflowError.
 
@@ -609,8 +622,7 @@ class WorkflowManager:
         try:
             # CA's warnings about the workflow itself (two steps calibrating one parameter of
             # the target, the later replacing the earlier) are shown as problems in the view
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always", UserWarning)
+            with _ca_warnings("always") as caught:
                 out["plan"] = _ca_call("plan_workflow", path, libs)
             problems = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
             # two steps giving one parameter to the target, neither taking from the other: CA
@@ -722,8 +734,7 @@ class WorkflowManager:
     def _module_model(self, view: str, model: dict, work_dir: str) -> dict:
         """A library module's tab: the module alone, generated as CA generates a step's library
         model, with the workflow's libraries and settings, and no obs_data or params_for_id."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
+        with _ca_warnings("ignore"):
             resolved = _ca_call("resolve_workflow",
                                 _ca_call("load_workflow", self.path, self.module_library_dirs))
         settings = self._read_raw().get("settings") or {}
@@ -852,9 +863,8 @@ class WorkflowManager:
             path, libs = self.path, self.module_library_dirs
         if path is None:
             raise WorkflowError("no workflow is open")
-        with warnings.catch_warnings():
-            # the view shows CA's warnings about the workflow already (describe's problems)
-            warnings.simplefilter("ignore", UserWarning)
+        # the view shows CA's warnings about the workflow already (describe's problems)
+        with _ca_warnings("ignore"):
             resolved = _ca_call("resolve_workflow", _ca_call("load_workflow", path, libs))
         if getattr(resolved.target, "kind", None) != "array":
             return []

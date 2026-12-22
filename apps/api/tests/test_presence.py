@@ -89,7 +89,7 @@ def test_a_tab_that_vanishes_silently_goes_stale(p, clock):
 
 def test_routes_feed_the_shared_tracker(monkeypatch, p):
     monkeypatch.setattr(main, "presence", p)
-    client = TestClient(main.app)
+    client = TestClient(main.app, base_url="http://localhost")
     assert client.post("/api/presence/beat", params={"client": "x"}).status_code == 200
     assert p._seen.keys() == {"x"}
     assert client.post("/api/presence/leave", params={"client": "x"}).status_code == 200
