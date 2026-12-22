@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 
 import params_json
 import phlynx_components
+import user_funcs
 
 #: The components a model without PhLynx ids puts its constants in. When a
 #: params_for_id row's ``vessel/param`` name doesn't exist directly (flat models
@@ -306,12 +307,15 @@ class ParamEntry:
     # The slider then carries the dimensionless θ, not a model value.
     modifies: list[str] | None = None
     operation: str | None = None
-    # Per-target model default, keyed by qname -- the baselineᵢ of θ·baselineᵢ.
-    # Only resolvable targets appear; index alignment is preserved by iterating
+    # Per-target model default, keyed by qname. Only resolvable targets appear; index alignment is preserved by iterating
     # `qnames`. None for free entries.
     baselines: dict | None = None
-    # The θ at which every target sits at its baseline (1.0 for scale); what a
-    # fresh modifier slider is set to. None for free entries.
+    # ``{qname: [a, b]}``: the target's value is ``a·θ + b`` (``[baseline, 0]`` for scale).
+    # A target whose value cannot be worked out is absent. None for free entries.
+    affine: dict | None = None
+    # The θ at which the targets sit at their baselines (1.0 for scale; the first
+    # target's otherwise, as CA's nominal θ); what a fresh modifier slider is set to.
+    # None for free entries.
     identity: float | None = None
     # The model constants this modifier's function declares as inputs, as the
     # entry names them: ``{input_name: qname}`` or ``{input_name: [qnames]}``
@@ -346,6 +350,7 @@ class ParamEntry:
             "modifies": list(self.modifies) if self.modifies else None,
             "operation": self.operation,
             "baselines": dict(self.baselines) if self.baselines else None,
+            "affine": dict(self.affine) if self.affine else None,
             "identity": self.identity,
             "inputs": dict(self.inputs) if self.inputs else None,
         }
@@ -355,8 +360,11 @@ def parse_params_for_id(
     data: bytes | str | dict,
     initial_values: dict[str, float] | None = None,
     component_ids: dict[str, str | None] | None = None,
+    funcs_dir: str | None = None,
 ) -> list[ParamEntry]:
     """Parse a params_for_id document into a list of slider entries.
+
+    ``funcs_dir`` is the working dir holding the user's own modifier functions.
 
     Accepts the canonical JSON form (:mod:`params_json`) or a legacy CSV. **A CSV
     is converted to that JSON first**, so there is a single code path after the
@@ -369,7 +377,7 @@ def parse_params_for_id(
     """
     try:
         if isinstance(data, (dict, list)) or params_json.looks_like_json(data):
-            doc = params_json.load_doc(data)
+            doc = params_json.load_doc(data, user_funcs.external_path("modifier", funcs_dir))
         else:
             doc = params_json.csv_to_json(data)
     except params_json.ParamsJsonError as exc:
@@ -377,7 +385,7 @@ def parse_params_for_id(
         # cannot import this one without a cycle, so it is translated here.
         raise ParamsForIdError(str(exc)) from exc
 
-    return _entries_from_doc(doc, initial_values, component_ids)
+    return _entries_from_doc(doc, initial_values, component_ids, funcs_dir)
 
 
 def drop_missing_targets(
@@ -463,7 +471,7 @@ def _text(item: dict, key: str) -> str | None:
     return text or None
 
 
-def _modifier_operation_meta(operation: str | None) -> tuple[str, dict]:
+def _modifier_operation_meta(operation: str | None, funcs_dir: str | None = None) -> tuple[str, dict]:
     """The resolved operation name and its vocabulary entry.
 
     The vocabulary is CA's ``PARAM_MODIFIERS`` (introspected by
@@ -472,12 +480,35 @@ def _modifier_operation_meta(operation: str | None) -> tuple[str, dict]:
     """
     from solver_options import get_param_modifier_operations  # noqa: PLC0415
 
-    vocab = get_param_modifier_operations()
+    vocab = get_param_modifier_operations(output_dir=funcs_dir)
     op = operation or vocab.get("default") or "scale"
     for meta in vocab.get("operations") or []:
         if meta.get("value") == op:
             return op, meta
     return op, {}
+
+
+def _modifier_affine(op: str, meta: dict, baselines: dict, inputs: dict | None,
+                     value_of, funcs_dir: str | None) -> dict:
+    """``{target: [a, b]}`` with the target's value ``a·θ + b``, from CA's own probe of the
+    modifier function. ``value_of(qname)`` is a model default. Raises when an input is not in
+    the model or the function fails or is not affine."""
+    if op == "scale" and not meta.get("user_defined"):
+        return {t: [b, 0.0] for t, b in baselines.items()}
+    from ca_imports import ca_from  # noqa: PLC0415
+
+    probe_affine = ca_from("param_id.modifier_funcs", "probe_affine")
+
+    def default(qname: str) -> float:
+        value = value_of(qname)
+        if value is None:
+            raise ValueError(f"the model has no variable {qname}")
+        return value
+
+    resolved = {name: [default(q) for q in names] if isinstance(names, list) else default(names)
+                for name, names in (inputs or {}).items()}
+    fn = user_funcs.modifier_funcs(user_funcs.external_path("modifier", funcs_dir))[op]
+    return {t: list(probe_affine(fn, b, resolved, op)) for t, b in baselines.items()}
 
 
 def _modifier_entry(
@@ -496,16 +527,17 @@ def _modifier_entry(
     initial_values: dict[str, float],
     gen_index: dict,
     inputs: dict | None = None,
+    funcs_dir: str | None = None,
 ) -> ParamEntry:
-    """A modifier entry: the slider carries θ, targets get θ·baselineᵢ.
+    """A modifier entry: the slider carries θ, targets get aᵢ·θ + bᵢ (θ·baselineᵢ for scale).
 
     Baselines are the model's pristine defaults, resolved once here for the
     live tier (CA resolves its own copy against the sim helper for analysis
     runs -- same source values, per the modifier design). ``initial_value`` is
-    the operation's *identity* (1.0 for scale), never a model value: a fresh
-    modifier slider must start where every target sits at its baseline.
+    the θ at which the targets sit at their baselines (1.0 for scale): a fresh
+    modifier slider must start at the model as it is.
     """
-    op, meta = _modifier_operation_meta(operation)
+    op, meta = _modifier_operation_meta(operation, funcs_dir)
     if not meta:
         raise ParamsForIdError(
             f"row {idx} ({label}): unknown modifier operation '{op}'; the "
@@ -550,7 +582,21 @@ def _modifier_entry(
             f"modifier cannot move a zero baseline."
         )
 
+    affine: dict = {}
+    if baselines:
+        try:
+            affine = _modifier_affine(
+                op, meta, baselines, inputs,
+                lambda q: _resolve_initial_value(*q.rpartition("/")[::2], initial_values, gen_index),
+                funcs_dir)
+        except Exception as exc:  # noqa: BLE001 - a user's function may raise anything
+            warnings.append(f"modifier '{label}': its slider does not change the live "
+                            f"simulation, because {op} could not be worked out ({exc}).")
+
     identity = meta.get("identity")
+    if identity is None and modifies[0] in affine:
+        a, b = affine[modifies[0]]
+        identity = (baselines[modifies[0]] - b) / a if a else None
     return ParamEntry(
         qname=modifies[0],
         qnames=list(modifies),
@@ -568,6 +614,7 @@ def _modifier_entry(
         modifies=list(modifies),
         operation=op,
         baselines=baselines,
+        affine=affine,
         identity=identity,
         inputs=dict(inputs) if inputs else None,
     )
@@ -577,6 +624,7 @@ def _entries_from_doc(
     doc: dict,
     initial_values: dict[str, float] | None = None,
     component_ids: dict[str, str | None] | None = None,
+    funcs_dir: str | None = None,
 ) -> list[ParamEntry]:
     """Slider entries from the canonical JSON form.
 
@@ -653,7 +701,7 @@ def _entries_from_doc(
                     idx, label, modifies, operation, pmin, pmax, unbounded,
                     name_for_plotting, param_type, comment, prior,
                     dict(prior_params), initial_values, gen_index,
-                    inputs=item.get("inputs") or None,
+                    inputs=item.get("inputs") or None, funcs_dir=funcs_dir,
                 )
             )
             continue

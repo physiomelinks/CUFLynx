@@ -82,7 +82,7 @@ def looks_like_json(data: bytes | str) -> bool:
     return data.lstrip()[:1] in ("{", "[")
 
 
-def load_doc(data: bytes | str | dict) -> dict:
+def load_doc(data: bytes | str | dict, modifiers_path: str | None = None) -> dict:
     """Parse and normalise a params_for_id JSON payload.
 
     Validation and defaults-folding are **CA's** whenever it is importable
@@ -90,7 +90,8 @@ def load_doc(data: bytes | str | dict) -> dict:
     targets-XOR-modifies and the modifier relationship rules, with CA's own
     wording -- the same verdict a calibration would give later. Without CA the
     local fold runs with the minimal structural checks the sliders need;
-    everything deeper re-runs at calibration time anyway.
+    everything deeper re-runs at calibration time anyway. ``modifiers_path`` is the
+    user's own modifier functions file, whose names are accepted beside CA's.
     """
     if isinstance(data, (dict, list)):
         doc = data
@@ -123,10 +124,22 @@ def load_doc(data: bytes | str | dict) -> dict:
     version = doc.get("version", SCHEMA_VERSION)
     resolve = _ca_doc_resolver()
     if resolve is not None and params:
+        own = {}
+        unread = ""
+        if modifiers_path:
+            import user_funcs  # noqa: PLC0415
+
+            try:
+                own = {"modifier_funcs": user_funcs.modifier_funcs(modifiers_path)}
+            except Exception as exc:  # noqa: BLE001 - a user's file may raise anything
+                # Only a document that CA refuses without the file needs it.
+                unread = (f" The modifier functions in {modifiers_path} could not be read: "
+                          f"{type(exc).__name__}: {exc}")
         try:
-            resolved = resolve({"version": version, "defaults": defaults, "params": params})
+            resolved = resolve({"version": version, "defaults": defaults, "params": params},
+                               **own)
         except ValueError as exc:
-            raise ParamsJsonError(str(exc)) from exc
+            raise ParamsJsonError(f"{exc}{unread}") from exc
         return {"version": version, "defaults": defaults, "params": resolved}
 
     return {

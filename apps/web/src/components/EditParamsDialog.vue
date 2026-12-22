@@ -716,7 +716,9 @@ async function onSave() {
           data-testid="ep-modifier-targets"
         >
           <p class="ep-group-hint">
-            θ multiplies each target's model default (θ = {{ row.initial_value ?? 1 }} leaves
+            {{ (row.operation ?? 'scale') === 'scale'
+              ? "θ multiplies each target's model default"
+              : `${row.operation} sets each target from θ` }} (θ = {{ row.initial_value ?? 1 }} leaves
             them at their baselines). Bounds above are θ's, not a target's.
           </p>
           <div class="ep-group-list">

@@ -66,6 +66,7 @@ def test_it_prices_itself():
 _MOD = {
     "name": "C_scale", "anchor": "m/p", "targets": ["m/p", "m/q"],
     "operation": "scale", "baselines": {"m/p": 2.0, "m/q": 4.0},
+    "affine": {"m/p": [2.0, 0.0], "m/q": [4.0, 0.0]},
     "value": 1.0, "bounds": [0.5, 2.0],
 }
 
@@ -149,6 +150,23 @@ class _FakePid:
             "name": "C_scale", "operation": "scale",
             "targets": ["m/p", "m/q"], "baselines": baselines,
         }]}
+
+
+def test_a_modifier_that_is_not_a_scale_is_differenced_by_its_own_values():
+    points = []
+
+    def cost_at(params):
+        points.append(dict(params))
+        return _cost(sum(params.values()))
+
+    mod = {"name": "r", "anchor": "m/p", "targets": ["m/p"], "operation": "remainder",
+           "affine": {"m/p": [1.0, -2.0]}, "value": 6.0, "bounds": [1.0, 20.0]}
+    cost_sensitivity.evaluate({"m/p": 4.0}, cost_at, modifiers=[mod], rel_step=0.01)
+    assert sorted(p["m/p"] for p in points) == pytest.approx([3.94, 4.0, 4.06])
+    with pytest.raises(cost_gradient_mod.GradientUnavailable, match="not a scale"):
+        cost_gradient_mod.evaluate(model_path="m", model_type="cellml_only", solver_info={},
+                                   dt=0.1, obs_data={}, params={"m/p": 4.0}, modifiers=[mod],
+                                   sim_time=1.0, pre_time=0.0)
 
 
 def test_baselines_that_disagree_with_the_model_fall_back_rather_than_differ():
@@ -557,6 +575,10 @@ def test_the_modifier_gradient_is_analytic_and_agrees_with_differencing(
         "baselines": {
             "Lotka_Volterra_module/alpha": alpha,
             "Lotka_Volterra_module/beta": beta,
+        },
+        "affine": {
+            "Lotka_Volterra_module/alpha": [alpha, 0.0],
+            "Lotka_Volterra_module/beta": [beta, 0.0],
         },
         "value": 1.0,
         "bounds": [0.5, 2.0],
