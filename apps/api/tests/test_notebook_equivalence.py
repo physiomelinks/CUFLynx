@@ -11,9 +11,9 @@ inputs and solver settings, all of them must agree to the last bit or close to i
 - the best-fit parameters exactly (the seeded GA visits the same points);
 - the best cost, the best-fit traces and the Sobol outputs and indices within
   ``REL_TOL`` relative;
-- the calibrated CellML's parameter values: CUFLynx's ``calibrated_cellml`` against CA's
-  ``write_calibrated_model`` (the values, not the bytes: the two writers serialise
-  differently).
+- the calibrated CellML's parameter values: CUFLynx's save (``substitute_values`` on the
+  uploaded flat model) against CA's ``write_calibrated_model`` (the values, not the bytes:
+  ``write_calibrated_model`` flattens the model first).
 
 Every route is given the solver settings explicitly (``MaximumStep``, ``rtol``, ``atol``
 and ``dt``), so a difference in the routes' *defaults* cannot hide a difference in what
@@ -430,7 +430,7 @@ def test_cuflynx_sobol_matches_the_notebook(routes):
 
 
 def test_calibrated_cellml_values_match_cas_writer(routes):
-    """CUFLynx's calibrated_cellml and CA's write_calibrated_model write the same values:
+    """CUFLynx's calibrated-model save and CA's write_calibrated_model write the same values:
     the best fit into the calibrated parameters, and every other constant unchanged."""
     nb, cuf = routes["notebook"], routes["cuflynx"]
     if nb["calibrated_model"] is None:

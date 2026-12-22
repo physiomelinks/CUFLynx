@@ -34,14 +34,33 @@ LV = "Lotka_Volterra_module"
 QNAMES = [f"{LV}/{p}" for p in ("alpha", "beta", "delta", "gamma")]
 
 
-def _setup(client, work: Path) -> str:
-    model_id = upload_model(client, LV_MODEL_PATH)["model_id"]
+def _well_posed_obs() -> dict:
+    """The mean x and y over 2 s at the model's own values, beta = 0.2 and gamma = 3.
+
+    libcuflynx refuses a Laplace approximation where the cost is not a minimum. With these
+    two observables the cost curves upwards everywhere within 25% of those values, so the
+    approximation exists wherever the short, unseeded GA stops."""
     obs = json.loads(LV_OBS_DATA_PATH.read_text())
+    obs["protocol_info"]["sim_times"] = [[2]]
+    for item, var, value in zip(obs["data_items"], "xy", (16.73, 23.48)):
+        item.update(data_item_name=f"{var}_mean", trace_name_for_plotting=f"{var}_{{mean}}",
+                    operation="mean", value=value, std=0.05 * value)
+    return obs
+
+
+WELL_POSED_PARAMS = f"""vessel_name, param_name, min, max, name_for_plotting, prior
+{LV}, beta, 0.15, 0.25, \\beta, uniform
+{LV}, gamma, 2.25, 3.75, \\gamma, uniform
+"""
+
+
+def _setup(client, work: Path, obs: dict | None = None, params_csv: str | None = None) -> str:
+    model_id = upload_model(client, LV_MODEL_PATH)["model_id"]
+    obs = obs or json.loads(LV_OBS_DATA_PATH.read_text())
     r = client.post("/api/obs_data/upload", json={"model_id": model_id, "obs_data": obs})
     assert r.status_code == 200, r.text
-    with open(LV_PARAMS_CSV_PATH, "rb") as fh:
-        r = client.post(f"/api/params_for_id/upload?model_id={model_id}",
-                        files={"file": (LV_PARAMS_CSV_PATH.name, fh, "text/csv")})
+    r = client.post(f"/api/params_for_id/upload?model_id={model_id}", files={"file": (
+        LV_PARAMS_CSV_PATH.name, params_csv or LV_PARAMS_CSV_PATH.read_text(), "text/csv")})
     assert r.status_code == 200, r.text
     return model_id
 
@@ -78,16 +97,17 @@ def _steps(work: Path) -> list[dict]:
 def test_every_run_is_a_step_of_one_study_workflow(client, requires_simulation,
                                                    study_workflow_on, tmp_path):
     work = tmp_path / "study"
-    model_id = _setup(client, work)
+    model_id = _setup(client, work, _well_posed_obs(), WELL_POSED_PARAMS)
+    qnames = [f"{LV}/beta", f"{LV}/gamma"]
     common = {"config_outputs_dir": str(work), "dt": 0.01}
-    sliders = {q: v for q, v in zip(QNAMES, (2.0, 0.4, 0.3, 1.5))}
+    sliders = {q: v for q, v in zip(qnames, (0.22, 2.7))}
 
     # 1. a calibration from the slider values: a set step, then the calibration from it
     cal, lines = _run(client, "calibration", {
         "model_id": model_id, "current_params": sliders,
         "settings": {**common, "param_id_method": "genetic_algorithm", "start_from": "current",
                      "num_calls_to_function": 30, "DEBUG": True}})
-    assert set(cal["best_params"]) == set(QNAMES)
+    assert set(cal["best_params"]) == set(qnames)
     assert all(math.isfinite(v) for v in cal["best_params"].values())
     assert cal["study_step"]["step"] == "calibration-1"
     assert cal["percent_error"] and cal["error_labels"], "\n".join(lines[-40:])
@@ -158,8 +178,8 @@ def test_every_run_is_a_step_of_one_study_workflow(client, requires_simulation,
     svg = (run / "provenance.svg").read_text()
     assert "sliders-1" in svg and "calibration-1" in svg
     # the calibrated values are in the diagram
-    alpha = cal["best_params"][f"{LV}/alpha"]
-    assert f"{alpha:.3g}" in svg or f"{alpha:.4g}" in svg
+    beta = cal["best_params"][f"{LV}/beta"]
+    assert f"{beta:.3g}" in svg or f"{beta:.4g}" in svg
 
     # the Workflow tab has the study workflow open, with every step done
     described = client.get("/api/workflow").json()
