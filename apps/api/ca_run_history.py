@@ -297,6 +297,25 @@ def modifiers(output_dir: str) -> list:
     return out
 
 
+def physical_params(best: dict, mods: list | None) -> dict:
+    """``best`` (raw slot values, :func:`best_param_values`) as the model's own values: each
+    modifier's targets hold theta times their baseline (``expandBestFitParams`` in the
+    frontend). A target with no resolved baseline is left out rather than given theta."""
+    out = dict(best)
+    for mod in mods or []:
+        theta = best.get(mod.get("anchor"))
+        if theta is None:
+            continue
+        targets = mod.get("targets") or []
+        baselines = mod.get("baselines") or [None] * len(targets)
+        for target, baseline in zip(targets, baselines):
+            if baseline is None:
+                out.pop(target, None)
+            else:
+                out[target] = theta * baseline
+    return out
+
+
 def finite_or_none(values) -> list:
     """``values`` flattened to floats, with ``None`` for each NaN or infinite entry.
 
