@@ -8,6 +8,7 @@
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { computed, ref, watch } from 'vue'
+import { useLate } from '../lib/late'
 import ParamSearch from './ParamSearch.vue'
 import { matchesSearch } from '../lib/paramSearch'
 
@@ -32,6 +33,7 @@ const kept = ref([])
 const reason = ref('')
 const why = ref('')
 const saving = ref(false)
+const showSaving = useLate(saving)
 const search = ref('')
 // the candidates the search box shows; a ticked one hidden by it stays ticked
 const shown = computed(() => candidates.value.filter((c) => matchesSearch(search.value, c.name)))
@@ -107,11 +109,11 @@ async function onSave(calibrate = false) {
       <Button label="Cancel" text @click="emit('close')" />
       <Button :label="draft ? 'Make the step' : 'Save'" icon="pi pi-check" outlined
               data-testid="workflow-choose-params-save"
-              :disabled="!ready || saving || busy" :loading="saving" @click="onSave()" />
+              :disabled="!ready || saving || busy" :loading="showSaving" @click="onSave()" />
       <Button :label="draft ? 'Make the step and calibrate' : 'Save and calibrate'"
               icon="pi pi-arrow-right" data-testid="workflow-choose-params-calibrate"
               title="Then a calibration box right of it, fitting only these, opened in the Calibration tab"
-              :disabled="!ready || saving || busy" :loading="saving" @click="onSave(true)" />
+              :disabled="!ready || saving || busy" :loading="showSaving" @click="onSave(true)" />
     </template>
   </Dialog>
 </template>

@@ -172,7 +172,7 @@ onBeforeUnmount(() => clearTimeout(timer))
   <div class="rom-section" data-testid="rom-section">
     <h3 class="section-title" data-testid="surrogate-rom-heading">Reduced-order model (ROM)</h3>
 
-    <p v-if="availability === null" class="hint" data-testid="rom-asking">Checking for reduced-order models…</p>
+    <p v-if="availability === null" class="hint late-loader" data-testid="rom-asking">Checking for reduced-order models…</p>
 
     <div v-else-if="!availability.available" class="rom-unavailable" data-testid="rom-unavailable">
       <p class="hint" data-testid="rom-unavailable-reason">{{ availability.reason || availabilityError }}</p>

@@ -554,7 +554,7 @@ function splitName(qname) {
     </template>
 
     <template v-else-if="edge">
-      <p v-if="loading" class="ed-hint">Reading the run…</p>
+      <p v-if="loading" class="ed-hint late-loader">Reading the run…</p>
       <p v-if="error" class="ed-error">{{ error }}</p>
       <WorkflowEdgeBody v-if="detail" :edge="edge" :detail="detail" />
     </template>

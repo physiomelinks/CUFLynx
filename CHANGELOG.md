@@ -14,11 +14,14 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 
 ### Calibration workflows and the Workflow view
 - A new working dir asks before closing a workflow the user opened elsewhere (or with no working dir): **Bring it into <dir>** copies it, with the files beside it, into that working dir and reopens it there, so its runs go there; **Close it** closes it and opens the folder's own workflow, if any. Earlier results stay where they are. (#689)
+- **Bring it into <dir>** brings the files beside the workflow even when it runs beside them, leaving only its results behind, and paths to files outside its folder still find them; it copied the workflow alone, so its model was "does not exist".
+- After a page refresh, a new working dir closes a workflow left open from before it without asking, unless it has been used since or was opened with no working dir.
 - Saving a step's obs_data or params_for_id in the editor re-reads the open workflow, so the Workflow view shows the step stale straight away instead of keeping its tick. (#686)
 - A step box says when a later step replaces a value it calibrates, sets or combines (`↻ n replaced later`), and when it and a step it takes from, or that takes from it, run with different values of a parameter (`≠ n values differ`); the tooltip names each parameter. Needs libcuflynx's `overwritten_by` / `value_differences` in the plan (CA #803).
 - The Workflow tab opens, runs and steps through a calibration workflow, from submodules to the supermodule. (#369)
 - Every calibration, sensitivity analysis and UQ run is a step of one growing workflow per working dir, with CA's provenance diagram shown as the workflow grows. (#414)
 - The Workflow view is an editable diagram of the study workflow; a run from a panel changes its step, and New step or New workflow adds one. (#417)
+- Clicking the dashed New step box on the workflow opens the choice of step, as the New step button does; with no model to choose, that choice says to open a workflow or import a model.
 - Workflow steps and targets can be external Python models, with step results and provenance shown. (#413)
 - Calibration workflows can use CellML models, `start_from`, UQ steps and per-step error vectors. (#414)
 - The LaTeX symbols dialog in the Variables panel edits a model's variable mapping for the generated methods text. (#370)
@@ -31,6 +34,8 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - When a workflow run finishes steps, the open tab is read again, so the line above the chart no longer says they are not yet calibrated. (#598)
 - The Workflow bar's **Step view**, beside the Workflow crumb at the chart, minimises the chart into the step view (the step last clicked or open, else the first); **New workflow** sits at the chart's bottom right. **Exit workflows** is gone: a loaded workflow is not closed from the bar.
 - Moving from step to step no longer shakes the screen: while the next step loads, the sliders and Imports keep their place (dimmed), a step that has run shows its saved-results note at once instead of flashing the last plots, and the loading note sits on the Imports heading line.
+- Going back to a step whose Output plots are kept no longer flashes its saved-results note: the plots on screen stay until its own replace them, and the top bar no longer shifts for a "Load an obs_data" message while a step loads.
+- A loader (a spinner, "Loading…", "Simulating…", a dimmed panel) appears only once the work has taken 0.2 s; quicker work shows none.
 - Workflows' **Open file…** opens the file browser straight away, in the working dir, with a box to type or paste a path (a folder opens, a file is opened).
 - A step opened on its saved results keeps the Output plots its Simulate drew: opened again at the same values, it shows them with no new run (the last few steps are kept, without copying their arrays).
 - In a step's set-up dialog, a missing obs_data or params_for_id offers **Create** (the same editor, starting empty) in place of a greyed **Edit**; once the step has the file it reads Edit again.
@@ -51,6 +56,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A nightly and on-demand round trip against PhLynx checks the exchange in both directions. (#427)
 
 ### Studies and working directories
+- The folder button beside the CellML box opens CUFLynx's own file browser in the working dir (the home folder when there is none), and picks one model file or a whole model folder; it opened the browser's folder picker, wherever that was last.
 - A calibration run saves no figures in the working dir, only its data: the app draws the fits itself, and a study of many runs held thousands of image files. Needs a libcuflynx with `run_calibration_workflow(trace_plots=)`.
 - The Working dir holds every input and output of a study; each input version is stored under a dated folder and `inputs/index.json` lists them. (#397)
 - A study opens from libcuflynx's study manifest, which the OMEX also carries. (#385)

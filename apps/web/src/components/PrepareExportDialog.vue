@@ -8,6 +8,7 @@
  * inside a workflow run goes with it, so it can be chosen only while that run is kept.
  */
 import { computed, ref, watch } from 'vue'
+import { useLate } from '../lib/late'
 import Button from 'primevue/button'
 import Checkbox from 'primevue/checkbox'
 import Dialog from 'primevue/dialog'
@@ -37,6 +38,7 @@ const CONTENTS = [
 const doomed = ref(null)
 const loading = ref(false)
 const working = ref(false)
+const showWorking = useLate(working)
 const error = ref('')
 const done = ref(null)
 const revealNote = ref('')
@@ -258,7 +260,7 @@ watch(keep, preview)
           :label="deletes ? 'Delete and zip' : 'Zip'"
           :severity="deletes ? 'danger' : undefined"
           size="small"
-          :loading="working"
+          :loading="showWorking"
           :disabled="!plan || working || busy.length > 0 || !zipPath"
           data-testid="prepare-export-confirm"
           @click="prepare"

@@ -253,7 +253,12 @@ describe('WorkflowView: New workflow (#479)', () => {
     })
     expect(v.find('[data-testid="workflow-new-step"]').attributes('disabled')).toBeUndefined()
     expect(v.find('[data-run-blocked]').attributes('data-run-blocked')).toBe('true')
-    await v.find('[data-testid="workflow-new-step"]').trigger('click')
+    // the dashed New step box on the chart opens the box menu, as the button does
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('choose-step')
+    await v.vm.$nextTick()
+    expect(v.findComponent({ name: 'WorkflowStepPrep' }).exists()).toBe(true)
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('choose-step')
+    await v.vm.$nextTick()
     // the box menu offers the study's model, not the models of the workflow that is open
     const prep = v.findComponent({ name: 'WorkflowStepPrep' })
     expect(prep.exists()).toBe(true)

@@ -777,7 +777,7 @@ function onBrowsed(path) {
             </div>
               <div v-if="previews[d.case_name]" class="obsx-preview"
                    data-testid="obsx-preview-panel">
-                <span v-if="previews[d.case_name].loading">Drawing…</span>
+                <span v-if="previews[d.case_name].loading" class="late-loader">Drawing…</span>
                 <Message v-else-if="previews[d.case_name].error" severity="error"
                          :closable="false">{{ previews[d.case_name].error }}</Message>
                 <template v-else>

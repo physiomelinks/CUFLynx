@@ -9,6 +9,7 @@
  * panel only shows what the server reports from CA.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useLate } from '../lib/late'
 import { KIND_WORDS, SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { errorMessage, workflowExportUrl } from '../lib/api'
 import Button from 'primevue/button'
@@ -214,6 +215,7 @@ onBeforeUnmount(() => descObserver?.disconnect())
 const descDraft = ref(null)
 const descError = ref('')
 const descSaving = ref(false)
+const showDescSaving = useLate(descSaving)
 const canEditDescription = computed(() => !!props.saveDescription && !running.value && !props.busy)
 function editDescription() {
   descDraft.value = description.value
@@ -612,8 +614,8 @@ const progressText = computed(() => {
             label="Save"
             size="small"
             outlined
-            :loading="descSaving"
-            :disabled="!canEditDescription"
+            :loading="showDescSaving"
+            :disabled="!canEditDescription || descSaving"
             data-testid="workflow-description-save"
             @click="saveDescriptionDraft"
           />

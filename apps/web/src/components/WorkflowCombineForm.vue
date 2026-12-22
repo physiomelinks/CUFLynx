@@ -9,6 +9,7 @@
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { computed, ref, watch } from 'vue'
+import { useLate } from '../lib/late'
 
 const props = defineProps({
   // The action box being set up, or null.
@@ -32,6 +33,7 @@ const METHODS = [
 const method = ref('best_fit')
 const why = ref('')
 const saving = ref(false)
+const showSaving = useLate(saving)
 const enough = computed(() => props.inputs.length >= 2)
 
 watch(() => props.draft, () => {
@@ -77,7 +79,7 @@ async function onSave() {
     <template #footer>
       <Button label="Cancel" text @click="emit('close')" />
       <Button label="Make the step" icon="pi pi-check" data-testid="workflow-combine-save"
-              :disabled="!enough || saving || busy" :loading="saving" @click="onSave" />
+              :disabled="!enough || saving || busy" :loading="showSaving" @click="onSave" />
     </template>
   </Dialog>
 </template>
