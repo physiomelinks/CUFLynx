@@ -53,7 +53,7 @@ describe('expandBestFitParams (#208)', () => {
     const s = useSliders()
     s.addSlider('a/C', {
       min: 0.5, max: 2, value: 1, kind: 'modifier',
-      qnames: ['a/C', 'b/C'], baselines: { 'a/C': 2, 'b/C': 4 },
+      qnames: ['a/C', 'b/C'], affine: { 'a/C': [2, 0], 'b/C': [4, 0] },
     })
     const spec = { min: 0.5, max: 2, qnames: ['a/C', 'b/C'], primary: 'a/C', kind: 'modifier' }
     applyBestParams(s, { 'a/C': spec, 'b/C': spec }, { 'a/C': 1.5, 'b/C': 1.5 })

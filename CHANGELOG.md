@@ -95,6 +95,7 @@ Requires libcuflynx 0.8.1 (libCellML 0.7.2 or later).
 - `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
+- A modifier that is not a scale (a remainder, or a modifier function of your own) gives the live simulation, the cost sensitivity and Send to PhLynx its own values; every modifier was treated as a scale. Its slider starts at the model's value, and a modifier function saved in the working dir is accepted in a params_for_id.
 - The Analysis tab's calibration best fit shows CA's best cost, not the last one in the cost history, which can be higher.
 - An operation in an Analysis label (`max_minus_min`) is plain text, not subscripts, and the sensitivity heatmap's headers wrap instead of being cut off.
 - The Surrogate tab shows a small RMSE in scientific notation, not as 0.000; the Laplace table fits its panel and shows no relative Std where there is no Std.

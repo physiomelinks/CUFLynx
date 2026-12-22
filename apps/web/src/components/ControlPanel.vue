@@ -96,10 +96,13 @@ function groupTitle(s) {
   const members = s.qnames?.length ? s.qnames : [s.qname]
   if (s.kind === 'modifier') {
     const lines = members.map((q) => {
-      const b = s.baselines?.[q]
-      return b == null ? `${q} (no model default)` : `${q} = θ × ${b}`
+      const ab = s.affine?.[q]
+      if (!ab) return `${q} (not set by this slider)`
+      return ab[1] ? `${q} = θ × ${ab[0]} ${ab[1] < 0 ? '−' : '+'} ${Math.abs(ab[1])}` : `${q} = θ × ${ab[0]}`
     })
-    return `θ multiplies each target's model default:\n${lines.join('\n')}`
+    return (s.operation ?? 'scale') === 'scale'
+      ? `θ multiplies each target's model default:\n${lines.join('\n')}`
+      : `${s.operation} sets each target from θ:\n${lines.join('\n')}`
   }
   if (members.length === 1) return members[0]
   return `One parameter in ${members.length} components:\n${members.join('\n')}`

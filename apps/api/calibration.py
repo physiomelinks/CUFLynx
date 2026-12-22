@@ -343,7 +343,7 @@ def _read_interrupted_best_params(output_dir: str, params_path: str | None) -> d
         from params_for_id import parse_params_for_id  # noqa: E402
 
         vals = np.load(npy).reshape(-1)
-        entries = parse_params_for_id(Path(params_path).read_bytes())
+        entries = parse_params_for_id(Path(params_path).read_bytes(), funcs_dir=output_dir)
         if not entries or len(entries) != len(vals):
             return None
         return {

@@ -42,6 +42,7 @@ export function useParamsForId(slidersStore) {
         kind: isModifier ? 'modifier' : 'free',
         operation: p.operation ?? null,
         baselines: p.baselines ?? null,
+        affine: p.affine ?? null,
       })
       importedKeys.value.push(p.qname)
       const spec = {

@@ -115,6 +115,7 @@ describe('useParamsForId — scale modifier parameters (#208)', () => {
         qname: 'a/C', qnames: ['a/C', 'b/C'], name: 'C_scale',
         modifies: ['a/C', 'b/C'], operation: 'scale',
         baselines: { 'a/C': 2e-8, 'b/C': 4e-8 },
+        affine: { 'a/C': [2e-8, 0], 'b/C': [4e-8, 0] },
         min: 0.5, max: 2.0, initial_value: 1.0, identity: 1.0,
         name_for_plotting: 'C_scale',
       },
@@ -140,6 +141,17 @@ describe('useParamsForId — scale modifier parameters (#208)', () => {
     expect(sliders.paramDict.value['b/C']).toBeCloseTo(6e-8)
   })
 
+  it('paramDict gives a remainder its own value, not θ·baseline', () => {
+    const sliders = useSliders()
+    useParamsForId(sliders).importParams([{
+      ...modifier()[0], operation: 'remainder', affine: { 'a/C': [1, -2], 'b/C': [1, -2] },
+      min: 1, max: 20, initial_value: 6,
+    }])
+    expect(sliders.paramDict.value).toEqual({ 'a/C': 4, 'b/C': 4 })
+    sliders.setValue('a/C', 7)
+    expect(sliders.paramDict.value).toEqual({ 'a/C': 5, 'b/C': 5 })
+  })
+
   it('analysisDict carries θ at the anchor, never a physical value', () => {
     // The θ/anchor contract: calibration start points and SA nominals match by
     // param_names[i][0], which for a modifier IS modifies[0].
@@ -149,10 +161,10 @@ describe('useParamsForId — scale modifier parameters (#208)', () => {
     expect(sliders.analysisDict.value).toEqual({ 'a/C': 1.4 })
   })
 
-  it('a target with no resolved baseline is skipped, not handed θ', () => {
+  it('a target with no coefficients is skipped, not handed θ', () => {
     const sliders = useSliders()
     const entries = modifier()
-    delete entries[0].baselines['b/C']
+    delete entries[0].affine['b/C']
     useParamsForId(sliders).importParams(entries)
     expect(sliders.paramDict.value).toEqual({ 'a/C': 2e-8 })
   })
@@ -165,6 +177,7 @@ describe('useParamsForId — scale modifier parameters (#208)', () => {
       {
         name: 'C_scale', anchor: 'a/C', targets: ['a/C', 'b/C'],
         operation: 'scale', baselines: { 'a/C': 2e-8, 'b/C': 4e-8 },
+        affine: { 'a/C': [2e-8, 0], 'b/C': [4e-8, 0] },
         value: 1.2, bounds: [0.5, 2.0],
       },
     ])

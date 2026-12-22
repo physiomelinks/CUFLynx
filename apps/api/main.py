@@ -1965,7 +1965,8 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
                     f"{'it was' if len(dropped) == 1 else 'they were'} removed from the "
                     "parameters to calibrate.")
         try:
-            entries = parse_params_for_id(blob, record.meta.initial_values, record.meta.component_ids)
+            entries = parse_params_for_id(blob, record.meta.initial_values, record.meta.component_ids,
+                                          record.working_dir)
             record.params_path = _save_params_file(record, blob)
             result["params_for_id"] = {
                 "filename": name,
@@ -3104,7 +3105,7 @@ class CostSensitivityRequest(BaseModel):
     protocol_info: dict | None = None
     config_outputs_dir: str = ""
     # Modifier sliders, differenced in θ: [{name, anchor, targets, operation,
-    # baselines: {qname: baseline}, value: θ, bounds: [θmin, θmax]}]. Their
+    # baselines: {qname: baseline}, affine: {qname: [a, b]}, value: θ, bounds: [θmin, θmax]}]. Their
     # targets are excluded from param_names by the client (and re-excluded by
     # cost_sensitivity.evaluate) -- they are the modifier's to move.
     modifiers: list[dict] | None = None
@@ -4614,12 +4615,14 @@ async def upload_params_for_id(
 
     initial_values: dict[str, float] = {}
     component_ids = None
+    funcs_dir = _working_dir_arg(output_dir)
     if model_id and model_id in _models:
         initial_values = _models[model_id].meta.initial_values
         component_ids = _models[model_id].meta.component_ids
+        funcs_dir = funcs_dir or _models[model_id].working_dir
 
     try:
-        entries = parse_params_for_id(data, initial_values, component_ids)
+        entries = parse_params_for_id(data, initial_values, component_ids, funcs_dir)
     except ParamsForIdError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -4744,7 +4747,8 @@ def _study_running_step() -> str | None:
 
 def _study_entries(record: "_ModelRecord") -> list:
     try:
-        return parse_params_for_id(Path(record.params_path).read_bytes())
+        return parse_params_for_id(Path(record.params_path).read_bytes(),
+                                   funcs_dir=record.working_dir)
     except (OSError, ParamsForIdError):
         return []
 
@@ -6542,7 +6546,8 @@ def workflow_reduction_adopt(req: WorkflowReductionAdoptRequest) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     data = (json.dumps(doc, indent=1) + "\n").encode()
     try:
-        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids)
+        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids,
+                                      record.working_dir)
     except ParamsForIdError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     record.params_path = _save_params_file(record, data)
@@ -8000,7 +8005,8 @@ def _emulator_theta(model_id: str, params: dict, metadata: dict) -> list:
     anchor CUFLynx uses everywhere else for a grouped row.
     """
     record = _get_model(model_id)
-    entries = parse_params_for_id(Path(record.params_path).read_bytes())
+    entries = parse_params_for_id(Path(record.params_path).read_bytes(),
+                                   funcs_dir=record.working_dir)
     theta = []
     for entry in entries:
         value = None
@@ -8231,7 +8237,8 @@ def param_reduction_adopt(req: AdoptReductionRequest) -> dict:
                             detail="this reduction wrote no reduced_params_for_id.json")
     data = Path(path).read_bytes()
     try:
-        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids)
+        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids,
+                                      record.working_dir)
     except ParamsForIdError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     record.params_path = _save_params_file(record, data)

@@ -59,7 +59,9 @@ def test_csv_reads_exactly_as_it_did_before_json(snapshot, requires_params_csv):
     initial_values = INITIAL_VALUES if tag == "with_initials" else None
     entries = parse_params_for_id((RESOURCES / filename).read_bytes(), initial_values)
 
-    assert [e.as_dict() for e in entries] == _goldens()[snapshot]
+    got = [e.as_dict() for e in entries]
+    assert all(e.pop("affine") is None for e in got)  # a modifier's, and a CSV has none
+    assert got == _goldens()[snapshot]
 
 
 def test_every_shipped_fixture_is_covered():
@@ -376,6 +378,7 @@ def test_a_scale_modifier_becomes_one_theta_entry():
     # θ starts at the operation's identity -- never at a model value.
     assert entry.initial_value == 1.0 and entry.identity == 1.0
     assert entry.baselines == {"a/C": 2e-8, "b/C": 4e-8}
+    assert entry.affine == {"a/C": [2e-8, 0.0], "b/C": [4e-8, 0.0]}
     assert (entry.min, entry.max) == (0.5, 2.0)
     assert entry.warning is None
 
@@ -386,6 +389,38 @@ def test_the_operation_key_on_an_entry_is_refused():
                        "operation": "scale", "min": 0.5, "max": 2.0}]}
     with pytest.raises(ParamsForIdError, match="operation"):
         parse_params_for_id(doc, MODEL_VALUES)
+
+
+def _remainder(modifier, subtract):
+    return {"params": [{"name": "r", "modifies": ["a/q"], "modifier": modifier,
+                        "inputs": {"subtract": subtract}, "min": 1.0, "max": 20.0}]}
+
+
+def test_a_remainder_carries_its_own_values_and_starts_at_the_model():
+    """target = θ - sum(subtract), from the model's a/q = 4 and b/q + c/q = 2.5."""
+    pytest.importorskip("libcuflynx")
+    values = {"a/q": 4.0, "b/q": 2.0, "c/q": 0.5}
+    entry = parse_params_for_id(_remainder("remainder", ["b/q", "c/q"]), values)[0]
+    assert entry.affine["a/q"] == pytest.approx([1.0, -2.5])
+    assert entry.initial_value == pytest.approx(6.5)
+    assert entry.warning is None
+
+    entry = parse_params_for_id(_remainder("remainder", ["ghost/q"]), values)[0]
+    assert entry.affine == {}
+    assert "ghost/q" in entry.warning
+
+
+def test_a_users_own_modifier_is_read_from_the_working_dir(tmp_path):
+    pytest.importorskip("libcuflynx")
+    import user_funcs
+
+    source = user_funcs._MODIFIER_TEMPLATES["basic"]
+    user_funcs.save_user_func("modifier", None, source, base_dir=str(tmp_path))
+    doc = {"params": [{"name": "o", "modifies": ["a/C"], "modifier": "my_modifier",
+                       "min": -1.0, "max": 1.0}]}
+    entry = parse_params_for_id(doc, {"a/C": 4.0}, funcs_dir=str(tmp_path))[0]
+    assert entry.affine == {"a/C": [1.0, 4.0]}
+    assert entry.initial_value == 0.0
 
 
 def test_modifier_baselines_keep_file_order():
