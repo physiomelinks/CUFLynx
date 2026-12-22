@@ -202,7 +202,6 @@ class SensitivityManager:
             self._finalize(job, code)
 
     def _finalize(self, job: SensitivityJob, code: int) -> None:
-        ca_run_history.preload()
         with job.lock:
             if job.state == "cancelled":
                 return
