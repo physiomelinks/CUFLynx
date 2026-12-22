@@ -318,7 +318,8 @@ def clear_run_config(config_path: str | None) -> None:
     shutil.rmtree(os.path.dirname(config_path), ignore_errors=True)
 
 
-def _read_interrupted_best_params(output_dir: str, params_path: str | None) -> dict | None:
+def _read_interrupted_best_params(output_dir: str, params_path: str | None,
+                                  funcs_dir: str | None = None) -> dict | None:
     """Best-so-far params of a run that ended early, mapped to ``{qname: value}``.
 
     Reads CA's incrementally-saved ``best_param_vals.npy`` (a bare value array,
@@ -328,6 +329,8 @@ def _read_interrupted_best_params(output_dir: str, params_path: str | None) -> d
     member qname, the same expansion the finished run's results.json gets from CA's
     list-of-lists ``param_names``. Returns None if the file/params are missing or
     the counts don't line up, so a misaligned guess is never returned.
+    ``funcs_dir`` is the working dir holding the user's modifier functions, when it
+    is not ``output_dir`` (a workflow step's results are in the step's own dir).
     Best-effort — never raises.
     """
     if not params_path:
@@ -343,7 +346,8 @@ def _read_interrupted_best_params(output_dir: str, params_path: str | None) -> d
         from params_for_id import parse_params_for_id  # noqa: E402
 
         vals = np.load(npy).reshape(-1)
-        entries = parse_params_for_id(Path(params_path).read_bytes(), funcs_dir=output_dir)
+        entries = parse_params_for_id(Path(params_path).read_bytes(),
+                                      funcs_dir=funcs_dir or output_dir)
         if not entries or len(entries) != len(vals):
             return None
         return {
@@ -934,7 +938,9 @@ class CalibrationManager:
                                          "stopped; restored the one before it")
                 except OSError as exc:
                     job.lines.append(f"warning: could not restore the best so far: {exc}")
-                job.best_params = _read_interrupted_best_params(job.output_dir, job.params_path)
+                job.best_params = _read_interrupted_best_params(
+                    job.output_dir, job.params_path, job.config.get("output_dir"))
+                job.modifiers = ca_run_history.modifiers(job.output_dir)
                 return
             # A non-zero exit *after* the DONE marker is a teardown failure, not
             # a failed run -- see finished_before_exiting.

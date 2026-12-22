@@ -1057,6 +1057,34 @@ def test_cancelled_run_best_is_captured_and_reusable(tmp_path):
     assert mgr.last_completed_best_params("other-model") is None
 
 
+def test_a_stopped_workflow_steps_best_keeps_the_users_own_modifier(tmp_path):
+    """The step's results are in its own dir, the user's modifier functions in the working dir."""
+    pytest.importorskip("libcuflynx")
+    import numpy as np
+    import user_funcs
+
+    user_funcs.save_user_func("modifier", None, user_funcs._MODIFIER_TEMPLATES["basic"],
+                              base_dir=str(tmp_path))
+    step = tmp_path / "workflow" / "study" / "output" / "calibration-1" / "param_id"
+    run = step / "genetic_algorithm_m_obs"
+    run.mkdir(parents=True)
+    np.save(run / "best_param_vals.npy", np.array([0.5]))
+    (run / "param_modifiers.json").write_text(json.dumps([
+        {"name": "o", "index": 0, "modifier": "my_modifier", "targets": ["a/C"],
+         "baselines": [4.0]}]))
+    params = tmp_path / "params.json"
+    params.write_text(json.dumps({"params": [
+        {"name": "o", "modifies": ["a/C"], "modifier": "my_modifier", "min": -1.0, "max": 1.0}]}))
+
+    job = calibration_mod.CalibrationJob("j1", str(step), model_id="m", params_path=str(params))
+    job.config = {"output_dir": str(tmp_path)}
+    job.state = "cancelled"
+    calibration_mod.CalibrationManager()._finalize(job, code=-15)
+
+    assert job.best_params == {"a/C": 0.5}
+    assert [(m["targets"], m["theta"]) for m in job.modifiers] == [(["a/C"], 0.5)]
+
+
 # ---------------------------------------------------------------------------
 # Download of the saved calibrated model (issue #114)
 # ---------------------------------------------------------------------------
