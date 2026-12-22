@@ -896,9 +896,10 @@ class Plan:
 _SINGLE_KEYS = ("emulator_from", "result_from", "sensitivity_from", "params_for_id_from",
                 "start_from")
 #: References a step cannot go without: a reduction reads its sensitivity step, a
-#: calibration or emulation its reduction's parameters. Every other reference passes values,
-#: and without it the step uses the model's own.
-_STRUCTURAL = ("sensitivity_from", "params_for_id_from")
+#: calibration or emulation its reduction's parameters, and a figure's function takes exactly
+#: the figure's inputs. Every other reference passes values, and without it the step uses the
+#: model's own.
+_STRUCTURAL = ("sensitivity_from", "params_for_id_from", "inputs")
 #: CA's ``of`` for a set entry that scales the model's own value.
 INHERITED = "inherited"
 
@@ -939,9 +940,9 @@ def _list_ref(entry) -> str | None:
 
 def references(step: dict, ids=None, steps: list[dict] | None = None) -> list[tuple[str, str]]:
     """``[(key, step id)]``: every step ``step`` takes something from, by CA's key
-    (``scale_from`` for a set entry's ``of``). With ``ids``, only references to those. A
-    ``"fixed_from": "all"`` names the steps it reads as in the workflow's ``steps``, and none
-    without them."""
+    (``scale_from`` for a set entry's ``of``, ``inputs`` for a figure's). With ``ids``, only
+    references to those. A ``"fixed_from": "all"`` names the steps it reads as in the
+    workflow's ``steps``, and none without them."""
     out = [(k, step[k]) for k in _SINGLE_KEYS if isinstance(step.get(k), str)]
     for key in ("fixed_from", "priors_from", "combine_from"):
         value = step.get(key)
@@ -953,6 +954,9 @@ def references(step: dict, ids=None, steps: list[dict] | None = None) -> list[tu
     for entry in step.get("set") or []:
         if isinstance(entry, dict) and isinstance(entry.get("of"), str):
             out.append(("scale_from", entry["of"]))
+    if step.get("kind") == "figure":
+        read = [s for source in (step.get("inputs") or {}).values() for s in source.values()]
+        out += [("inputs", s) for s in dict.fromkeys(read)]
     return [(k, s) for k, s in out if ids is None or s in ids]
 
 
@@ -968,6 +972,10 @@ def _replace_ref(step: dict, key: str, old: str, new: str | None) -> None:
         for entry in step.get("set") or []:
             if isinstance(entry, dict) and entry.get("of") == old:
                 entry["of"] = INHERITED if new is None else new
+        return
+    if key == "inputs":
+        for source in step["inputs"].values():
+            source.update({kind: new for kind, ref in source.items() if ref == old})
         return
     value = step.get(key)
     if value == FIXED_FROM_ALL and key == "fixed_from":
@@ -1069,7 +1077,8 @@ def delete_plan(raw: dict, step_id: str) -> dict:
     uses the model's own values in their place (a set entry scaling the deleted step's value
     scales the model's own, CA's ``inherited``). Only a step that cannot be without its
     source goes too: a reduction reading a deleted sensitivity step, a step taking its
-    parameters from a deleted reduction, a combine step left with nothing to combine.
+    parameters from a deleted reduction, a figure drawn from a deleted step, a combine step
+    left with nothing to combine.
 
     Returns:
         ``{"deleted": [ids, file order], "dropped": [{"step", "key", "from"}]}``.
@@ -1169,10 +1178,6 @@ def rename_step(path: str, old: str, new: str, run_dir: str | None = None) -> di
         for key, ref in references(step):
             if ref == old:
                 _replace_ref(step, key, old, new)
-        for source in (step.get("inputs") or {}).values() if step.get("kind") == "figure" else ():
-            for kind, ref in source.items():
-                if ref == old:
-                    source[kind] = new
     _checked(raw, path)
     _write_raw(path, raw)
     if folder and os.path.isdir(folder) and not os.path.exists(target):
