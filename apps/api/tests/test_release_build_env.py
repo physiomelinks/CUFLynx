@@ -95,3 +95,23 @@ def test_the_linux_workaround_is_kept():
     value = _build_step_env().get("MPI4PY_RC_INITIALIZE")
     assert _resolve(value, "Linux") == "0"
     assert _resolve(value, "macOS") == "0"
+
+
+def test_each_macos_build_also_ships_a_disk_image():
+    """#341: beside the zip, each Mac gets ``<asset>.dmg`` (what scripts/package.py writes
+    for ``--archive``), checked, uploaded and listed in the release notes."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    entries = workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
+    macs = [e for e in entries if e["os"].startswith("macos")]
+    assert len(macs) == 2
+    for entry in entries:
+        expected = entry["asset"].replace(".zip", ".dmg") if entry in macs else None
+        assert entry.get("dmg") == expected
+    steps = workflow["jobs"]["build"]["steps"]
+    by_dmg = [s for s in steps if s.get("if") == "matrix.dmg"]
+    assert [s.get("name") for s in by_dmg] == ["Check the disk image", None]
+    assert by_dmg[1]["with"]["path"] == "${{ matrix.dmg }}"
+    publish = next(s for s in workflow["jobs"]["release"]["steps"] if "files" in s.get("with", {}))
+    assert publish["with"]["files"] == "CUFLynx-*"
+    for entry in macs:
+        assert f"`{entry['dmg']}`" in publish["with"]["body"]

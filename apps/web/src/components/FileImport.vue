@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { useLate } from '../lib/late'
 import Message from 'primevue/message'
 import InputText from 'primevue/inputtext'
 import Button from 'primevue/button'
@@ -8,8 +9,10 @@ import FileBrowserDialog from './FileBrowserDialog.vue'
 import EditParamsDialog from './EditParamsDialog.vue'
 import EditObsDataDialog from './EditObsDataDialog.vue'
 import StartDialog from './StartDialog.vue'
+import PrepareExportDialog from './PrepareExportDialog.vue'
 import {
   uploadCellML,
+  fetchModelFile,
   uploadObsData,
   uploadParamsForId,
   fetchExampleModel,
@@ -24,6 +27,7 @@ import {
   extractWorkingDirZip,
 } from '../lib/api'
 import { phlynxOpenUrl } from '../lib/examples'
+import { droppedFiles, folderName, fromFolder, relativePath } from '../lib/droppedFiles'
 
 const props = defineProps({
   modelId: { type: String, default: null },
@@ -33,6 +37,8 @@ const props = defineProps({
   currentParams: { type: Array, default: () => [] },
   modelVariables: { type: Object, default: () => ({}) },
   modelName: { type: String, default: null },
+  // The study's file_prefix, which the edit dialogs name a saved copy after (#595).
+  filePrefix: { type: String, default: null },
   // A new workflow step on this model needs an obs_data of its own (none is filled in for
   // it): the obs_data box is highlighted until one is dropped or written.
   needsObsData: { type: Boolean, default: false },
@@ -85,6 +91,7 @@ const notice = ref('')
 // rejected looked exactly like one that had loaded perfectly.
 const warnings = ref([])
 const workingDirBrowserOpen = ref(false)
+const prepareExportOpen = ref(false)
 const editParamsOpen = ref(false)
 const editObsOpen = ref(false)
 const startOpen = ref(false)
@@ -93,6 +100,7 @@ const startOpen = ref(false)
 const pendingZip = ref(null)
 const zipDest = ref('')
 const zipBusy = ref(false)
+const showZipBusy = useLate(zipBusy)
 // Set when the chosen folder already holds files: extracting there needs a second press.
 const zipOverwrite = ref('')
 const zipDestBrowserOpen = ref(false)
@@ -111,8 +119,21 @@ function onDragLeave(zone) {
 // a single line naming what is loaded, and the Edit button beside it -- now the
 // thing the user actually wants -- takes the space (#137).
 const cellmlLoaded = computed(() => !!props.modelId)
-const obsLoaded = computed(() => !!props.loadedObsFilename)
-const paramsLoaded = computed(() => !!props.loadedFilename)
+// While a workflow box's study loads (`loading`), its inputs are cleared before its own arrive:
+// the rows keep showing the previous file until then, so they do not grow and shrink back.
+function heldWhileLoading(get) {
+  let last = null
+  return computed(() => {
+    const now = get()
+    if (props.loading && !now) return last
+    last = now
+    return now
+  })
+}
+const shownObsFilename = heldWhileLoading(() => props.loadedObsFilename)
+const shownParamsFilename = heldWhileLoading(() => props.loadedFilename)
+const obsLoaded = computed(() => !!shownObsFilename.value)
+const paramsLoaded = computed(() => !!shownParamsFilename.value)
 
 // PhLynx is a *CellML* model builder, so it is only ever the right thing to open
 // for a CellML model. An external python model's source is its .py, and a Myokit
@@ -130,12 +151,12 @@ const sourceExt = computed(() => {
   return ''
 })
 
-// The box beside the CellML dropzone: "Create" (no model yet) opens the Start
+// The box beside the CellML dropzone: "New" (no model yet) opens the Start
 // dialog to pick an example or link to PhLynx; with a model loaded it either
 // opens the user's own source file in their editor or opens PhLynx, per
 // `sourceExt`.
 const startEditLabel = computed(() => {
-  if (!props.modelId) return 'Create'
+  if (!props.modelId) return 'New'
   return sourceExt.value ? 'Edit source' : 'Edit'
 })
 const startEditTitle = computed(() => {
@@ -198,6 +219,7 @@ const SEND_SOURCES = [
 const sendOpen = ref(false)
 const sendSource = ref('current')
 const sending = ref(false)
+const showSending = useLate(sending)
 
 // A best fit is read from the working dir, so without one there is
 // nowhere to read it from. It can come from a *previous* session's run, which
@@ -341,9 +363,9 @@ function onObsEditSaved(payload) {
 }
 
 // obs_data / params depend on a model_id to attach server-side (and params is
-// parsed against the model's initial_values). Remember the last dropped inputs
-// so they can be (re)attached once a CellML model is present — making the drop
-// order irrelevant. See issue #16.
+// parsed against the model's initial_values). One dropped before any model waits
+// for the next model and attaches to it once, so the drop order is irrelevant
+// (#16). It is not attached to later models: a workflow tab brings its own inputs.
 const pendingObs = ref(null) // parsed obs_data object
 const pendingParams = ref(null) // params_for_id File
 
@@ -370,20 +392,24 @@ async function attachParams(file) {
   emit('params-loaded', { ...data, filename: file.name })
 }
 
-// When a model is (re)loaded, flush any remembered obs/params onto it. The
-// parent clears its obs/params stores on model load, so this repopulates them.
+// When a model is loaded, attach the obs/params queued for it, once.
 watch(
   () => props.modelId,
   async (id, prev) => {
     if (!id || id === prev) return
     error.value = ''
+    const queuedObs = pendingObs.value
+    const queuedParams = pendingParams.value
+    pendingObs.value = null
+    pendingParams.value = null
     try {
-      if (pendingObs.value) await attachObs(pendingObs.value.obsData, pendingObs.value.filename)
-      if (pendingParams.value) await attachParams(pendingParams.value)
+      if (queuedObs) await attachObs(queuedObs.obsData, queuedObs.filename)
+      if (queuedParams) await attachParams(queuedParams)
       notice.value = ''
-      // After the pending flush, so an obs_data the user dropped always wins
+      // After the queued ones, so an obs_data the user dropped always wins
       // over one derived from the .mmt's protocol.
-      await adoptDerivedObs()
+      if (!queuedObs) await adoptDerivedObs()
+      else derivedObs.value = null
     } catch (e) {
       error.value = e?.response?.data?.detail || String(e)
     }
@@ -402,7 +428,6 @@ async function adoptDerivedObs() {
     if (derived.reason) notice.value = `No protocol taken from the .mmt: ${derived.reason}`
     return
   }
-  if (pendingObs.value) return // the user dropped their own
   await attachObs(derived.obs_data, derived.filename)
   const notes = (derived.notes || []).join(' ')
   notice.value =
@@ -421,6 +446,7 @@ async function adoptDerivedObs() {
 // the origin the archive came from rather than just asking "load this?".
 const pendingStudy = ref(null)
 const inboxBusy = ref(false)
+const showInboxBusy = useLate(inboxBusy)
 let inboxTimer = null
 
 // Polled because the frontend has no push channel and deliberately assumes no
@@ -478,6 +504,18 @@ onMounted(() => {
 onUnmounted(() => {
   if (inboxTimer) clearInterval(inboxTimer)
 })
+
+// The in-app browser behind the CellML box's folder button, opened at the working dir
+// (a browser's own picker cannot be told where to start).
+const modelBrowserOpen = ref(false)
+// The CellML box's own file picker, opened again to pick a model with its sister files.
+const cellmlInput = ref(null)
+// A model picked without the files it imports: the server names them (#214). Shown
+// with the pickers that load them, while its error is the one on screen.
+const missingSisters = ref(null)
+const showSisterPickers = computed(
+  () => !!missingSisters.value && error.value === missingSisters.value.message,
+)
 
 function filesFrom(event) {
   if (event.dataTransfer?.files?.length) return Array.from(event.dataTransfer.files)
@@ -584,12 +622,12 @@ async function handleOmex(files) {
   return true
 }
 
-async function importOmexFile(omex) {
+async function importOmexFile(omex, label = omex.name) {
   error.value = ''
   warnings.value = []
   try {
     const data = await uploadOmex(omex, props.workingDir)
-    applyImportedStudy(data, omex.name)
+    applyImportedStudy(data, label)
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)
   }
@@ -687,7 +725,7 @@ async function handleStudyManifest(files) {
   }
   try {
     // `path` exists only where the desktop shell exposes one.
-    const opened = await openStudyManifest(await file.text(), file.path)
+    const opened = await openStudyManifest(await file.text(), file.path, props.workingDir.trim())
     await openStudyDirectory(opened, file.name)
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)
@@ -720,6 +758,13 @@ defineExpose({
   isZipName,
   // the obs_data editor, opened from elsewhere (a workflow Simulate or Sweep box's protocol)
   openObsEditor,
+  // a file chosen elsewhere (the Workflow view's Configure dialog), loaded as a drop on its box
+  loadObsFile: (file) => onObsDrop({ target: { files: [file] } }),
+  // the params_for_id editor, opened from elsewhere (the Configure dialog's Edit)
+  openParamsEditor: () => {
+    if (props.modelId) editParamsOpen.value = true
+  },
+  loadParamsFile: (file) => onParamsDrop({ target: { files: [file] } }),
 })
 
 function openObsEditor() {
@@ -746,6 +791,19 @@ async function onManifestPick(event) {
   await handleStudyManifest(files)
 }
 
+// A model picked in the in-app browser loads as if it were dropped; a folder as an archive.
+async function onModelPicked(path, isDir = false) {
+  error.value = ''
+  warnings.value = []
+  try {
+    const file = await fetchModelFile(path, isDir)
+    if (isDir) await importOmexFile(file, file.name.replace(/\.zip$/, ''))
+    else await onCellmlDrop({ target: { files: [file] } })
+  } catch (e) {
+    error.value = e?.response?.data?.detail || String(e)
+  }
+}
+
 async function onCellmlDrop(event) {
   event.preventDefault?.()
   // Claimed, so the page-wide handler in App.vue leaves it alone. An explicit
@@ -754,12 +812,19 @@ async function onCellmlDrop(event) {
   if (event) event.cuflynxHandledByBox = true
   error.value = ''
   warnings.value = []
-  // Accept a whole bundle: a non-flattened model plus the sister files it
-  // imports. The server picks the main file, resolves imports and flattens to
-  // one CellML 2.0 document. A single self-contained file is just a bundle of 1.
-  const files = filesFrom(event)
+  // Accept a whole bundle: a non-flattened model plus the files it imports, or its
+  // folder. The server reads several files as an archive of them (uploadBundle): the
+  // model runs flattened and its module files are kept.
+  const files = await droppedFiles(event)
   resetPicker(event)
   if (!files.length) return
+  // A dropped folder goes whole: the server reads it as an archive, so a modular model
+  // keeps its module and units files (#524), and an obs_data or params_for_id in it
+  // loads too.
+  if (fromFolder(files)) {
+    await uploadBundle(files, folderName(files) || relativePath(files[0]))
+    return
+  }
   // An archive is taken whole and returns early; what follows is the loose-file
   // path. .mmt and openCARP's EasyML .model are accepted there and converted to
   // CellML server-side (#27) -- both are single files, so neither ever joins a
@@ -784,6 +849,10 @@ async function onCellmlDrop(event) {
   // The main file (for the display name) is the one importing sisters, if any;
   // a dropped .mmt is on its own, so it is simply the file itself.
   const main = files.find((f) => f.name.toLowerCase().endsWith('.cellml')) ?? files[0]
+  if (files.length > 1) {
+    await uploadBundle(files, main.name)
+    return
+  }
   try {
     const data = await uploadCellML(files, props.workingDir)
     // What the import had to decide for itself. An EasyML model always has some:
@@ -794,6 +863,27 @@ async function onCellmlDrop(event) {
     // its obs store and after any pending obs_data has been re-attached.
     derivedObs.value = data.protocol_obs_data || null
     emit('model-loaded', { ...data, filename: main.name })
+  } catch (e) {
+    const detail = e?.response?.data?.detail
+    error.value = detail?.message || detail || String(e)
+    missingSisters.value = detail?.missing_imports?.length
+      ? { message: error.value, files: detail.missing_imports }
+      : null
+  }
+}
+
+/**
+ * A model with the files it imports, or a whole folder: the server loads them as an
+ * archive of those files, and answers as an archive import does.
+ */
+async function uploadBundle(files, label) {
+  const unreadable = files.map(unreadableDrop).find(Boolean)
+  if (unreadable) {
+    error.value = unreadable
+    return
+  }
+  try {
+    applyImportedStudy(await uploadCellML(files, props.workingDir), label)
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)
   }
@@ -824,10 +914,10 @@ async function onObsDrop(event) {
   }
   try {
     const obsData = JSON.parse(await file.text())
-    pendingObs.value = { obsData, filename: file.name }
     if (props.modelId) {
       await attachObs(obsData, file.name)
     } else {
+      pendingObs.value = { obsData, filename: file.name }
       notice.value = 'obs_data queued — it will attach once a CellML model is loaded.'
     }
   } catch (e) {
@@ -860,10 +950,10 @@ async function onParamsDrop(event) {
     return
   }
   try {
-    pendingParams.value = file
     if (props.modelId) {
       await attachParams(file)
     } else {
+      pendingParams.value = file
       notice.value =
         'params_for_id queued — it will attach once a CellML model is loaded.'
     }
@@ -875,12 +965,18 @@ async function onParamsDrop(event) {
 
 <template>
   <section class="file-import" :class="{ 'is-loading': loading }">
-    <h2>Imports</h2>
-    <p v-if="loading" class="import-loading" data-testid="import-loading">
-      <i class="pi pi-spin pi-spinner" /> Loading {{ loading }}: its model, obs_data and
-      params_for_id replace these when it arrives.
-    </p>
+    <!-- the note sits on the heading's line, so a box's study loading moves nothing below -->
+    <h2 class="imports-heading">
+      Imports
+      <span
+        v-if="loading"
+        class="import-loading late-loader"
+        data-testid="import-loading"
+        :title="`Loading ${loading}: its model, obs_data and params_for_id replace these when it arrives.`"
+      ><i class="pi pi-spin pi-spinner" /> Loading {{ loading }}…</span>
+    </h2>
 
+    <div class="import-rows">
     <div class="params-row">
       <label
         class="dropzone"
@@ -899,10 +995,25 @@ async function onParamsDrop(event) {
           <i class="pi pi-file" /> Drop <strong>CellML</strong> (.cellml),
           <strong>Myokit</strong> (.mmt), <strong>EasyML</strong> (.model) or
           <strong>External Python</strong> (.py)
-          <small>one file, a non-flattened model with its sisters, a .omex archive, or a .zip of a working dir</small>
+          <small>one file, a modular model's folder or its files, a .omex archive, or a .zip of a model folder or a working dir</small>
         </template>
-        <input type="file" accept=".cellml,.xml,.mmt,.model,.py,.omex,.zip" multiple @change="onCellmlDrop" />
+        <input
+          ref="cellmlInput"
+          type="file"
+          accept=".cellml,.xml,.mmt,.model,.py,.omex,.zip"
+          multiple
+          @change="onCellmlDrop"
+        />
       </label>
+      <Button
+        icon="pi pi-folder-open"
+        size="small"
+        class="params-edit-btn"
+        data-testid="cellml-folder-pick"
+        title="Choose a model file, or a modular CellML model's folder (its main model, modules and units/, kept with it), starting in the working dir"
+        aria-label="Choose a model file or folder"
+        @click="modelBrowserOpen = true"
+      />
       <Button
         :label="startEditLabel"
         :icon="modelId ? 'pi pi-pencil' : 'pi pi-plus'"
@@ -928,7 +1039,7 @@ async function onParamsDrop(event) {
       >
         <template v-if="obsLoaded">
           <i class="pi pi-check" />
-          <span class="dz-loaded" data-testid="obs-loaded">{{ loadedObsFilename }}</span>
+          <span class="dz-loaded" data-testid="obs-loaded">{{ shownObsFilename }}</span>
           <small>drop another to replace</small>
         </template>
         <template v-else>
@@ -941,7 +1052,7 @@ async function onParamsDrop(event) {
         label="Edit"
         icon="pi pi-pencil"
         size="small"
-        class="params-edit-btn"
+        class="params-edit-btn span-two"
         data-testid="obs-edit"
         :class="{ attention: needsObsData && !obsLoaded }"
         title="Edit obs_data items, save a new dated JSON"
@@ -961,7 +1072,7 @@ async function onParamsDrop(event) {
       >
         <template v-if="paramsLoaded">
           <i class="pi pi-check" />
-          <span class="dz-loaded" data-testid="params-loaded">{{ loadedFilename }}</span>
+          <span class="dz-loaded" data-testid="params-loaded">{{ shownParamsFilename }}</span>
           <small>drop another to replace</small>
         </template>
         <template v-else>
@@ -974,22 +1085,41 @@ async function onParamsDrop(event) {
         label="Edit"
         icon="pi pi-pencil"
         size="small"
-        class="params-edit-btn"
+        class="params-edit-btn span-two"
         data-testid="params-edit"
         title="Edit included parameters and ranges, save a new dated JSON"
         :disabled="!modelId"
         @click="editParamsOpen = true"
       />
     </div>
+    </div>
 
     <Message
       v-if="error"
       severity="error"
+      class="import-error"
       data-testid="import-error"
       :closable="false"
     >
       {{ error }}
     </Message>
+    <div v-if="showSisterPickers" class="sister-pickers" data-testid="missing-sisters">
+      <Button
+        icon="pi pi-folder-open"
+        label="Choose the folder"
+        size="small"
+        data-testid="missing-sisters-folder"
+        @click="modelBrowserOpen = true"
+      />
+      <Button
+        icon="pi pi-file"
+        label="Pick the model with its files"
+        size="small"
+        severity="secondary"
+        data-testid="missing-sisters-files"
+        @click="cellmlInput?.click()"
+      />
+    </div>
     <Message
       v-if="notice && !error"
       severity="info"
@@ -1064,7 +1194,18 @@ async function onParamsDrop(event) {
         data-testid="export-plotting"
         @click="emit('export-plotting')"
       />
+      <Button
+        label="Prepare working dir for export"
+        icon="pi pi-box"
+        size="small"
+        text
+        :disabled="!workingDir"
+        title="Keep the runs you choose, delete the rest, and zip the working dir to share it"
+        data-testid="prepare-export-open"
+        @click="prepareExportOpen = true"
+      />
     </div>
+    <PrepareExportDialog v-model:visible="prepareExportOpen" :working-dir="workingDir" />
 
     <StartDialog
       v-model:visible="startOpen"
@@ -1125,7 +1266,8 @@ async function onParamsDrop(event) {
           <Button label="Cancel" severity="secondary" text @click="sendOpen = false" />
           <Button
             label="Send"
-            :loading="sending"
+            :loading="showSending"
+            :disabled="sending"
             data-testid="phlynx-send-confirm"
             @click="onSendConfirm"
           />
@@ -1190,7 +1332,8 @@ async function onParamsDrop(event) {
         />
         <Button
           label="Load study"
-          :loading="inboxBusy"
+          :loading="showInboxBusy"
+          :disabled="inboxBusy"
           data-testid="inbox-accept"
           @click="onAcceptStudy"
         />
@@ -1232,8 +1375,8 @@ async function onParamsDrop(event) {
         <Button
           :label="zipOverwrite ? 'Extract anyway' : 'Extract and open'"
           :severity="zipOverwrite ? 'warn' : undefined"
-          :loading="zipBusy"
-          :disabled="!zipDest.trim()"
+          :loading="showZipBusy"
+          :disabled="zipBusy || !zipDest.trim()"
           data-testid="zip-extract"
           @click="onExtractZip"
         />
@@ -1248,9 +1391,20 @@ async function onParamsDrop(event) {
     />
 
     <FileBrowserDialog
+      v-model:visible="modelBrowserOpen"
+      mode="any"
+      title="Choose a model file, or a model's folder"
+      :start-dir="workingDir"
+      data-testid="model-browser"
+      @select="onModelPicked($event)"
+      @select-dir="onModelPicked($event, true)"
+    />
+
+    <FileBrowserDialog
       v-model:visible="workingDirBrowserOpen"
       mode="dir"
       title="Select a working dir"
+      :start-dir="workingDir"
       @select="emit('update:workingDir', $event)"
     />
 
@@ -1259,7 +1413,7 @@ async function onParamsDrop(event) {
       :model-id="modelId"
       :current-params="currentParams"
       :model-variables="modelVariables"
-      :model-name="modelName"
+      :file-prefix="filePrefix"
       :loaded-filename="loadedFilename"
       :generated-model-format="generatedModelFormat"
       :working-dir="workingDir"
@@ -1270,7 +1424,7 @@ async function onParamsDrop(event) {
       v-model:visible="editObsOpen"
       :model-id="modelId"
       :model-variables="modelVariables"
-      :model-name="modelName"
+      :file-prefix="filePrefix"
       :loaded-filename="loadedObsFilename"
       :working-dir="workingDir"
       @saved="onObsEditSaved"
@@ -1342,6 +1496,7 @@ async function onParamsDrop(event) {
   flex-direction: column;
   gap: 0.5rem;
   padding: 0.75rem;
+  container-type: inline-size;
 }
 /* what a new workflow step still needs: pulsing until it is given */
 .attention {
@@ -1358,13 +1513,24 @@ async function onParamsDrop(event) {
   font-size: 0.85em;
 }
 /* a workflow box's study on its way: the files shown are the previous box's */
-.import-loading {
-  margin: 0;
-  font-size: 0.85em;
-  color: var(--p-primary-color, #10b981);
+.imports-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
 }
-.is-loading .params-row {
+.import-loading {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 0.7em;
+  font-weight: normal;
+  color: var(--p-primary-color, #10b981);
+  line-height: 1;
+}
+.is-loading .params-row > * {
   opacity: 0.45;
+  transition: opacity 0s 0.2s;
 }
 .dropzone {
   border: 1px dashed var(--p-content-border-color, #555);
@@ -1384,11 +1550,9 @@ async function onParamsDrop(event) {
   background: color-mix(in srgb, var(--p-primary-color, #5b9bd5) 12%, transparent);
 }
 /* Loaded: the zone has said what it needed to say, so it shrinks to one line
-   naming the file (#137). The Edit button beside it keeps its own size -- the
-   shrunken box is the improvement, and stretching the button to fill the row
-   just made it a different odd shape. */
+   naming the file (#137). It keeps its grid column's width, so the rows stay
+   aligned (#579). */
 .dropzone.compact {
-  flex: 0 1 auto;
   padding: 0.35rem 0.6rem;
   text-align: left;
   display: flex;
@@ -1406,13 +1570,48 @@ async function onParamsDrop(event) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.params-row {
+/* The three rows share one grid, so their dropzones and buttons line up (#579):
+   the CellML row's folder and New/Edit buttons take a column each, and the
+   other rows' Edit button spans both. */
+/* Breaks long file names and paths, so none runs past the message. */
+.import-error {
+  overflow-wrap: anywhere;
+}
+.sister-pickers {
   display: flex;
-  align-items: stretch;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.import-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 0.5rem;
 }
-.params-row .dropzone {
-  flex: 1;
+.params-row {
+  display: contents;
+}
+.params-row .span-two {
+  grid-column: span 2;
+}
+.import-rows .needs-obs {
+  grid-column: 1 / -1;
+}
+/* A long file name breaks rather than spilling under the buttons. */
+.dropzone {
+  overflow-wrap: anywhere;
+}
+/* A narrow panel: the buttons drop their labels (their tooltips stay), and a
+   loaded zone drops its hint, so the zones have room for their file names. */
+@container (max-width: 280px) {
+  .params-edit-btn :deep(.p-button-label) {
+    display: none;
+  }
+  .params-edit-btn {
+    padding-inline: 0.5rem;
+  }
+  .dropzone.compact small {
+    display: none;
+  }
 }
 /* Match the Edit button to the dropzone's color scheme: dashed border,
    transparent fill, inherited text, primary-color border on hover. */

@@ -393,6 +393,7 @@ def reset_app_state():
     # The global analysis seed is module-level state on main; reset it so a test
     # that sets it via POST /api/config can't leak into the next test's run configs.
     main._analysis_seed = None
+    main._num_cores = 1
     main._models.clear()
     engine_mod.engine.reset()
     engine_mod.engine.helper_factory = engine_mod._default_helper_factory
@@ -400,6 +401,9 @@ def reset_app_state():
     _reset_backend_solver()
     calibration_mod.calibration.reset()
     calibration_mod.calibration.runner_path = calibration_mod.RUNNER_PATH
+    # which MPI each launcher and mpi4py is, as a test stubbed it, is no later test's
+    calibration_mod._mpi_probes.clear()
+    calibration_mod._launch_mismatch.clear()
     # sensitivity was the one manager not restored here, so a unit test's fake
     # runner (test_sensitivity_run._install_runner) leaked into every later
     # test: the "real Myokit" integration run spawned the leftover fake and
@@ -446,6 +450,7 @@ def reset_app_state():
     rom_mod.rom.runner_path = rom_mod.RUNNER_PATH
     _set_analysis_pythons(_pythons_before)
     main._analysis_seed = None
+    main._num_cores = 1
     # Restore CIRCULATORY_AUTOGEN_SRC so a /api/config test doesn't leak.
     if _ca_src_before is None:
         os.environ.pop("CIRCULATORY_AUTOGEN_SRC", None)

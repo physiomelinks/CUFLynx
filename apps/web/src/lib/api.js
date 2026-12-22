@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { relativePath } from './droppedFiles.js'
 
 // Default to same-origin: in production the FastAPI server serves this built app
 // and the API under /api; in dev the Vite proxy forwards /api to :8000. Override
@@ -48,6 +49,32 @@ export async function listDir(path = null, dirsOnly = false) {
   return data
 }
 
+/**
+ * A model file picked in the in-app browser, as a File, or a folder as a zip File. It
+ * carries its server path, which a study manifest and a working-dir zip open by.
+ */
+export async function fetchModelFile(path, isDir = false) {
+  let data
+  try {
+    ;({ data } = await axios.get(url('/api/fs/model'), { params: { path }, responseType: 'blob' }))
+  } catch (e) {
+    // An error's JSON arrives as a blob too: read it, so its detail can be shown.
+    const text = await e?.response?.data?.text?.()
+    if (text) {
+      try {
+        e.response.data = JSON.parse(text)
+      } catch {
+        // not JSON: the axios error says enough
+      }
+    }
+    throw e
+  }
+  const name = path.split(/[/\\]/).filter(Boolean).pop() || 'folder'
+  const file = new File([data], isDir ? `${name}.zip` : name)
+  file.path = path
+  return file
+}
+
 export async function makeDir(parent, name) {
   const { data } = await axios.post(url('/api/fs/mkdir'), { parent, name })
   return data
@@ -88,6 +115,8 @@ export async function setConfig(opts = {}) {
     if (opts.pythonPath != null) body.python_path = opts.pythonPath
     // Global random seed: a number sets it, '' clears it; omit to leave unchanged.
     if (opts.seed !== undefined) body.seed = opts.seed
+    // Cores runs use unless a panel overrides them (top bar).
+    if (opts.numCores != null) body.num_cores = opts.numCores
     // Where "Edit" sends a study: a URL sets it, '' restores production PhLynx.
     if (opts.phlynxUrl != null) body.phlynx_url = opts.phlynxUrl
     // Module libraries a calibration workflow's library modules are found in; [] clears.
@@ -106,7 +135,8 @@ export async function uploadCellML(fileOrFiles, workingDir = '') {
   if (files.length === 1) {
     form.append('file', files[0])
   } else {
-    for (const f of files) form.append('files', f)
+    // Named by its path in a dropped folder, so a module's `units/` href still resolves.
+    for (const f of files) form.append('files', f, relativePath(f))
   }
   // A dropped Myokit model is converted to CellML server-side (#27); the output
   // dir is where the converted file is kept for the user.
@@ -564,6 +594,17 @@ export async function saveObsExtractConfig(config, { workingDir = '', filename }
   return data
 }
 
+// One recording drawn as the config would extract it: { png (base64), window,
+// ranges, sweeps, notes }. The whole config is sent so the picture reflects
+// unsaved edits (modifiers, ranges, time window, sweep limit).
+export async function previewObsExtract(config, caseName) {
+  const { data } = await axios.post(url('/api/obs_extract/preview'), {
+    config,
+    case_name: caseName,
+  })
+  return data
+}
+
 export async function startObsExtract(config, { workingDir = '', modelId = '' } = {}) {
   const { data } = await axios.post(url('/api/obs_extract/run'), {
     config,
@@ -829,11 +870,13 @@ export async function openStudyFromOutputs(dir, runDir = null, filePrefix = null
 /**
  * Which working dir a dropped `<study>_cuflynx_study.json` opens. `text` is
  * the file's contents; `path` is its location when the shell knows it (a browser
- * drop does not, and the manifest's own `study_dir` answers instead).
+ * drop does not, and the manifest's own `study_dir` answers instead, or with none the
+ * current `workingDir` when it holds the manifest).
  */
-export async function openStudyManifest(text, path) {
+export async function openStudyManifest(text, path, workingDir) {
   const body = { content: text }
   if (path) body.path = path
+  if (workingDir) body.working_dir = workingDir
   const { data } = await axios.post(url('/api/working-dir/manifest'), body)
   return data
 }
@@ -858,6 +901,49 @@ export async function extractWorkingDirZip(token, dest, overwrite = false) {
     dest,
     overwrite,
   })
+  return data
+}
+
+/**
+ * The runs a working dir holds, for preparing it for export (#399).
+ *
+ * @param {string} dir - The working dir.
+ * @returns {Promise<{dir: string, runs: Object[], keep: string[], zip_path: string, busy: string[]}>}
+ *   Each run's id, kind, label, time, size, holding workflow and lock; the runs ticked by default.
+ */
+export async function getExportPlan(dir) {
+  const { data } = await axios.get(url('/api/working-dir/export-plan'), { params: { dir } })
+  return data
+}
+
+/**
+ * Delete the runs not kept, with the input versions only they used, then zip the working dir.
+ *
+ * @param {string} dir - The working dir.
+ * @param {string[]} keep - The ids of the runs to keep.
+ * @param {{dryRun?: boolean, zipPath?: string, leaveOut?: string}} [options] - Only say what would go;
+ *   where the zip goes; what it leaves out: 'nothing', 'traces' (sweep and simulate steps) or 'results'.
+ * @returns {Promise<{deleted: {runs: string[], inputs: string[], bytes: number}, zip?: string}>}
+ */
+export async function prepareExport(dir, keep, { dryRun = false, zipPath = null, leaveOut = 'traces' } = {}) {
+  const { data } = await axios.post(url('/api/working-dir/prepare-export'), {
+    dir,
+    keep,
+    dry_run: dryRun,
+    zip_path: zipPath || null,
+    leave_out: leaveOut,
+  })
+  return data
+}
+
+/**
+ * Show a file in the platform's file manager.
+ *
+ * @param {string} path - The file.
+ * @returns {Promise<{opened: boolean, reason: string}>}
+ */
+export async function revealFile(path) {
+  const { data } = await axios.post(url('/api/reveal'), { path })
   return data
 }
 
@@ -1020,8 +1106,10 @@ export async function addWorkflowDraft(col = null, row = null, onTarget = false,
 }
 
 /** Make a Set values by hand box a set step: [{parameter, value, reason}]. */
-export async function setWorkflowValues({ draft, entries, point = false }) {
-  const { data } = await axios.post(url('/api/workflow/set_values'), { draft, entries, point })
+export async function setWorkflowValues({ draft = null, stepId = null, entries, point = false }) {
+  // stepId: the set step its Edit settings rewrites (#517)
+  const { data } = await axios.post(url('/api/workflow/set_values'),
+    { draft: draft || null, step_id: stepId || null, entries, point })
   return data
 }
 
@@ -1030,10 +1118,86 @@ export async function setWorkflowValues({ draft, entries, point = false }) {
  * its origin (one of libcuflynx's; '' for not recorded), data reference and reason. Returns
  * the workflow described again, the value in its origin's box.
  */
-export async function setWorkflowValueOrigin({ name, origin = '', dataReference = '', reason = '' }) {
+export async function setWorkflowValueOrigin({ name, origin = '', dataReference = '', reason = '',
+  value = null }) {
   const { data } = await axios.post(url('/api/workflow/value_origin'), {
     name, origin: origin || null, data_reference: dataReference, reason,
+    // the value itself, set by hand or measured (#517); null keeps the target's
+    value: value === '' || value == null ? null : Number(value),
   })
+  return data
+}
+
+/**
+ * The target's own Python derivation `name`, for its form ({name, symbol?, inputs, outputs,
+ * fixed_constants, function, source, comment}); null for a CellML or a module library's one.
+ */
+export async function getWorkflowPythonDerivation(name) {
+  const { data } = await axios.get(url('/api/workflow/python_derivation'), { params: { name } })
+  return data.derivation
+}
+
+/**
+ * Set the target's value `output` by a Python derivation the user writes (Q-0337: CellML
+ * derivations stay the default): `derivation` is {name, symbol, source, function, inputs:
+ * {symbol: {parameter|input_item|data_item: name}}, fixed_constants: [{name, value, units,
+ * origin, reason, data_reference}], comment}. Returns the workflow described again.
+ */
+export async function setWorkflowPythonDerivation({ output, derivation }) {
+  const { data } = await axios.post(url('/api/workflow/python_derivation'), { output, derivation })
+  return data
+}
+
+/** Remove the target's own Python derivation `name`. Returns the workflow described again. */
+export async function removeWorkflowPythonDerivation(name) {
+  const { data } = await axios.post(url('/api/workflow/python_derivation/remove'), { name })
+  return data
+}
+
+/**
+ * Calibrate a value of the target between `min` and `max` (#517): added to the calibration
+ * step `step`'s params_for_id, or, with no step, a new calibration step on the study's
+ * (`modelId`) obs_data. Returns the workflow described again.
+ */
+export async function calibrateWorkflowValue({ name, min, max, step = null, modelId = null }) {
+  const { data } = await axios.post(url('/api/workflow/calibrate_value'), {
+    name, min: Number(min), max: Number(max), step: step || null, model_id: modelId,
+  })
+  return data
+}
+
+/**
+ * Several values of the target at once, as one edit with one CA check (#554): each of `values`
+ * ({name, min, max}) calibrated between its bounds (`calibrate`, into `step` or a new step on
+ * the study's obs_data), or else given one `origin`, `dataReference` and `reason`. An error
+ * names its value. Returns the workflow described again.
+ */
+export async function editWorkflowValues({ values, calibrate = false, origin = '',
+  dataReference = '', reason = '', step = null, modelId = null }) {
+  const { data } = await axios.post(url('/api/workflow/values'), {
+    values: values.map(({ name, min, max }) => ({ name, min: min ?? null, max: max ?? null })),
+    calibrate, origin: origin || null, data_reference: dataReference, reason,
+    step: step || null, model_id: modelId,
+  })
+  return data
+}
+
+/**
+ * Set a shared fit step's ties and optimiser, checked by CA.
+ *
+ * @param {Object} form - {stepId, tie: [[target name]], paramIdMethod, optimiserOptions}.
+ * @returns {Promise<Object>} The described workflow.
+ */
+export async function saveSharedFitStep({ stepId, tie, paramIdMethod = null, optimiserOptions = {} }) {
+  const { data } = await axios.post(url('/api/workflow/shared_fit'), {
+    step_id: stepId, tie, param_id_method: paramIdMethod, optimiser_options: optimiserOptions })
+  return data
+}
+
+/** Make a Fit calibrations together box one shared fit step, the calibrations drawn into it its
+ * parts, with no ties yet (saveSharedFitStep sets them). */
+export async function makeSharedFitStep({ draft }) {
+  const { data } = await axios.post(url('/api/workflow/shared_fit/make'), { draft })
   return data
 }
 
@@ -1084,15 +1248,33 @@ export async function makeWorkflowFigure({ draft = null, stepId = null, function
 }
 
 /** The study's params_for_id entries a reduction chosen by hand can keep (CA's labels). */
-export async function workflowReductionCandidates(modelId) {
-  const { data } = await axios.get(url('/api/workflow/reduction_candidates'), { params: { model_id: modelId } })
+export async function workflowReductionCandidates(modelId, stepId = null) {
+  // stepId: a reduction's own params_for_id, for its Edit settings (#517)
+  const params = stepId ? { step_id: stepId } : { model_id: modelId }
+  const { data } = await axios.get(url('/api/workflow/reduction_candidates'), { params })
   return data
 }
 
 /** Make a model box a reduction chosen by hand: the entries kept, and why. */
-export async function chooseWorkflowParameters({ draft, modelId, parameters, reason }) {
+export async function chooseWorkflowParameters({ draft = null, stepId = null, modelId, parameters,
+  reason }) {
   const { data } = await axios.post(url('/api/workflow/choose_parameters'),
-    { draft, model_id: modelId, parameters, reason })
+    { draft: draft || null, step_id: stepId || null, model_id: modelId, parameters, reason })
+  return data
+}
+
+/** An orange box's Calibrate these: a model box right of the reduction `stepId`, taking the
+ * parameters it keeps; `draft` in the response is its id. */
+export async function calibrateWorkflowReduction(stepId) {
+  const { data } = await axios.post(url('/api/workflow/calibrate_reduction'), { step_id: stepId })
+  return data
+}
+
+/** Make the parameters the reduction `stepId` keeps the study's params_for_id (an upload's
+ * shape back). */
+export async function adoptWorkflowReduction(modelId, stepId) {
+  const { data } = await axios.post(url('/api/workflow/reduction/adopt'),
+    { model_id: modelId, step_id: stepId })
   return data
 }
 
@@ -1100,6 +1282,33 @@ export async function chooseWorkflowParameters({ draft, modelId, parameters, rea
 export async function placeWorkflowNodes(positions) {
   const { data } = await axios.post(url('/api/workflow/positions'), { positions })
   return data
+}
+
+/** Name a stage column of the chart (`col` in the layout's numbering); '' gives its own back. */
+export async function nameWorkflowColumn(col, name) {
+  const { data } = await axios.post(url('/api/workflow/column'), { col, name })
+  return data
+}
+
+/** Set the open workflow's description; '' removes it. Returns the workflow's description. */
+export async function setWorkflowDescription(description) {
+  const { data } = await axios.post(url('/api/workflow/description'), { description })
+  return data
+}
+
+/** A new stage at `fromCol`: the column names from there on move one column on. */
+export async function shiftWorkflowColumnNames(fromCol) {
+  const { data } = await axios.post(url('/api/workflow/column/shift'), { from_col: fromCol })
+  return data
+}
+
+/**
+ * The module versions the open workflow's target uses, each a model a new step can analyse
+ * alone (#632): `[{model: {module_type, version, parameterisation}, instances}]`.
+ */
+export async function getWorkflowTargetModules() {
+  const { data } = await axios.get(url('/api/workflow/target_modules'))
+  return data.modules ?? []
 }
 
 /**
@@ -1127,11 +1336,34 @@ export async function moveWorkflowStep(step, index) {
 }
 
 /** Open a calibration_workflow.json by path, or reopen a workflow run directory. */
+/**
+ * Bring the workflow a returning archive was sent from up to date with the archive's
+ * (#640): `archiveWorkflow` is the import's `calibration_workflow.path`. Returns
+ * `{origin, written, added, conflicts, backup}`.
+ */
+export async function updateWorkflowFromArchive(archiveWorkflow, workingDir) {
+  const { data } = await axios.post(url('/api/workflow/update_from_archive'),
+    { archive_workflow: archiveWorkflow, working_dir: workingDir })
+  return data
+}
+
 export async function loadWorkflow({ path = '', runDir = '', workingDir = '' } = {}) {
   const { data } = await axios.post(url('/api/workflow/load'), {
     path,
     run_dir: runDir,
     working_dir: workingDir,
+  })
+  return data
+}
+
+/**
+ * Start a new workflow of the study's model in the working dir, with no steps yet, and open
+ * it: New step puts boxes on it before any run (#512).
+ */
+export async function newWorkflowFile(modelId, workingDir) {
+  const { data } = await axios.post(url('/api/workflow/new'), {
+    model_id: modelId,
+    config_outputs_dir: workingDir,
   })
   return data
 }
@@ -1151,10 +1383,15 @@ export async function closeWorkflow() {
   return data
 }
 
-/** The working dir changed: the server opens its study workflow in place of another's. */
-export async function followWorkingDir(workingDir) {
+/**
+ * The working dir changed: the server opens its study workflow in place of another's. A
+ * workflow the user opened stays open with `would_close` until `action` says 'bring' (copy
+ * it into the working dir and reopen it there) or 'close'.
+ */
+export async function followWorkingDir(workingDir, action = '') {
   const { data } = await axios.post(url('/api/workflow/working-dir'), {
     config_outputs_dir: workingDir,
+    action,
   })
   return data
 }
@@ -1164,7 +1401,7 @@ export async function followWorkingDir(workingDir) {
  * dropped .omex gives, plus `workflow_view` (fixed values, own results, what it waits for).
  */
 /** Load one tab of the workflow; an external Python model is kept in `workingDir`. */
-export async function openWorkflowView(view, workingDir = '', { inputs = true, inputsFrom = '' } = {}) {
+export async function openWorkflowView(view, workingDir = '', { inputs = true, inputsFrom = '', module = null } = {}) {
   const { data } = await axios.post(url('/api/workflow/view'), {
     view,
     config_outputs_dir: workingDir,
@@ -1172,6 +1409,8 @@ export async function openWorkflowView(view, workingDir = '', { inputs = true, i
     ...(inputs ? {} : { inputs: false }),
     // a step run on the target: the target's model with this step's obs_data and params_for_id
     ...(inputsFrom ? { inputs_from: inputsFrom } : {}),
+    // a library module no step uses yet: its model alone, as a new step on it runs it (#649)
+    ...(module ? { module } : {}),
   })
   return data
 }
@@ -1206,14 +1445,18 @@ export async function runWorkflow({
   fromStep = '',
   only = '',
   toStep = '',
-  numCores = 1,
+  // Run what's left: the steps not run, or whose inputs changed since
+  staleOnly = false,
+  // null: the top bar's Cores (the server's num_cores)
+  numCores = null,
   writeCalibrated = false,
 } = {}) {
   const { data } = await axios.post(url('/api/workflow/run'), {
+    stale_only: staleOnly,
     from_step: fromStep,
     only,
     to_step: toStep,
-    num_cores: numCores,
+    ...(numCores != null ? { num_cores: numCores } : {}),
     write_calibrated: writeCalibrated,
   })
   return data
@@ -1231,9 +1474,10 @@ export async function getWorkflowStatus(jobId, offset = 0) {
  * packed by CA (every step's files and the modules it uses, no results) and a study
  * manifest naming it. Returns `{filename, download_url, member_count}`, for a link.
  */
-export async function exportWorkflow(workingDir = '') {
-  const { data } = await axios.post(url('/api/workflow/export'), { working_dir: workingDir })
-  return data
+/** Download URL of the open workflow as a .omex that reruns it: a plain link, so one
+ * click saves it in the browser and the desktop app (#340). */
+export function workflowExportUrl(workingDir = '') {
+  return url(`/api/workflow/export.omex?output_dir=${encodeURIComponent(workingDir)}`)
 }
 
 export async function cancelWorkflow(jobId) {

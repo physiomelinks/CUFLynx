@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('../lib/api', () => ({
+  updateWorkflowFromArchive: vi.fn(),
   getWorkflow: vi.fn(),
   loadWorkflow: vi.fn(),
+  newWorkflowFile: vi.fn(),
   uploadWorkflow: vi.fn(),
   closeWorkflow: vi.fn(),
   followWorkingDir: vi.fn(),
@@ -20,6 +22,7 @@ vi.mock('../lib/api', () => ({
   addWorkflowDraft: vi.fn(),
   drawWorkflowLink: vi.fn(),
   deleteWorkflowDraft: vi.fn(),
+  makeSharedFitStep: vi.fn(),
   getWorkflowWarmUp: vi.fn(),
   buildWorkflowTabs: vi.fn(),
   workflowProvenanceUrl: (name, v) => `/api/workflow/provenance/${name}?v=${v}`,
@@ -38,17 +41,21 @@ import {
   addWorkflowDraft,
   drawWorkflowLink,
   deleteWorkflowDraft,
+  makeSharedFitStep,
   buildWorkflowTabs,
   getWorkflowWarmUp,
   followWorkingDir,
   getWorkflow,
   getWorkflowStatus,
   loadWorkflow,
+  newWorkflowFile,
   openWorkflowView,
   runWorkflow,
   saveWorkflowStepInput,
+  updateWorkflowFromArchive,
 } from '../lib/api'
 import {
+  openingName,
   KIND_WORDS,
   anyRunEnded,
   TARGET_VIEW,
@@ -95,6 +102,12 @@ beforeEach(() => {
 })
 
 describe('workflowTabs', () => {
+  it('lists the steps a "fixed_from": "all" names when only the file is read', () => {
+    const tabs = workflowTabs({ loaded: true, workflow: { steps: [
+      { id: 'a' }, { id: 'b', kind: 'set' }, { id: 't', fixed_from: 'all' }] } })
+    expect(tabs.find((x) => x.id === 't').fixedFrom).toEqual([{ from_step: 'a' }, { from_step: 'b' }])
+  })
+
   it('marks each step\'s kind and what it takes, and gives a reduction no model tab', () => {
     const tabs = workflowTabs({
       loaded: true,
@@ -231,6 +244,22 @@ describe('workflowTabs', () => {
     expect([KIND_WORDS.simulate, KIND_WORDS.figure]).toEqual(['simulation', 'figures'])
   })
 
+  it('gives a uq step on a shared fit no tab; one with data of its own has one', () => {
+    const tabs = workflowTabs({
+      loaded: true,
+      workflow: { workflow_name: 'h', steps: [
+        { id: 'both', kind: 'shared_fit', parts: [{ id: 'a' }, { id: 'b' }] },
+        { id: 'post', kind: 'uq', result_from: 'both' },
+        { id: 'own', kind: 'uq', obs_data: 'o.json', params_for_id: 'p.json' },
+      ] },
+    })
+    const byId = Object.fromEntries(tabs.map((t) => [t.id, t]))
+    expect(byId.post.viewable).toBe(false)
+    expect(byId.post.noViewReason).toContain('samples its parts together')
+    expect(byId.own.viewable).toBe(true)
+    expect(byId.both.viewable).toBe(true)
+  })
+
   it("reads a reduction's options as CA keeps them, a PCA one with no fixed count", () => {
     expect(reductionWords({ method: 'sobol', n_params: 3, index_type: 'S1' }))
       .toBe('keeps the top 3 by Sobol S1')
@@ -313,7 +342,64 @@ describe('stepResults', () => {
   })
 })
 
+describe('openingName', () => {
+  it('names a workflow being opened as the user knows it (#585)', () => {
+    const listed = [{ path: '/w/a/x_calibration_workflow.json', name: 'enterocyte' }]
+    expect(openingName({ path: '/w/a/x_calibration_workflow.json' }, listed)).toBe('enterocyte')
+    expect(openingName({ path: '/w/b/kir_calibration_workflow.json' })).toBe('kir')
+    expect(openingName({ path: '/w/study/calibration_workflow.json' })).toBe('study')
+    expect(openingName({ runDir: '/w/workflows/enterocyte/' })).toBe('enterocyte')
+    expect(openingName({ file: { name: 'mine.json' } })).toBe('mine.json')
+  })
+})
+
 describe('useWorkflow', () => {
+  it('updates the workflow an archive was sent from, then opens it and says what it did (#640)', async () => {
+    const report = { origin: '/w/wf.json', written: ['/w/a.json'], added: [], conflicts: [], backup: '/w/b' }
+    updateWorkflowFromArchive.mockResolvedValueOnce(report)
+    loadWorkflow.mockResolvedValueOnce(DESCRIBED)
+    const wf = useWorkflow()
+    wf.offered.value = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json',
+      origin: { path: '/w/wf.json', name: 'wf.json' } }
+    await wf.updateFromOffered('/w')
+    expect(updateWorkflowFromArchive).toHaveBeenCalledWith('/up/calibration_workflow.json', '/w')
+    expect(loadWorkflow).toHaveBeenLastCalledWith({ path: '/w/wf.json', runDir: '', workingDir: '/w' })
+    expect(wf.offered.value).toBe(null)
+    expect(wf.updated.value).toEqual(report)
+
+    // a refusal is the store's error, and nothing is opened
+    updateWorkflowFromArchive.mockRejectedValueOnce(new Error('not in the working dir'))
+    wf.offered.value = { path: '/up/calibration_workflow.json', origin: { path: '/x', name: 'x' } }
+    expect(await wf.updateFromOffered('/w')).toBe(null)
+    expect(wf.error.value).toContain('not in the working dir')
+  })
+
+  it('says which workflow is opening while it opens, and nothing once it has', async () => {
+    let answer
+    loadWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const wf = useWorkflow()
+    const opened = wf.open({ path: '/w/study/calibration_workflow.json' })
+    expect(wf.opening.value).toBe('study')
+    answer(DESCRIBED)
+    await opened
+    expect(wf.opening.value).toBe('')
+
+    loadWorkflow.mockRejectedValueOnce(new Error('no'))
+    await wf.open({ path: '/bad/calibration_workflow.json' })
+    expect(wf.opening.value).toBe('')
+  })
+
+  it("says the working dir's workflow is opening while the server opens it", async () => {
+    let answer
+    followWorkingDir.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const wf = useWorkflow()
+    const following = wf.followWorkingDir('/w')
+    expect(wf.opening.value).toBe("the working dir's workflow")
+    answer(DESCRIBED)
+    await following
+    expect(wf.opening.value).toBe('')
+  })
+
   it('opens a workflow and reports CA\'s refusal verbatim', async () => {
     loadWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow()
@@ -339,10 +425,30 @@ describe('useWorkflow', () => {
 
     followWorkingDir.mockResolvedValueOnce({ loaded: false })
     await wf.followWorkingDir('/new')
-    expect(followWorkingDir).toHaveBeenCalledWith('/new')
+    expect(followWorkingDir).toHaveBeenCalledWith('/new', '')
     expect(wf.loaded.value).toBe(false)
     expect(wf.selected.value).toBeNull()
     expect(wf.view.value).toBeNull()
+  })
+
+  it('knows a workflow the server kept over a page reload, until it is used', async () => {
+    getWorkflow.mockResolvedValue({ ...DESCRIBED })
+    const wf = useWorkflow()
+    await wf.refresh({ onLoad: true })
+    expect(wf.carriedOver()).toBe(true)
+    // re-reading it is not using it
+    followWorkingDir.mockResolvedValueOnce({ ...DESCRIBED })
+    await wf.followWorkingDir('/same')
+    await wf.refresh()
+    expect(wf.carriedOver()).toBe(true)
+    openWorkflowView.mockResolvedValueOnce({ model_id: 'm1', workflow_view: { view: 'rest' } })
+    await wf.select('rest', '/same')
+    expect(wf.carriedOver()).toBe(false)
+
+    loadWorkflow.mockResolvedValueOnce({ ...DESCRIBED })
+    await wf.refresh({ onLoad: true })
+    await wf.open({ path: '/w/calibration_workflow.json' })
+    expect(wf.carriedOver()).toBe(false)
   })
 
   it('the same workflow kept across a working dir change keeps its tab', async () => {
@@ -383,7 +489,7 @@ describe('useWorkflow', () => {
     getWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow({ intervalMs: 10 })
     await wf.run({ fromStep: 'fit_a', numCores: 2 })
-    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: 'fit_a', only: '', toStep: '',
+    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: 'fit_a', only: '', toStep: '', staleOnly: false,
                                                numCores: 2, writeCalibrated: false })
     expect(wf.running.value).toBe(true)
     expect(wf.currentStep.value).toBe('fit_a')
@@ -399,6 +505,30 @@ describe('useWorkflow', () => {
     vi.useRealTimers()
   })
 
+  it('follows a run it did not start, once the workflow it reads says one is going (#612)', async () => {
+    vi.useFakeTimers()
+    getWorkflowStatus
+      .mockResolvedValueOnce({ state: 'running', lines: ['a'], next_offset: 1,
+                               step_states: { fit_a: 'running' }, current_step: 'fit_a' })
+      .mockResolvedValueOnce({ state: 'done', lines: ['b'], next_offset: 2,
+                               step_states: { fit_a: 'done' }, current_step: null })
+    getWorkflow
+      .mockResolvedValueOnce({ ...DESCRIBED, job: { job_id: 'elsewhere', state: 'running',
+                                                    step_states: { fit_a: 'running' },
+                                                    current_step: 'fit_a' } })
+      .mockResolvedValueOnce(DESCRIBED)
+    const wf = useWorkflow({ intervalMs: 10 })
+    await wf.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getWorkflowStatus).toHaveBeenCalledWith('elsewhere', 0)
+    expect(wf.running.value).toBe(true)
+    expect(wf.currentStep.value).toBe('fit_a')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(wf.jobState.value).toBe('done')
+    expect(wf.lines.value).toEqual(['a', 'b'])
+    vi.useRealTimers()
+  })
+
   it('runs up to a step', async () => {
     runWorkflow.mockResolvedValueOnce({ job_id: 'j2' })
     getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
@@ -406,8 +536,8 @@ describe('useWorkflow', () => {
     getWorkflow.mockResolvedValueOnce(DESCRIBED)
     const wf = useWorkflow({ intervalMs: 10 })
     await wf.run({ toStep: 'rest' })
-    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: '', only: '', toStep: 'rest',
-                                               numCores: 1, writeCalibrated: false })
+    expect(runWorkflow).toHaveBeenCalledWith({ fromStep: '', only: '', toStep: 'rest', staleOnly: false,
+                                               numCores: null, writeCalibrated: false })
   })
 
   it('follows the tabs\' build until it pauses, then builds all when asked', async () => {
@@ -573,6 +703,23 @@ describe('useWorkflow: the Workflow view', () => {
     expect(wf.target.value).toEqual({ mode: 'default' })
   })
 
+  it('a calibration made a part of a shared fit is no longer selected, nor what a run changes', async () => {
+    const wf = useWorkflow()
+    wf.described.value = STUDY
+    wf.selected.value = 'calibration-1'
+    wf.editStep('calibration-1')
+    makeSharedFitStep.mockRejectedValueOnce({ response: { data: { detail: 'takes from mcmc-1' } } })
+    expect(await wf.makeSharedFit({ draft: 'new-1' })).toBe('takes from mcmc-1')
+    expect(wf.selected.value).toBe('calibration-1')
+
+    const after = { ...STUDY, workflow: { steps: [{ id: 'new-1', kind: 'shared_fit' }, { id: 'mcmc-1' }] } }
+    makeSharedFitStep.mockResolvedValueOnce(after)
+    expect(await wf.makeSharedFit({ draft: 'new-1' })).toBe('')
+    expect(wf.described.value).toEqual(after)
+    expect(wf.selected.value).toBeNull()
+    expect(wf.target.value).toEqual({ mode: 'default' })
+  })
+
   it('a move shows the workflow the server wrote, and a refused one says why', async () => {
     const wf = useWorkflow()
     moveWorkflowStep.mockResolvedValueOnce(STUDY)
@@ -613,6 +760,25 @@ describe('useWorkflow: the Workflow view', () => {
     loadWorkflow.mockResolvedValueOnce(STUDY)
     await wf.open({ path: STUDY.path })
     expect(wf.target.value).toEqual({ mode: 'default' })
+  })
+
+  it('New workflow, then a box: the workflow is written with no steps and shown (#512)', async () => {
+    const wf = useWorkflow()
+    wf.described.value = STUDY
+    wf.newWorkflow()
+    const empty = { loaded: true, empty: true, path: '/w/workflow/study-2/calibration_workflow.json',
+      workflow: { workflow_name: 'study-2', steps: [] } }
+    newWorkflowFile.mockResolvedValueOnce(empty)
+    expect(await wf.startEmpty('m1', '/w')).toEqual(empty)
+    expect(newWorkflowFile).toHaveBeenCalledWith('m1', '/w')
+    expect(wf.described.value).toEqual(empty)
+    expect(wf.target.value).toEqual({ mode: 'default' })
+
+    wf.newWorkflow()
+    newWorkflowFile.mockRejectedValueOnce({ response: { data: { detail: 'choose a working dir first' } } })
+    expect(await wf.startEmpty('m1', '')).toBeNull()
+    expect(wf.error.value).toContain('choose a working dir first')
+    expect(wf.target.value).toEqual({ mode: 'new_workflow' })
   })
 
   it('a rename shows the new workflow, and the step being edited follows it', async () => {

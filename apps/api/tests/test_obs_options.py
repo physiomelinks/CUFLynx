@@ -34,6 +34,8 @@ def test_obs_data_options_fallback_when_ca_unavailable(monkeypatch):
     assert opts["cost_kwargs_accepts_any"] == {}
     assert opts["data_types"] == obs_options.FALLBACK_DATA_TYPES
     assert opts["plot_types"] == obs_options.FALLBACK_PLOT_TYPES
+    # The pooled figures stay offered when CA cannot be read (CA #817).
+    assert {"pooled", "pooled_vs_exp_name"} <= set(opts["plot_types"])
     obs_options.reset_cache()
 
 

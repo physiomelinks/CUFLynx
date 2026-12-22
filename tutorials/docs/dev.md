@@ -46,5 +46,6 @@ Want a native window without packaging? `python apps/desktop/app.py`.
   server serves both halves, the backend API surface, and the frontend structure.
 - **[`packaging/README.md`](../../packaging/README.md)** — what goes into the
   frozen bundle and the hazards of freezing a JIT-compiling simulator.
-- **[`CLAUDE.md`](../../CLAUDE.md)** — architecture and the reasoning behind the
-  parts that look surprising.
+- **[`CLAUDE.md`](../../CLAUDE.md)** — the rules every change follows. Architecture
+  and the reasoning behind the parts that look surprising are in
+  [`docs/agents/`](../../docs/agents/).

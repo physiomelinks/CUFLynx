@@ -138,7 +138,7 @@
    "weight": 1,
    "experiment_idx": 0,
    "subexperiment_idx": 1,
-   "plot_type": "horizontal",
+   "plot_type": "pooled",
    "operation": "max"
   }
  ]

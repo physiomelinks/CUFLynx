@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolvePlotTypes } from '@physiomelinks/protocol-kit'
+import { pooledGroups } from './dataItemPlots'
 import {
   obsModelVar,
   isPlottableOverlay,
@@ -22,7 +24,19 @@ import {
   constantLineRange,
   sliceByTime,
   overlayPlotType,
+  overlayPlotTypes,
   POINTS_FROM,
+  attachModelValues,
+  isOnTrace,
+  modelFeatureFor,
+  phaseLabel,
+  phaseSpans,
+  controlledSummary,
+  isFitted,
+  isPlaceholderStd,
+  targetSource,
+  phaseLabelShown,
+  dataTitle,
 } from './plot'
 
 // Mirrors the SN_simple obs_data shape (3 experiments, predictions + overlays).
@@ -60,6 +74,17 @@ describe('obs plot helpers', () => {
     const vars = derivePlotVariables(obs)
     expect(vars.map((v) => v.qname)).toEqual(['var_SN/Cai', 'soma_SN/V'])
     expect(vars.find((v) => v.qname === 'var_SN/Cai').label).toBe('Ca_{ter}')
+  })
+
+  it('derivePlotVariables keeps a scored item\'s label over a prediction item\'s on one operand (#600)', () => {
+    const vars = derivePlotVariables({
+      prediction_items: [{ operands: ['heart/q_lv'], trace_name_for_plotting: 'q_{pred}' }],
+      data_items: [
+        { data_item_name: 'sv', operands: ['heart/q_lv'], plot_type: 'horizontal', trace_name_for_plotting: 'q_{LV}' },
+      ],
+    })
+    expect(vars).toHaveLength(1)
+    expect(vars[0].label).toBe('q_{LV}')
   })
 
   it('overlayItemsFor filters by experiment + variable, skipping None', () => {
@@ -1075,6 +1100,20 @@ describe('constant reference lines are confined to the window they describe (#34
     expect(v.data[0].x).toBe(0.5)
     expect(v.data[1].x).toBe(0.5)
   })
+
+  it('marks a vertical_from_subexp_start time from the start of its sub-experiment, obs and calc', () => {
+    const marker = (over) => {
+      const { datasets } = buildChartData(SIM, {
+        dataItems: [item({ operation: 'first_peak_time', plot_type: 'vertical_from_subexp_start', value: 0.25, subexperiment_idx: 1, ...over })],
+        subexpTimes: SUBEXP,
+      })
+      return ['obs-vertical', 'calc-vertical'].map((kind) => kinds(datasets, kind)[0]?.data[0].x)
+    }
+    const start = SUBEXP[0]
+    expect(marker({ model_value: 0.5 })).toEqual([start + 0.25, start + 0.5])
+    expect(marker({ model_value: 0.5, subexperiment_idx: 0 })).toEqual([0.25, 0.5])
+    expect(isPlottableOverlay({ plot_type: 'vertical_from_subexp_start' })).toBe(true)
+  })
 })
 
 // What the figure should contain, counted rather than eyeballed: one plot per
@@ -1173,6 +1212,18 @@ describe('the multi-sub-experiment study from #347', () => {
       [0, 10, 4],
       [0, 10, 0],
       [10, 20, 13],
+    ])
+  })
+
+  it('draws the post max in a pooled figure of its own, not over the trace (#604)', () => {
+    // Plot types resolved as the plots resolve them, defaults included.
+    const types = resolvePlotTypes(OBS)
+    const items = OBS.data_items.map((d, i) => (d.data_type === 'constant' ? { ...d, plot_type: types[i] } : d))
+    const post = items.find((d) => d.data_item_name === 'max pressure aortic root post')
+
+    expect(isOnTrace(post)).toBe(false)
+    expect(pooledGroups(items).map((g) => g.items.map((d) => d.data_item_name))).toEqual([
+      ['max pressure aortic root post'],
     ])
   })
 })
@@ -1299,5 +1350,227 @@ describe('constants with no plot_type, one per sub-experiment (T-0312)', () => {
     const guard = { ...item(0), data_item_name: 'bohr_guard', operation: 'bohr_guard', data_reference: '' }
     const { datasets } = buildChartData(SIM, { dataItems: [guard], subexpTimes: SUBEXP })
     expect(datasets.find((d) => d.kind === 'obs-constant').mathLabel).toBe('bohr_guard')
+  })
+})
+
+describe('features scored off the operand scale', () => {
+  // A dimensionless ratio of a current measured in fA: ~0.9 against a trace of ~1e7.
+  const ratio = (sub, value, extra = {}) => ({
+    data_item_name: `ratio_${sub}`,
+    data_type: 'constant',
+    operands: ['cell/I', 'cell/I'],
+    operation: 'calculate_two_observable_division_series',
+    trace_name_for_plotting: 'I',
+    unit: 'dimensionless',
+    value,
+    std: 0.05,
+    experiment_idx: 0,
+    subexperiment_idx: sub,
+    ...extra,
+  })
+  const peak = { data_item_name: 'I_max', data_type: 'constant', operands: ['cell/I'], operation: 'max', value: 1e7 }
+  const all = [peak, ratio(0, 0.9), ratio(1, 0.8)]
+  const row = (model, exp = 0, sub = 0) => ({ model, experiment_idx: exp, subexperiment_idx: sub })
+
+  it('attaches the backend model value of each item by its position', () => {
+    const cost = { items: [row(1.1e7), row(0.85, 0, 0), row(0.7, 0, 1)] }
+    const out = attachModelValues(all, cost, all)
+    expect(out.map((it) => it.model_value)).toEqual([1.1e7, 0.85, 0.7])
+    // A subset is matched by where each item sits in the whole list.
+    expect(attachModelValues([all[2]], cost, all)[0].model_value).toBe(0.7)
+  })
+
+  it('attaches nothing when the cost rows are not of these items', () => {
+    expect(attachModelValues(all, { items: [row(1), row(2)] }, all)).toBe(all)
+    const shifted = attachModelValues(all, { items: [row(1), row(2, 0, 1), row(3, 1, 1)] }, all)
+    expect(shifted.map((it) => it.model_value)).toEqual([1, undefined, undefined])
+    expect(attachModelValues(all, null, all)).toBe(all)
+  })
+
+  it('leaves an item without a number unvalued', () => {
+    const out = attachModelValues(all, { items: [row(null), row(NaN), row(0.7, 0, 1)] }, all)
+    expect(out.map((it) => 'model_value' in it)).toEqual([false, false, true])
+  })
+
+  it('plots the backend model value in place of one computed here', () => {
+    const sim = { time: [0, 1, 2], outputs: { 'cell/I': [1, 5, 3] } }
+    const { datasets } = buildChartData(sim, { dataItems: [{ ...peak, model_value: 42 }] })
+    expect(datasets.find((d) => d.kind === 'calc-constant').data[0].y).toBe(42)
+    // Without one, the local feature still stands.
+    const local = buildChartData(sim, { dataItems: [peak] }).datasets
+    expect(local.find((d) => d.kind === 'calc-constant').data[0].y).toBe(5)
+  })
+
+  it('keeps max_minus_min shifted onto the trace when the value comes from the backend', () => {
+    const sim = { time: [0, 1, 2], outputs: { 'cell/I': [1, 5, 3] } }
+    const item = { ...peak, operation: 'max_minus_min', value: 4, model_value: 3 }
+    const { datasets } = buildChartData(sim, { dataItems: [item] })
+    expect(datasets.find((d) => d.kind === 'calc-constant').data[0].y).toBe(4)
+  })
+
+  it('uses the backend model value for a point too', () => {
+    const items = Array.from({ length: POINTS_FROM }, (_, s) => ({
+      ...ratio(s, 0.9), operation: 'mean', model_value: s,
+    }))
+    const sim = { time: [0, POINTS_FROM], outputs: { 'cell/I': [0, 0] } }
+    const { datasets } = buildChartData(sim, { dataItems: items, subexpTimes: Array(POINTS_FROM).fill(1) })
+    expect(datasets.find((d) => d.kind === 'calc-points').data.map((p) => p.y)).toEqual(items.map((_, s) => s))
+  })
+
+  it('draws a constant over its trace by its plot_types that are not pooled', () => {
+    const both = { ...peak, plot_type: ['pooled', 'horizontal', 'None'] }
+    expect(overlayPlotTypes(both)).toEqual(['pooled', 'horizontal'])
+    expect([overlayPlotType(both), isOnTrace(both), isPlottableOverlay(both)]).toEqual(['horizontal', true, true])
+    const pooledOnly = { ...peak, plot_type: ['pooled_vs_exp_name'] }
+    expect([overlayPlotType(pooledOnly), isOnTrace(pooledOnly), isPlottableOverlay(pooledOnly)]).toEqual([null, false, true])
+    const none = { ...peak, plot_type: [] }
+    expect([isOnTrace(none), isPlottableOverlay(none)]).toEqual([false, false])
+    expect(isOnTrace({ data_type: 'series' })).toBe(true)
+  })
+})
+
+describe('modelFeatureFor', () => {
+  const time = [0, 1, 2, 3, 4]
+  const values = [5, 1, 9, 2, 3]
+
+  it("prefers the backend's model value", () => {
+    expect(modelFeatureFor({ operation: 'max', model_value: 4 }, { time, values })).toEqual({ value: 4, at: null })
+  })
+
+  it('reduces only its sub-experiment', () => {
+    const item = { operation: 'max', subexperiment_idx: 1 }
+    expect(modelFeatureFor(item, { time, values, subexpTimes: [2, 2] })).toEqual({ value: 9, at: 2 })
+    expect(modelFeatureFor({ ...item, subexperiment_idx: 0 }, { time, values, subexpTimes: [2, 2] }).value).toBe(9)
+  })
+
+  it('narrows to start_frac/end_frac', () => {
+    const item = { operation: 'max', operation_kwargs: { start_frac: 0.5, end_frac: 1 } }
+    expect(modelFeatureFor(item, { time, values }).value).toBe(9)
+    const late = { operation: 'max', operation_kwargs: { start_frac: 0.75, end_frac: 1 } }
+    expect(modelFeatureFor(late, { time, values }).value).toBe(3)
+  })
+
+  it('takes an explicit window', () => {
+    expect(modelFeatureFor({ operation: 'min' }, { time, values, window: { lo: 2, hi: 4 } }).value).toBe(2)
+  })
+})
+
+// T-1065: the slide-35 rules, shared with libcuflynx's static trace plots (T-1070).
+describe('trace plot rules (slide 35)', () => {
+  // The enterocyte whole-cell protocol: rest, a 1 s glucose inflow, then glucose in the lumen.
+  const pi = {
+    pre_times: [300000],
+    sim_times: [[200, 1, 900]],
+    params_to_change: {
+      'lumen/v_Glc': [[0, 15000, 0]],
+      'enterocyte/c_Na_init': [[12, 12, 12]],
+    },
+  }
+  const units = { 'lumen/v_Glc': 'fmol_per_s', 'enterocyte/c_Na_init': 'mM' }
+
+  it('labels a phase from the inputs that change and are not 0 there, else rest', () => {
+    expect([0, 1, 2].map((k) => phaseLabel(pi, 0, k, units))).toEqual(['rest', 'v_Glc 1.5e4 fmol_per_s', 'rest'])
+  })
+
+  it('takes protocol_info.subexperiment_labels when given', () => {
+    const labelled = { ...pi, subexperiment_labels: [['rest', 'glucose inflow', 'lumen glucose 15 mM']] }
+    expect(phaseLabel(labelled, 0, 2, units)).toBe('lumen glucose 15 mM')
+    // a blank label falls back to the rule
+    expect(phaseLabel({ ...pi, subexperiment_labels: [['', ' ', '']] }, 0, 1, units)).toBe('v_Glc 1.5e4 fmol_per_s')
+  })
+
+  it('names a trace or shape input by its name', () => {
+    const traced = { sim_times: [[1, 1]], params_to_change: { 'm/I': [[0, 'ramp']] } }
+    expect(phaseLabel(traced, 0, 1)).toBe('I: ramp')
+  })
+
+  it('spans the phases from the trace start, shading every other one', () => {
+    expect(phaseSpans(pi, 0, { units, x0: -200 })).toEqual([
+      { lo: -200, hi: 0, label: 'rest', shaded: true },
+      { lo: 0, hi: 1, label: 'v_Glc 1.5e4 fmol_per_s', shaded: false },
+      { lo: 1, hi: 901, label: 'rest', shaded: true },
+    ])
+  })
+
+  it('merges neighbouring phases with the same label', () => {
+    const p = { sim_times: [[1, 2, 3]], params_to_change: { 'm/u': [[0, 5, 5]] } }
+    expect(phaseSpans(p, 0).map((s) => [s.lo, s.hi, s.label])).toEqual([[0, 1, 'rest'], [1, 6, 'u 5']])
+  })
+
+  it('labels a phase only when it is 8% of the axis and the label fits', () => {
+    expect(phaseLabelShown(100, 1000, 60)).toBe(true)
+    expect(phaseLabelShown(70, 1000, 20)).toBe(false)
+    expect(phaseLabelShown(100, 1000, 97)).toBe(false)
+  })
+
+  it('has no phases for one sub-experiment, or one label throughout', () => {
+    expect(phaseSpans({ sim_times: [[10]] }, 0)).toEqual([])
+    expect(phaseSpans({ sim_times: [[1, 1]], params_to_change: { 'm/u': [[2, 2]] } }, 0)).toEqual([])
+  })
+
+  it('summarises the inputs in one line, the changing ones first', () => {
+    expect(controlledSummary(pi, 0, { units })).toBe('v_Glc 0 → 1.5e4 → 0 fmol_per_s at t = 200, 201; held: c_Na_init 12 mM')
+  })
+
+  it('shortens an input with more than three values', () => {
+    const p = { sim_times: [[1, 1, 1, 1, 1]], params_to_change: { 'm/c': [[0, 5, 10, 15, 20]] } }
+    expect(controlledSummary(p, 0, { units: { 'm/c': 'mM' } })).toBe('c 4 steps, 0–20 mM')
+  })
+
+  it('counts a pulse train in steps by its values in turn, and names a trace input', () => {
+    const p = { sim_times: [[1, 1, 1, 1]], params_to_change: { 'm/u': [[0, 1, 0, 1]], 'm/f': [['rest', 'ramp', 'ramp', 'rest']] } }
+    expect(controlledSummary(p, 0)).toBe('u 3 steps, 0–1; f: rest → ramp')
+  })
+
+  it('reads weight 0 or a placeholder std as not fitted', () => {
+    expect(isFitted({ value: 1, std: 0.1 })).toBe(true)
+    expect(isFitted({ value: 1, std: 0.1, weight: 0 })).toBe(false)
+    expect(isFitted({ value: 0, std: 1e15, weight: 1 })).toBe(false)
+    expect(isPlaceholderStd({ std: 1e15 })).toBe(true)
+    expect(isPlaceholderStd({ std: 4 })).toBe(false)
+  })
+
+  it('takes a source from data_reference before any ;, and nothing else', () => {
+    expect(targetSource({ data_reference: 'rabbit ileum (Rose & Schultz 1971); p. 648' })).toBe('rabbit ileum (Rose & Schultz 1971)')
+    expect(targetSource({ reference_key: 'rose1971' })).toBe('')
+  })
+
+  it('titles the data with its distinct sources', () => {
+    const items = [{ data_reference: 'rabbit ileum' }, { data_reference: 'Necturus' }, { data_reference: 'rabbit ileum' }]
+    expect(dataTitle('Experiment 0: whole cell', items)).toBe('Experiment 0: whole cell against rabbit ileum; Necturus')
+    expect(dataTitle('Experiment 0', [])).toBe('Experiment 0')
+  })
+
+  it('offsets the controlled inputs to the trace start', () => {
+    const vglc = controlledSeries(pi, 0, -200).find((s) => s.qname === 'lumen/v_Glc')
+    expect(vglc.time).toEqual([-200, 0, 0, 1, 1, 901])
+  })
+
+  describe('target bands', () => {
+    const sim = { time: [0, 1, 2, 3], outputs: { 'm/x': [1, 2, 3, 4] } }
+    const item = (extra) => ({ data_item_name: 'x_rest', variable: 'm/x', data_type: 'constant', operation: 'mean', value: 2, std: 0.5, ...extra })
+
+    it('draws ±1 std over the target window, the measurement through it', () => {
+      const { datasets } = buildChartData(sim, { dataItems: [item({ data_reference: 'rabbit' })], subexpTimes: [1, 2] })
+      const band = datasets.filter((d) => d.kind === 'obs-band')
+      expect(band.map((d) => d.data)).toEqual([
+        [{ x: 0, y: 1.5 }, { x: 1, y: 1.5 }],
+        [{ x: 0, y: 2.5 }, { x: 1, y: 2.5 }],
+      ])
+      expect(band[1].fill).toBe('-1')
+      expect(band.every((d) => d.decoration)).toBe(true)
+      const obsLine = datasets.find((d) => d.kind === 'obs-constant')
+      expect(obsLine).toMatchObject({ legendStyle: 'band', suffix: 'obs mean, rabbit, fitted' })
+    })
+
+    it('says not fitted, with no source when the item names none', () => {
+      const { datasets } = buildChartData(sim, { dataItems: [item({ weight: 0 })] })
+      expect(datasets.find((d) => d.kind === 'obs-constant').suffix).toBe('obs mean, not fitted')
+    })
+
+    it('draws no band or measurement for a placeholder std, only the model value', () => {
+      const { datasets } = buildChartData(sim, { dataItems: [item({ value: 0, std: 1e15, weight: 0 })] })
+      expect(datasets.map((d) => d.kind)).toEqual(['simulation', 'calc-constant'])
+    })
   })
 })

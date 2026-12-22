@@ -10,6 +10,7 @@
  * each gets a lane with no value yet, which the editor reports until it is filled in.
  */
 import { ref, computed, watch } from 'vue'
+import { useLate } from '../lib/late'
 import Dialog from 'primevue/dialog'
 import Button from 'primevue/button'
 import Message from 'primevue/message'
@@ -33,7 +34,8 @@ const props = defineProps({
   modelId: { type: String, default: null },
   // Model variables store slice: {params, odes, algebraic, all_names, initial_values, units}.
   modelVariables: { type: Object, default: () => ({}) },
-  modelName: { type: String, default: null },
+  // The study's file_prefix: what a saved copy is named after when no file was loaded (#595).
+  filePrefix: { type: String, default: null },
   loadedFilename: { type: String, default: null },
   // Where Save writes the dated copy (#215); '' falls back to the config dir.
   workingDir: { type: String, default: '' },
@@ -54,6 +56,7 @@ const doc = ref(null)
 const vocabulary = ref(DATA_ITEM_VOCABULARY)
 const loading = ref(false)
 const saving = ref(false)
+const showSaving = useLate(saving)
 const error = ref('')
 // "Custom funcs" authoring dialog (issue #58).
 const opFuncsOpen = ref(false)
@@ -92,6 +95,8 @@ watch(
         }
       }
       // An obs_data always has a protocol_info: a new one starts from one experiment.
+      // A constant with no plot_type keeps none: CA's parser gives it its default, and
+      // the editor names that default in its plot_type box.
       doc.value = withParameters(start ?? null, props.preselect)
     } finally {
       loading.value = false
@@ -127,11 +132,38 @@ const variables = computed(() => {
       unit: mv.units?.[name],
     })
   }
+  // A name connected to a listed variable (#355) is not offered, but one the document
+  // already uses keeps the kind, unit and value of the variable it is connected to.
+  const byName = new Map(out.map((v) => [v.name, v]))
+  for (const name of namedAliases(doc.value, mv.aliases)) {
+    if (seen.has(name)) continue
+    seen.add(name)
+    out.push({ ...byName.get(mv.aliases[name]), name })
+  }
   return out
 })
 
+/** The aliases a document names, as a value or a key anywhere in it. */
+function namedAliases(document, aliases) {
+  if (!aliases || !document) return []
+  const found = new Set()
+  const walk = (node) => {
+    if (typeof node === 'string') {
+      if (Object.hasOwn(aliases, node)) found.add(node)
+    } else if (node && typeof node === 'object') {
+      for (const [key, value] of Object.entries(node)) {
+        if (!Array.isArray(node)) walk(key)
+        walk(value)
+      }
+    }
+  }
+  walk(document)
+  return [...found]
+}
+
 function getValue(name) {
-  return props.modelVariables?.initial_values?.[name]
+  const mv = props.modelVariables ?? {}
+  return mv.initial_values?.[mv.aliases?.[name] ?? name]
 }
 
 /** What circulatory_autogen would refuse of the document; Save waits for none. */
@@ -185,7 +217,7 @@ async function onSave() {
     if (props.save) {
       emit('saved', await props.save(doc.value))
     } else {
-      const filename = versionedJsonName(props.loadedFilename, props.modelName)
+      const filename = versionedJsonName(props.loadedFilename, props.filePrefix)
       // Written server-side into the output directory (#215), not downloaded.
       const summary = await uploadObsData(props.modelId, doc.value, {
         filename,
@@ -288,7 +320,7 @@ async function onSave() {
         label="Save"
         size="small"
         :disabled="!canSave"
-        :loading="saving"
+        :loading="showSaving"
         data-testid="eo-save"
         @click="onSave"
       />

@@ -1010,3 +1010,46 @@ def test_a_phlynx_modular_archive_loads(client, tmp_path, requires_simulation):
         "instance_parameters/decay_2_x_init": 2.0,
         "instance_parameters/decay_2_k": 0.5,
     }
+
+
+
+# ---------------------------------------------------------------------------
+# A params_for_id naming variables the model no longer has (#525)
+# ---------------------------------------------------------------------------
+_LV = "Lotka_Volterra_module"
+
+
+def _lv_params_with(*extra: dict) -> str:
+    rows = [{"targets": [f"{_LV}/{p}"], "min": 0.01, "max": 5} for p in ("alpha", "beta")]
+    return json.dumps({"version": 1, "params": rows + list(extra)})
+
+
+def test_a_reimported_params_for_id_loses_the_variables_the_model_no_longer_has(client, tmp_path):
+    """K_C was merged away in PhLynx; the archive's params_for_id still names it, and
+    CA refuses a params_for_id naming a variable the model lacks, selected or not."""
+    params = _lv_params_with(
+        {"targets": [f"{_LV}/K_C"], "min": 0.1, "max": 1},
+        {"name": "rates", "targets": [f"{_LV}/delta", f"{_LV}/K_old"], "min": 0.01, "max": 2},
+    )
+    resp = _upload(client, {"m.cellml": _model_bytes(), "params_for_id.json": params},
+                   output_dir=str(tmp_path))
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+
+    loaded = body["params_for_id"]["params"]
+    assert [p["qnames"] for p in loaded] == [
+        [f"{_LV}/alpha"], [f"{_LV}/beta"], [f"{_LV}/delta"]]
+    warning = next(w for w in body["warnings"] if "K_C" in w)
+    assert f"{_LV}/K_old" in warning
+
+    # The stored file, the one every run hands CA, has lost them too.
+    stored = json.loads(next((tmp_path / "inputs" / "params_for_id").rglob("*.json")).read_text())
+    named = " ".join(t for e in stored["params"] for t in e["targets"])
+    assert "K_C" not in named and "K_old" not in named
+
+
+def test_a_params_for_id_the_model_fully_has_loads_without_a_warning(client):
+    resp = _upload(client, {"m.cellml": _model_bytes(), "params_for_id.json": _lv_params_with()})
+    body = resp.json()
+    assert len(body["params_for_id"]["params"]) == 2
+    assert not [w for w in body["warnings"] if "no variable" in w]

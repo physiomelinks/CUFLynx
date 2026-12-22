@@ -49,7 +49,7 @@ def _importable(module: str = "aadc") -> bool:
 def _importable_in(python_path: str | None, module: str = "aadc") -> bool | None:
     """Whether ``module`` is importable in another interpreter, or None if unknown.
 
-    Analysis runs happen in the user's own Python (see CLAUDE.md), which is where
+    Analysis runs happen in the user's own Python (see docs/agents/desktop-packaging.md), which is where
     AADC actually has to be installed -- the in-process answer can differ.
     """
     if not python_path:

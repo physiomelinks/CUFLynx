@@ -9,6 +9,7 @@ vi.mock('../lib/api', () => ({
   cancelObsExtract: vi.fn(),
   saveObsExtractConfig: vi.fn(),
   loadObsExtractConfig: vi.fn(),
+  previewObsExtract: vi.fn(),
   listDir: vi.fn(async () => ({ path: '/', parent: null, entries: [] })),
   makeDir: vi.fn(),
 }))
@@ -19,6 +20,7 @@ import {
   startObsExtract,
   getObsExtractStatus,
   saveObsExtractConfig,
+  previewObsExtract,
 } from '../lib/api'
 import AddFromDatasetDialog from './AddFromDatasetDialog.vue'
 
@@ -261,5 +263,212 @@ describe('AddFromDatasetDialog', () => {
     await wrapper.find('[data-testid="obsx-scan"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="obsx-error"]').text()).toContain('not a directory')
+  })
+
+  async function savedConfig(wrapper) {
+    saveObsExtractConfig.mockResolvedValue({ path: '/out/c.json' })
+    await wrapper.find('[data-testid="obsx-save-config"]').trigger('click')
+    await flushPromises()
+    return saveObsExtractConfig.mock.calls.at(-1)[0]
+  }
+
+  async function openGroup() {
+    const wrapper = await scanned()
+    await wrapper.find('[data-testid="obsx-group-used"]').setValue(true)
+    await wrapper.find('.obsx-group-name').trigger('click')
+    return wrapper
+  }
+
+  it('writes a data modifier into the config, and removes it again', async () => {
+    const wrapper = await scanned()
+    await wrapper.find('[data-testid="obsx-modifier-add"]').trigger('click')
+    await wrapper.find('[data-testid="obsx-modifier-name"]').setValue('liquid_junction_potential')
+    await wrapper.find('[data-testid="obsx-modifier-expr"]').setValue('X - 16.9')
+    expect((await savedConfig(wrapper)).data_modifiers).toEqual([
+      { name: 'liquid_junction_potential', target: 'voltage', modifier: 'X - 16.9' },
+    ])
+    await wrapper.find('[data-testid="obsx-modifier"] button').trigger('click')
+    expect((await savedConfig(wrapper)).data_modifiers).toEqual([])
+  })
+
+  it('writes a group\'s plot window, empty meaning the whole trace', async () => {
+    const wrapper = await openGroup()
+    await wrapper.find('[data-testid="obsx-time-start"]').setValue('0.005')
+    await wrapper.find('[data-testid="obsx-time-end"]').setValue('0.04')
+    let group = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90']
+    expect(group.plot_time_window).toEqual({ time_start: 0.005, time_end: 0.04 })
+    await wrapper.find('[data-testid="obsx-time-end"]').setValue('')
+    group = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90']
+    expect(group.plot_time_window).toEqual({ time_start: 0.005, time_end: null })
+  })
+
+  it('previews a recording with the unsaved config, and a second click hides it', async () => {
+    previewObsExtract.mockResolvedValue({
+      png: 'AAAA', window: { detected: true, t_start: 0.01, t_stop: 0.5 },
+      ranges: [], notes: ['applied liquid_junction_potential'],
+    })
+    const wrapper = await openGroup()
+    const preview = () => wrapper.find('[data-testid="obsx-dataset-row"] [data-testid="obsx-preview"]')
+    await preview().trigger('click')
+    await flushPromises()
+    expect(previewObsExtract).toHaveBeenCalledWith(
+      expect.objectContaining({ source: expect.objectContaining({ root: '/data/Wistar' }) }),
+      '4AP_a.1.Kv-90.1.wcp',
+    )
+    expect(wrapper.find('[data-testid="obsx-preview-img"]').attributes('src'))
+      .toBe('data:image/png;base64,AAAA')
+    expect(wrapper.find('[data-testid="obsx-preview-panel"]').text())
+      .toContain('applied liquid_junction_potential')
+    await preview().trigger('click')
+    expect(wrapper.find('[data-testid="obsx-preview-panel"]').exists()).toBe(false)
+  })
+
+  it('shows why a preview failed', async () => {
+    previewObsExtract.mockRejectedValue({ response: { data: { detail: 'no such recording' } } })
+    const wrapper = await openGroup()
+    await wrapper.find('[data-testid="obsx-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="obsx-preview-panel"]').text()).toContain('no such recording')
+  })
+
+  it('offers the recorded sweep as a series feature, weighted 0', async () => {
+    const wrapper = await openGroup()
+    await wrapper.find('[data-testid="obsx-feature-add"]').trigger('click')
+    const op = wrapper.find('[data-testid="obsx-feature-op"]')
+    expect(op.findAll('option').map((o) => o.text())[0]).toBe('series')
+    await op.setValue('series')
+    let [feature] = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90'].features
+    expect(feature).toMatchObject({ operation: 'series', weight: 0 })
+    await op.setValue('max_in_range')
+    ;[feature] = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90'].features
+    expect(feature).toMatchObject({ operation: 'max_in_range', weight: 1 })
+  })
+
+  it('offers the names a variable is connected under for binding', async () => {
+    const wrapper = await mounted({
+      modelVariables: {
+        all_names: ['parameters/set_V_soma', 'soma_module/V_sensed'],
+        params: ['parameters/set_V_soma'],
+        aliases: { 'soma/set_V': 'parameters/set_V_soma', 'soma/V_sensed': 'soma_module/V_sensed' },
+      },
+    })
+    await wrapper.find('[data-testid="obsx-root"]').setValue('/data/Wistar')
+    await wrapper.find('[data-testid="obsx-scan"]').trigger('click')
+    await flushPromises()
+    const options = (role) => wrapper.find(`[data-testid="obsx-binding-${role}"]`)
+      .findAll('option').map((o) => o.text())
+    expect(options('clamp_mode_param')).toEqual(['parameters/set_V_soma', 'soma/set_V'])
+    expect(options('measured_voltage_variable')).toContain('soma/V_sensed')
+  })
+})
+
+const FLOW_SCAN = {
+  root: '/data/flow',
+  datasets: [{
+    path: '/data/flow/flow/a.1.Steps.1.csv', case_name: 'flow_a.1.Steps.1.csv',
+    protocol: 'flow', subprotocol: 'Steps', format: 'csv', readable: true, sweep_count: 3,
+    needs: [],
+    channels: [
+      { index: 0, name: 'inflow_mL_per_s', unit: 'mL/s', role: null, role_source: '' },
+      { index: 1, name: 'pressure_mmHg', unit: 'mmHg', role: null, role_source: '' },
+    ],
+  }],
+  groups: [{ group: 'flow|Steps', protocol: 'flow', subprotocol: 'Steps', n_datasets: 1 }],
+  warnings: [],
+  suggested_channels: {
+    commands: { inflow_mL_per_s: 'vessel/inflow' }, measured: { pressure_mmHg: 'vessel/pressure' },
+  },
+}
+const FLOW_VARIABLES = {
+  all_names: ['vessel/inflow', 'vessel/R', 'vessel/pressure'],
+  params: ['vessel/inflow', 'vessel/R'],
+}
+
+async function flowScanned(scan = FLOW_SCAN) {
+  scanDatasets.mockResolvedValue(scan)
+  const wrapper = await mounted({ modelVariables: FLOW_VARIABLES })
+  await wrapper.find('[data-testid="obsx-root"]').setValue('/data/flow')
+  await wrapper.find('[data-testid="obsx-scan"]').trigger('click')
+  await flushPromises()
+  return wrapper
+}
+
+describe('AddFromDatasetDialog: general channels', () => {
+  it('reads a recording without voltage and current as a command group', async () => {
+    const wrapper = await flowScanned()
+    const input = wrapper.find('[data-testid="obsx-group-input"]')
+    expect(input.element.value).toBe('command')
+    expect(input.findAll('option').map((o) => o.element.value)).toEqual(['command'])
+    expect(wrapper.find('[data-testid="obsx-group-command"]').element.value).toBe('inflow_mL_per_s')
+  })
+
+  it('binds each channel, pre-filled from the suggestion, and hides the clamp roles', async () => {
+    const wrapper = await flowScanned()
+    expect(wrapper.find('[data-testid="obsx-binding-clamp_mode_param"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="obsx-cmd-inflow_mL_per_s"]').element.value).toBe('vessel/inflow')
+    const meas = wrapper.find('[data-testid="obsx-meas-pressure_mmHg"]')
+    expect(meas.element.value).toBe('vessel/pressure')
+    // A command takes only parameters; a measurement any variable.
+    expect(wrapper.find('[data-testid="obsx-cmd-inflow_mL_per_s"]').findAll('option')
+      .map((o) => o.text())).toEqual(['vessel/inflow', 'vessel/R'])
+    expect(meas.findAll('option').map((o) => o.text())).toContain('vessel/pressure')
+  })
+
+  it('moving the command to another channel unbinds it as a measurement', async () => {
+    const wrapper = await flowScanned()
+    await wrapper.find('[data-testid="obsx-group-command"]').setValue('pressure_mmHg')
+    expect(wrapper.find('[data-testid="obsx-cmd-pressure_mmHg"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="obsx-meas-inflow_mL_per_s"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="obsx-save-config"]').trigger('click')
+    await flushPromises()
+    const binding = saveObsExtractConfig.mock.calls[0][0].model_binding
+    expect(binding.measured.pressure_mmHg).toBeUndefined()
+    expect(binding.commands.inflow_mL_per_s).toBeUndefined()
+  })
+
+  it('a feature names the channel it measures', async () => {
+    const wrapper = await flowScanned()
+    await wrapper.find('.obsx-group-name').trigger('click')
+    await wrapper.find('[data-testid="obsx-feature-add"]').trigger('click')
+    const select = wrapper.find('[data-testid="obsx-feature-channel"]')
+    expect(select.findAll('option').map((o) => o.element.value)).toEqual(['', 'pressure_mmHg'])
+    await select.setValue('pressure_mmHg')
+    await wrapper.find('[data-testid="obsx-save-config"]').trigger('click')
+    await flushPromises()
+    const cfg = saveObsExtractConfig.mock.calls[0][0]
+    expect(cfg.subprotocols['flow|Steps'].features[0].channel).toBe('pressure_mmHg')
+  })
+
+  it('a patch-clamp group keeps the clamp choices', async () => {
+    const scan = JSON.parse(JSON.stringify(FLOW_SCAN))
+    scan.datasets[0].channels = [
+      { index: 0, name: 'Vm', unit: 'mV', role: 'voltage', role_source: 'name' },
+      { index: 1, name: 'Im', unit: 'pA', role: 'current', role_source: 'name' },
+    ]
+    const wrapper = await flowScanned(scan)
+    const input = wrapper.find('[data-testid="obsx-group-input"]')
+    expect(input.element.value).toBe('current')
+    expect(input.findAll('option').map((o) => o.element.value))
+      .toEqual(['current', 'voltage', 'command'])
+    expect(wrapper.find('[data-testid="obsx-binding-clamp_mode_param"]').exists()).toBe(true)
+  })
+
+  it('a file read by position says so, and Swap rescans it the other way round', async () => {
+    const scan = JSON.parse(JSON.stringify(FLOW_SCAN))
+    scan.datasets[0].channels = [
+      { index: 0, name: 'Vm', unit: '', role: 'voltage', role_source: 'position' },
+      { index: 1, name: 'Im', unit: '', role: 'current', role_source: 'position' },
+    ]
+    const wrapper = await flowScanned(scan)
+    await wrapper.find('.obsx-group-name').trigger('click')
+    expect(wrapper.find('[data-testid="obsx-dataset-channels"]').text())
+      .toBe('Vm (voltage, by position), Im (current, by position)')
+    expect(wrapper.find('[data-testid="obsx-dataset-positional"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="obsx-dataset-swap"]').trigger('click')
+    await flushPromises()
+    expect(scanDatasets).toHaveBeenCalledTimes(2)
+    expect(scanDatasets.mock.calls[1][0].reader_opts).toEqual({
+      'flow_a.1.Steps.1.csv': { channels: ['Im', 'Vm'] },
+    })
   })
 })

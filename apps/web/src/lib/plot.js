@@ -1,4 +1,10 @@
-import { expandShape, normaliseShape } from '@physiomelinks/protocol-kit'
+import { expandShape, normaliseShape, POOLED, POOLED_VS_EXP_NAME } from '@physiomelinks/protocol-kit'
+import { fmtSigFigs } from './format'
+
+export { POOLED, POOLED_VS_EXP_NAME }
+
+/** The plot types that draw a constant on a pooled figure (`pooledCells`), not over its trace. */
+export const POOLED_PLOT_TYPES = new Set([POOLED, POOLED_VS_EXP_NAME])
 
 /** A protocol_shapes entry over a sub-experiment as a {t, values} trace; null if it is not one. */
 function shapeTrace(shape, duration, name) {
@@ -43,6 +49,12 @@ const TIME_NAMES = new Set(['time', 't'])
 
 function color(i) {
   return PALETTE[i % PALETTE.length]
+}
+
+/** A #rrggbb colour as rgba with opacity `a`. */
+export function withAlpha(hex, a) {
+  const n = parseInt(hex.slice(1), 16)
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`
 }
 
 /** Blend a #rrggbb colour toward white by t in [0, 1] (0 = base, 1 = white). */
@@ -131,21 +143,29 @@ export function emulatorFeatureFor(features, item) {
 }
 
 /**
- * The `plot_type` libcuflynx draws a data_item with (its obs_data parser's rule):
- * a missing key takes the data_type's default -- `horizontal` for a constant --
- * while a key set to `""`, `null` or `"none"` means "draw no marker" (null here).
+ * Every `plot_type` libcuflynx draws a data_item with: `plot_type` is one type or a list of them, so one constant can
+ * be drawn on its trace and on a pooled figure. `""`, `null` or `"none"` (alone or in the list) means "draw no marker"
+ * and is dropped. An item with no plot_type gets its data_type's own, `horizontal` for a constant; libcuflynx's default
+ * depends on the whole document, so the plots set it on each item first (protocol-kit's `resolvePlotTypes`).
  */
-export function overlayPlotType(item) {
+export function overlayPlotTypes(item) {
   if (item && 'plot_type' in item) {
-    const pt = item.plot_type
-    if (pt == null || ['', 'none', 'null'].includes(String(pt).toLowerCase())) return null
-    return String(pt)
+    const raw = Array.isArray(item.plot_type) ? item.plot_type : [item.plot_type]
+    return raw.filter((pt) => !(pt == null || ['', 'none', 'null', 'nan'].includes(String(pt).toLowerCase()))).map(String)
   }
   const dt = item?.data_type
-  if (dt === 'constant' || dt === 'plot_dist') return 'horizontal'
-  if (dt === 'series' || dt === 'frequency') return dt
-  return null
+  if (dt === 'constant' || dt === 'plot_dist') return ['horizontal']
+  if (dt === 'series' || dt === 'frequency') return [dt]
+  return []
 }
+
+/** The `plot_type` a data_item is drawn with over its trace, or null when it is not drawn there. */
+export function overlayPlotType(item) {
+  return overlayPlotTypes(item).find((pt) => !POOLED_PLOT_TYPES.has(pt)) ?? null
+}
+
+/** Whether a data_item is drawn over its operand's trace: a constant only when a plot_type of it is not a pooled one. */
+export const isOnTrace = (item) => item?.data_type !== 'constant' || overlayPlotType(item) !== null
 
 /** A data_item that renders as a reference line (horizontal or vertical). */
 export function isPlottableOverlay(item) {
@@ -156,9 +176,10 @@ export function isPlottableOverlay(item) {
   // a trace (typically at weight 0, purely so it can be seen behind the simulation)
   // showed nothing at all.
   if (item.data_type === 'series') return true
-  const pt = overlayPlotType(item)
-  // 'horizontal', 'horizontal_from_min', ... and 'vertical'.
-  return (typeof pt === 'string' && pt.startsWith('horizontal')) || pt === 'vertical'
+  // The horizontal and vertical families and the pooled types.
+  return overlayPlotTypes(item).some(
+    (pt) => pt.startsWith('horizontal') || pt.startsWith('vertical') || POOLED_PLOT_TYPES.has(pt),
+  )
 }
 
 /**
@@ -206,8 +227,8 @@ export function computeFeature(operation, time, values) {
 /**
  * Variables worth plotting, derived from an obs_data response: every
  * prediction_item variable plus every model variable referenced by a plottable
- * (horizontal/vertical) data_item. Returns [{ qname, label }] de-duplicated,
- * preferring a trace_name_for_plotting label.
+ * (horizontal/vertical) data_item. Returns [{ qname, label }] de-duplicated;
+ * a data_item's trace_name_for_plotting wins over a prediction_item's.
  */
 export function derivePlotVariables(obsData) {
   if (!obsData) return []
@@ -238,14 +259,19 @@ export function derivePlotVariables(obsData) {
     group.qnames.push(qname)
     placed.set(qname, group)
   }
+  // A scored item's own label wins over a prediction item's on the same
+  // variable; predictions still come first in the plot order.
+  const plotted = (obsData.data_items ?? []).filter(isPlottableOverlay)
+  const scoredLabel = new Map()
+  for (const d of plotted) {
+    const qname = obsModelVar(d)
+    if (d.trace_name_for_plotting && !scoredLabel.has(qname)) scoredLabel.set(qname, d.trace_name_for_plotting)
+  }
   for (const p of obsData.prediction_items ?? []) {
     const qname = Array.isArray(p.operands) ? p.operands[0] : undefined
-    add(qname, p.trace_name_for_plotting)
+    add(qname, scoredLabel.get(qname) ?? p.trace_name_for_plotting)
   }
-  for (const d of obsData.data_items ?? []) {
-    if (!isPlottableOverlay(d)) continue
-    add(obsModelVar(d), d.trace_name_for_plotting)
-  }
+  for (const d of plotted) add(obsModelVar(d), d.trace_name_for_plotting)
   return [...byLabel.values()]
 }
 
@@ -257,7 +283,7 @@ export function derivePlotVariables(obsData) {
  * waveform, offset to the sub-experiment start.
  * Returns [{ qname, label, time, values }].
  */
-export function controlledSeries(protocolInfo, expIdx) {
+export function controlledSeries(protocolInfo, expIdx, x0 = 0) {
   if (!protocolInfo) return []
   const ptc = protocolInfo.params_to_change ?? {}
   const traces = protocolInfo.protocol_traces ?? {}
@@ -265,7 +291,7 @@ export function controlledSeries(protocolInfo, expIdx) {
   const durations = (protocolInfo.sim_times ?? [])[expIdx] ?? []
 
   const starts = []
-  let acc = 0
+  let acc = x0
   for (const d of durations) {
     starts.push(acc)
     acc += d
@@ -306,6 +332,137 @@ export function controlledSeries(protocolInfo, expIdx) {
   return out
 }
 
+// --- slide-35 trace plots (T-1065). The same rules as libcuflynx's static trace
+// plots (param_id/plot_outputs.py, T-1070), so the app, the paper and the tutorial
+// show one picture. Change them together.
+
+/** A std at or above this is a placeholder (e.g. sigma 1e15): the target is not fitted. */
+export const PLACEHOLDER_STD = 1e10
+
+/** Whether `item`'s std is a placeholder: then no band and no measurement is drawn. */
+export function isPlaceholderStd(item) {
+  return Number(item?.std) >= PLACEHOLDER_STD
+}
+
+/** Whether `item` is fitted: not when its weight is 0 or its std a placeholder. */
+export function isFitted(item) {
+  return Number(item?.weight ?? 1) !== 0 && !isPlaceholderStd(item)
+}
+
+/** A target's source: its `data_reference` before ';', or ''. */
+export function targetSource(item) {
+  return String(item?.data_reference ?? '').split(';')[0].trim()
+}
+
+/** "<experiment label> against <sources>", the label alone when no target has a source. */
+export function dataTitle(label, items) {
+  const sources = [...new Set((items ?? []).map(targetSource).filter(Boolean))]
+  return sources.length ? `${label} against ${sources.join('; ')}` : label
+}
+
+const varName = (qname) => String(qname).split('/').pop()
+const unitOf = (units, qname) => {
+  const u = (units?.[qname] ?? '').trim()
+  return u && u !== 'dimensionless' ? ` ${u}` : ''
+}
+const valueText = (v) => (typeof v === 'string' ? v : fmtSigFigs(v, 3))
+
+/** Experiment `expIdx`'s sub-experiment start times from `x0`, and its end. */
+function subexpStarts(protocolInfo, expIdx, x0) {
+  const durations = ((protocolInfo?.sim_times ?? [])[expIdx] ?? []).map(Number)
+  const starts = []
+  let acc = x0
+  for (const d of durations) {
+    starts.push(acc)
+    acc += d
+  }
+  return { durations, starts, end: acc }
+}
+
+/** The params_to_change rows of experiment `expIdx`: `[[qname, values per sub-experiment]]`. */
+function inputRows(protocolInfo, expIdx) {
+  return Object.entries(protocolInfo?.params_to_change ?? {})
+    .map(([qname, m]) => [qname, Array.isArray(m) ? m[expIdx] : undefined])
+    .filter(([, v]) => Array.isArray(v) && v.length)
+}
+
+const varies = (values) => values.some((v) => v !== values[0])
+
+/**
+ * The label of sub-experiment `k`: `protocol_info.subexperiment_labels[expIdx][k]`
+ * when given; else the inputs that vary over the experiment and are not 0 in `k`
+ * ("<var> <value> <unit>", a named trace or shape as "<var>: <name>"), else "rest".
+ */
+export function phaseLabel(protocolInfo, expIdx, k, units = {}) {
+  const given = (protocolInfo?.subexperiment_labels ?? [])[expIdx]?.[k]
+  if (typeof given === 'string' && given.trim()) return given.trim()
+  const parts = []
+  for (const [qname, values] of inputRows(protocolInfo, expIdx)) {
+    const v = values[k]
+    if (!varies(values) || v === 0 || v == null) continue
+    parts.push(typeof v === 'string' ? `${varName(qname)}: ${v}` : `${varName(qname)} ${valueText(v)}${unitOf(units, qname)}`)
+  }
+  return parts.length ? parts.join(', ') : 'rest'
+}
+
+/**
+ * Experiment `expIdx`'s phases on a time axis starting at `x0`: one per
+ * sub-experiment, neighbours with the same label merged, every other one shaded
+ * from the first. `[{ lo, hi, label, shaded }]`; none for a single sub-experiment.
+ */
+export function phaseSpans(protocolInfo, expIdx, { units = {}, x0 = 0 } = {}) {
+  const { durations, starts } = subexpStarts(protocolInfo, expIdx, x0)
+  if (durations.length < 2 || !durations.every((d) => Number.isFinite(d) && d > 0)) return []
+  const spans = []
+  durations.forEach((d, k) => {
+    const label = phaseLabel(protocolInfo, expIdx, k, units)
+    const last = spans[spans.length - 1]
+    if (last && last.label === label) last.hi = starts[k] + d
+    else spans.push({ lo: starts[k], hi: starts[k] + d, label })
+  })
+  return spans.length < 2 ? [] : spans.map((s, i) => ({ ...s, shaded: i % 2 === 0 }))
+}
+
+/** Phase labels are drawn only on phases at least this fraction of the axis wide. */
+export const PHASE_LABEL_MIN_FRAC = 0.08
+
+/** Whether a phase `phasePx` wide on an axis `axisPx` wide shows a label `textPx` wide: when the phase is wide enough and the whole label fits. */
+export function phaseLabelShown(phasePx, axisPx, textPx) {
+  return phasePx >= PHASE_LABEL_MIN_FRAC * axisPx && textPx <= phasePx - 4
+}
+
+/**
+ * One line naming experiment `expIdx`'s controlled inputs, those that change
+ * first: "<var> a → b <unit> at t = x" for up to three values in turn, "<var>
+ * N steps, min–max <unit>" beyond (N changes), "<var> v <unit>" when held, and
+ * "<var>: a → b" for a named trace or shape.
+ */
+export function controlledSummary(protocolInfo, expIdx, { units = {}, x0 = 0 } = {}) {
+  const { starts } = subexpStarts(protocolInfo, expIdx, x0)
+  const rows = inputRows(protocolInfo, expIdx)
+  const held = ([qname, values]) => {
+    const unit = unitOf(units, qname)
+    return typeof values[0] === 'string' ? `${varName(qname)}: ${values[0]}` : `${varName(qname)} ${valueText(values[0])}${unit}`
+  }
+  const changing = ([qname, values]) => {
+    const name = varName(qname)
+    const unit = unitOf(units, qname)
+    if (values.some((v) => typeof v === 'string')) return `${name}: ${[...new Set(values.map(String))].join(' → ')}`
+    const changes = values.map((v, k) => [v, starts[k] ?? x0]).filter(([v], k) => k === 0 || v !== values[k - 1])
+    if (changes.length <= 3) {
+      const times = changes.slice(1).map(([, t]) => fmtSigFigs(t, 3)).join(', ')
+      return `${name} ${changes.map(([v]) => valueText(v)).join(' → ')}${unit} at t = ${times}`
+    }
+    const nums = values.filter((v) => typeof v === 'number')
+    const range = nums.length ? `, ${valueText(Math.min(...nums))}–${valueText(Math.max(...nums))}${unit}` : ''
+    return `${name} ${changes.length - 1} steps${range}`
+  }
+  const heldRows = rows.filter(([, v]) => !varies(v))
+  const parts = rows.filter(([, v]) => varies(v)).map(changing)
+  if (heldRows.length) parts.push(`held: ${heldRows.map(held).join(', ')}`)
+  return parts.join('; ')
+}
+
 /**
  * Plot cells for user-added ("Add plot") outputs scoped to one experiment
  * group. Each entry of `extraPlots` is { id, groupKey, qname, xqname, label };
@@ -330,7 +487,6 @@ export function buildExtraPlotCells(extraPlots, groupKey, time, outputs, units) 
       // against its own x rather than dropped (#150).
       xqname: p.xqname ?? null,
       yUnit: unitForVars(units, [p.qname]),
-      controlled: false,
       removeId: p.id,
       simResult: {
         time,
@@ -462,6 +618,59 @@ export function attachOutputSeries(items, seriesByIndex, allItems) {
     const s = idx >= 0 ? seriesByIndex[idx] : undefined
     return Array.isArray(s) && s.length ? { ...it, output_series: s } : it
   })
+}
+
+/**
+ * Attach the backend's model value of each data_item -- the number the cost
+ * actually scores -- as `model_value`, so the plot shows it rather than a value
+ * recomputed here. The browser only knows a handful of CA's operations; a custom
+ * one (a ratio of two observables, say) has no model value at all without this.
+ *
+ * `cost.items` is one row per data_item in `allItems` order, so items are matched
+ * by their position in `allItems`, as in `attachOutputSeries`. A row count that
+ * differs, or a row whose experiment/sub-experiment is not the item's, means the
+ * cost is of some other obs_data: nothing is attached rather than mislabelled.
+ */
+export function attachModelValues(items, cost, allItems) {
+  const rows = cost?.items
+  if (!Array.isArray(rows) || !Array.isArray(allItems) || rows.length !== allItems.length) {
+    return items
+  }
+  return items.map((it) => {
+    const row = rows[allItems.indexOf(it)]
+    if (!row) return it
+    const sameItem =
+      Number(row.experiment_idx ?? 0) === Number(it.experiment_idx ?? 0) &&
+      Number(row.subexperiment_idx ?? 0) === Number(it.subexperiment_idx ?? 0)
+    const v = row.model
+    return sameItem && typeof v === 'number' && Number.isFinite(v) ? { ...it, model_value: v } : it
+  })
+}
+
+/**
+ * The model's value of an item's feature: the backend's (`model_value`), which
+ * is what the cost scores and covers operations this file cannot compute, else
+ * `computeFeature` over the window its operation reduces (#347) -- `window`, or
+ * its sub-experiment of `subexpTimes` narrowed by any start_frac/end_frac.
+ *
+ * @returns {{value: number, at: number|null}|null}
+ */
+export function modelFeatureFor(item, { time = [], values = [], subexpTimes = [], window = null } = {}) {
+  const model = modelValueOf(item)
+  if (model != null) return { value: model, at: null }
+  const { lo, hi } = window ?? constantLineRange(item, {
+    xMin: time.length ? time[0] : 0,
+    xMax: time.length ? time[time.length - 1] : 1,
+    subexpTimes,
+  })
+  const windowed = sliceByTime(time, values, lo, hi)
+  return computeFeature(item.operation, windowed.time, windowed.values)
+}
+
+/** An item's backend model value (`attachModelValues`), or null. */
+function modelValueOf(item) {
+  const v = item?.model_value
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
 }
 
 /**
@@ -612,14 +821,15 @@ function points({ label, op, role, kind, color: c, data, style }) {
   }
 }
 
-function refLine({ name, op, role, dashed, dotted, kind, color: c, data }) {
+function refLine({ name, op, role, dashed, dotted, kind, color: c, data, note = '', band = false }) {
   return {
     label: `${name} (${role}${op ? ' ' + op : ''})`,
     mathLabel: name,
-    suffix: `${role}${op ? ' ' + op : ''}`,
+    suffix: `${role}${op ? ' ' + op : ''}${note ? ', ' + note : ''}`,
     // Three distinguishable styles for the three things a feature can be:
-    // solid = the model, dashed = the measurement, dotted = the emulator.
-    legendStyle: dotted ? 'dot' : dashed ? 'dash' : 'line',
+    // solid = the model, dashed = the measurement, dotted = the emulator;
+    // a measurement drawn with its ±1 std band shows the band.
+    legendStyle: band ? 'band' : dotted ? 'dot' : dashed ? 'dash' : 'line',
     kind,
     data,
     borderColor: c,
@@ -778,11 +988,12 @@ export function buildChartData(simResult, options = {}) {
   // The model's value of an item's feature over the window its operation reduces
   // (#347): its sub-experiment, narrowed by any start_frac/end_frac.
   const windowOf = (item) => constantLineRange(item, { xMin, xMax, subexpTimes })
-  const featureOf = (item, lo, hi) => {
-    const fullSeries = outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? []
-    const windowed = sliceByTime(time, fullSeries, lo, hi)
-    return computeFeature(item.operation, windowed.time, windowed.values)
-  }
+  const featureOf = (item, lo, hi) =>
+    modelFeatureFor(item, {
+      time,
+      values: outputs[obsModelVar(item)] ?? Object.values(outputs)[0] ?? [],
+      window: { lo, hi },
+    })
 
   const grouped = pointGroups(dataItems, subexpTimes)
   const inGroup = new Set([...grouped.values()].flat())
@@ -822,19 +1033,33 @@ export function buildChartData(simResult, options = {}) {
     const { lo: lineLo, hi: lineHi } = windowOf(item)
     const windowed = sliceByTime(time, fullSeries, lineLo, lineHi)
     const series = windowed.values
-    const feature = computeFeature(op, windowed.time, series)
+    const model = modelValueOf(item)
+    const feature = model != null ? { value: model, at: null } : computeFeature(op, windowed.time, series)
+    // A placeholder std (sigma 1e15) marks a value nobody measured: no band, no line.
+    const measured = !isPlaceholderStd(item)
+    const note = [targetSource(item), isFitted(item) ? 'fitted' : 'not fitted']
+      .filter(Boolean)
+      .join(', ')
 
-    if (overlayPlotType(item) === 'vertical') {
+    const plotType = overlayPlotType(item)
+    if (plotType?.startsWith('vertical')) {
+      // vertical_from_subexp_start: the value is a time from the start of its sub-experiment, as the
+      // model's is; computeFeature's is already on the axis.
+      const from = plotType === 'vertical_from_subexp_start'
+        ? constantLineRange({ subexperiment_idx: item.subexperiment_idx }, { xMin, xMax, subexpTimes }).lo
+        : 0
       const vline = (x) => [
         { x, y: yMin },
         { x, y: yMax },
       ]
-      datasets.push(
-        refLine({ name, op, role: 'obs', dashed: true, kind: 'obs-vertical', color: c, data: vline(item.value) }),
-      )
+      if (measured) {
+        datasets.push(
+          refLine({ name, op, role: 'obs', dashed: true, kind: 'obs-vertical', color: c, data: vline(from + item.value), note }),
+        )
+      }
       if (feature) {
         datasets.push(
-          refLine({ name, op, role: 'calc', dashed: false, kind: 'calc-vertical', color: c, data: vline(feature.value) }),
+          refLine({ name, op, role: 'calc', dashed: false, kind: 'calc-vertical', color: c, data: vline(model != null ? from + feature.value : feature.value) }),
         )
       }
     } else {
@@ -851,9 +1076,28 @@ export function buildChartData(simResult, options = {}) {
         expY = base + item.value
         calcY = feature ? base + feature.value : null
       }
-      datasets.push(
-        refLine({ name, op, role: 'obs', dashed: true, kind: 'obs-constant', color: c, data: hline(expY) }),
-      )
+      const std = Number(item.std)
+      const band = measured && Number.isFinite(std) && std > 0
+      if (band) {
+        // ±1 std over the target's window: a lower edge, then the upper filled down to it.
+        const edge = (y, fill) => ({
+          label: '',
+          kind: 'obs-band',
+          decoration: true,
+          data: hline(y),
+          borderWidth: 0,
+          borderColor: 'transparent',
+          backgroundColor: withAlpha(c, isFitted(item) ? 0.2 : 0.08),
+          pointRadius: 0,
+          ...(fill ? { fill: '-1' } : {}),
+        })
+        datasets.push(edge(expY - std, false), edge(expY + std, true))
+      }
+      if (measured) {
+        datasets.push(
+          refLine({ name, op, role: 'obs', dashed: true, kind: 'obs-constant', color: c, data: hline(expY), note, band }),
+        )
+      }
       if (calcY != null) {
         datasets.push(
           refLine({ name, op, role: 'calc', dashed: false, kind: 'calc-constant', color: c, data: hline(calcY) }),
@@ -907,6 +1151,120 @@ export function buildChartData(simResult, options = {}) {
   }
 
   return { datasets }
+}
+
+// Half the width of an error bar's caps, in steps between neighbouring x values.
+const ERROR_CAP = 0.04
+
+/**
+ * Each point's offset from its x and width, as fractions of the step: the points sharing an x side by side, ordered by
+ * series then by point, within 0.6 of the step (libcuflynx's `_slots`).
+ */
+function pointSlots({ xs, series, seriesOrder }) {
+  const at = new Map()
+  xs.forEach((x, i) => { if (x != null) at.set(x, [...(at.get(x) ?? []), i]) })
+  const slots = xs.map(() => ({ offset: 0, width: 0.4 }))
+  for (const places of at.values()) {
+    if (series) places.sort((a, b) => seriesOrder.indexOf(series[a]) - seriesOrder.indexOf(series[b]) || a - b)
+    const width = Math.min(0.4, 0.6 / places.length)
+    places.forEach((i, k) => { slots[i] = { offset: (k + 0.5 - places.length / 2) * width, width } })
+  }
+  return slots
+}
+
+/**
+ * Chart.js datasets of a pooled figure: each item placed by `layout` (`pooledLayout`), its measurement filled with its
+ * std as an error bar and the model's value (`model_value`) as a ring beside it, no lines. A series has its own colour;
+ * a point whose x is the model's value carries `mark`, the text drawn over it. Same shape as `buildChartData`, plus
+ * `xTicks` (`[{ value, label? }]`), `xRange` (half a step beyond the outer ones) and `yRange` (obs +- std and the model,
+ * which Chart.js would not cover on its own: it scales to the points, not to their std). Each point's `at` is the x it
+ * stands for, before it was moved beside its neighbours.
+ */
+export function buildFeatureChartData(items, layout) {
+  const { xs, series, seriesOrder, ticks, fromModel, step } = layout
+  const slots = pointSlots(layout)
+  const tickLabels = new Map((ticks ?? []).map(({ value, label }) => [value, label]))
+  let yMin = Infinity
+  let yMax = -Infinity
+  const cover = (...ys) => {
+    for (const y of ys) {
+      if (y < yMin) yMin = y
+      if (y > yMax) yMax = y
+    }
+  }
+  const gap = () => ({ x: NaN, y: NaN })
+  const first = items[0] ?? {}
+  const figureLabel = first.item_name_for_plotting ?? first.trace_name_for_plotting ?? first.data_item_name ?? 'obs'
+  const datasets = []
+  ;(series ? seriesOrder : [null]).forEach((name, n) => {
+    const obs = []
+    const calc = []
+    const bars = []
+    items.forEach((item, i) => {
+      if (xs[i] == null || (series && series[i] !== name)) return
+      const { offset, width } = slots[i]
+      const centre = xs[i] + offset * step
+      const point = {
+        name: item.data_item_name ?? item.item_name_for_plotting ?? 'obs',
+        at: tickLabels.get(xs[i]) ?? xs[i],
+      }
+      const value = item.value == null || isPlaceholderStd(item) ? NaN : Number(item.value)
+      if (Number.isFinite(value)) {
+        const x = centre - (width / 4) * step
+        const std = item.std == null ? NaN : Math.abs(Number(item.std))
+        obs.push({ x, y: value, ...point, ...(Number.isFinite(std) ? { std } : {}), ...(fromModel[i] ? { mark: 'model value' } : {}) })
+        cover(value)
+        if (Number.isFinite(std)) {
+          // The bar and its two caps, as segments a NaN apart (Chart.js breaks a line there).
+          const [lo, hi] = [value - std, value + std]
+          const cap = ERROR_CAP * step
+          bars.push(
+            { x, y: lo }, { x, y: hi }, gap(),
+            { x: x - cap, y: lo }, { x: x + cap, y: lo }, gap(),
+            { x: x - cap, y: hi }, { x: x + cap, y: hi }, gap(),
+          )
+          cover(lo, hi)
+        }
+      }
+      const model = modelValueOf(item)
+      if (model != null) {
+        const isMarked = fromModel[i] && !Number.isFinite(value)
+        calc.push({ x: centre + (width / 4) * step, y: model, ...point, ...(isMarked ? { mark: 'model value' } : {}) })
+        cover(model)
+      }
+    })
+    const label = name ?? figureLabel
+    const op = series || first.item_name_for_plotting ? '' : first.operation
+    const c = color(n)
+    if (obs.length) datasets.push(points({ label, op, role: 'obs', kind: 'obs-points', color: c, data: obs, style: 'point' }))
+    if (bars.length) {
+      datasets.push({
+        label: `${label} (obs std)`,
+        kind: 'obs-error-bars',
+        // Part of the measurement's marker: no legend row and no tooltip of its own.
+        decoration: true,
+        data: bars,
+        type: 'line',
+        showLine: true,
+        spanGaps: false,
+        pointRadius: 0,
+        pointHitRadius: 0,
+        borderColor: c,
+        borderWidth: 1.5,
+      })
+    }
+    if (calc.length) datasets.push(points({ label, op, role: 'calc', kind: 'calc-points', color: c, data: calc, style: 'ring' }))
+  })
+  const hasMark = datasets.some(({ data }) => data.some((p) => p.mark))
+  let yRange = null
+  if (Number.isFinite(yMin)) {
+    // A little headroom, so a point on the bound is not drawn on the frame, and room for a mark's text.
+    const pad = (yMax - yMin) * (hasMark ? 0.15 : 0.05) || Math.abs(yMax) * 0.05 || 1
+    yRange = { min: yMin - pad, max: yMax + pad }
+  }
+  const xTicks = ticks ?? [...new Set(xs.filter((x) => x != null))].sort((a, b) => a - b).map((value) => ({ value }))
+  const xRange = xTicks.length ? { min: xTicks[0].value - step / 2, max: xTicks.at(-1).value + step / 2 } : null
+  return { datasets, xRange, xTicks, yRange }
 }
 
 /**

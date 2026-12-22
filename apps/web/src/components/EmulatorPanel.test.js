@@ -144,7 +144,8 @@ describe('EmulatorPanel', () => {
     const settings = wrapper.emitted('run')?.[0]?.[0]
     expect(settings.num_train_samples).toBe(128)
     expect(settings.sample_type).toBe('sobol')
-    expect(settings.num_cores).toBe(1)
+    // blank: the top bar's cores
+    expect(settings.num_cores).toBe(null)
   })
 
   it('says so plainly when circulatory_autogen has no emulator support', () => {

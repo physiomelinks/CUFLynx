@@ -193,3 +193,24 @@ def open_in_editor(path, *, env=None, platform=None) -> dict:
         "editor": None,
         "reason": "; ".join(tried) or "no editor or file handler could be launched here",
     }
+
+
+def reveal(path, *, env=None, platform=None) -> dict:
+    """Show ``path`` selected in the platform's file manager.
+
+    :param path: the file to show.
+    :returns: ``{"opened": bool, "reason": str}``, the reason being why it was not shown.
+    """
+    target = str(Path(path))
+    env = os.environ if env is None else env
+    platform = sys.platform if platform is None else platform
+    if platform == "darwin":
+        argv = ["open", "-R", target]
+    elif platform.startswith("win"):
+        argv = ["explorer", f"/select,{target}"]
+    elif _has_display(env):
+        argv = ["xdg-open", str(Path(target).parent)]
+    else:
+        return {"opened": False, "reason": "no desktop session (DISPLAY/WAYLAND_DISPLAY unset)"}
+    started, why = _spawn(argv)
+    return {"opened": started, "reason": "" if started else f"{argv[0]}: {why}"}

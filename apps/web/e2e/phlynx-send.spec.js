@@ -30,7 +30,7 @@ test.describe('leaving the page', () => {
   }) => {
     // Deliberately a fixture page rather than the app: this pins the *engine's*
     // rule, which is the premise the app's design rests on. If a future engine
-    // changes it, the reasoning in externalLinks.test.js and CLAUDE.md should be
+    // changes it, the reasoning in externalLinks.test.js and docs/agents/desktop-packaging.md should be
     // revisited — and this is what will say so.
     // Absolute URLs: setContent leaves the document without a real origin, so a
     // relative href has nothing to resolve against and the popup never lands

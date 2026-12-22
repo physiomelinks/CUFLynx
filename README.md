@@ -64,8 +64,10 @@ needs, so simulation **and** analysis run without any Python setup.
 <details open>
 <summary><b>macOS</b></summary>
 
-Double-click the zip in Finder (it unpacks to `CUFLynx.app`), move `CUFLynx.app` to
-**Applications** if you like, then clear the quarantine flag once:
+Double-click the zip in Finder (it unpacks to `CUFLynx.app`) and move `CUFLynx.app` to
+**Applications** if you like. Or take the disk image instead (`CUFLynx-macos-arm64.dmg`,
+`CUFLynx-macos-x86_64.dmg` on the release page): open it and drag `CUFLynx.app` onto
+**Applications**. Either way, clear the quarantine flag once:
 
 ```bash
 xattr -dr com.apple.quarantine ~/Downloads/CUFLynx.app   # or /Applications/CUFLynx.app
@@ -136,7 +138,8 @@ the archive (or reads the study manifest) and asks before loading it, naming whe
 it came from. Run
 `CUFLynx --register-url-scheme` to register by hand (from source:
 `python apps/desktop/app.py --register-url-scheme`), and set
-`CUFLYNX_NO_URL_SCHEME=1` to stop the automatic registration.
+`CUFLYNX_NO_URL_SCHEME=1` to stop the automatic registration. A CUFLynx started
+from a temporary or cache folder is not registered automatically.
 
 For the tutorial click 'Tutorial at the top right of the CUFLynx page.
 For more info, see **[Using CUFLynx](tutorials/docs/misc.md)** — solver backends, Myokit `.mmt`

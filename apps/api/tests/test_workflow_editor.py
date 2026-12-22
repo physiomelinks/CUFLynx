@@ -11,6 +11,7 @@ earlier ones found.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import time
 
@@ -24,6 +25,7 @@ from test_study_workflow import (  # noqa: F401  (fake_runs is a fixture)
     _run,
     _setup,
     _steps,
+    _workflow,
     _workflow_dir,
     fake_runs,
 )
@@ -208,6 +210,38 @@ def test_renaming_or_deleting_a_step_carries_its_place_and_arrows(client, fake_r
     assert layout["links"][0]["source"] == "fit_a"
     r = client.post("/api/workflow/draft/delete", json={"draft": draft})
     assert r.json()["layout"]["drafts"] == [] and r.json()["layout"]["links"] == []
+
+
+def test_the_workflows_description_is_set_changed_and_cleared(
+        client, fake_runs, tmp_path, monkeypatch):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    steps = _steps(work)
+
+    r = client.post("/api/workflow/description", json={"description": "  First fit.  "})
+    assert r.status_code == 200, r.text
+    assert _workflow(work)["description"] == "First fit."
+    assert r.json()["workflow"]["description"] == "First fit."
+
+    r = client.post("/api/workflow/description", json={"description": "Fit a, then b."})
+    assert r.status_code == 200, r.text
+    assert _workflow(work)["description"] == "Fit a, then b."
+
+    # empty removes the key; the steps are untouched throughout
+    r = client.post("/api/workflow/description", json={"description": "  "})
+    assert r.status_code == 200, r.text
+    assert "description" not in _workflow(work)
+    assert "description" not in r.json()["workflow"]
+    assert _steps(work) == steps
+
+    # not while a step runs
+    import main  # noqa: PLC0415
+
+    monkeypatch.setattr(main, "_study_running_step", lambda: "calibration-1")
+    r = client.post("/api/workflow/description", json={"description": "late"})
+    assert r.status_code == 409
+    assert "description" not in _workflow(work)
 
 
 def test_a_calibration_steps_settings_are_changed_without_running_it(
@@ -571,6 +605,240 @@ def test_an_action_box_combines_the_calibrations_drawn_into_it(client, fake_runs
     assert described["layout"]["drafts"] == []
 
 
+def _box_of_two_calibrations(client, work):
+    """Two calibrations drawn into a Fit calibrations together box: its id."""
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    r = client.post("/api/workflow/draft", json={"action": "shared_fit"})
+    assert r.status_code == 200, r.text
+    if "shared_fit" not in r.json()["step_kinds"]:
+        pytest.skip("this CA has no shared fit step")
+    draft = r.json()["draft"]
+    assert _calibrate(client, model_id, work, workflow_target=NEW_STEP)["state"] == "done"
+    assert _link(client, "calibration-1", draft, "parts").status_code == 200
+    assert _link(client, "calibration-2", draft, "parts").status_code == 200
+    return draft
+
+
+def _edit_file(client, work, change):
+    """The workflow file changed by hand (``change(steps by id, raw)``) and opened again."""
+    path = study_workflow.workflow_path(str(work))
+    raw = study_workflow.read_raw(path)
+    change({s["id"]: s for s in raw["steps"]}, raw)
+    study_workflow._write_raw(path, raw)
+    r = client.post("/api/workflow/load", json={"path": path})
+    assert r.status_code == 200, r.text
+
+
+def _make(client, draft):
+    return client.post("/api/workflow/shared_fit/make", json={"draft": draft})
+
+
+def test_a_box_makes_the_calibrations_drawn_into_it_one_shared_fit(client, fake_runs, tmp_path):
+    """The calibrations leave the workflow and become the parts of one shared fit, each with its
+    model, files and settings; the fit's own settings are the first one's, and the steps and
+    waiting arrows that read a calibration read the shared fit."""
+    work = tmp_path / "w"
+    draft = _box_of_two_calibrations(client, work)
+
+    def readers(steps, raw):
+        steps["calibration-1"]["settings"] = {
+            "dt": 0.5, "param_id_method": "CMA-ES",
+            "optimiser_options": {"num_calls_to_function": 9}}
+        steps["calibration-2"]["settings"] = {"dt": 0.25, "param_id_method": "genetic_algorithm"}
+        files = {k: steps["calibration-1"][k] for k in ("model", "obs_data", "params_for_id")}
+        raw["steps"] += [{"id": "after", **files, "fixed_from": ["calibration-1", "calibration-2"]},
+                         {"id": "all", **files, "fixed_from": "all"},
+                         {"id": "point", **files, "start_from": "calibration-2"}]
+    _edit_file(client, work, readers)
+    before = _steps(work)
+    waiting = _draft(client)
+    assert _link(client, "calibration-1", waiting, "fixed_from").status_code == 200
+
+    r = _make(client, draft)
+    assert r.status_code == 200, r.text
+    steps = _steps(work)
+    assert list(steps) == [draft, "after", "all", "point"]
+    files = ("model", "obs_data", "params_for_id")
+    made = steps[draft]
+    assert made["kind"] == "shared_fit" and "tie" not in made
+    assert made["settings"] == {"param_id_method": "CMA-ES",
+                                "optimiser_options": {"num_calls_to_function": 9}}
+    for part, dt in zip(made["parts"], (0.5, 0.25)):
+        assert {k: part[k] for k in files} == {k: before[part["id"]][k] for k in files}
+        assert part["settings"] == {"dt": dt}
+    assert [p["id"] for p in made["parts"]] == ["calibration-1", "calibration-2"]
+    assert steps["after"]["fixed_from"] == [draft]
+    assert steps["all"]["fixed_from"] == "all"
+    assert steps["point"]["start_from"] == draft
+    layout = r.json()["layout"]
+    assert [d["id"] for d in layout["drafts"]] == [waiting]
+    assert layout["links"] == [{"source": draft, "target": waiting, "key": "fixed_from"}]
+    assert not {"calibration-1", "calibration-2"} & set(layout["positions"])
+
+
+def test_a_made_shared_fit_is_one_ca_can_plan(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    draft = _box_of_two_calibrations(client, work)
+    r = _make(client, draft)
+    assert r.status_code == 200, r.text
+    assert not r.json().get("plan_error"), r.json().get("plan_error")
+    assert list(_steps(work)) == [draft]
+    # made once: the box is a step now
+    assert _make(client, draft).status_code == 422
+
+
+def _modifier(steps, raw):
+    step = steps["calibration-1"]
+    path = Path(raw["_dir"]) / step["params_for_id"]
+    doc = json.loads(path.read_text())
+    doc["params"] = [{"name": "scale_both", "modifies": [f"{MODULE}/beta", f"{MODULE}/delta"],
+                      "modifier": "scale", "min": 0.5, "max": 2.0}]
+    path.write_text(json.dumps(doc))
+
+
+def _add(step_id, **keys):
+    """A change that adds a step with ``calibration-1``'s files where ``keys`` name no kind."""
+    def change(steps, raw):
+        files = {} if "kind" in keys else {
+            k: steps["calibration-1"][k] for k in ("model", "obs_data", "params_for_id")}
+        raw["steps"].append({"id": step_id, **files, **keys})
+    return change
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda s, raw: s["calibration-2"].update(fixed_from=["calibration-1"]),
+     "calibration-2 takes from calibration-1 (fixed_from)"),
+    (lambda s, raw: s["calibration-2"].update(start_from="calibration-1"),
+     "calibration-2 takes from calibration-1 (start_from)"),
+    (lambda s, raw: s["calibration-1"].update(
+        store_distribution=True, settings={"UQ_options": {"num_steps": 9, "num_walkers": 8}}),
+     "calibration-1 has store_distribution"),
+    (_modifier, "calibration-1 calibrates modifier entries"),
+    (lambda s, raw: s["calibration-2"].update(
+        settings={"optimiser_options": {"cost_type": "AE"}}), "different cost functions"),
+    (_add("best", kind="combine", combine_from=["calibration-1", "calibration-2"],
+          combine={"method": "best_fit"}), "best chooses between calibrations by their cost"),
+    (_add("mean", kind="combine", combine_from=["calibration-1", "calibration-2"],
+          combine={"method": "mean"}), "mean combines only these calibrations"),
+    (_add("some", fixed_from=[{"step": "calibration-1", "parameters": [f"{MODULE}/alpha"]}]),
+     "some fixes only some of the values of calibration-1"),
+    (_add("draw", kind="figure", function="figures/f.py:draw",
+          inputs={"fit": {"best_fit": "calibration-1"}}), "draw draws the best_fit of calibration-1"),
+])
+def test_a_box_says_why_its_calibrations_cannot_be_one_shared_fit(
+        client, fake_runs, tmp_path, change, why):
+    work = tmp_path / "w"
+    draft = _box_of_two_calibrations(client, work)
+    where = os.path.dirname(study_workflow.workflow_path(str(work)))
+
+    def edit(steps, raw):
+        change(steps, {**raw, "_dir": where})
+    _edit_file(client, work, edit)
+    before = _steps(work)
+    r = _make(client, draft)
+    assert r.status_code == 422 and why in r.json()["detail"], r.text
+    assert _steps(work) == before
+    layout = client.get("/api/workflow").json()["layout"]
+    assert [d["id"] for d in layout["drafts"]] == [draft] and len(layout["links"]) == 2
+
+
+def test_a_part_is_drawn_only_from_a_calibration_into_its_box(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    draft = _box_of_two_calibrations(client, work)
+    for source, target in (("calibration-1", "calibration-2"), ("calibration-1", _draft(client)),
+                           (_draft(client), draft)):
+        r = _link(client, source, target, "parts")
+        assert r.status_code == 422 and "Fit calibrations together" in r.json()["detail"]
+    r = client.post("/api/workflow/link/delete", json={
+        "source": "calibration-1", "target": draft, "key": "parts"})
+    assert r.status_code == 200, r.text
+    r = _make(client, draft)
+    assert r.status_code == 422 and "two or more" in r.json()["detail"]
+    assert _make(client, "new-99").status_code == 422
+
+
+def _shared_fit_of_two_calibrations(client, work):
+    """Two calibrations of the model, written by hand as the two parts of one shared fit step
+    in their place: the workflow path, the described workflow and the target names the
+    parts fit."""
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    assert _calibrate(client, model_id, work, workflow_target=NEW_STEP)["state"] == "done"
+    path = study_workflow.workflow_path(str(work))
+    raw = study_workflow.read_raw(path)
+    parts = [{"id": f"part-{i}", "model": s["model"], "obs_data": s["obs_data"],
+              "params_for_id": s["params_for_id"]} for i, s in enumerate(raw["steps"][:2], 1)]
+    raw["steps"] = [{"id": "together", "kind": "shared_fit", "parts": parts}]
+    study_workflow._write_raw(path, raw)
+    described = client.post("/api/workflow/load", json={"path": path}).json()
+    if "shared_fit" not in described["step_kinds"]:
+        pytest.skip("this CA has no shared fit step")
+    assert not described.get("plan_error"), described.get("plan_error")
+    plan = {s["id"]: s for s in described["plan"]["steps"]}
+    names = [c["target_parameterisation_name"] or c["target_model_name"]
+             for c in plan["together"]["calibrates"]]
+    return path, described, names
+
+
+def test_a_shared_fit_steps_ties_and_optimiser_are_set(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    path, described, names = _shared_fit_of_two_calibrations(client, work)
+    assert [p["id"] for p in {s["id"]: s for s in described["plan"]["steps"]}["together"]["parts"]] \
+        == ["part-1", "part-2"]
+    # its parts are inside it: the only arrow to a part is drawn into a box not made yet
+    assert "joint_from" not in described["link_kinds"]
+    r = _link(client, "together", "together", "parts")
+    assert r.status_code == 422
+    assert len(names) >= 2
+
+    r = client.post("/api/workflow/shared_fit", json={
+        "step_id": "together", "tie": [names[:2], [" "]], "param_id_method": "CMA-ES",
+        "optimiser_options": {"num_calls_to_function": 50, "max_patience": None}})
+    assert r.status_code == 200, r.text
+    step = _steps(work)["together"]
+    # an empty group goes; what is not sent stays as it was
+    assert step["tie"] == [names[:2]]
+    assert step["settings"] == {"param_id_method": "CMA-ES",
+                                "optimiser_options": {"num_calls_to_function": 50}}
+
+    # CA refuses a name no part fits, and the file is unchanged
+    r = client.post("/api/workflow/shared_fit", json={"step_id": "together",
+                                                      "tie": [[names[0], "nowhere/x"]]})
+    assert r.status_code == 422 and "nowhere/x" in r.json()["detail"]
+    assert _steps(work)["together"] == step
+
+    # no ties: the key goes
+    r = client.post("/api/workflow/shared_fit", json={"step_id": "together", "tie": []})
+    assert r.status_code == 200, r.text
+    assert "tie" not in _steps(work)["together"]
+
+    r = client.post("/api/workflow/shared_fit", json={"step_id": "missing", "tie": []})
+    assert r.status_code == 404
+
+
+def test_a_shared_fit_parts_inputs_and_settings_are_its_tabs(client, fake_runs, tmp_path):
+    """A part's tab (``step/part``) opens with the part's own obs_data and params_for_id, and
+    runs with the part's settings over its step's."""
+    import main
+    work = tmp_path / "w"
+    path, _, _ = _shared_fit_of_two_calibrations(client, work)
+    assert main._tab_views(path) == ["together/part-1", "together/part-2", "target"]
+    raw = study_workflow.read_raw(path)
+    step = raw["steps"][0]
+    step["settings"] = {"dt": 0.5, "optimiser_options": {"num_calls_to_function": 9}}
+    step["parts"][1]["settings"] = {"dt": 0.25}
+    study_workflow._write_raw(path, raw)
+    folder = Path(path).parent
+    for part in step["parts"]:
+        assert main.workflow.step_input_paths(f"together/{part['id']}") == {
+            "obs_data_path": os.path.normpath(folder / part["obs_data"]),
+            "params_for_id_path": os.path.normpath(folder / part["params_for_id"])}
+    assert main.workflow.step_settings("together/part-1")["dt"] == 0.5
+    two = main.workflow.step_settings("together/part-2")
+    assert two["dt"] == 0.25 and two["optimiser_options"]["num_calls_to_function"] == 9
+
+
 def test_a_model_box_keeps_parameters_chosen_by_hand(client, fake_runs, tmp_path):
     """CA #686: a model box's Choose parameters is a reduction chosen by hand, of the study's
     params_for_id entries ticked (named as CA labels them), with its reason; the file is kept
@@ -609,6 +877,26 @@ def test_a_model_box_keeps_parameters_chosen_by_hand(client, fake_runs, tmp_path
         "reason": "the data only constrain alpha"}
     assert (_workflow_dir(work) / step["params_for_id"]).is_file()
     assert r.json()["layout"]["drafts"] == []
+
+    # Calibrate these: a model box on the same model right of it, the arrow already drawn
+    assert client.post("/api/workflow/calibrate_reduction",
+                       json={"step_id": "calibration-1"}).status_code == 422
+    r = client.post("/api/workflow/calibrate_reduction", json={"step_id": draft})
+    assert r.status_code == 200, r.text
+    box = r.json()["draft"]
+    layout = r.json()["layout"]
+    assert next(d for d in layout["drafts"] if d["id"] == box)["model"] == model
+    assert {"source": draft, "target": box, "key": "params_for_id_from"} in layout["links"]
+    # the study takes the kept parameters, so the Calibration tab shows (and runs with) them
+    r = client.post("/api/workflow/reduction/adopt", json={"model_id": model_id, "step_id": draft})
+    assert r.status_code == 200, r.text
+    assert len(r.json()["params"]) == 1 and "alpha" in json.dumps(r.json()["params"])
+    # a calibration run makes the box the step taking the kept parameters
+    status = _calibrate(client, model_id, work,
+                        workflow_target={"mode": "new_step", "draft": box})
+    assert status["state"] == "done", status["lines"]
+    made = next(s for s in _steps(work).values() if s.get("params_for_id_from") == draft)
+    assert "params_for_id" not in made   # CA takes one or the other
 
 
 def _wait(client, kind, job_id, seconds=420) -> dict:
@@ -1027,3 +1315,312 @@ def test_a_figure_step_is_edited_in_place_by_its_form(client, fake_runs, tmp_pat
     assert {k: v for k, v in _steps(work).items() if k != fig} == others
     assert r.json()["layout"]["positions"][fig] == {"col": 4, "row": 2.0}
     assert _digest(work, fig) != digest
+
+
+def _new_workflow(client, model_id, work) -> dict:
+    r = client.post("/api/workflow/new", json={"model_id": model_id,
+                                               "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_new_workflow_takes_boxes_before_any_run_and_its_first_run_makes_a_step(
+        client, fake_runs, tmp_path):
+    """#512: New workflow, then New step, with nothing run yet. The workflow file is written
+    with no steps, its chart takes boxes and arrows, and the run that makes the first box a
+    step makes it a workflow CA accepts."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+
+    described = _new_workflow(client, model_id, work)
+    assert described["loaded"] and described["empty"]
+    assert described["workflow"]["steps"] == []
+    assert "plan_error" not in described
+    listed = client.get("/api/workflow/list", params={"config_outputs_dir": str(work)}).json()
+    assert [(w["name"], w["steps"]) for w in listed["workflows"]] == [("study", [])]
+    assert listed["open"] == described["path"]
+    # the target names the study's model, relative to the workflow file
+    target = described["workflow"]["target"]["cellml_model_path"]
+    assert not Path(target).is_absolute()
+    assert (Path(described["path"]).parent / target).is_file()
+
+    first, second = _draft(client), _draft(client)
+    assert client.post("/api/workflow/position",
+                       json={"node": second, "col": 2, "row": 0}).status_code == 200
+    assert _link(client, first, second, "fixed_from").status_code == 200
+
+    status = _calibrate(client, model_id, work,
+                        workflow_target={"mode": "new_step", "draft": first})
+    assert status["state"] == "done", status["lines"]
+    steps = _steps(work)
+    assert list(steps) == ["calibration-1"]
+    assert Path(study_workflow.workflow_path(str(work))) == Path(described["path"])
+    described = client.get("/api/workflow").json()
+    assert "empty" not in described and "plan_error" not in described
+    # the arrow waits on the other box until it is a step too
+    assert described["layout"]["drafts"] == [{"id": second}]
+    assert described["layout"]["links"] == [
+        {"source": "calibration-1", "target": second, "key": "fixed_from"}]
+
+
+def test_a_new_workflows_first_step_can_be_a_sweep_made_from_its_form(
+        client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    _new_workflow(client, model_id, work)
+    r = client.post("/api/workflow/draft", json={"col": 1, "row": 0, "on_target": True})
+    assert r.status_code == 200, r.text
+    draft = r.json()["draft"]
+    r = client.post("/api/workflow/sweep", json={
+        "draft": draft, "model_id": model_id, "outputs": [f"{MODULE}/x"],
+        "parameters": {f"{MODULE}/alpha": {"values": [1.0, 2.0]}}, "design": "one_at_a_time"})
+    assert r.status_code == 200, r.text
+    assert _steps(work)[draft]["kind"] == "sweep"
+    assert "empty" not in r.json()
+
+
+def test_a_new_workflow_needs_a_working_dir(client, fake_runs):
+    model_id = _setup(client)
+    r = client.post("/api/workflow/new", json={"model_id": model_id})
+    assert r.status_code == 422
+    assert "working dir" in r.json()["detail"]
+
+
+def test_a_stage_column_takes_a_name_that_moves_with_a_new_stage_before_it(
+        client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+
+    r = client.post("/api/workflow/column", json={"col": 0, "name": "  first   fits "})
+    assert r.status_code == 200, r.text
+    assert r.json()["layout"]["columns"] == {"0": "first fits"}
+    assert client.post("/api/workflow/column", json={"col": 2, "name": "later"}).status_code == 200
+
+    # a new stage at column 1: the name of column 2 moves on, column 0's stays
+    r = client.post("/api/workflow/column/shift", json={"from_col": 1})
+    assert r.json()["layout"]["columns"] == {"0": "first fits", "3": "later"}
+
+    # an empty name gives the column its own back
+    r = client.post("/api/workflow/column", json={"col": 0, "name": ""})
+    assert r.json()["layout"]["columns"] == {"3": "later"}
+    r = client.post("/api/workflow/column", json={"col": 0, "name": "x" * 61})
+    assert r.status_code == 422
+
+
+def _origin_box(described, name):
+    return next((b["id"] for b in (described.get("value_origins") or {}).get("boxes") or []
+                 if any(v["name"] == name for v in b["values"])), None)
+
+
+def _with_origins(client):
+    described = client.get("/api/workflow").json()
+    if not (described.get("value_origins") or {}).get("boxes"):
+        pytest.skip("this libcuflynx's plan has no target_values")
+    return described
+
+
+def test_a_value_set_by_hand_in_its_origin_box_gives_a_cellml_target_its_parameters(
+        client, fake_runs, tmp_path):
+    """#517: the target's values are editable for a CellML target with no parameters file. The
+    first edit gives it data/target_parameters.json, and every step on that model names it
+    (CA needs one model throughout); a later run's step takes it too."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    described = _with_origins(client)
+    assert described["value_origins"]["editable"]
+
+    name = f"{MODULE}/delta"
+    r = client.post("/api/workflow/value_origin", json={
+        "name": name, "origin": "set_by_hand", "reason": "a round number", "value": 0.25})
+    assert r.status_code == 200, r.text
+    assert "plan_error" not in r.json(), r.json().get("plan_error")
+    assert _origin_box(r.json(), name) == "set_by_hand"
+    row = next(v for b in r.json()["value_origins"]["boxes"] for v in b["values"] if v["name"] == name)
+    assert float(row["value"]) == 0.25
+    wf = _workflow(work)
+    assert wf["target"]["parameters"] == "data/target_parameters.json"
+    for step in wf["steps"]:
+        if (step.get("model") or {}).get("cellml_model_path"):
+            assert step["model"]["parameters"] == "data/target_parameters.json"
+
+    status = _calibrate(client, model_id, work, workflow_target=NEW_STEP)
+    assert status["state"] == "done", status["lines"]
+    described = client.get("/api/workflow").json()
+    assert "plan_error" not in described, described.get("plan_error")
+    assert len([s for s in _workflow(work)["steps"] if (s.get("kind") or "calibration") == "calibration"]) == 2
+
+
+def test_a_value_is_sent_to_be_calibrated_from_its_origin_box(client, fake_runs, tmp_path):
+    """#517: Calibrate it adds the value, with its bounds, to a calibration step's
+    params_for_id (a copy of its own), or makes a new calibration step of it."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _with_origins(client)
+    name = f"{MODULE}/u_alpha"
+
+    r = client.post("/api/workflow/calibrate_value",
+                    json={"name": name, "min": 2.0, "max": 1.0, "step": "calibration-1"})
+    assert r.status_code == 422 and "lower bound" in r.json()["detail"]
+    r = client.post("/api/workflow/calibrate_value",
+                    json={"name": name, "min": 0.1, "max": 2.0, "step": "calibration-1"})
+    assert r.status_code == 200, r.text
+    assert "plan_error" not in r.json(), r.json().get("plan_error")
+    step = _steps(work)["calibration-1"]
+    assert step["params_for_id"] == "data/calibration-1_params_for_id.json"
+    doc = json.loads((_workflow_dir(work) / step["params_for_id"]).read_text())
+    assert {"targets": [name], "min": 0.1, "max": 2.0} in doc["params"]
+    assert _origin_box(r.json(), name) == "to_calibrate"
+    r = client.post("/api/workflow/calibrate_value",
+                    json={"name": name, "min": 0.1, "max": 2.0, "step": "calibration-1"})
+    assert r.status_code == 422 and "already calibrates" in r.json()["detail"]
+
+    # a new calibration step on the study's obs_data, with only that value
+    other = f"{MODULE}/u_gamma"
+    r = client.post("/api/workflow/calibrate_value",
+                    json={"name": other, "min": 0.5, "max": 5.0, "model_id": model_id})
+    assert r.status_code == 200, r.text
+    new = _steps(work)["calibration-2"]
+    assert (_workflow_dir(work) / new["obs_data"]).is_file()
+    doc = json.loads((_workflow_dir(work) / new["params_for_id"]).read_text())
+    assert doc["params"] == [{"targets": [other], "min": 0.5, "max": 5.0}]
+    assert _origin_box(r.json(), other) == "to_calibrate"
+
+
+def test_a_refused_calibrate_it_leaves_no_files_behind(client, fake_runs, tmp_path, monkeypatch):
+    """#555: when CA refuses Calibrate it, the params_for_id it wrote is put back as it was,
+    and a new step's params_for_id and obs_data copy are removed."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _with_origins(client)
+    r = client.post("/api/workflow/calibrate_value", json={
+        "name": f"{MODULE}/u_alpha", "min": 0.1, "max": 2.0, "step": "calibration-1"})
+    assert r.status_code == 200, r.text
+    data = _workflow_dir(work) / "data"
+    kept = data / "calibration-1_params_for_id.json"
+    old = kept.read_bytes()
+    files = sorted(p.name for p in data.iterdir())
+    before = _steps(work)
+
+    def refuse(raw, path):
+        raise study_workflow.StudyWorkflowError("CA's reason for refusing it")
+
+    monkeypatch.setattr(study_workflow, "_checked", refuse)
+    r = client.post("/api/workflow/calibrate_value", json={
+        "name": f"{MODULE}/u_beta", "min": 0.1, "max": 2.0, "step": "calibration-1"})
+    assert r.status_code == 422 and r.json()["detail"] == "CA's reason for refusing it"
+    assert kept.read_bytes() == old
+    r = client.post("/api/workflow/calibrate_value", json={
+        "name": f"{MODULE}/u_gamma", "min": 0.5, "max": 5.0, "model_id": model_id})
+    assert r.status_code == 422
+    assert sorted(p.name for p in data.iterdir()) == files
+    assert _steps(work) == before
+
+
+def _plans_counted(monkeypatch):
+    """A list that gets one entry each time CA plans the workflow."""
+    import workflow_manager
+
+    plans, call = [], workflow_manager._ca_call
+
+    def counted(fn, *args, **kwargs):
+        if fn == "plan_workflow":
+            plans.append(fn)
+        return call(fn, *args, **kwargs)
+
+    monkeypatch.setattr(workflow_manager, "_ca_call", counted)
+    return plans
+
+
+def test_several_values_get_one_origin_in_one_edit(client, fake_runs, tmp_path, monkeypatch):
+    """#554: ticked values are recorded as one edit: CA plans the workflow as often for three
+    values as for one, and a value it refuses is named, with nothing written."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _with_origins(client)
+    plans = _plans_counted(monkeypatch)
+    one = {"origin": "set_by_hand", "reason": "a round number"}
+    r = client.post("/api/workflow/values", json={"values": [{"name": f"{MODULE}/alpha"}], **one})
+    assert r.status_code == 200, r.text
+    for_one, plans[:] = len(plans), []
+    names = [f"{MODULE}/beta", f"{MODULE}/gamma", f"{MODULE}/delta"]
+    r = client.post("/api/workflow/values",
+                    json={"values": [{"name": n} for n in names], **one})
+    assert r.status_code == 200, r.text
+    assert "plan_error" not in r.json(), r.json().get("plan_error")
+    assert for_one and len(plans) == for_one
+    assert all(_origin_box(r.json(), n) == "set_by_hand" for n in names)
+
+    target = _workflow_dir(work) / _workflow(work)["target"]["parameters"]
+    old = target.read_bytes()
+    r = client.post("/api/workflow/values", json={
+        "values": [{"name": f"{MODULE}/alpha"}, {"name": "no_such/value"}], "origin": "measured"})
+    assert r.status_code == 422 and "no_such/value" in r.json()["detail"]
+    assert target.read_bytes() == old
+
+
+def test_several_values_are_calibrated_with_one_check(client, fake_runs, tmp_path, monkeypatch):
+    """#554: ticked values sent to be calibrated go into one new step, checked by CA once."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _with_origins(client)
+    checks, check = [], study_workflow._checked
+
+    def counted(raw, path):
+        checks.append(path)
+        return check(raw, path)
+
+    monkeypatch.setattr(study_workflow, "_checked", counted)
+    values = [{"name": f"{MODULE}/u_alpha", "min": 0.1, "max": 2.0},
+              {"name": f"{MODULE}/u_gamma", "min": 0.5, "max": 5.0}]
+    r = client.post("/api/workflow/values",
+                    json={"values": values, "calibrate": True, "model_id": model_id})
+    assert r.status_code == 200, r.text
+    assert len(checks) == 1
+    doc = json.loads((_workflow_dir(work) / _steps(work)["calibration-2"]["params_for_id"]).read_text())
+    assert doc["params"] == [{"targets": [v["name"]], "min": v["min"], "max": v["max"]} for v in values]
+    r = client.post("/api/workflow/values", json={
+        "values": [values[0], values[0]], "calibrate": True, "step": "calibration-1"})
+    assert r.status_code == 422 and values[0]["name"] in r.json()["detail"]
+
+
+def test_edit_settings_rewrites_a_set_step_and_a_reduction_in_place(client, fake_runs, tmp_path):
+    """#517: a set step's and a reduction's forms edit the step they were opened on."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    draft = client.post("/api/workflow/draft", json={"action": "set"}).json()["draft"]
+    entry = {"parameter": f"{MODULE}/gamma", "value": 1.5, "reason": "Smith 2001"}
+    assert client.post("/api/workflow/set_values",
+                       json={"draft": draft, "entries": [entry]}).status_code == 200
+    r = client.post("/api/workflow/set_values", json={"step_id": draft, "entries": [
+        {**entry, "value": 2.5, "reason": "Smith 2001, Table 3"}]})
+    assert r.status_code == 200, r.text
+    assert _steps(work)[draft]["set"] == [
+        {"parameter": f"{MODULE}/gamma", "value": 2.5, "reason": "Smith 2001, Table 3"}]
+    r = client.post("/api/workflow/set_values", json={"step_id": "calibration-1", "entries": [entry]})
+    assert r.status_code == 422 and "calibration step" in r.json()["detail"]
+
+    described = client.get("/api/workflow").json()
+    if not described.get("manual_reduction"):
+        return
+    model = _steps(work)["calibration-1"].get("model") or described["workflow"]["target"]
+    box = client.post("/api/workflow/draft", json={"model": model}).json()["draft"]
+    assert client.post("/api/workflow/choose_parameters", json={
+        "draft": box, "model_id": model_id, "parameters": [f"{MODULE}/alpha"],
+        "reason": "only alpha"}).status_code == 200
+    r = client.get(f"/api/workflow/reduction_candidates?step_id={box}")
+    assert r.status_code == 200, r.text
+    assert f"{MODULE}/beta" in [c["name"] for c in r.json()["candidates"]]
+    r = client.post("/api/workflow/choose_parameters", json={
+        "step_id": box, "model_id": model_id,
+        "parameters": [f"{MODULE}/alpha", f"{MODULE}/beta"], "reason": "alpha and beta"})
+    assert r.status_code == 200, r.text
+    assert _steps(work)[box]["settings"]["param_reduction_options"] == {
+        "method": "manual", "parameters": [f"{MODULE}/alpha", f"{MODULE}/beta"],
+        "reason": "alpha and beta"}

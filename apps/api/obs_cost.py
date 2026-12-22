@@ -29,12 +29,14 @@ which was which.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
 import os
 import sys
 import tempfile
+import threading
 
 import ca_obs
 from obs_options import get_cost_funcs, get_operation_funcs
@@ -146,6 +148,8 @@ def _model_value(item: dict, outputs: dict, op_funcs) -> float | None:
 # move, and parsing the obs_data and loading the func registries is most of its time (#335).
 _ENGINES: dict = {}
 _ENGINES_LIMIT = 4
+# Cost requests run in FastAPI's thread pool: every lookup, add and eviction holds this.
+_ENGINES_LOCK = threading.Lock()
 
 
 def _func_files(output_dir: str | None) -> tuple:
@@ -176,13 +180,17 @@ def _ca_engine(obs_data: dict, output_dir: str | None, dt: float):
         return None
     key = (param_id_class, float(dt), _func_files(output_dir),
            hashlib.sha1(json.dumps(obs_data, sort_keys=True, default=str).encode()).hexdigest())
-    if key in _ENGINES:
-        return _ENGINES[key]
+    with _ENGINES_LOCK:
+        if key in _ENGINES:
+            return _ENGINES[key]
+    # Built outside the lock so one slow parse holds up no other request; two threads may
+    # both build an engine for a new key, and the last one stored is kept.
     pid = _build_engine(obs_data, output_dir, dt)
     if pid is not None:
-        _ENGINES[key] = pid
-        while len(_ENGINES) > _ENGINES_LIMIT:
-            _ENGINES.pop(next(iter(_ENGINES)))
+        with _ENGINES_LOCK:
+            _ENGINES[key] = pid
+            while len(_ENGINES) > _ENGINES_LIMIT:
+                _ENGINES.pop(next(iter(_ENGINES)))
     return pid
 
 
@@ -239,6 +247,10 @@ def _build_engine(obs_data: dict, output_dir: str | None, dt: float):
         pid._refresh_num_weighted_obs_tables()
     except Exception:  # noqa: BLE001 - an obs_data CA cannot use
         return None
+    # Held for a whole evaluation (_ca_evaluate). The engine is shared by every request for
+    # this obs_data and FastAPI runs the routes in a threadpool; an evaluation sets
+    # emulates_features and CA's table of computed items, so two at once read each other's (#521).
+    pid._cuflynx_eval_lock = threading.Lock()
     return pid
 
 
@@ -391,7 +403,17 @@ def _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt, why=None,  # n
             why.append('circulatory_autogen could not read this obs_data '
                        '(check the CA directory in Settings, and that the obs_data parses)')
         return None
+    # One table of computed items across every segment, as CA's own cost loop keeps it
+    # (paramID ~2907). Otherwise CA clears it per segment, and an item whose operation_kwargs
+    # name an item in another sub-experiment raises "has not been computed yet" (#521).
+    # Absent on an older CA, which keeps the per-segment table.
+    accumulating = getattr(pid, "accumulating_temp_results", None)
+    with pid._cuflynx_eval_lock, (accumulating() if accumulating else contextlib.nullcontext()):
+        return _ca_score(pid, outputs_by_experiment, why, feature_values)
 
+
+def _ca_score(pid, outputs_by_experiment, why, feature_values) -> dict | None:
+    """``_ca_evaluate``'s walk over the protocol, inside its lock and CA's one table."""
     obs_info = pid.obs_info
     feature_operands = None
     if feature_values is not None:
@@ -403,6 +425,9 @@ def _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt, why=None,  # n
     pid.emulates_features = feature_values is not None
     # Absent on a CA that predates cost_kwargs; then no data_item can carry any.
     kwargs_for = getattr(pid, "_cost_kwargs_for", None)
+    # A bare get_obs_output_dict clears the table and evaluates every item against the operands
+    # it is handed; inside its own segment it does neither. Absent on an older CA.
+    in_segment = getattr(pid, "evaluating_segment", None)
     num_sub = ca_obs.subexperiment_counts(pid.protocol_info)
     # Bound above the exp/sub/observable triple below. `evaluate` runs on every simulation --
     # every slider move -- so a lookup here is a lookup per observable per sub-experiment per
@@ -437,7 +462,8 @@ def _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt, why=None,  # n
                 denom += int(pid._num_weighted_obs_by_exp_sub[exp][sub])
                 # The scalar observables this segment produced, for the per-item
                 # rows; taken from CA's own evaluation rather than recomputed.
-                const = pid.get_obs_output_dict(operands).get("const")
+                with (in_segment(exp, sub) if in_segment else contextlib.nullcontext()):
+                    const = pid.get_obs_output_dict(operands).get("const")
                 if const is not None:
                     weights = ca_obs.scaled_scalar_weights(pid.protocol_info)[exp][sub]
                     for k, obs_idx in enumerate(scalar_rows):
@@ -473,7 +499,9 @@ def _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt, why=None,  # n
                             continue
                         if math.isfinite(value):
                             costs[obs_idx] = value
-    except Exception:  # noqa: BLE001 - a run CA cannot score; fall back
+    except Exception as exc:  # noqa: BLE001 - a run CA cannot score; fall back
+        if why is not None:
+            why.append(_ca_score_failure(pid, exc))
         return None
 
     if not denom:
@@ -485,6 +513,18 @@ def _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt, why=None,  # n
         "incomplete": False,
         "computed_by": "circulatory_autogen",
     }
+
+
+def _ca_score_failure(pid, exc: Exception) -> str:
+    """Why CA could not score a run, in words the cost note can show.
+
+    A data_item whose operation is not among the loaded funcs is the usual case: the
+    study's operation file is not in this working dir's User funcs."""
+    missing = exc.args[0] if isinstance(exc, KeyError) and exc.args else None
+    if isinstance(missing, str) and missing not in (pid.operation_funcs_dict or {}):
+        return (f"circulatory_autogen has no operation '{missing}': "
+                "add the study's operation funcs under User funcs")
+    return f"circulatory_autogen could not score this run ({type(exc).__name__}: {exc})"
 
 
 def _ca_items(obs_info, models: dict, costs: dict) -> list:
@@ -580,8 +620,9 @@ def evaluate(data_items, outputs_by_experiment, output_dir: str | None = None,
     # fallback for a CA that cannot be reached or an obs_data it cannot parse --
     # losing the panel entirely would be worse than an approximate number, but it
     # is approximate, and `computed_by` says which one you are looking at.
+    ca_why: list = []
     if obs_data is not None:
-        via_ca = _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt)
+        via_ca = _ca_evaluate(obs_data, outputs_by_experiment, output_dir, dt, ca_why)
         if via_ca is not None:
             return via_ca
 
@@ -675,4 +716,6 @@ def evaluate(data_items, outputs_by_experiment, output_dir: str | None = None,
         # over a numerator CA would have filled in -- lower than CA's, and worth
         # saying so rather than presenting it as the same figure.
         "incomplete": unscored > 0,
+        # Why CA did not compute it, for the cost note; None when there was no obs_data.
+        "ca_why": ca_why[0] if ca_why else None,
     }

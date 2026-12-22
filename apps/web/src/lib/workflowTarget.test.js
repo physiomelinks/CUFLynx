@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  edgesOf,
   figureInputs,
+  fixedFromAll,
   linkChoices,
+  linkEntry,
   referencesOf,
   modeSummary,
   panelSettings,
@@ -212,5 +215,51 @@ describe('combine steps (CA #685)', () => {
     expect(linkChoices(linkKinds, fit, { id: 'new-2', draft: true })).toEqual(['fixed_from'])
     expect(linkChoices(linkKinds, { id: 'new-1', draft: true, action: 'combine' }, { id: 'c' }))
       .toEqual(['fixed_from'])
+  })
+})
+
+describe('arrows into a Fit calibrations together box', () => {
+  const linkKinds = {
+    fixed_from: { sources: ['calibration', 'shared_fit'], users: ['calibration', 'shared_fit'] },
+    parts: { sources: ['calibration'], users: ['shared_fit'] },
+  }
+  const fit = { id: 'a' }
+  it('makes a calibration a part, and passes nothing else', () => {
+    const box = { id: 'new-1', draft: true, action: 'shared_fit' }
+    expect(linkChoices(linkKinds, fit, box)).toEqual(['parts'])
+    expect(linkChoices(linkKinds, { id: 's', kind: 'set' }, box)).toEqual([])
+  })
+  it('is offered nowhere else: not to a shared fit already made, nor a plain new step', () => {
+    expect(linkChoices(linkKinds, fit, { id: 'both', kind: 'shared_fit' })).toEqual(['fixed_from'])
+    expect(linkChoices(linkKinds, fit, { id: 'new-2', draft: true })).toEqual(['fixed_from'])
+  })
+})
+
+describe('"fixed_from": "all" (CA #856)', () => {
+  const steps = [
+    { id: 'a' },
+    { id: 'pt', kind: 'set', point: true },
+    { id: 'b', kind: 'set' },
+    { id: 'red', kind: 'reduction' },
+    { id: 't', fixed_from: 'all' },
+    { id: 'later' },
+    { id: 'new-1', draft: true },
+  ]
+  const t = steps[4]
+
+  it('names every earlier value step but points and the inputs of a combine step', () => {
+    expect(fixedFromAll(t, steps)).toEqual(['a', 'b'])
+    const combined = [steps[0], steps[2], { id: 'c', kind: 'combine', combine_from: ['a', 'b'] }, t]
+    expect(fixedFromAll(t, combined)).toEqual(['c'])
+    expect(fixedFromAll(t, [{ id: 'both', kind: 'shared_fit' }, t])).toEqual(['both'])
+  })
+
+  it('is read as those steps\' arrows, never as a step called "all" or its letters', () => {
+    expect(referencesOf(t, steps)).toEqual([['fixed_from', 'a'], ['fixed_from', 'b']])
+    expect(referencesOf(t)).toEqual([])
+    expect(edgesOf(steps).filter((e) => e.to === 4)).toEqual([
+      { from: 0, to: 4, key: 'fixed_from' }, { from: 2, to: 4, key: 'fixed_from' }])
+    expect(linkEntry(t, 'a', 'fixed_from', steps)).toEqual({ all: true })
+    expect(linkEntry(t, 'later', 'fixed_from', steps)).toBeNull()
   })
 })

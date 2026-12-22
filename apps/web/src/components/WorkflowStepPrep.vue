@@ -2,7 +2,8 @@
 /**
  * The step prep box, opened by New step: the boxes a new step can be, to drag onto the
  * chart, in two labelled groups. "Analyse a model": one box per model the workflow uses
- * (its target and every step's own); which analysis it runs (calibration, sensitivity, UQ,
+ * (its target and every step's own), then each module version the target uses that no step
+ * does, with each of its parameterisations (#632); which analysis it runs (calibration, sensitivity, UQ,
  * a surrogate, identifiability) is chosen by clicking it on the chart once placed. "Act on
  * results": boxes on no model, each made by its own form (values set by hand; a parameter
  * set chosen from several calibrations by cost, figures drawn from other steps' results, and
@@ -21,16 +22,26 @@ const props = defineProps({
   workflow: { type: Object, default: null },
   // CA's step kinds (describe's step_kinds), for which actions this CA can make.
   stepKinds: { type: Array, default: () => [] },
+  // The target's module versions ({model, instances}, /api/workflow/target_modules).
+  targetModules: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['place', 'close'])
 
 const NEW_STEP_TYPE = 'application/x-cuflynx-new-step'
 
-/** Every model the workflow uses, once each, as a box: the target first, then each step's. */
+/** A model's key: a library module's by its type, version and parameterisation, whatever
+ * order the file gives them in, so the target's module and a step's on it are one box. */
+function modelKey(model) {
+  if (model?.module_type) return `module:${[model.module_type, model.version, model.parameterisation].join(':')}`
+  return `model:${JSON.stringify(model ?? null)}`
+}
+
+/** Every model the workflow uses, once each, as a box: the target first, then each step's,
+ * then the target's module versions no step uses yet. */
 const models = computed(() => {
   const out = []
   const add = (model, used) => {
-    const key = `model:${JSON.stringify(model ?? null)}`
+    const key = modelKey(model)
     const have = out.find((m) => m.key === key)
     if (have) {
       have.used.push(used)
@@ -43,9 +54,16 @@ const models = computed(() => {
   for (const s of props.workflow?.steps ?? []) {
     if (s.model && !s.on_target) add(s.model, s.id)
   }
-  return out.map((m) => ({ ...m, line: `used by ${m.used.join(', ')}`,
+  const boxes = out.map((m) => ({ ...m, line: `used by ${m.used.join(', ')}` }))
+  for (const { model, instances } of props.targetModules) {
+    const key = modelKey(model)
+    if (boxes.some((m) => m.key === key)) continue
+    boxes.push({ key, kind: 'model', title: modelShort(model), payload: { model },
+      line: `in the target as ${instances.join(', ')} · no step yet` })
+  }
+  return boxes.map((m) => ({ ...m,
     tag: 'model · choose the analysis after placing it',
-    about: 'Once placed, click it on the chart to choose: calibrate, sensitivity, '
+    about: 'Once placed, click it in the workflow to choose: calibrate, sensitivity, '
       + 'uncertainty, surrogate or identifiability.' }))
 })
 
@@ -54,8 +72,13 @@ const ACTIONS = [
   { key: 'action:combine', kind: 'combine', title: 'Choose a parameter set by cost',
     about: 'Combines calibrations: keeps the lowest-cost set of those drawn to it.',
     tag: 'action', payload: { action: 'combine' } },
+  { key: 'action:shared_fit', kind: 'shared_fit', title: 'Fit calibrations together',
+    about: 'Makes the calibrations drawn to it one shared fit, in their place; values they '
+      + 'share, or that you tie, are one parameter.',
+    tag: 'action', payload: { action: 'shared_fit' } },
   { key: 'action:set', kind: 'set', title: 'Set values by hand',
-    about: 'Fixes parameter values by hand, each with the reason it was chosen.',
+    about: 'Fixes parameter values by hand, each with the reason it was chosen. (One value of '
+      + 'the model can also be set from its origin box in the workflow.)',
     tag: 'action · set by hand', payload: { action: 'set' } },
   { key: 'action:figure', kind: 'figure', title: 'Draw figures',
     about: 'Draws figures from the results of the steps it reads.',
@@ -78,7 +101,8 @@ const actions = computed(() => ACTIONS.map((a) => {
 const GROUPS = [
   { id: 'models', label: 'Analyse a model', empty: 'choose a model',
     about: 'Calibrate, run sensitivity or UQ, train a surrogate, or check identifiability '
-      + "on one of the workflow's models." },
+      + "on one of the workflow's models.",
+    none: 'None yet: open a workflow, or import a model. Its models and library modules are listed here.' },
   { id: 'actions', label: 'Act on results', empty: 'choose an action',
     about: 'Fix values, combine results, simulate, sweep or draw figures from steps that '
       + 'have already run.' },
@@ -137,7 +161,7 @@ onBeforeUnmount(() => {
   <div ref="root" class="sp" data-testid="workflow-step-prep">
     <div class="sp-head">
       <strong>New step</strong>
-      <span class="sp-hint">choose a box, then drag it onto the chart</span>
+      <span class="sp-hint">choose a box, then drag it onto the workflow</span>
       <button type="button" class="sp-close pi pi-times" title="Close" @click="emit('close')" />
     </div>
     <div class="sp-pickers">
@@ -158,7 +182,7 @@ onBeforeUnmount(() => {
           tabindex="0"
           :aria-expanded="open === picker.id"
           :draggable="chosenIn === picker.id"
-          :title="chosenIn === picker.id ? 'Drag onto the chart: into a column, or a gap between columns for a new stage' : ''"
+          :title="chosenIn === picker.id ? 'Drag onto the workflow: into a column, or a gap between columns for a new stage' : ''"
           :data-testid="`workflow-prep-${picker.id}`"
           @click="open = open === picker.id ? null : picker.id"
           @keydown.enter.prevent="open = open === picker.id ? null : picker.id"
@@ -171,7 +195,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <strong class="sp-title">{{ picker.empty }}</strong>
-            <span class="sp-line">{{ picker.boxes.length }} to choose from</span>
+            <span class="sp-line">{{ picker.boxes.length ? `${picker.boxes.length} to choose from` : picker.none }}</span>
           </template>
           <i class="pi pi-chevron-down sp-caret" />
         </div>
@@ -184,7 +208,7 @@ onBeforeUnmount(() => {
             role="option"
             :aria-disabled="box.available === false"
             :draggable="box.available !== false"
-            :title="box.available === false ? box.reason : 'Click to choose it, or drag it straight onto the chart'"
+            :title="box.available === false ? box.reason : 'Click to choose it, or drag it straight onto the workflow'"
             :data-testid="`workflow-prep-option-${box.key}`"
             @click="pick(box)"
             @dragstart="onDragStart($event, box)"
@@ -206,7 +230,7 @@ onBeforeUnmount(() => {
       v-if="chosen"
       type="button"
       class="sp-place"
-      title="Put it at the end of the chart instead of dragging it"
+      title="Put it at the end of the workflow instead of dragging it"
       data-testid="workflow-prep-place"
       @click="emit('place', chosen.payload)"
     >or place {{ chosen.title }} at the end</button>
@@ -240,17 +264,22 @@ onBeforeUnmount(() => {
   cursor: pointer;
   opacity: 0.7;
 }
+/* the two pickers side by side, their heading, description and box each on one row across
+   both, so the boxes line up however long either description runs */
 .sp-pickers {
-  display: flex;
-  gap: 1.25rem;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, var(--box-w));
+  column-gap: 1.25rem;
+  row-gap: 0.25rem;
   margin: 0.5rem 0 0.3rem;
 }
 .sp-picker {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  row-gap: 0.25rem;
+  align-content: start;
 }
 .sp-picker {
   width: var(--box-w);
@@ -286,7 +315,7 @@ onBeforeUnmount(() => {
   border-color: #c8372d;
   background: color-mix(in srgb, #c8372d 6%, var(--p-content-background, #1e1e1e));
 }
-.sp-box.combine {
+.sp-box.combine, .sp-box.shared_fit {
   border-color: #2f6fde;
 }
 .sp-box.empty {

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import obs_cost
 import math
+import threading
+import time
 import pytest
 
 
@@ -284,6 +286,102 @@ def test_a_reused_engine_scores_a_solver_run_after_an_emulator_one(tmp_path, par
     assert engine.emulates_features is False
 
 
+# ---------------------------------------------------------------------------
+# A data_item referencing an item in another sub-experiment (#521). CA's cost loop keeps
+# one table of computed items across the protocol; this panel walks the same segments,
+# so it has to keep it too, or the reference is "not computed yet" and there is no cost.
+# ---------------------------------------------------------------------------
+def _cross_segment_obs():
+    """A weight-0 reference mean in sub-experiment 0, divided into in sub-experiment 1."""
+    common = {"operands": ["a/u"], "unit": "dimensionless", "std": 1.0,
+              "experiment_idx": 0, "data_type": "constant", "cost_type": "MSE"}
+    return {"protocol_info": {"pre_times": [0.0], "sim_times": [[1.0, 1.0]]}, "data_items": [
+        {**common, "data_item_name": "ref", "operation": "mean", "value": 1.0,
+         "weight": 0.0, "subexperiment_idx": 0},
+        {**common, "data_item_name": "ratio", "operation": "ratio_to", "value": 0.5,
+         "weight": 1.0, "subexperiment_idx": 1, "operation_kwargs": {"denominator": "ref"}},
+    ]}
+
+
+def _cross_segment_run(ref, ratio):
+    return {(0, 0): {"a/u": [ref, ref]}, (0, 1): {"a/u": [ref * ratio, ref * ratio]}}
+
+
+@pytest.fixture
+def cross_segment(tmp_path, monkeypatch, ca_cost):
+    """An output dir holding the ``ratio_to`` operation, and an empty engine cache."""
+    import user_funcs
+    from ca_imports import ca_first_of
+
+    if not hasattr(ca_first_of("param_id.paramID", "ParamID"), "accumulating_temp_results"):
+        pytest.skip("circulatory_autogen without cross-segment references (pre-#466)")
+    monkeypatch.setattr(obs_cost, "_ENGINES", {})
+    user_funcs.save_user_func(
+        "operation", None,
+        "def ratio_to(x, denominator=1.0):\n    return float(np.mean(x)) / float(denominator)\n",
+        base_dir=str(tmp_path))
+    return str(tmp_path)
+
+
+def test_a_reference_to_another_sub_experiment_is_scored_by_ca(cross_segment):
+    obs = _cross_segment_obs()
+    out = obs_cost.evaluate(obs["data_items"], _cross_segment_run(8.0, 0.25),
+                            cross_segment, obs_data=obs, dt=0.01)
+    assert out is not None and out["computed_by"] == "circulatory_autogen"
+    ref, ratio = out["items"]
+    assert ref["model"] == pytest.approx(8.0)
+    assert ratio["model"] == pytest.approx(0.25)
+    assert out["cost"] == pytest.approx((0.25 - 0.5) ** 2)  # MSE of the one weighted item
+
+
+def test_a_missing_operation_func_names_itself_on_the_fallback_cost(tmp_path, monkeypatch, ca_cost):
+    """#628: without the study's operation file CA raised KeyError, the panel fell back with
+    no reason, and every item whose kwargs named another item lost its model value."""
+    monkeypatch.setattr(obs_cost, "_ENGINES", {})
+    obs = _cross_segment_obs()
+    obs["data_items"].append({**obs["data_items"][0], "data_item_name": "peak",
+                              "operation": "max", "weight": 1.0})
+    out = obs_cost.evaluate(obs["data_items"], _cross_segment_run(8.0, 0.25),
+                            str(tmp_path), obs_data=obs, dt=0.01)
+    assert out["computed_by"] == "cuflynx" and out["incomplete"]
+    assert "no operation 'ratio_to'" in out["ca_why"]
+
+
+def test_concurrent_evaluations_of_one_study_each_get_their_own_values(cross_segment):
+    """One engine serves every request for an obs_data, and the routes run in a threadpool.
+    With the table kept across segments, an unlocked evaluation read the other's reference."""
+    import sys
+    import threading
+
+    obs = _cross_segment_obs()
+    got = []
+    # Switch threads as often as the interpreter will, so the two evaluations interleave
+    # inside the walk rather than only between calls.
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+
+    def evaluate_many(ref, ratio):
+        for _ in range(100):
+            out = obs_cost.evaluate(obs["data_items"], _cross_segment_run(ref, ratio),
+                                    cross_segment, obs_data=obs, dt=0.01)
+            got.append((None if out is None else [i["model"] for i in out["items"]],
+                        [ref, ratio]))
+
+    threads = [threading.Thread(target=evaluate_many, args=run)
+               for run in ((10.0, 0.2), (1000.0, 0.7))]
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(interval)
+    assert len(got) == 200  # a thread that raised would otherwise pass by saying nothing
+    assert [models for models, want in got if models != pytest.approx(want)] == []
+    (engine,) = obs_cost._ENGINES.values()
+    assert not engine._accumulating_temp_results
+
+
 def test_the_positional_call_is_kept_for_a_ca_without_the_contract(monkeypatch):
     """Pre-#370 every cost func had the fixed (output, gt, std, weight) signature
     and there were no cost_kwargs to pass, so the panel must still score there."""
@@ -534,14 +632,16 @@ def test_it_matches_cas_own_cost_path(client, requires_simulation):
     pid._refresh_num_weighted_obs_tables()
 
     total, denom = 0.0, 0
-    for exp in range(len(proto["sim_times"])):
-        for sub in range(proto["num_sub_per_exp"][exp]):
-            seg = scored_by.get((exp, sub)) or scored_by.get(exp) or {}
-            operands = [[np.asarray(seg.get(n, []), dtype=float)
-                         for n in obs_info["operands"][JJ]]
-                        for JJ in range(obs_info["num_obs"])]
-            total += pid.get_cost_from_operands(operands, exp_idx=exp, sub_idx=sub)
-            denom += pid._num_weighted_obs_by_exp_sub[exp][sub]
+    # One table of computed items across the protocol, as CA's own cost loop keeps it (#521).
+    with pid.accumulating_temp_results():
+        for exp in range(len(proto["sim_times"])):
+            for sub in range(proto["num_sub_per_exp"][exp]):
+                seg = scored_by.get((exp, sub)) or scored_by.get(exp) or {}
+                operands = [[np.asarray(seg.get(n, []), dtype=float)
+                             for n in obs_info["operands"][JJ]]
+                            for JJ in range(obs_info["num_obs"])]
+                total += pid.get_cost_from_operands(operands, exp_idx=exp, sub_idx=sub)
+                denom += pid._num_weighted_obs_by_exp_sub[exp][sub]
 
     assert ours == pytest.approx(total / float(denom))
 
@@ -825,3 +925,46 @@ def test_no_module_spells_a_ca_import_flat_outside_the_resolver():
         "circulatory_autogen must be reached through ca_imports.ca_import / "
         "ca_from, never by a literal import: " + "; ".join(offenders)
     )
+
+
+class _SlowDict(dict):
+    """A dict whose membership test and pop give way to other threads, so the races in a
+    cache that checks, then reads, then evicts without a lock show up in a short run."""
+
+    def __contains__(self, key):
+        found = super().__contains__(key)
+        time.sleep(0.0005)
+        return found
+
+    def pop(self, *args):
+        time.sleep(0.0005)
+        return super().pop(*args)
+
+
+def test_the_engine_cache_is_safe_across_threads(monkeypatch):
+    # Cost requests run in FastAPI's thread pool. Eight threads over six obs_data documents
+    # and a cache of four keep evicting: an unlocked cache raises KeyError (a key evicted
+    # between the check and the read, or popped twice) (#523).
+    import ca_imports
+
+    monkeypatch.setattr(ca_imports, "ensure_ca_path", lambda: None)
+    monkeypatch.setattr(ca_imports, "ca_first_of", lambda *_a: object)
+    monkeypatch.setattr(obs_cost, "_build_engine", lambda obs, _out, _dt: {"engine": obs["n"]})
+    monkeypatch.setattr(obs_cost, "_ENGINES", _SlowDict())
+    errors = []
+
+    def work(start):
+        try:
+            for i in range(60):
+                n = (start + i) % 6
+                assert obs_cost._ca_engine({"n": n}, None, 0.01) == {"engine": n}
+        except Exception as exc:  # noqa: BLE001 - collected and reported below
+            errors.append(repr(exc))
+
+    threads = [threading.Thread(target=work, args=(s,)) for s in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(obs_cost._ENGINES) <= obs_cost._ENGINES_LIMIT

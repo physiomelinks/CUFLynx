@@ -7,14 +7,17 @@
  */
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 const props = defineProps({
   // The action box being set up, or null.
   draft: { type: String, default: null },
+  // The set step its Edit settings opened this on ({id, set, point}), or null (#517): the
+  // form starts from its values, and saving rewrites it.
+  step: { type: Object, default: null },
   // Constants that can be set: component/name.
   parametersOffered: { type: Array, default: () => [] },
-  // async ({draft, entries, point}) => '' when done, else why not.
+  // async ({draft, stepId, entries, point}) => '' when done, else why not.
   save: { type: Function, required: true },
   busy: { type: Boolean, default: false },
 })
@@ -25,9 +28,15 @@ const point = ref(false)
 const why = ref('')
 const saving = ref(false)
 
-watch(() => props.draft, () => {
-  rows.value = [{ parameter: '', value: null, reason: '' }]
-  point.value = false
+// the box or step the form is on
+const on = computed(() => props.draft ?? props.step?.id ?? null)
+
+watch(on, () => {
+  const set = props.step?.set ?? []
+  rows.value = set.length
+    ? set.map((e) => ({ parameter: e.parameter, value: Number(e.value), reason: e.reason ?? '' }))
+    : [{ parameter: '', value: null, reason: '' }]
+  point.value = !!props.step?.point
   why.value = ''
 }, { immediate: true })
 
@@ -49,7 +58,8 @@ async function onSave() {
     return
   }
   saving.value = true
-  why.value = await props.save({ draft: props.draft, entries: entries.map((r) => ({ ...r })), point: point.value })
+  why.value = await props.save({ draft: props.draft, stepId: props.draft ? null : props.step?.id,
+    entries: entries.map((r) => ({ ...r })), point: point.value })
   saving.value = false
   if (!why.value) emit('close')
 }
@@ -57,14 +67,14 @@ async function onSave() {
 
 <template>
   <Dialog
-    :visible="!!draft"
+    :visible="!!on"
     modal
-    :header="draft ? `Set values by hand: ${draft}` : ''"
+    :header="on ? `Set values by hand: ${on}` : ''"
     :style="{ width: 'min(760px, 95vw)' }"
     data-testid="workflow-set-form"
     @update:visible="(v) => !v && emit('close')"
   >
-    <template v-if="draft">
+    <template v-if="on">
       <datalist id="sv-params"><option v-for="p in parametersOffered" :key="p" :value="p" /></datalist>
       <div v-for="(r, i) in rows" :key="i" class="sv-row" :data-testid="`workflow-set-row-${i}`">
         <input v-model="r.parameter" list="sv-params" class="sv-name" placeholder="component/parameter" />

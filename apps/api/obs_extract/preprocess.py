@@ -310,6 +310,13 @@ def command_trace(
             "building a clamp command trace needs scipy, which is not installed "
             "here.") from exc
 
+    if kind == "command":
+        # A recorded command (a flow or concentration step) is written as
+        # recorded: smoothing a step sampled at a few hundred Hz rings at its
+        # edges. Only thinned to ``output_hz``.
+        dt = float(np.median(np.diff(t)))
+        step = max(1, int(round(1.0 / (output_hz * dt)))) if output_hz > 0 < dt else 1
+        return t[::step], values[::step], notes
     if kind != "voltage":
         pre = SmoothDownsampleSignal(output_hz=output_hz,
                                      savgol_window_seconds=window_seconds)

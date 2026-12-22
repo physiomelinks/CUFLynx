@@ -33,7 +33,7 @@ leaf: nothing here imports an app module except lazily, inside a ``try``, so the
 analysis runners can use the one resolver rather than each carrying a copy.
 
 ``sim_worker_runner.py`` cannot import it and carries a **deliberate duplicate**
-of this rule in its ``_ca_import`` / ``_ca_from`` helpers: CLAUDE.md requires it
+of this rule in its ``_ca_import`` / ``_ca_from`` helpers: docs/agents/desktop-packaging.md requires it
 to stay free of *every* app import (it is the live tier's standalone child).
 Change one, change both — ``tests/test_ca_import_parity.py`` pins it to the
 tables here.
@@ -63,6 +63,7 @@ CA_PACKAGES = frozenset({
     "calibration_workflow",
     "checks",
     "coupler",
+    "derivations",
     "emulators",
     "external_testing",
     "generators",
@@ -109,8 +110,16 @@ def _ca_module_roots() -> frozenset[str]:
     return frozenset({NAMESPACE, *CA_PACKAGES, *RELOCATED_MODULES})
 
 
-def reset_cache() -> None:
+def reset_cache(repoint: bool = False) -> None:
     """Forget the configured CA entirely (call when the CA dir changes).
+
+    ``repoint``: put the newly configured directory on ``sys.path`` *before* the
+    modules go (#583). Between the purge and the next :func:`ensure_ca_path`, a
+    request importing CA on another thread resolves ``libcuflynx`` against
+    whatever else is on the path -- on a dev box, the venv's editable install of
+    some other checkout -- and that copy's ``__path__`` then pins it for the rest
+    of the process, mixed with modules from the right one. A live server switching
+    CA passes True; tests that want the path left empty do not.
 
     Three things have to go, and clearing only the first is why switching CA
     directories mid-session used to keep running the *old* one:
@@ -142,6 +151,8 @@ def reset_cache() -> None:
         while p in sys.path:
             sys.path.remove(p)
     _inserted_paths.clear()
+    if repoint:
+        ensure_ca_path()
     roots = _ca_module_roots()
     for name in list(sys.modules):
         if name.split(".", 1)[0] in roots:

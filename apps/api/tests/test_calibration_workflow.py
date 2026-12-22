@@ -632,6 +632,59 @@ def test_a_step_without_an_input_is_given_one_beside_the_workflow(client, step_w
 
 
 PARAMS_DOC = json.dumps({"version": 1, "params": [{"targets": ["D/x"], "min": 1, "max": 2}]})
+
+
+def _shared_workflow(client, monkeypatch, tmp_path, left_params, right_params):
+    _fake_ca(monkeypatch)
+    directory = tmp_path / "wf"
+    directory.mkdir(parents=True, exist_ok=True)
+    steps = [{**STEP_WORKFLOW["steps"][0], "params_for_id": left_params},
+             {**STEP_WORKFLOW["steps"][1], "params_for_id": right_params},
+             *STEP_WORKFLOW["steps"][2:]]
+    path = directory / "calibration_workflow.json"
+    path.write_text(json.dumps({**STEP_WORKFLOW, "workflow_name": "demo", "steps": steps}))
+    r = client.post("/api/workflow/load",
+                    json={"path": str(path), "config_outputs_dir": str(tmp_path / "out")})
+    assert r.status_code == 200, r.text
+    return path
+
+
+def test_a_file_two_steps_share_is_not_overwritten_for_one(client, monkeypatch, tmp_path):
+    """Steps set up from the same params_for_id name one file: an edit given to one step is a
+    file of its own, and the other keeps the shared file as it was."""
+    shared = tmp_path / "wf" / "inputs" / "shared_params_for_id.json"
+    shared.parent.mkdir(parents=True)
+    shared.write_text("the shared one\n")
+    path = _shared_workflow(client, monkeypatch, tmp_path, "inputs/shared_params_for_id.json",
+                            "inputs/shared_params_for_id.json")
+    r = client.post("/api/workflow/step_input",
+                    json={"step_id": "left", "role": "params_for_id", "content": PARAMS_DOC})
+    assert r.status_code == 200, r.text
+    assert Path(r.json()["path"]) == path.parent / "left_params_for_id.json"
+    assert Path(r.json()["path"]).read_text() == PARAMS_DOC
+    assert shared.read_text() == "the shared one\n"
+    steps = {s["id"]: s for s in json.loads(path.read_text())["steps"]}
+    assert steps["left"]["params_for_id"] == "left_params_for_id.json"
+    assert steps["right"]["params_for_id"] == "inputs/shared_params_for_id.json"
+    # the step's own file now: edited again, it is overwritten in place
+    r = client.post("/api/workflow/step_input",
+                    json={"step_id": "left", "role": "params_for_id", "content": PARAMS_DOC})
+    assert Path(r.json()["path"]) == path.parent / "left_params_for_id.json"
+
+
+def test_a_stored_input_outside_the_workflow_is_not_overwritten(client, monkeypatch, tmp_path):
+    """A study workflow's steps name the study's stored inputs (../../inputs/<kind>/<stamp>/):
+    a step's edit is a file of its own beside the workflow, the stored version unchanged."""
+    stored = tmp_path / "inputs" / "params_for_id" / "stamp" / "p.json"
+    stored.parent.mkdir(parents=True)
+    stored.write_text("stored\n")
+    path = _shared_workflow(client, monkeypatch, tmp_path,
+                            "../inputs/params_for_id/stamp/p.json", None)
+    r = client.post("/api/workflow/step_input",
+                    json={"step_id": "left", "role": "params_for_id", "content": PARAMS_DOC})
+    assert r.status_code == 200, r.text
+    assert Path(r.json()["path"]) == path.parent / "left_params_for_id.json"
+    assert stored.read_text() == "stored\n"
 PARAMS_CSV = "vessel_name,param_name,min,max\nheart__lv D,x,1,2.5e-3\n"
 
 
@@ -717,6 +770,18 @@ def test_a_completed_workflow_sends_its_target_back_with_the_merged_values(
     # CA generates the system under its array's prefix (it reads <file_prefix>_module_array.*)
     assert manifest["file_prefix"] == "whole"
     assert json.loads(members["whole_parameters.json"])["C"]["x"]["value"] == 2.5
+
+
+def test_a_sent_system_never_carries_use_builtin_modules():
+    """libcuflynx 0.8.1 drops built-in modules and the key (Q-0397): a workflow written for an
+    older CA sends only its module sources, so CA reads the study without refusing it."""
+    from workflow_manager import sent_system
+
+    packed = json.dumps({"module_library_dirs": "lib", "external_modules_dir": "ext",
+                         "use_builtin_modules": False}).encode()
+    assert sent_system(packed, "a_module_array.json", "a_parameters.json", "workflow/") == {
+        "module_array": "a_module_array.json", "parameters": "a_parameters.json",
+        "module_library_dirs": ["workflow/lib"], "external_modules_dir": "workflow/ext"}
 
 
 def test_the_chosen_values_are_set_over_the_merged_ones(client, step_workflow):
@@ -953,6 +1018,89 @@ def test_one_run_at_a_time_and_it_can_be_cancelled(client, opened, tmp_path):
     assert client.post("/api/workflow/run", json={"from_step": "a", "only": "b"}).status_code == 422
 
 
+# A runner slow to stop, with a child of its own (as mpiexec has its ranks): it writes the
+# child's pid, and takes a second to go once asked.
+STUBBORN_RUNNER = r"""
+import json, os, signal, subprocess, sys, time
+cfg = json.load(open(sys.argv[1]))
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+open(os.path.join(cfg["output_dir"], "child.pid"), "w").write(str(child.pid))
+def slow_exit(*_):
+    time.sleep(1.0)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, slow_exit)
+print("__WORKFLOW_EVENT__" + json.dumps({"event": "step_started", "step": "fit_a"}), flush=True)
+time.sleep(60)
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # a zombie (exited, not yet reaped by its stopped parent) is gone for this purpose
+    try:
+        with os.popen(f"ps -o stat= -p {pid}") as ps:
+            return not ps.read().strip().startswith("Z")
+    except OSError:
+        return True
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX")
+def test_a_cancelled_run_holds_the_workflow_until_it_has_stopped(client, opened, tmp_path):
+    """Cancel asks the runner to stop; until it has, another run would run the same steps
+    beside it (CA clears a step's directory as it starts it: "[Errno 2] No such file or
+    directory"). The runner's whole group stops, so mpiexec's ranks go with it."""
+    _install_runner(tmp_path, STUBBORN_RUNNER)
+    job = client.post("/api/workflow/run", json={}).json()["job_id"]
+    pid_file = Path(opened["output_dir"], "child.pid")
+    deadline = time.time() + 10
+    while not pid_file.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    child = int(pid_file.read_text())
+    assert client.post(f"/api/workflow/{job}/cancel").json() == {"cancelled": True}
+    again = client.post("/api/workflow/run", json={})
+    assert again.status_code == 409 and "still stopping" in again.json()["detail"]
+    deadline = time.time() + 15
+    while workflow_mod.workflow.busy and time.time() < deadline:
+        time.sleep(0.1)
+    assert not workflow_mod.workflow.busy
+    deadline = time.time() + 5
+    while _alive(child) and time.time() < deadline:
+        time.sleep(0.1)
+    assert not _alive(child)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX")
+def test_a_workflow_closes_once_its_cancelled_run_has_stopped(client, opened, tmp_path):
+    """Exit workflows after Cancel run: the close waits for the runner (here 1 s to go)
+    rather than refusing because it has not exited yet."""
+    _install_runner(tmp_path, STUBBORN_RUNNER)
+    job = client.post("/api/workflow/run", json={}).json()["job_id"]
+    pid_file = Path(opened["output_dir"], "child.pid")
+    deadline = time.time() + 10
+    while not pid_file.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert client.post("/api/workflow/close").status_code == 409
+    assert client.post(f"/api/workflow/{job}/cancel").json() == {"cancelled": True}
+    assert client.post("/api/workflow/close").json() == {"loaded": False}
+
+
+def test_a_workflow_waits_for_a_step_a_tab_is_running(client, opened, tmp_path, monkeypatch):
+    """A UQ (or sensitivity, emulation, reduction) run from its tab runs the study workflow's
+    steps in a runner of its own: the workflow does not run them beside it."""
+    import uq as uq_mod
+
+    _install_runner(tmp_path, FAKE_RUNNER)
+    running = types.SimpleNamespace(state="running", study_step={"step": "mcmc-1"})
+    monkeypatch.setattr(uq_mod.uq, "_job", running)
+    r = client.post("/api/workflow/run", json={})
+    assert r.status_code == 409 and "mcmc-1" in r.json()["detail"]
+    monkeypatch.setattr(uq_mod.uq, "_job", types.SimpleNamespace(state="done", study_step=None))
+    assert client.post("/api/workflow/run", json={}).status_code == 200
+
+
 TWO_FAILURES_RUNNER = r"""
 import json, sys
 E = "__WORKFLOW_EVENT__"
@@ -1059,6 +1207,102 @@ def test_a_failure_outlives_the_job_until_the_step_runs_again(client, opened, tm
     rows = client.get("/api/workflow").json()["status"]["steps"]
     assert rows["rest"]["status"] == "not_run" and "error" not in rows["rest"]
     assert "error" not in rows["fit_a"] and "warning" not in rows["fit_a"]
+
+
+# an mpiexec of another MPI than mpi4py's: three singletons each run the step, each as rank
+# 0; one finishes it, the others fail on the output dir they race for
+SINGLETONS_RUNNER = r"""
+import json, sys
+E = "__WORKFLOW_EVENT__"
+def ev(**k): print(E + json.dumps(k), flush=True)
+for _ in range(3):
+    ev(event="workflow_started", order=["fit_a", "rest"], running=["fit_a"])
+    ev(event="step_started", step="fit_a", kind="calibration")
+ev(event="step_failed", step="fit_a", error="Directory not empty")
+ev(event="step_finished", step="fit_a", best_cost=0.284, duration_s=1.0)
+print("__CALIBRATION_FAILED__ is not a CellML model", flush=True)
+print("__WORKFLOW_FAILED__ is not a CellML model", flush=True)
+sys.exit(1)
+"""
+
+# the step finished and then the MPI teardown failed: still done
+TEARDOWN_RUNNER = r"""
+import json, sys
+E = "__WORKFLOW_EVENT__"
+def ev(**k): print(E + json.dumps(k), flush=True)
+ev(event="workflow_started", order=["fit_a", "rest"], running=["fit_a"])
+ev(event="step_started", step="fit_a", kind="calibration")
+ev(event="step_finished", step="fit_a", best_cost=0.1, duration_s=1.0)
+ev(event="workflow_finished", complete=False)
+print("__WORKFLOW_DONE__", flush=True)
+print("OFI poll failed (default nic=en5)", flush=True)
+sys.exit(15)
+"""
+
+
+def _runner_lines(src: str) -> list[str]:
+    import subprocess
+
+    return subprocess.run([sys.executable, "-c", src], capture_output=True,
+                          text=True).stdout.splitlines()
+
+
+def test_a_step_singletons_both_finished_and_failed_is_failed(client, opened, tmp_path):
+    _install_runner(tmp_path, SINGLETONS_RUNNER)
+    status = _wait(client, client.post("/api/workflow/run", json={"only": "fit_a"}).json()["job_id"])
+    assert status["state"] == "error"
+    assert status["step_states"]["fit_a"] == "failed"
+    assert status["step_errors"]["fit_a"] == "Directory not empty"
+
+
+def test_a_step_started_more_often_than_it_ended_in_a_failed_run_is_failed():
+    """No step_failed at all: two copies started it, one finished, the run failed."""
+    job = workflow_mod.WorkflowJob("j", "/nowhere")
+    WM = workflow_mod.WorkflowManager
+    for event in ("step_started", "step_started", "step_finished"):
+        WM._apply_event(job, {"event": event, "step": "fit_a"})
+    assert job.step_states["fit_a"] == "done"
+    job.error = "runner exited with code 1"
+    WM._fail_steps(job)
+    assert job.step_states["fit_a"] == "failed"
+    assert job.step_errors["fit_a"] == "runner exited with code 1"
+
+
+def test_a_step_finished_before_a_teardown_failure_is_done(client, opened, tmp_path):
+    _install_runner(tmp_path, TEARDOWN_RUNNER)
+    status = _wait(client, client.post("/api/workflow/run", json={"only": "fit_a"}).json()["job_id"])
+    assert status["state"] == "done"
+    assert status["step_states"]["fit_a"] == "done"
+
+
+def test_a_panel_run_the_step_failed_shows_it_failed_though_a_copy_wrote_its_result(
+        client, opened):
+    """The Calibration tab's run of a study step: its box showed a done tick, since one
+    singleton wrote step_result.json, while the tab said ERROR."""
+    out = Path(opened["output_dir"])
+    started = time.time()
+    (out / "fit_a").mkdir(parents=True)
+    (out / "fit_a" / "step_result.json").write_text("{}")
+    step = {"step": "fit_a", "run_dir": str(out), "step_dir": str(out / "fit_a")}
+    workflow_mod.record_study_step(step, _runner_lines(SINGLETONS_RUNNER), 1, started)
+    row = client.get("/api/workflow").json()["status"]["steps"]["fit_a"]
+    assert row["status"] == "failed" and row["error"] == "Directory not empty"
+
+    # a later run of the step that finishes (here before a teardown failure) puts it back
+    workflow_mod.record_study_step(step, _runner_lines(TEARDOWN_RUNNER), 15, time.time())
+    row = client.get("/api/workflow").json()["status"]["steps"]["fit_a"]
+    assert row["status"] == "done" and "error" not in row
+
+
+def test_an_earlier_runs_result_stays_done_beside_a_later_failure(client, opened):
+    """The result CA has is from before the run that failed: done, with the error beside."""
+    out = Path(opened["output_dir"])
+    (out / "fit_a").mkdir(parents=True)
+    (out / "fit_a" / "step_result.json").write_text("{}")
+    step = {"step": "fit_a", "run_dir": str(out), "step_dir": str(out / "fit_a")}
+    workflow_mod.record_study_step(step, _runner_lines(SINGLETONS_RUNNER), 1, time.time() + 60)
+    row = client.get("/api/workflow").json()["status"]["steps"]["fit_a"]
+    assert row["status"] == "done" and row["error"] == "Directory not empty"
 
 
 def test_run_up_to_a_step_runs_it_and_what_it_takes_from(client, opened, tmp_path, monkeypatch):
@@ -1615,3 +1859,157 @@ def test_a_failure_before_any_step_of_a_run_up_to_a_step_is_put_on_its_first_ste
     _install_runner(tmp_path, BEFORE_ANY_STEP_RUNNER)
     status = _wait(client, client.post("/api/workflow/run", json={"to_step": "rest"}).json()["job_id"])
     assert status["step_errors"] == {"fit_a": "cannot resolve the library"}
+
+
+def test_run_whats_left_asks_ca_for_the_steps_not_run(client, opened, tmp_path, monkeypatch):
+    """Run what's left: the whole workflow but the steps already run and current (CA's
+    stale_only), so steps set up without running run with what they take from."""
+    _install_runner(tmp_path, FAKE_RUNNER)
+    status = _wait(client, client.post("/api/workflow/run",
+                                       json={"stale_only": True}).json()["job_id"])
+    assert status["state"] == "done", status
+    seen = json.loads(Path(opened["output_dir"], "seen_config.json").read_text())
+    assert seen["stale_only"] is True and not seen["only"] and not seen["from_step"]
+    assert client.post("/api/workflow/run",
+                       json={"stale_only": True, "only": "rest"}).status_code == 422
+
+    import workflow_runner
+
+    calls = []
+    monkeypatch.setattr(workflow_runner, "ensure_ca_path", lambda: None)
+    monkeypatch.setattr(workflow_runner, "ca_from",
+                        lambda *names: (lambda source, **kw: calls.append(kw) or {}))
+    workflow_runner.run({"workflow": "w.json", "output_dir": str(tmp_path), "stale_only": True})
+    assert calls[-1]["stale_only"] is True
+    workflow_runner.run({"workflow": "w.json", "output_dir": str(tmp_path)})
+    assert "stale_only" not in calls[-1]
+
+
+@pytest.mark.parametrize("steps", [None, ["fit_a", "rest"]])
+def test_a_run_asks_ca_for_no_calibration_figures(tmp_path, monkeypatch, steps):
+    """The app draws the fits, and figures saved by every run fill the working dir. A
+    libcuflynx without the option is called without it."""
+    import workflow_runner
+
+    calls = []
+
+    def current(source, *, trace_plots=True, **kw):
+        calls.append(trace_plots)
+
+    def older(source, *, output_dir, module_library_dirs, progress, only=None, from_step=None):
+        calls.append("older")
+
+    monkeypatch.setattr(workflow_runner, "ensure_ca_path", lambda: None)
+    config = {"workflow": "w.json", "output_dir": str(tmp_path), "run_steps": steps}
+    for engine, expected in ((current, False), (older, "older")):
+        calls.clear()
+        monkeypatch.setattr(workflow_runner, "ca_from", lambda *names, engine=engine: engine)
+        workflow_runner.run(config)
+        assert calls == [expected] * len(steps or [None])
+
+
+def test_target_modules_need_an_open_workflow(client):
+    r = client.get("/api/workflow/target_modules")
+    assert r.status_code == 422
+    assert "no workflow is open" in r.json()["detail"]
+
+
+@pytest.mark.integration
+def test_a_module_array_target_offers_each_module_version_it_uses(
+        client, requires_simulation, tmp_path):
+    """#632: each version the target's records use, once per parameterisation (its default
+    first), named with the instances using it."""
+    try:
+        from ca_imports import ca_from
+
+        build = ca_from("external_testing.workflow_library", "build_workflow_library")
+    except ImportError:
+        pytest.skip("this circulatory_autogen has no calibration workflows (CA #541)")
+    paths = build(str(tmp_path / "library"))
+    assert client.post("/api/config", json={"module_library_dirs": [paths["modules"]]}
+                       ).status_code == 200
+    r = client.post("/api/workflow/load", json={"path": paths["chain_array"],
+                                                "config_outputs_dir": str(tmp_path / "out")})
+    assert r.status_code == 200, r.text
+    r = client.get("/api/workflow/target_modules")
+    assert r.status_code == 200, r.text
+    assert r.json()["modules"] == [
+        {"model": {"module_type": "lin_a", "version": "v1", "parameterisation": "default"},
+         "instances": ["A"]},
+        {"model": {"module_type": "lin_a", "version": "v1", "parameterisation": "fit_a"},
+         "instances": ["A"]},
+        {"model": {"module_type": "lin_c", "version": "v1", "parameterisation": "default"},
+         "instances": ["C"]},
+    ]
+
+
+@pytest.mark.integration
+def test_a_library_module_no_step_uses_opens_alone_without_inputs(
+        client, requires_simulation, tmp_path):
+    """#649: a box on a module of the target with no step yet opens that module's model
+    alone, as a new step on it runs it, with no obs_data or params_for_id."""
+    try:
+        from ca_imports import ca_from
+
+        build = ca_from("external_testing.workflow_library", "build_workflow_library")
+    except ImportError:
+        pytest.skip("this circulatory_autogen has no calibration workflows (CA #541)")
+    paths = build(str(tmp_path / "library"))
+    assert client.post("/api/config", json={"module_library_dirs": [paths["modules"]]}
+                       ).status_code == 200
+    r = client.post("/api/workflow/load", json={"path": paths["chain_array"],
+                                                "config_outputs_dir": str(tmp_path / "out")})
+    assert r.status_code == 200, r.text
+    lin_a = {"module_type": "lin_a", "version": "v1", "parameterisation": "fit_a"}
+    r = client.post("/api/workflow/view", json={"view": "", "module": lin_a, "inputs": False})
+    assert r.status_code == 200, r.text
+    tab = r.json()
+    assert tab["workflow_view"]["kind"] == "module"
+    assert tab["workflow_view"]["model"] == lin_a
+    assert tab["workflow_view"]["obs_data_path"] is None
+    assert tab["workflow_view"]["params_for_id_path"] is None
+    assert tab["name"] == "lin_a · fit_a"
+    # one that cannot run alone (lin_c takes x_mod from another module) is refused with CA's reason
+    lin_c = {"module_type": "lin_c", "version": "v1", "parameterisation": "default"}
+    r = client.post("/api/workflow/view", json={"view": "", "module": lin_c})
+    assert r.status_code == 409 and "x_mod" in r.text
+
+
+def test_a_module_tab_needs_a_whole_library_module(tmp_path):
+    """A module's tab is named for its type, version and parameterisation, made safe for a
+    file name; a model without all three is refused."""
+    import workflow_manager as wm  # noqa: PLC0415
+
+    manager = wm.WorkflowManager()
+    name = manager.module_view({"module_type": "Katp_SS", "version": "Katp v2",
+                                "parameterisation": "Katp_SS"})
+    assert name == "module-Katp_SS-Katp_v2-Katp_SS"
+    assert manager.module_views[name] == {"module_type": "Katp_SS", "version": "Katp v2",
+                                          "parameterisation": "Katp_SS"}
+    with pytest.raises(wm.WorkflowError):
+        manager.module_view({"module_type": "Katp_SS"})
+
+
+def test_a_library_module_steps_inputs_name_its_constants_as_ca_does(tmp_path):
+    """#649: a module's generated model names a constant parameters/K_mod (globals
+    parameters_global/F); a step on the module names it mod/K (global/F)."""
+    import json as _json  # noqa: PLC0415
+    import workflow_manager as wm  # noqa: PLC0415
+
+    assert wm.module_step_name("parameters/K__ATP_mod") == "mod/K__ATP"
+    assert wm.module_step_name("parameters_global/F") == "global/F"
+    assert wm.module_step_name("mod/I_Katp") == "mod/I_Katp"
+    params = tmp_path / "p.json"
+    params.write_text(_json.dumps({"version": 1, "params": [
+        {"name": "parameters/alpha_mod", "targets": ["parameters/alpha_mod"], "min": 0, "max": 1}]}))
+    obs = tmp_path / "o.json"
+    obs.write_text(_json.dumps({"protocol_info": {"params_to_change": {
+        "parameters/ATP_conc_mod": [[1.0]]}}, "data_items": []}))
+    new_obs, new_params = wm.module_step_inputs(str(obs), str(params), str(tmp_path / "out"))
+    entry = _json.loads(Path(new_params).read_text())["params"][0]
+    assert entry["targets"] == ["mod/alpha"] and entry["name"] == "mod/alpha"
+    assert _json.loads(Path(new_obs).read_text())["protocol_info"]["params_to_change"] == {
+        "mod/ATP_conc": [[1.0]]}
+    # the study's own files are left as they were
+    assert "parameters/alpha_mod" in params.read_text()
+    assert wm.module_step_inputs(None, "None", str(tmp_path / "x")) == (None, "None")

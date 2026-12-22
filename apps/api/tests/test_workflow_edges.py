@@ -161,6 +161,54 @@ def test_every_value_of_the_target_is_in_one_box_by_its_origin():
     assert boxes["to_calibrate"]["to"] == ["fit-b", "fit-a"]
 
 
+def test_a_value_a_uq_step_estimates_goes_to_that_step():
+    """Q-0404: a uq step's parameters are estimated by it (libcuflynx's ``estimated_by``): one
+    with no origin is "to be calibrated", with an edge to the uq step as to a calibration step;
+    a recorded origin keeps its box. A plan without ``estimated_by`` (an older libcuflynx) is
+    read as before."""
+    plan = {"target_values": [
+        _value("m/free", None, estimated_by=["ox1", "cpvt"]),
+        _value("m/both", None, ["fit"], estimated_by=["ox1"]),
+        _value("m/lit", "measured", estimated_by=["ox1"]),
+        _value("m/none"),
+    ]}
+    boxes = {b["id"]: b for b in we.parameter_origins(plan)["boxes"]}
+    assert [v["name"] for v in boxes["to_calibrate"]["values"]] == ["m/free", "m/both"]
+    assert boxes["to_calibrate"]["to"] == ["ox1", "cpvt", "fit"]
+    assert boxes["to_calibrate"]["values"][0]["estimated_by"] == ["ox1", "cpvt"]
+    assert boxes["measured"]["values"][0]["estimated_by"] == ["ox1"]
+    assert boxes["measured"]["to"] == ["model"]
+    assert boxes["unrecorded"]["values"][0]["estimated_by"] == []
+
+
+def test_each_value_says_which_steps_use_it_and_which_replace_it():
+    """R-0395: a value names the steps that use it and those that replace it by calibration,
+    estimation or a reset; one the final model does not keep is "used in ... but replaced". A
+    plan without ``used_by`` (an older libcuflynx) says only what replaces it."""
+    plan = {"target_values": [
+        _value("m/hand", "set_by_hand", ["fit"], used_by=["fit", "uq"], in_target=True,
+               estimated_by=["uq"], set_by=["reset"]),
+        _value("C/x", "measured", used_by=["c-alone"], in_target=False),
+        _value("m/fixed", None, set_by=["room"], used_by=["fit"], in_target=True),
+        _value("m/old", None, ["fit"]),
+    ]}
+    steps = [{"id": "room", "kind": "set", "set": [{"parameter": "m/fixed", "value": 2.0}]}]
+    rows = {v["name"]: v for b in we.parameter_origins(plan, steps)["boxes"] for v in b["values"]}
+    hand = rows["m/hand"]
+    assert hand["used_by"] == ["fit", "uq"] and hand["in_target"] is True
+    assert hand["replaced_by"] == [{"step": "fit", "how": "calibration"},
+                                   {"step": "uq", "how": "estimation"},
+                                   {"step": "reset", "how": "reset"}]
+    assert hand["use"] == ("used in fit, uq; replaced by calibration in fit, estimation in uq, "
+                           "reset in reset")
+    assert rows["C/x"]["use"] == "used in c-alone but replaced in the final model"
+    # the set step that gives the value is where it is set, not a reset of it
+    assert (rows["m/fixed"]["set_in"], rows["m/fixed"]["replaced_by"]) == (["room"], [])
+    assert rows["m/fixed"]["use"] == "set in room; used in fit"
+    assert (rows["m/old"]["used_by"], rows["m/old"]["in_target"]) == (None, None)
+    assert rows["m/old"]["use"] == "replaced by calibration in fit"
+
+
 def test_a_library_value_is_boxed_by_its_parameterisations_origin_and_names_it():
     """Q-0063: a module array's values from its module library are boxed like the target's own,
     by the origin their parameterisation records, and the note says which parameterisation."""
@@ -176,6 +224,45 @@ def test_a_library_value_is_boxed_by_its_parameterisations_origin_and_names_it()
     assert lib["note"] == "from lin_c/v1 parameterisation default: smith2024; Fig. 2"
     assert lib["data_reference"] == "smith2024; Fig. 2"     # the form edits the note itself
     assert boxes["unrecorded"]["values"][0]["note"] == "from lin_c/v1 parameterisation default"
+
+
+def test_a_value_a_derivation_sets_is_from_data_and_names_the_derivation():
+    """Q-0358 [1]: a value CA says a derivation sets takes the derivation's value, so it is in
+    "Values from data" whatever its leaf records, and names the derivation; one kept by its
+    origin (CA names no derivation) stays in its own box, as does one a set step sets."""
+    plan = {"target_values": [
+        _value("heart/E_ratio", "measured", data_reference="copied", derivation="heart/lv_e"),
+        _value("R_T", None, derivation="r_t"),
+        _value("C/k", "calibrated"),
+        _value("C/j", None, derivation="j_from_k")]}
+    steps = [{"id": "fix", "kind": "set", "set": [{"parameter": "C/j", "value": 2.0,
+                                                   "reason": "a round number"}]}]
+    boxes = {b["id"]: b for b in we.parameter_origins(plan, steps)["boxes"]}
+    ratio, rt = boxes["derived"]["values"]
+    assert (ratio["derivation"], ratio["note"]) == ("heart/lv_e", "from derivation heart/lv_e: copied")
+    assert (rt["name"], rt["derivation"], rt["note"]) == ("R_T", "r_t", "from derivation r_t")
+    assert boxes["calibrated"]["values"][0]["derivation"] == ""
+    (j,) = boxes["set_by_hand"]["values"]
+    assert (j["derivation"], j["set_in"]) == ("", ["fix"])
+
+
+def test_a_derivations_own_parameters_name_it_and_an_obs_input_is_from_data():
+    """Q-0379: CA lists an embedded derivation's own parameters with ``constant_of``. A fixed
+    constant stays in its origin's box and names the derivation; an obs_data input (no value:
+    each step's obs_data gives it) is in "Values from data"; other values name none."""
+    plan = {"target_values": [
+        _value("lv/E_max", "measured"),
+        _value("derivation_e_a/frac", "measured", data_reference="Smith 2001",
+               constant_of="e_a"),
+        dict(_value("derivation_e_a/MAP", "measured", data_reference="obs_data input_item MAP",
+                    constant_of="e_a"), value=None)]}
+    boxes = {b["id"]: b for b in we.parameter_origins(plan)["boxes"]}
+    e_max, frac = boxes["measured"]["values"]
+    assert e_max["constant_of"] == "" and e_max["note"] == ""
+    assert (frac["constant_of"], frac["note"]) == ("e_a", "constant of derivation e_a: Smith 2001")
+    (map_,) = boxes["derived"]["values"]
+    assert (map_["constant_of"], map_["derivation"], map_["note"]) == (
+        "e_a", "", "constant of derivation e_a: obs_data input_item MAP")
 
 
 def test_a_plan_without_target_values_leaves_the_boxes_to_the_provenance_graph():
@@ -263,3 +350,31 @@ def test_a_combined_arrow_says_whether_the_combine_step_chose_its_values(tmp_pat
         "best chose these: fit-a has the lowest cost (cost 0.3).")
     assert we.edge_detail(run, COMBINED, "fit-b", "best", "combine_from")["note"] == (
         "best chose fit-a's values; fit-b's cost (cost 0.4) is higher.")
+
+
+def test_a_value_a_set_step_merges_into_the_target_is_set_by_hand_there():
+    """#517 (Finbar): a value fixed by a Set values by hand step stayed "origin not recorded",
+    at the parameters file's value. It is set by hand, at the step's value and reason, in that
+    step; a point only, or a value a step calibrates, is not."""
+    import workflow_edges
+
+    plan = {"target_values": [
+        {"name": "env/T", "value": 306.0, "units": "kelvin", "origin": None, "calibrated_by": []},
+        {"name": "env/k", "value": 0.5, "units": "per_s", "origin": None, "calibrated_by": ["fit"]},
+        {"name": "env/x0", "value": 1.0, "units": "", "origin": None, "calibrated_by": []}],
+        "target_parameters": "p.json"}
+    steps = [
+        {"id": "fit"},
+        {"id": "room", "kind": "set", "set": [{"parameter": "env/T", "value": 300.0, "reason": "room"},
+                                              {"parameter": "env/k", "value": 0.3, "reason": "guess"}]},
+        {"id": "start", "kind": "set", "point": True, "set": [{"parameter": "env/x0", "value": 2.0,
+                                                               "reason": "a start"}]}]
+    out = workflow_edges.parameter_origins(plan, steps)
+    boxes = {b["id"]: {v["name"]: v for v in b["values"]} for b in out["boxes"]}
+    t = boxes["set_by_hand"]["env/T"]
+    assert (t["value"], t["note"], t["set_in"], t["origin"]) == (300.0, "room", ["room"], "set_by_hand")
+    assert "env/k" in boxes["to_calibrate"] and "env/x0" in boxes["unrecorded"]
+    assert boxes["unrecorded"]["env/x0"]["set_in"] == []
+    # no steps: as before
+    assert "env/T" in {v["name"] for b in workflow_edges.parameter_origins(plan)["boxes"]
+                       if b["id"] == "unrecorded" for v in b["values"]}

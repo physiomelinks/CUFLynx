@@ -57,7 +57,10 @@ FALLBACK_COST_TYPES = ["MSE", "AE", "gaussian_MLE"]
 # not selectable cost functions.
 _NON_COST_FUNC_NAMES = {"cost_func_metadata"}
 FALLBACK_DATA_TYPES = ["constant", "series", "frequency", "prob_dist"]
-FALLBACK_PLOT_TYPES = ["", "horizontal", "vertical", "horizontal_from_min", "series", "frequency"]
+FALLBACK_PLOT_TYPES = [
+    "", "horizontal", "vertical", "vertical_from_subexp_start", "horizontal_from_min", "series",
+    "frequency", "pooled", "pooled_vs_exp_name",
+]
 
 _cache: dict | None = None
 _cache_output_dir: str | None = None

@@ -20,7 +20,8 @@ export const AFTER_TARGET = {
 // what a dragged new step is called in a label, by its kind (the data a drag carries cannot be
 // read until it is dropped, so a label names the kind, never the model)
 const NEW_WORDS = { new: 'a new step', model: 'a model box', set: 'Set values by hand',
-  combine: 'Choose a parameter set by cost', figure: 'Draw figures', simulate: 'Simulate',
+  combine: 'Choose a parameter set by cost', shared_fit: 'Fit calibrations together',
+  figure: 'Draw figures', simulate: 'Simulate',
   sweep: 'Sweep' }
 
 export function stageName(g) {
@@ -101,7 +102,7 @@ function planMove(zone, id, ctx) {
     also = ` · ${names} ${one ? 'moves' : 'move'} right too (${one ? 'it takes' : 'they take'} from ${id})`
   }
   if (zone.kind === 'gap') {
-    return { ok: true, action: 'new-stage', pushed, notice, event: 'place-many',
+    return { ok: true, action: 'new-stage', pushed, notice, event: 'place-many', fromRaw: rawCol(zone.g, ctx),
              label: `New ${stageName(zone.g)} with ${id}${shifting(zone.g, ctx.stepCols)}${also}`,
              payload: { ...shiftFrom(zone.g, ctx, id), [id]: { col: rawCol(zone.g, ctx), row: 0 } } }
   }
@@ -132,6 +133,7 @@ function planNew(zone, what, ctx) {
   }
   if (zone.kind === 'gap') {
     return { ok: true, action: 'new-stage', pushed: [], notice: null, event: 'add-draft',
+             fromRaw: rawCol(zone.g, ctx),
              label: `New ${stageName(zone.g)} with ${name}${shifting(zone.g, ctx.stepCols)}`,
              payload: { col: rawCol(zone.g, ctx), row: 0, shift: shiftFrom(zone.g, ctx), ...box } }
   }

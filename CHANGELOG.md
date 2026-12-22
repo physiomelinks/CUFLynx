@@ -13,14 +13,33 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - libCellML 0.7.2 or later is required. (#387, #410)
 
 ### Calibration workflows and the Workflow view
+- A new working dir asks before closing a workflow the user opened elsewhere (or with no working dir): **Bring it into <dir>** copies it, with the files beside it, into that working dir and reopens it there, so its runs go there; **Close it** closes it and opens the folder's own workflow, if any. Earlier results stay where they are. (#689)
+- **Bring it into <dir>** brings the files beside the workflow even when it runs beside them, leaving only its results behind, and paths to files outside its folder still find them; it copied the workflow alone, so its model was "does not exist".
+- After a page refresh, a new working dir closes a workflow left open from before it without asking, unless it has been used since or was opened with no working dir.
+- Saving a step's obs_data or params_for_id in the editor re-reads the open workflow, so the Workflow view shows the step stale straight away instead of keeping its tick. (#686)
+- A step box says when a later step replaces a value it calibrates, sets or combines (`↻ n replaced later`), and when it and a step it takes from, or that takes from it, run with different values of a parameter (`≠ n values differ`); the tooltip names each parameter. Needs libcuflynx's `overwritten_by` / `value_differences` in the plan (CA #803).
 - The Workflow tab opens, runs and steps through a calibration workflow, from submodules to the supermodule. (#369)
 - Every calibration, sensitivity analysis and UQ run is a step of one growing workflow per working dir, with CA's provenance diagram shown as the workflow grows. (#414)
 - The Workflow view is an editable diagram of the study workflow; a run from a panel changes its step, and New step or New workflow adds one. (#417)
+- Clicking the dashed New step box on the workflow opens the choice of step, as the New step button does; with no model to choose, that choice says to open a workflow or import a model.
 - Workflow steps and targets can be external Python models, with step results and provenance shown. (#413)
 - Calibration workflows can use CellML models, `start_from`, UQ steps and per-step error vectors. (#414)
 - The LaTeX symbols dialog in the Variables panel edits a model's variable mapping for the generated methods text. (#370)
 - Calibrate a selection of PhLynx instances: unset boundaries, step inputs and send-back are supported, and archives with selection steps open straight away. (#388)
 - An OMEX carries a whole calibration workflow, packed on export and unpacked on import. (#386)
+- The obs_data and params_for_id editors name a copy saved with no file loaded after the study's file_prefix (`<file_prefix>_obs_data_<yymmdd>.json`), as the study's own copy is, not after the CellML `<model name>`. (#595)
+- A physical constant recorded from an origin box, one at a time or with Record them, keeps the model's value; its CODATA reference names the value the model uses where it differs ("…; model uses 8.314 J_per_mol_K"). No model output changes. (#552)
+- Values ticked in an origin box are recorded, or sent to be calibrated, as one edit with one CA check, not one check (about 10 s) per value; a value CA refuses is named. (#554)
+- When CA refuses Calibrate it, the params_for_id and obs_data files it wrote are removed, or put back as they were. (#555)
+- When a workflow run finishes steps, the open tab is read again, so the line above the chart no longer says they are not yet calibrated. (#598)
+- The Workflow bar's **Step view**, beside the Workflow crumb at the chart, minimises the chart into the step view (the step last clicked or open, else the first); **New workflow** sits at the chart's bottom right. **Exit workflows** is gone: a loaded workflow is not closed from the bar.
+- Moving from step to step no longer shakes the screen: while the next step loads, the sliders and Imports keep their place (dimmed), a step that has run shows its saved-results note at once instead of flashing the last plots, and the loading note sits on the Imports heading line.
+- Going back to a step whose Output plots are kept no longer flashes its saved-results note: the plots on screen stay until its own replace them, and the top bar no longer shifts for a "Load an obs_data" message while a step loads.
+- A loader (a spinner, "Loading…", "Simulating…", a dimmed panel) appears only once the work has taken 0.2 s; quicker work shows none.
+- Workflows' **Open file…** opens the file browser straight away, in the working dir, with a box to type or paste a path (a folder opens, a file is opened).
+- A step opened on its saved results keeps the Output plots its Simulate drew: opened again at the same values, it shows them with no new run (the last few steps are kept, without copying their arrays).
+- In a step's set-up dialog, a missing obs_data or params_for_id offers **Create** (the same editor, starting empty) in place of a greyed **Edit**; once the step has the file it reads Edit again.
+- A calibration step's Configure dialog (the parameters it calibrates), Choose parameters and a value-origin box (e.g. "Origin not recorded") have a **Search parameters…** box, as the params_for_id window has: it shows only the parameters whose names match, and a ticked one it hides stays ticked; **Tick every value** ticks only those shown.
 
 ### PhLynx exchange
 - Send to PhLynx carries the study's observations and protocol, edits included, replacing the archive's copy under its own name. (#371)
@@ -36,6 +55,8 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A nightly and on-demand round trip against PhLynx checks the exchange in both directions. (#427)
 
 ### Studies and working directories
+- The folder button beside the CellML box opens CUFLynx's own file browser in the working dir (the home folder when there is none), and picks one model file or a whole model folder; it opened the browser's folder picker, wherever that was last.
+- A calibration run saves no figures in the working dir, only its data: the app draws the fits itself, and a study of many runs held thousands of image files. Needs a libcuflynx with `run_calibration_workflow(trace_plots=)`.
 - The Working dir holds every input and output of a study; each input version is stored under a dated folder and `inputs/index.json` lists them. (#397)
 - A study opens from libcuflynx's study manifest, which the OMEX also carries. (#385)
 - A dropped `.zip` of a working dir is extracted where the user says and loaded. (#401, #402)
@@ -43,14 +64,29 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - Choose which emulator bundle a study is read with, listed with its worst-feature R2, instead of the newest. (#400)
 - The pipeline export uses libcuflynx's bundle writer, and MCMC results are read from the new run layout, falling back to the old one. (#409, #423)
 - On Linux, the process and its temporary files are removed when the last browser tab closes. (#379)
+- A study manifest dropped from the browser that records no `study_dir` opens the working dir when that holds it. (#599)
+- A CellML model picked without the files it imports is refused with those files named, and the CellML box offers the folder picker or a fresh pick of the model with its files. (#214)
+- **Export .omex** in the Workflow view downloads the archive in one click, and carries the working dir's user funcs; it is greyed, with the reason, while a run goes, while the workflow has an error, or for an external Python target.
+- Browsing for a working dir starts in the one already set, or in the home folder when that folder does not exist yet.
 
 ### Data and obs_data
+- Each experiment's observables that no trace draws (a spike frequency, say) get figures like the pooled ones: the target a point with its ± std bar, the model's value a ring beside it, against the params_to_change entry that varies across sub-experiments (else the experiment). Frequency-spectrum items are not drawn yet. (#8)
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
+- Add from dataset reads recordings that are not patch clamp: CSV columns keep their header names and units, a group of **general channels** binds its command channel to a parameter and each measured channel to a variable, and a headerless file read by position says so and can be swapped. (#691)
 - A data modifier can read the recording's other channels, and validation recordings become held-out prediction items. (#380)
 - The Analysis tab validates the best fit against held-out data and shows the result. (#365)
 - Prediction items with an operation can be included as features in sensitivity analysis and emulator training. (#366)
+- A data item whose `operation_kwargs` name an item in another sub-experiment (a ratio to a reference mean, say) is scored by circulatory_autogen in the live cost, as the calibration scores it. Before, the live cost and the per-item model values were missing for such a study. (#521)
+- A data item whose operation's result isn't in its operand's units (a custom ratio, a period, a frequency) is plotted on a chart of its own, observed ± std beside the model value the cost scores, which the backend computes, custom operations included. Plain reductions (max, min, mean) stay over the trace, and take that model value too. (#519)
+- That chart is the plot_type `pooled`: every item of one label (`item_name_for_plotting`) on one chart, whatever its experiment, against the protocol input that varies between them (or the one `plot_vs` names), with one colour per value of any other input that varies, and no lines. An input an item leaves to the model is drawn at the model's value and marked so. `pooled_vs_exp_name` draws the same against the experiments. A constant with no plot_type is pooled when its unit isn't its trace's or another constant has its label, as in libcuflynx's own figures, and the obs_data editor names that default. (#528, #543, #557)
+- `plot_type` may be a list, so one item is drawn on its trace and on its pooled chart. (#557)
+- The plot_type `vertical_from_subexp_start` draws a time measured from its sub-experiment's start as a vertical line at that time. (#557)
+- In the obs_data editor, a user operation's kwarg set to another item, such as a ratio's denominator, shows that item's name, and constants share a row only when they are drawn pooled, so a pre and a post value have a row each (protocol-kit 0.6.6). The 3-compartment multi-sub-experiment fixture draws its post max pooled. (#604)
+- The obs_data editor refuses the older plot types `separate_vs_subexp` and `separate_vs_params_to_change` where libcuflynx does: after its schema's checks and on data items only, so an unknown key or a wrong value type shows first (protocol-kit 0.6.7).
+- `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
+- **Emulator only**, below the parameter sliders while a trained emulator is loaded: moving a slider redraws the emulator's features and does not run the model; **Run full model** runs it once. (#361)
 - The Identifiability tab runs parameter reduction and identifiability analysis. (#412)
 - The Surrogate tab has a Reduced-order model section, built and fitted through libcuflynx. (#415, #416)
 - The Analysis tab's error bars come from the error vectors libcuflynx writes, including for a stopped calibration. (#424)
@@ -65,6 +101,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 
 ### Desktop app and packaging
 - The desktop bundle excludes the proprietary AADC and aadc-ode packages. (#392)
+- Each macOS release also has a disk image (`CUFLynx-macos-<arch>.dmg`): open it and drag `CUFLynx.app` onto Applications. It is not signed yet (#71), so the quarantine flag still needs clearing. (#341)
 
 ### CI and tests
 - The workflows use actions/checkout, setup-node and setup-python v7 (Node 24). (#454)

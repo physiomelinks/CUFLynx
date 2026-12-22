@@ -6,8 +6,10 @@ vi.mock('axios', () => ({
 
 import axios from 'axios'
 import {
+  runWorkflow,
   checkHealth,
   uploadCellML,
+  fetchModelFile,
   simulate,
   uploadParamsForId,
   startCalibration,
@@ -63,12 +65,32 @@ describe('api client', () => {
     expect(second.params._).toBeGreaterThanOrEqual(first.params._)
   })
 
+  it("runs a workflow on the top bar's cores unless it names its own", async () => {
+    axios.post.mockResolvedValue({ data: { job_id: 'j' } })
+    await runWorkflow({ only: 'fit' })
+    expect(axios.post.mock.calls.at(-1)[1]).not.toHaveProperty('num_cores')
+    await runWorkflow({ only: 'fit', numCores: 3 })
+    expect(axios.post.mock.calls.at(-1)[1].num_cores).toBe(3)
+  })
+
   it('test_upload_cellml_resolves_model_id', async () => {
     axios.post.mockResolvedValue({ data: { model_id: 'abc123', name: 'm' } })
     const file = new File(['<model/>'], 'm.cellml')
     const data = await uploadCellML(file)
     expect(data.model_id).toBe('abc123')
     expect(axios.post).toHaveBeenCalledOnce()
+  })
+
+  it('names each file of a folder by its path in it', async () => {
+    axios.post.mockResolvedValue({ data: { model_id: 'abc' } })
+    const ticks = new File(['u'], 'ticks.cellml')
+    Object.defineProperty(ticks, 'webkitRelativePath', { value: 'study/units/ticks.cellml' })
+    await uploadCellML([new File(['m'], 'model.cellml'), ticks])
+    const form = axios.post.mock.calls[0][1]
+    expect(form.getAll('files').map((f) => f.name)).toEqual([
+      'model.cellml',
+      'study/units/ticks.cellml',
+    ])
   })
 
   it("opens a workflow view with another step's inputs only when asked", async () => {
@@ -288,5 +310,20 @@ describe('stopped live runs', () => {
     axios.post.mockResolvedValue({ data: { cancelled: true } })
     expect(await cancelLiveRun()).toEqual({ cancelled: true })
     expect(axios.post.mock.calls[0][0]).toMatch(/\/api\/simulate\/cancel$/)
+  })
+
+  it('fetches a picked model as a File with its server path, a folder as a zip', async () => {
+    axios.get.mockResolvedValue({ data: new Blob(['x']) })
+    const file = await fetchModelFile('/study/m.cellml')
+    expect([file.name, file.path]).toEqual(['m.cellml', '/study/m.cellml'])
+    expect((await fetchModelFile('/study/decay/', true)).name).toBe('decay.zip')
+  })
+
+  it("reads a failed pick's detail out of its blob", async () => {
+    const data = { text: async () => '{"detail":"no such file"}' }
+    axios.get.mockRejectedValue({ response: { data } })
+    await expect(fetchModelFile('/nope.cellml')).rejects.toMatchObject({
+      response: { data: { detail: 'no such file' } },
+    })
   })
 })

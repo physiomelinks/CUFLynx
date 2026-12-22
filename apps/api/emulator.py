@@ -92,7 +92,7 @@ class EmulatorManager:
         if num_cores > 1:
             mpiexec = resolve_mpiexec(python)
             if mpiexec is None:
-                _warn_no_mpiexec(num_cores)
+                _warn_no_mpiexec(num_cores, python)
                 return base
             return [mpiexec, "-n", str(num_cores), *base]
         return base
@@ -136,6 +136,12 @@ class EmulatorManager:
             # client is polling for, and it must not arrive while the temp dir is still on
             # disk. The full reasoning is beside the same two lines in calibration.py.
             clear_run_config(job.config_path)
+            if job.state != "cancelled":
+                # before the terminal state, which is when the Workflow view re-reads
+                import workflow_manager  # noqa: PLC0415
+
+                workflow_manager.record_study_step(job.study_step, job.lines, code,
+                                                   job.started_at)
             self._finalize(job, code)
 
     def _finalize(self, job: EmulatorJob, code: int) -> None:

@@ -31,6 +31,25 @@ function detail(step, extra = {}) {
 }
 
 describe('WorkflowStepDetail', () => {
+  it('lists a shared fit step\'s parts and edits its shared constants in place', () => {
+    const shared = { id: 'shared', kind: 'shared_fit', tie: [['A/k', 'B/k']],
+                     parts: [{ id: 'a', model: 'a.cellml', obs_data: 'a_obs.json', params_for_id: 'a_p.json' },
+                             { id: 'b', obs_data: 'b_obs.json', params_for_id: 'b_p.json' }] }
+    const saveSharedFit = vi.fn(async () => '')
+    const d = detail(shared, { saveSharedFit, detail: { viewable: false },
+                               described: { plan: { steps: [] } } })
+    expect(d.text()).toContain('one shared fit')
+    expect(d.find('.sd-origin').text()).toMatch(/· shared fit$/)
+    expect(d.find('[data-testid="workflow-step-detail-part-a"]').text()).toContain('a_obs.json')
+    expect(d.find('[data-testid="workflow-step-detail-part-b"]').text()).toContain('the target')
+    expect(d.find('[data-testid="workflow-step-detail-tie"]').text()).toBe('A/k = B/k')
+    expect(d.find('[data-testid="workflow-shared-fit"]').exists()).toBe(true)
+    // no model or data of its own: its parts have them
+    expect(d.findAll('dt').map((t) => t.text())).not.toContain('obs_data')
+    expect(d.findAll('dt').map((t) => t.text())).not.toContain('Model')
+    expect(d.find('.sd-settings').exists()).toBe(false)
+  })
+
   it('shows what set the values, the data, what it takes from, the result and settings', () => {
     const d = detail(steps[1])
     const text = d.text()
@@ -150,6 +169,18 @@ describe('WorkflowStepDetail', () => {
       await input.trigger('change')
       expect(d.emitted('pick-input')).toEqual([[
         { stepId: 'calibration-1', role: 'params_for_id', file }]])
+      // the same row's Edit sets the step up again (its Configure dialog)
+      await d.find('[data-testid="workflow-step-edit-params"]').trigger('click')
+      expect(d.emitted('select')).toEqual([['calibration-1']])
+      // Change… on the obs_data row takes a file too
+      const obs = d.find('[data-testid="workflow-step-obs-file"]')
+      const obsFile = new File(['{}'], 'o.json')
+      Object.defineProperty(obs.element, 'files', { value: [obsFile] })
+      await obs.trigger('change')
+      expect(d.emitted('pick-input')[1]).toEqual([{ stepId: 'calibration-1', role: 'obs_data', file: obsFile }])
+      // both rows carry their buttons
+      expect(d.find('[data-testid="workflow-step-change-obs"]').exists()).toBe(true)
+      expect(d.find('[data-testid="workflow-step-change-params"]').exists()).toBe(true)
     })
 
     it('a step with an analytic gradient keeps it, rather than saving FD', () => {
@@ -186,5 +217,22 @@ describe('WorkflowStepDetail', () => {
     expect(drawn.find('img').attributes('src')).toContain('name=figure%2Ftraces_exp_0.png')
     expect(drawn.text()).toContain('scores.csv')
     expect(d.find('[data-testid="workflow-step-detail-open"]').exists()).toBe(false)
+  })
+})
+
+describe('WorkflowStepDetail: the bounds a step fits within', () => {
+  it("reads its own params_for_id's bounds, and names steps sharing the file", async () => {
+    const doc = { version: 1, params: [{ targets: ['ip/K__OC'], min: 0.0001, max: 1000000 }] }
+    const readInput = vi.fn(async () => ({ path: 'p.json', content: JSON.stringify(doc) }))
+    const uq = { id: 'mcmc-1', kind: 'uq', params_for_id: steps[1].params_for_id }
+    const d = mount(WorkflowStepDetail, {
+      props: { step: steps[1], steps: [...steps, uq], readInput, state: 'done' },
+      global: { stubs: { Dialog: DialogStub, Button: ButtonStub, Select: true, InputNumber: true,
+        InputText: true, Checkbox: true } },
+    })
+    await flushPromises()
+    expect(readInput).toHaveBeenCalledWith('calibration-1', 'params_for_id')
+    expect(d.find('[data-testid="workflow-step-bounds"]').text()).toContain('K__OC 0.0001 … 1000000')
+    expect(d.find('[data-testid="workflow-step-shared"]').text()).toContain('mcmc-1')
   })
 })

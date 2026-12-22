@@ -30,6 +30,8 @@ describe('planDrop', () => {
     expect(plan.label).toBe('New Stage 3 with sliders-1 (Stage 3 shifts right) · ' +
       'calibration-1 moves right too (it takes from sliders-1)')
     expect(plan.event).toBe('place-many')
+    // where the new column goes, for the column names right of it to move on with their boxes
+    expect(plan.fromRaw).toBe(placed['mcmc-1'].raw)
     expect(plan.payload).toEqual({
       'mcmc-1': { col: placed['mcmc-1'].raw + 1, row: placed['mcmc-1'].key },
       'sliders-1': { col: placed['mcmc-1'].raw, row: 0 },

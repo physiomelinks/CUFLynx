@@ -782,3 +782,131 @@ describe('PlotPanel add-variable affordance', () => {
     })
   })
 })
+
+describe('PlotPanel feature cells', () => {
+  const item = { data_item_name: 'ratio', data_type: 'constant', operation: 'ratio', value: 0.9, std: 0.1, model_value: 2 }
+  // A pooled figure's layout (pooledLayout) at `xs`.
+  const layoutAt = (xs, rest = {}) => ({
+    xs, xLabel: 'cell/I_stim', ticks: null, series: null, seriesOrder: null, fromModel: xs.map(() => false), step: 10, note: '', ...rest,
+  })
+  const mountFigure = (xs, rest, props = {}) => mount(PlotPanel, {
+    props: { simResult: null, featureItems: xs.map(() => item), featureLayout: layoutAt(xs, rest), ...props }, global: { stubs },
+  })
+  // The ticks Chart.js would draw over the axis, as afterBuildTicks leaves them.
+  const ticksOf = (vm) => {
+    const { min, max, afterBuildTicks } = vm.chartOptions.scales.x
+    const scale = { min, max, ticks: [{ value: min }, { value: max }] }
+    afterBuildTicks(scale)
+    return scale.ticks.map((t) => t.value)
+  }
+  const titleOf = (vm, point) => vm.chartOptions.plugins.tooltip.callbacks.title([{ raw: point, parsed: point }])
+
+  it("plots its items at the layout's x, a tick on each, half a step beyond the outer ones", () => {
+    const { vm } = mountFigure([10, 20, 40])
+    expect(vm.chartData.datasets.map((d) => d.kind)).toEqual(['obs-points', 'obs-error-bars', 'calc-points'])
+    expect(vm.chartOptions.scales.x).toMatchObject({ min: 5, max: 45 })
+    expect(vm.chartOptions.scales.y.suggestedMin).toBeLessThan(0.8)
+    expect(vm.chartOptions.scales.y.suggestedMax).toBeGreaterThan(2)
+    expect(ticksOf(vm)).toEqual([10, 20, 40])
+    // A point is drawn beside its x, and its tooltip names the x.
+    const [point] = vm.chartData.datasets[0].data
+    expect(point.x).not.toBe(10)
+    expect(titleOf(vm, point)).toBe('10')
+  })
+
+  it('labels a categorical axis with its experiments', () => {
+    const ticks = [{ value: 0, label: 'WT' }, { value: 1, label: 'KO' }]
+    const { vm } = mountFigure([0, 1], { ticks, step: 1 })
+    expect(ticksOf(vm)).toEqual([0, 1])
+    expect([0, 1, 2].map(vm.chartOptions.scales.x.ticks.callback)).toEqual(['WT', 'KO', ''])
+    expect(titleOf(vm, vm.chartData.datasets[0].data[1])).toBe('KO')
+  })
+
+  it('says what the layout notes', () => {
+    expect(mountFigure([10]).find('[data-testid="plot-note"]').exists()).toBe(false)
+    expect(mountFigure([10], { note: '1 point(s) left out' }).get('[data-testid="plot-note"]').text()).toBe('1 point(s) left out')
+  })
+
+  it('gives the error bars no legend row and no tooltip', () => {
+    const wrapper = mountFigure([10])
+    expect(wrapper.findAll('.legend-item')).toHaveLength(2)
+    const { filter } = wrapper.vm.chartOptions.plugins.tooltip
+    const bars = wrapper.vm.chartData.datasets.find((d) => d.kind === 'obs-error-bars')
+    expect(filter({ dataset: bars })).toBe(false)
+    expect(filter({ dataset: wrapper.vm.chartData.datasets[0] })).toBe(true)
+  })
+
+  it('leaves an ordinary cell to scale itself', () => {
+    const { x, y } = mount(PlotPanel, { props: { simResult }, global: { stubs } }).vm.chartOptions.scales
+    expect(x.min).toBeUndefined()
+    expect(y.suggestedMin).toBeUndefined()
+  })
+})
+
+// T-1065: the experiment's controlled inputs as a collapsed strip above the trace,
+// its phases behind it.
+describe('controlled strip and phases', () => {
+  const controls = [
+    { qname: 'lumen/v_Glc', label: 'lumen/v_Glc', time: [0, 1, 1, 2], values: [0, 0, 5, 5] },
+    { qname: 'enterocyte/c_Na_init', label: 'enterocyte/c_Na_init', time: [0, 2], values: [12, 12] },
+  ]
+  const phases = [
+    { lo: 0, hi: 1, label: 'rest', shaded: true },
+    { lo: 1, hi: 2, label: 'v_Glc 5', shaded: false },
+  ]
+  const mountStrip = (props = {}) =>
+    mount(PlotPanel, {
+      props: { simResult, controls, controlSummary: 'v_Glc 0 → 5 at t = 1; held: c_Na_init 12 mM', phases, ...props },
+      global: { stubs },
+    })
+  const lines = (w) => w.findAllComponents({ name: 'Line' })
+
+  it('is collapsed to one summary line by default', () => {
+    const wrapper = mountStrip()
+    const toggle = wrapper.get('[data-testid="plot-controls-toggle"]')
+    expect(toggle.text()).toContain('Controlled (2):')
+    expect(toggle.text()).toContain('v_Glc 0 → 5 at t = 1; held: c_Na_init 12 mM')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-testid="plot-controls-chart"]').exists()).toBe(false)
+    expect(lines(wrapper)).toHaveLength(1)
+  })
+
+  it('expands to a chart of each input that changes, on the trace\'s x range', async () => {
+    const wrapper = mountStrip()
+    wrapper.vm.traceAxis.min = -1
+    wrapper.vm.traceAxis.max = 3
+    await wrapper.get('[data-testid="plot-controls-toggle"]').trigger('click')
+    const charts = wrapper.findAll('[data-testid="plot-controls-chart"]')
+    expect(charts).toHaveLength(1)
+    expect(charts[0].text()).toContain('lumen/v_Glc')
+    const strip = lines(wrapper)[0].vm.$attrs
+    expect(strip.data.datasets[0].data).toEqual([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 5 }, { x: 2, y: 5 }])
+    expect(wrapper.vm.controlOptions.scales.x).toMatchObject({ min: -1, max: 3 })
+    // the trace keeps room right of its plot area for its last tick label: so does the strip
+    wrapper.vm.noteXRange({ min: -1, max: 3, paddingRight: 16 })
+    const scale = { paddingRight: 0 }
+    wrapper.vm.controlOptions.scales.x.afterFit(scale)
+    expect(scale.paddingRight).toBe(16)
+    // shaded like the trace, labelled only on the trace
+    expect(strip.options.plugins.phases).toEqual({ spans: phases, labels: false })
+  })
+
+  it('says so when every input is held', async () => {
+    const wrapper = mountStrip({ controls: [controls[1]] })
+    await wrapper.get('[data-testid="plot-controls-toggle"]').trigger('click')
+    expect(wrapper.text()).toContain('Every input is held through the experiment.')
+  })
+
+  it('shades and labels the phases on the trace', () => {
+    const wrapper = mountStrip()
+    expect(wrapper.vm.chartOptions.plugins.phases).toEqual({ spans: phases, labels: true })
+    expect(wrapper.vm.chartOptions.scales.y.grace).toBe('10%')
+    expect(lines(wrapper)[0].vm.$attrs.plugins.map((p) => p.id)).toContain('phases')
+  })
+
+  it('draws no strip without controlled inputs', () => {
+    const wrapper = mount(PlotPanel, { props: { simResult }, global: { stubs } })
+    expect(wrapper.find('[data-testid="plot-controls"]').exists()).toBe(false)
+    expect(wrapper.vm.chartOptions.plugins.phases.spans).toEqual([])
+  })
+})

@@ -403,7 +403,7 @@ def sim_worker(monkeypatch):
 
 def test_the_sim_worker_runners_copy_follows_the_same_rule(layouts, sim_worker):
     """``sim_worker_runner.py`` is executed as a file by an external interpreter
-    and must stay free of app imports (CLAUDE.md), so it carries its own copy of
+    and must stay free of app imports (docs/agents/desktop-packaging.md), so it carries its own copy of
     this rule. The copy is what runs the sliders — pin it too."""
     swr = sim_worker
 
@@ -986,3 +986,32 @@ class TestCaFirstOf:
                             lambda module, names, resolved: None)
         with pytest.raises(ca_imports.CaImportError, match="has no ParamID"):
             ca_imports.ca_first_of("param_id.paramID", "ParamID", "OpencorParamID")
+
+
+def test_repointing_reset_puts_the_new_directory_on_the_path_before_the_purge(tmp_path, monkeypatch):
+    """#583: between the purge and the next ``ensure_ca_path``, an import on another
+    thread found ``libcuflynx`` wherever else it could (an editable install of another
+    checkout) and kept it. With ``repoint`` the new directory is already in front."""
+    import engine as engine_mod
+
+    old, new = tmp_path / "old" / "src", tmp_path / "new" / "src"
+    old.mkdir(parents=True)
+    new.mkdir(parents=True)
+    seen = {}
+
+    try:
+        monkeypatch.setattr(engine_mod, "_circulatory_autogen_src", lambda: str(old))
+        ca_imports.reset_cache()
+        ca_imports.ensure_ca_path()
+
+        monkeypatch.setattr(engine_mod, "_circulatory_autogen_src", lambda: str(new))
+        # what the path looks like when the purge starts
+        monkeypatch.setattr(ca_imports, "_ca_module_roots",
+                            lambda: seen.setdefault("path", list(sys.path)) and frozenset())
+        ca_imports.reset_cache(repoint=True)
+
+        assert str(new) in seen["path"]
+        assert str(old) not in seen["path"]
+    finally:
+        monkeypatch.undo()
+        ca_imports.reset_cache()

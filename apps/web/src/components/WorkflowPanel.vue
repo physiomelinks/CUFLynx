@@ -8,19 +8,22 @@
  * values are named in the target, the run itself and the run directory. This
  * panel only shows what the server reports from CA.
  */
-import { computed, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useLate } from '../lib/late'
 import { KIND_WORDS, SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
-import { errorMessage, exportWorkflow } from '../lib/api'
+import { errorMessage, workflowExportUrl } from '../lib/api'
 import Button from 'primevue/button'
-import InputNumber from 'primevue/inputnumber'
-import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
+import Textarea from 'primevue/textarea'
 import FileBrowserDialog from './FileBrowserDialog.vue'
 
 const props = defineProps({
   described: { type: Object, default: () => ({ loaded: false }) },
   tabs: { type: Array, default: () => [] },
   selected: { type: String, default: null },
+  // the step picked on the chart (a click on its box): the run menu's step runs are its,
+  // else the selected step's
+  picked: { type: String, default: null },
   view: { type: Object, default: null },
   states: { type: Object, default: () => ({}) },
   jobState: { type: String, default: 'idle' },
@@ -33,7 +36,12 @@ const props = defineProps({
   busy: { type: Boolean, default: false },
   // No run of the open workflow now (the Workflow view shows a new, blank one).
   runBlocked: { type: Boolean, default: false },
+  // The blank chart of New workflow (#512): its steps area (New step, the chart) is shown
+  // even with no workflow open, so the first box can be put on it before any run.
+  blank: { type: Boolean, default: false },
   offered: { type: Object, default: null },
+  // What updating the workflow from an archive did ({written, added, conflicts, backup}).
+  updated: { type: Object, default: null },
   // A step's parameters nothing gives a value ({step_id, names}), for its protocol to set.
   unset: { type: Object, default: null },
   // The background build of the tabs (useWorkflow.warmUp): paused asks whether to go on.
@@ -41,12 +49,16 @@ const props = defineProps({
   workingDir: { type: String, default: '' },
   moduleLibraryDirs: { type: Array, default: () => [] },
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores, which a workflow run uses.
+  globalCores: { type: Number, default: 1 },
   // The run's provenance ({svg, graph} URLs), once CA has written it.
   provenance: { type: Object, default: null },
+  // Set the workflow's description (async; '' when done, else why not); null: not editable.
+  saveDescription: { type: Function, default: null },
 })
 const emit = defineEmits([
   'open',
-  'close',
+  'update-offered',
   'select',
   'run',
   'cancel',
@@ -65,30 +77,23 @@ function duration(seconds) {
   return seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`
 }
 
-const path = ref('')
-const numCores = ref(1)
+// the picker's "Open file…": a file browser in the working dir, with a box for a typed path
 const browseFile = ref(false)
 const browseRun = ref(false)
 const showLog = ref(false)
 const fileInput = ref(null)
-// The last export: {filename, download_url, member_count}, or {error}.
-const exported = ref(null)
-const exporting = ref(false)
-
-/** Pack the workflow into an archive, for a plain download link (never a scripted one). */
-async function exportArchive() {
-  exporting.value = true
-  exported.value = null
-  try {
-    exported.value = await exportWorkflow(props.workingDir)
-  } catch (e) {
-    exported.value = { error: errorMessage(e) }
-  } finally {
-    exporting.value = false
-  }
-}
-
 const loaded = computed(() => !!props.described?.loaded)
+// An archive's workflow (#636), offered whether or not another is open, until it is the open one.
+const showOffer = computed(() => !!props.offered && props.described?.path !== props.offered.path)
+const baseName = (path) => path.split(/[\\/]/).pop()
+const updatedLine = computed(() => {
+  const u = props.updated
+  if (!u) return ''
+  const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`
+  return u.written.length || u.added.length
+    ? `${count(u.written.length, 'file')} replaced, ${count(u.added.length, 'file')} added.`
+    : 'it had nothing the workflow did not have already.'
+})
 const calibratedTitle = computed(() =>
   targetFile.value
     ? `A complete run writes the merged values as a parameters file beside ${targetFile.value}; run the model from it with external_parameters_file`
@@ -100,7 +105,7 @@ const running = computed(() => props.jobState === 'running')
 const workflow = computed(() => props.described?.workflow ?? {})
 const steps = computed(() => props.tabs.filter((t) => t.kind === 'step'))
 const selectedStep = computed(() =>
-  steps.value.find((t) => t.id === props.selected) ?? null,
+  steps.value.find((t) => t.id === (props.picked ?? props.selected)) ?? null,
 )
 const canRun = computed(
   () => loaded.value && !props.described?.plan_error && !running.value && !props.busy
@@ -109,12 +114,141 @@ const canRun = computed(
 // What CA warns about the workflow itself (steps that give one parameter the same box): CA's
 // own message, shown as a warning. What CA refuses is plan_error, which stops the run.
 const problems = computed(() => props.described?.problems ?? [])
-const coresInvalid = computed(() => numCores.value > 1 && !props.mpiexecAvailable)
+
+// A warning closed for this workflow stays closed in this browser until its words change
+// (a new message is a new warning). Kept as "path\nwarning", the newest last.
+const DISMISSED_KEY = 'cuflynx-workflow-dismissed'
+const DISMISSED_KEPT = 100
+function storedDismissed() {
+  try {
+    const list = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? '[]')
+    return Array.isArray(list) ? list : []
+  } catch {
+    return []
+  }
+}
+const dismissed = ref(storedDismissed())
+const dismissKey = (problem) => `${props.described?.path ?? ''}\n${problem}`
+const shownProblems = computed(() =>
+  problems.value.filter((p) => !dismissed.value.includes(dismissKey(p))),
+)
+function dismissProblem(problem) {
+  dismissed.value = [...dismissed.value, dismissKey(problem)].slice(-DISMISSED_KEPT)
+  try {
+    localStorage.setItem(DISMISSED_KEY, JSON.stringify(dismissed.value))
+  } catch {
+    // no storage (a private window): closed for this page only
+  }
+}
+// a long warning shows its first lines until asked for the rest
+const LONG_PROBLEM = 240
+const expandedProblems = ref(new Set())
+function toggleProblem(problem) {
+  const next = new Set(expandedProblems.value)
+  if (!next.delete(problem)) next.add(problem)
+  expandedProblems.value = next
+}
+
+// The explanatory text at the top (what a workflow is, where runs go, the file's path): hidden
+// unless asked for, and remembered in this browser. Warnings and errors are always shown.
+const DETAILS_KEY = 'cuflynx-workflow-details'
+function storedDetails() {
+  try {
+    return localStorage.getItem(DETAILS_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const showDetails = ref(storedDetails())
+watch(showDetails, (on) => {
+  try {
+    localStorage.setItem(DETAILS_KEY, on ? '1' : '0')
+  } catch {
+    // no storage (a private window): the choice lasts this page only
+  }
+})
+// The open tab's values under the chart (Target or Step …): a long list on a big workflow,
+// so it folds away from its header, and the choice is remembered in this browser.
+const VIEW_OPEN_KEY = 'cuflynx-workflow-view-open'
+function storedViewOpen() {
+  try {
+    return localStorage.getItem(VIEW_OPEN_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+const viewOpen = ref(storedViewOpen())
+watch(viewOpen, (on) => {
+  try {
+    localStorage.setItem(VIEW_OPEN_KEY, on ? '1' : '0')
+  } catch {
+    // no storage (a private window): the choice lasts this page only
+  }
+})
+const viewValueCount = computed(
+  () => (props.view?.fixed?.length ?? 0) + (props.view?.calibrated?.length ?? 0),
+)
+
+// The workflow's description (its file's `description`): one line unless expanded, and
+// edited in place (Save writes the file; an empty one removes the key).
+const description = computed(() => workflow.value.description ?? '')
+const descExpanded = ref(false)
+const descOverflows = ref(false)
+const descText = ref(null)
+function measureDescription() {
+  const el = descText.value
+  descOverflows.value = !!el && el.scrollHeight > el.clientHeight + 1
+}
+let descObserver = null
+watch(descText, (el) => {
+  descObserver?.disconnect()
+  descObserver = null
+  if (el && typeof ResizeObserver !== 'undefined') {
+    descObserver = new ResizeObserver(measureDescription)
+    descObserver.observe(el)
+  }
+  nextTick(measureDescription)
+})
+watch(description, () => nextTick(measureDescription))
+onBeforeUnmount(() => descObserver?.disconnect())
+// the text being edited, or null when not editing
+const descDraft = ref(null)
+const descError = ref('')
+const descSaving = ref(false)
+const showDescSaving = useLate(descSaving)
+const canEditDescription = computed(() => !!props.saveDescription && !running.value && !props.busy)
+function editDescription() {
+  descDraft.value = description.value
+  descError.value = ''
+}
+function cancelDescription() {
+  descDraft.value = null
+  descError.value = ''
+}
+async function saveDescriptionDraft() {
+  if (!canEditDescription.value || descSaving.value) return
+  descSaving.value = true
+  try {
+    descError.value = (await props.saveDescription(descDraft.value.trim())) || ''
+  } finally {
+    descSaving.value = false
+  }
+  if (!descError.value) descDraft.value = null
+}
+
+const coresInvalid = computed(() => props.globalCores > 1 && !props.mpiexecAvailable)
 
 // The target as CA reads it, and whether it is an external Python model.
 const target = computed(() => props.described?.plan?.target ?? workflow.value.target ?? null)
 const targetFile = computed(() => externalFile(target.value))
 const targetCellml = computed(() => cellmlFile(target.value))
+// Export .omex is a plain download link; why it can't be used now, else ''.
+const exportBlocked = computed(() =>
+  running.value ? 'Wait for the run to finish'
+  : props.described?.plan_error ? 'The workflow has an error: fix it first'
+  : targetFile.value ? 'An exported archive carries a CellML model, and the target is an external Python model: share the workflow\'s folder instead'
+  : '',
+)
 // Whether a complete run writes the merged values beside the target. On by default for an
 // external Python model, whose values file is how it is run calibrated, and for a CellML
 // model, which gets its calibrated CellML; a library or module-array target is left
@@ -138,7 +272,7 @@ const STATE_WORDS = {
 }
 
 function openPath(p) {
-  const value = (p ?? path.value).trim()
+  const value = p.trim()
   if (value) emit('open', { path: value })
 }
 
@@ -164,8 +298,34 @@ function onInputFile(event) {
   pickFor.value = null
 }
 
+// The boxes on the chart not yet set up (drafts): a run of the whole workflow skips them, so
+// Run workflow and Run what's left say so first.
+const unsetBoxes = computed(() => (props.described?.layout?.drafts ?? []).map((d) => d.id))
+// the run waiting for "Run anyway", while the boxes not set up are named
+const pendingRun = ref(null)
+
+// the Run workflow split button's menu; a click outside it closes it
+const runMenu = ref(false)
+const runSplit = ref(null)
+function onOutside(event) {
+  if (runMenu.value && !runSplit.value?.contains(event.target)) runMenu.value = false
+}
+onMounted(() => document.addEventListener('pointerdown', onOutside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
+function runFromMenu(which) {
+  runMenu.value = false
+  run(which)
+}
+
 function run(which = {}) {
-  emit('run', { ...which, numCores: numCores.value || 1, writeCalibrated: writeCalibrated.value })
+  const whole = !which.fromStep && !which.only && !which.toStep
+  if (whole && unsetBoxes.value.length && !which.anyway) {
+    pendingRun.value = which
+    return
+  }
+  pendingRun.value = null
+  const { anyway, ...asked } = which
+  emit('run', { ...asked, writeCalibrated: writeCalibrated.value })
 }
 
 function fmt(value) {
@@ -188,80 +348,166 @@ const progressText = computed(() => {
 <template>
   <div class="workflow-panel" data-testid="workflow-panel">
     <div class="wf-open-bar" data-testid="workflow-open-bar">
-      <slot name="header" />
-      <div class="wf-row wf-open-controls">
-        <InputText
-          id="wf-path"
-          v-model="path"
-          size="small"
-          class="wf-grow"
-          placeholder="Open a workflow file: /path/to/calibration_workflow.json"
-          data-testid="workflow-path"
-          @keyup.enter="openPath()"
+      <!-- one row that never wraps: as the bar narrows the picker shrinks, then the buttons
+           drop their labels (the container queries below and in the host) -->
+      <div class="wf-bar-row">
+        <!-- the host's picker, which also offers New workflow, Open file, Upload and History:
+             the file controls are not a row of their own -->
+        <slot
+          name="header"
+          :open-file="() => (browseFile = true)"
+          :upload="() => fileInput?.click()"
+          :history="() => (browseRun = true)"
         />
         <Button
-          icon="pi pi-folder-open"
+          :icon="showDetails ? 'pi pi-eye-slash' : 'pi pi-info-circle'"
           size="small"
           text
-          title="Browse for a calibration_workflow.json"
-          @click="browseFile = true"
+          :title="showDetails ? 'Hide the explanatory text and paths' : 'Show what a workflow is, where its runs go and its file'"
+          :aria-label="showDetails ? 'Hide details' : 'Show details'"
+          :aria-pressed="showDetails"
+          class="wf-details-toggle"
+          data-testid="workflow-details-toggle"
+          @click="showDetails = !showDetails"
         />
-        <Button
-          label="Open"
-          size="small"
-          :disabled="!path.trim() || busy || running"
-          data-testid="workflow-open"
-          @click="openPath()"
-        />
-        <Button
-          icon="pi pi-upload"
-          size="small"
-          text
-          title="Upload a workflow file"
-          :disabled="running"
-          @click="fileInput?.click()"
-        />
-        <input
-          ref="fileInput"
-          type="file"
-          accept=".json,application/json"
-          hidden
-          data-testid="workflow-upload"
-          @change="onFile"
-        />
-        <Button
-          icon="pi pi-history"
-          size="small"
-          text
-          title="Reopen a workflow run: a directory a workflow ran into holds the workflow and every step's results"
-          :disabled="running"
-          data-testid="workflow-reopen-run"
-          @click="browseRun = true"
-        />
+        <!-- in the picker's row: the host's tools (the Workflow view's New step), then the run's -->
+        <div v-if="loaded" class="wf-toolbar" data-testid="workflow-toolbar">
+          <slot name="toolbar" />
+          <div class="wf-run-group">
+            <!-- one split button: Run workflow, and in its menu how it runs (cores, writing the
+                 calibrated values) and the partial runs -->
+            <div ref="runSplit" class="wf-split">
+              <Button
+                label="Run workflow"
+                icon="pi pi-play"
+                size="small"
+                class="wf-split-main"
+                :disabled="!canRun || coresInvalid"
+                :title="coresInvalid ? 'No mpiexec for the selected interpreter: set Cores to 1 in the menu beside this' : 'Run workflow'"
+                aria-label="Run workflow"
+                data-testid="workflow-run"
+                @click="run()"
+              />
+              <Button
+                icon="pi pi-chevron-down"
+                size="small"
+                class="wf-split-more"
+                aria-label="More ways to run"
+                title="Writing the calibrated values, and runs of part of the workflow"
+                aria-haspopup="menu"
+                :aria-expanded="runMenu"
+                data-testid="workflow-run-more"
+                @click="runMenu = !runMenu"
+              />
+              <div v-if="runMenu" class="wf-run-menu" data-testid="workflow-run-menu">
+                <label class="wf-check" :title="calibratedTitle">
+                  <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
+                  Write calibrated values
+                </label>
+                <div class="wf-menu-sep" role="separator" />
+                <Button
+                  label="Run what's left"
+                  icon="pi pi-forward"
+                  size="small"
+                  text
+                  class="wf-menu-item"
+                  :disabled="!canRun || coresInvalid"
+                  title="The steps not run yet, or whose inputs changed since; the rest keep their results"
+                  data-testid="workflow-run-left"
+                  @click="runFromMenu({ staleOnly: true })"
+                />
+                <template v-if="selectedStep">
+                  <div class="wf-menu-head" data-testid="workflow-run-menu-step">{{ selectedStep.id }}</div>
+                  <Button
+                    label="Run from here"
+                    :title="`Run ${selectedStep.id} and every step after it`"
+                    size="small"
+                    text
+                    class="wf-menu-item"
+                    :disabled="!canRun || coresInvalid"
+                    data-testid="workflow-run-from"
+                    @click="runFromMenu({ fromStep: selectedStep.id })"
+                  />
+                  <Button
+                    label="Run up to here"
+                    :title="`Every step ${selectedStep.id} takes from, then ${selectedStep.id}`"
+                    size="small"
+                    text
+                    class="wf-menu-item"
+                    :disabled="!canRun || coresInvalid"
+                    data-testid="workflow-run-to"
+                    @click="runFromMenu({ toStep: selectedStep.id })"
+                  />
+                  <Button
+                    label="Run only this"
+                    :title="`Run ${selectedStep.id} alone, from the results it takes`"
+                    size="small"
+                    text
+                    class="wf-menu-item"
+                    :disabled="!canRun || coresInvalid"
+                    data-testid="workflow-run-only"
+                    @click="runFromMenu({ only: selectedStep.id })"
+                  />
+                </template>
+              </div>
+            </div>
+            <Button
+              :as="exportBlocked ? 'button' : 'a'"
+              :href="exportBlocked ? undefined : workflowExportUrl(workingDir)"
+              :download="exportBlocked ? undefined : ''"
+              label="Export .omex"
+              icon="pi pi-download"
+              size="small"
+              text
+              :disabled="!!exportBlocked"
+              :title="exportBlocked || 'Export .omex: the workflow and every file it needs to run again (no results), as one archive, saved to your downloads'"
+              aria-label="Export .omex"
+              class="wf-export"
+              data-testid="workflow-export"
+            />
+          </div>
+        </div>
       </div>
+      <input
+        ref="fileInput"
+        type="file"
+        accept=".json,application/json"
+        hidden
+        data-testid="workflow-upload"
+        @change="onFile"
+      />
     </div>
-    <template v-if="!loaded">
-      <p class="wf-intro">
-        A <strong>calibration workflow</strong> runs calibrations in order -- each a model,
-        an obs_data and a params_for_id, later ones taking earlier ones' values -- and
-        merges the results into one target model, repeating all of it with one click. A
-        model is a module array, a module of a module library or an external Python model
-        (a <code>.py</code>).
-      </p>
-      <Message v-if="!moduleLibraryDirs.length" severity="info" :closable="false">
-        No module library is set.
-        <a href="#" data-testid="workflow-open-settings" @click.prevent="emit('open-settings')">
-          Add one in Settings
-        </a>
-        if the workflow uses library modules its file does not find itself.
-      </Message>
-      <Message
-        v-if="offered"
-        severity="info"
-        :closable="false"
-        data-testid="workflow-offered"
-      >
+    <Message
+      v-if="showOffer"
+      severity="info"
+      :closable="false"
+      data-testid="workflow-offered"
+    >
+      <template v-if="offered.origin">
+        The study you opened brings back the workflow it was sent from
+        (<code :title="offered.origin.path">{{ offered.origin.name }}</code>)<template
+          v-if="offered.origin.changed">, changed in PhLynx.
+          Updating it writes those changes into it, keeping its steps and a backup of each
+          file it replaces.</template><template v-else>, with nothing changed since it was sent.</template>
+        <Button
+          v-if="offered.origin.changed"
+          label="Update it"
+          size="small"
+          text
+          data-testid="workflow-update-offered"
+          @click="emit('update-offered')"
+        />
+        <Button
+          label="Open it as a copy"
+          size="small"
+          text
+          data-testid="workflow-open-offered"
+          @click="openPath(offered.path)"
+        />
+      </template>
+      <template v-else>
         The study you opened carries a calibration workflow ({{ offered.filename }}).
+        <template v-if="loaded">Opening it replaces the open workflow.</template>
         <Button
           label="Open it"
           size="small"
@@ -269,26 +515,56 @@ const progressText = computed(() => {
           data-testid="workflow-open-offered"
           @click="openPath(offered.path)"
         />
+      </template>
+    </Message>
+    <Message
+      v-if="updated"
+      severity="info"
+      :closable="false"
+      data-testid="workflow-updated"
+    >
+      Updated from PhLynx's archive: {{ updatedLine }}
+      <template v-if="updated.backup">The files it replaced are kept in <code>{{ updated.backup }}</code>.</template>
+      <template v-if="updated.conflicts.length">
+        Also changed here since it was sent, and replaced:
+        <code>{{ updated.conflicts.map(baseName).join(', ') }}</code>.
+      </template>
+    </Message>
+    <template v-if="!loaded">
+      <p v-if="showDetails" class="wf-intro" data-testid="workflow-intro">
+        A <strong>calibration workflow</strong> runs calibrations in order -- each a model,
+        an obs_data and a params_for_id, later ones taking earlier ones' values -- and
+        merges the results into one target model, repeating all of it with one click. A
+        model is a module array, a module of a module library or an external Python model
+        (a <code>.py</code>).
+      </p>
+      <Message v-if="showDetails && !moduleLibraryDirs.length" severity="info" :closable="false">
+        No module library is set.
+        <a href="#" data-testid="workflow-open-settings" @click.prevent="emit('open-settings')">
+          Add one in Settings
+        </a>
+        if the workflow uses library modules its file does not find itself.
       </Message>
-      <p class="wf-hint">
+      <p v-if="showDetails" class="wf-hint">
         <template v-if="workingDir">Runs go to <code>{{ `${workingDir}/workflow/<name>/output` }}</code>, beside the workflow.</template>
         <template v-else>Runs go to the working dir, once one is set.</template>
       </p>
+      <div v-if="blank" class="wf-toolbar">
+        <slot name="toolbar" />
+      </div>
+      <slot
+        v-if="blank"
+        name="steps"
+        :run="run"
+        :can-run="false"
+        :running="running"
+        :cancel="() => emit('cancel')"
+      />
     </template>
 
     <template v-else>
-      <div class="wf-header">
-        <strong data-testid="workflow-name">{{ workflow.workflow_name }}</strong>
-        <Button
-          icon="pi pi-times"
-          size="small"
-          text
-          title="Close this workflow"
-          :disabled="running"
-          data-testid="workflow-close"
-          @click="emit('close')"
-        />
-      </div>
+      <!-- no header: the workflow's name is in the Workflow bar and the picker above, and the
+           bar's Exit workflows is the one way out -->
       <div v-if="running" class="wf-running" data-testid="workflow-running">
         <i class="pi pi-spin pi-spinner" aria-hidden="true" />
         <span class="wf-progress" data-testid="workflow-progress">{{ progressText }}</span>
@@ -297,6 +573,7 @@ const progressText = computed(() => {
           icon="pi pi-stop-circle"
           size="small"
           severity="danger"
+          outlined
           data-testid="workflow-cancel"
           @click="emit('cancel')"
         />
@@ -310,29 +587,107 @@ const progressText = computed(() => {
         {{ described.upload_hint }}
       </Message>
       <Message
-        v-if="described.plan_error"
+        v-if="described.plan_error && !dismissed.includes(dismissKey(described.plan_error))"
         severity="error"
-        :closable="false"
+        closable
         data-testid="workflow-plan-error"
+        @close="dismissProblem(described.plan_error)"
       >
         <strong>libcuflynx cannot plan this workflow.</strong> Until it can, nothing runs and the
         chart has no boxes of where the values come from. A libcuflynx older than the workflow
         (Settings: CA directory or Python) refuses it.
         <div class="wf-plan-error">{{ described.plan_error }}</div>
       </Message>
-      <p v-if="workflow.description" class="wf-hint">{{ workflow.description }}</p>
-      <p class="wf-hint" :title="described.path">
+      <div v-if="descDraft !== null" class="wf-desc-edit" data-testid="workflow-description-edit">
+        <Textarea
+          v-model="descDraft"
+          auto-resize
+          rows="3"
+          class="wf-grow"
+          aria-label="The workflow's description"
+          placeholder="What this workflow does"
+          data-testid="workflow-description-input"
+          @keydown.esc.stop="cancelDescription"
+        />
+        <div class="wf-row">
+          <Button
+            label="Save"
+            size="small"
+            outlined
+            :loading="showDescSaving"
+            :disabled="!canEditDescription || descSaving"
+            data-testid="workflow-description-save"
+            @click="saveDescriptionDraft"
+          />
+          <Button label="Cancel" size="small" text data-testid="workflow-description-cancel" @click="cancelDescription" />
+          <span v-if="descError" class="wf-desc-error" data-testid="workflow-description-error">{{ descError }}</span>
+        </div>
+      </div>
+      <div v-else-if="description" class="wf-desc" data-testid="workflow-description">
+        <span class="wf-desc-label">Description</span>
+        <p
+          ref="descText"
+          class="wf-desc-text"
+          :class="{ clamped: !descExpanded }"
+          :title="descExpanded ? '' : description"
+          data-testid="workflow-description-text"
+        >{{ description }}</p>
+        <button
+          v-if="descOverflows || descExpanded"
+          type="button"
+          class="wf-desc-more"
+          :aria-expanded="descExpanded"
+          data-testid="workflow-description-more"
+          @click="descExpanded = !descExpanded"
+        >{{ descExpanded ? 'less' : 'more' }}</button>
+        <Button
+          v-if="saveDescription"
+          icon="pi pi-pencil"
+          size="small"
+          text
+          class="wf-desc-pencil"
+          aria-label="Edit the description"
+          title="Edit the workflow's description"
+          :disabled="!canEditDescription"
+          data-testid="workflow-description-edit-button"
+          @click="editDescription"
+        />
+      </div>
+      <!-- no description: offered only with the details shown, to keep the view quiet -->
+      <Button
+        v-else-if="showDetails && saveDescription"
+        label="Add a description"
+        icon="pi pi-pencil"
+        size="small"
+        text
+        class="wf-desc-add"
+        :disabled="!canEditDescription"
+        data-testid="workflow-description-add"
+        @click="editDescription"
+      />
+      <p v-if="showDetails" class="wf-hint" :title="described.path" data-testid="workflow-paths">
         <code>{{ described.path }}</code><br />
         Run directory: <code>{{ described.output_dir }}</code>
       </p>
       <Message
-        v-for="problem in problems"
+        v-for="problem in shownProblems"
         :key="problem"
         severity="warn"
-        :closable="false"
+        closable
         data-testid="workflow-problem"
+        @close="dismissProblem(problem)"
       >
-        {{ problem }}
+        <span
+          class="wf-problem"
+          :class="{ clamped: problem.length > LONG_PROBLEM && !expandedProblems.has(problem) }"
+        >{{ problem }}</span>
+        <button
+          v-if="problem.length > LONG_PROBLEM"
+          type="button"
+          class="wf-problem-more"
+          data-testid="workflow-problem-more"
+          @click="toggleProblem(problem)"
+        >{{ expandedProblems.has(problem) ? 'less' : 'more' }}</button>
       </Message>
 
       <Message
@@ -386,6 +741,21 @@ const progressText = computed(() => {
         data-testid="workflow-job-error"
       >
         {{ jobError }}
+      </Message>
+
+      <Message
+        v-if="pendingRun"
+        severity="warn"
+        :closable="false"
+        data-testid="workflow-unset-boxes"
+      >
+        {{ unsetBoxes.join(', ') }} {{ unsetBoxes.length === 1 ? 'is' : 'are' }} not set up yet,
+        so the run skips {{ unsetBoxes.length === 1 ? 'it' : 'them' }}. Click a box to set it up.
+        <div class="wf-row">
+          <Button label="Run anyway" size="small" outlined data-testid="workflow-run-anyway"
+                  @click="run({ ...pendingRun, anyway: true })" />
+          <Button label="Cancel" size="small" text @click="pendingRun = null" />
+        </div>
       </Message>
 
       <slot
@@ -455,77 +825,6 @@ const progressText = computed(() => {
       </ol>
       </slot>
 
-      <div class="wf-run">
-        <label class="wf-label" for="wf-cores">Cores</label>
-        <InputNumber
-          v-model="numCores"
-          input-id="wf-cores"
-          :min="1"
-          :max="256"
-          size="small"
-          :invalid="coresInvalid"
-          :title="coresInvalid ? 'No mpiexec for the selected interpreter: run on one core' : ''"
-        />
-      </div>
-      <label class="wf-check" :title="calibratedTitle">
-        <input v-model="writeCalibrated" type="checkbox" data-testid="workflow-write-calibrated" />
-        Write the calibrated values beside the target
-      </label>
-      <div class="wf-row wf-buttons">
-        <Button
-          label="Run workflow"
-          icon="pi pi-play"
-          size="small"
-          :disabled="!canRun || coresInvalid"
-          data-testid="workflow-run"
-          @click="run()"
-        />
-        <Button
-          v-if="selectedStep"
-          :label="`Run from ${selectedStep.id}`"
-          size="small"
-          outlined
-          :disabled="!canRun || coresInvalid"
-          data-testid="workflow-run-from"
-          @click="run({ fromStep: selectedStep.id })"
-        />
-        <Button
-          v-if="selectedStep"
-          :label="`Run up to ${selectedStep.id}`"
-          size="small"
-          outlined
-          :disabled="!canRun || coresInvalid"
-          title="Every step it takes from, then it"
-          data-testid="workflow-run-to"
-          @click="run({ toStep: selectedStep.id })"
-        />
-        <Button
-          v-if="selectedStep"
-          :label="`Run only ${selectedStep.id}`"
-          size="small"
-          outlined
-          :disabled="!canRun || coresInvalid"
-          data-testid="workflow-run-only"
-          @click="run({ only: selectedStep.id })"
-        />
-        <Button
-          label="Export .omex"
-          icon="pi pi-download"
-          size="small"
-          text
-          :loading="exporting"
-          :disabled="running || !!described?.plan_error"
-          title="The workflow and every file it needs to run again (no results), as one archive"
-          data-testid="workflow-export"
-          @click="exportArchive()"
-        />
-      </div>
-      <p v-if="exported" class="wf-hint" data-testid="workflow-exported">
-        <template v-if="exported.error">{{ exported.error }}</template>
-        <a v-else :href="exported.download_url" :download="exported.filename">
-          Download {{ exported.filename }}</a>
-        <template v-if="!exported.error"> ({{ exported.member_count }} files)</template>
-      </p>
       <a v-if="lines.length" href="#" class="wf-hint" @click.prevent="showLog = !showLog">
         {{ showLog ? 'Hide' : 'Show' }} the run's output ({{ lines.length }} lines)
       </a>
@@ -557,9 +856,23 @@ const progressText = computed(() => {
 
       <div v-if="view" class="wf-view" data-testid="workflow-view">
         <h4>
-          {{ view.kind === 'target' ? 'Target' : `Step ${view.view}` }}
+          <button
+            type="button"
+            class="wf-view-toggle"
+            :aria-expanded="viewOpen"
+            :title="viewOpen ? 'Hide these values' : 'Show these values'"
+            data-testid="workflow-view-toggle"
+            @click="viewOpen = !viewOpen"
+          >
+            <i :class="viewOpen ? 'pi pi-chevron-down' : 'pi pi-chevron-right'" aria-hidden="true" />
+            {{ view.kind === 'target' ? 'Target' : `Step ${view.view}` }}
+          </button>
           <span class="wf-hint">{{ modelLabel(view.model, true) }}</span>
+          <span v-if="viewValueCount" class="wf-hint" data-testid="workflow-view-count">
+            · {{ viewValueCount }} {{ viewValueCount === 1 ? 'value' : 'values' }}
+          </span>
         </h4>
+        <div v-show="viewOpen" data-testid="workflow-view-body">
         <Message
           v-if="view.waiting_for?.length"
           severity="info"
@@ -596,6 +909,7 @@ const progressText = computed(() => {
           The supermodule has no calibration of its own in this workflow: it is shown
           with every step's values.
         </p>
+        </div>
       </div>
     </template>
 
@@ -614,8 +928,10 @@ const progressText = computed(() => {
     <FileBrowserDialog
       v-model:visible="browseFile"
       mode="file"
-      title="Select a calibration_workflow.json"
-      @select="(p) => { path = p; openPath(p) }"
+      title="Open a calibration_workflow.json"
+      :start-dir="workingDir"
+      path-box
+      @select="openPath"
     />
     <FileBrowserDialog
       v-model:visible="browseRun"
@@ -660,15 +976,82 @@ const progressText = computed(() => {
   font-size: 0.78rem;
   white-space: pre-wrap;
 }
+.wf-problem.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.wf-problem-more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 .wf-intro,
 .wf-hint {
   margin: 0;
   opacity: 0.75;
   font-size: 0.78rem;
 }
-.wf-label {
+.wf-desc {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  min-width: 0;
+  font-size: 0.78rem;
+}
+.wf-desc-label {
+  flex: none;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  opacity: 0.55;
+}
+.wf-desc-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  opacity: 0.75;
+  white-space: pre-line;
+}
+.wf-desc-text.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  overflow: hidden;
+}
+.wf-desc-more {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--p-primary-color, #4f8cff);
   font-size: 0.75rem;
-  opacity: 0.8;
+  cursor: pointer;
+}
+.wf-desc-pencil {
+  flex: none;
+  align-self: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  padding: 0;
+}
+.wf-desc-add {
+  align-self: flex-start;
+}
+.wf-desc-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.wf-desc-error {
+  color: var(--p-red-500, #e84a5f);
+  font-size: 0.75rem;
 }
 .wf-row {
   display: flex;
@@ -686,17 +1069,24 @@ const progressText = computed(() => {
   align-items: center;
   gap: 0.5rem;
   padding-bottom: 0.4rem;
-  margin-bottom: 0.4rem;
   border-bottom: 1px solid var(--p-content-border-color, #444);
+  container: wf-bar / inline-size;
 }
-.wf-open-controls {
-  flex: 1;
-  min-width: 18rem;
-}
-.wf-header {
+.wf-bar-row {
+  flex: 1 0 100%;
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  white-space: nowrap;
+}
+/* narrow: the run's buttons show only their icons (the host does the same with its own) */
+@container wf-bar (max-width: 48rem) {
+  .wf-split-main :deep(.p-button-label),
+  .wf-export :deep(.p-button-label) {
+    display: none;
+  }
 }
 .wf-steps {
   margin: 0;
@@ -749,10 +1139,73 @@ const progressText = computed(() => {
 .wf-state[data-state='failed'] {
   color: #e84a5f;
 }
-.wf-run {
+.wf-details-toggle {
+  flex-shrink: 0;
+}
+.wf-toolbar {
+  flex: 1 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem 1rem;
+  margin: 0;
+}
+.wf-toolbar .wf-check {
+  margin: 0;
+}
+/* Run workflow and Export, at the right end */
+.wf-run-group {
   display: flex;
   align-items: center;
   gap: 0.4rem;
+  margin-left: auto;
+}
+.wf-split {
+  position: relative;
+  display: inline-flex;
+}
+.wf-split .wf-split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.wf-split .wf-split-more {
+  width: auto;
+  padding-left: 0.45rem;
+  padding-right: 0.45rem;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px solid color-mix(in srgb, var(--p-primary-contrast-color, #fff) 35%, transparent);
+}
+.wf-run-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 13rem;
+  padding: 0.5rem;
+  border: 1px solid var(--p-content-border-color, #444);
+  border-radius: 6px;
+  background: var(--p-content-background, #1e1e1e);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 25%);
+  white-space: nowrap;
+}
+.wf-run-menu .wf-check {
+  margin: 0;
+}
+.wf-run-menu .wf-menu-item {
+  justify-content: flex-start;
+}
+.wf-menu-sep {
+  border-top: 1px solid var(--p-content-border-color, #444);
+  margin: 0.1rem 0;
+}
+.wf-menu-head {
+  margin-top: 0.2rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  opacity: 0.7;
 }
 .wf-running {
   position: sticky;
@@ -784,6 +1237,22 @@ const progressText = computed(() => {
 .wf-view h4,
 .wf-view h5 {
   margin: 0.4rem 0 0.2rem;
+}
+.wf-view-toggle {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  /* the template drops the space between the button and the file name after it */
+  margin-right: 0.35rem;
+}
+.wf-view-toggle:focus-visible {
+  outline: 2px solid var(--p-primary-color, #10b981);
+  outline-offset: 2px;
+}
+.wf-view-toggle .pi {
+  font-size: 0.7em;
 }
 .wf-table {
   font-size: 0.78rem;

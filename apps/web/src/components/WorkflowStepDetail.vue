@@ -13,12 +13,16 @@ import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { modelLabel } from '../stores/useWorkflow'
 import CalibrationSettingsForm from './CalibrationSettingsForm.vue'
+import WorkflowSharedFitEditor from './WorkflowSharedFitEditor.vue'
 import { figureInputs, panelSettings, referencesOf, stepPanel } from '../lib/workflowTarget'
 import { workflowFigures } from '../lib/workflowFigures'
 
 const props = defineProps({
   // The step as the workflow file has it, or null when nothing is inspected.
   step: { type: Object, default: null },
+  // async (stepId, role) => {path, content}: a step's own obs_data or params_for_id, as the
+  // workflow names it (GET /api/workflow/step_input), for the bounds it fits within.
+  readInput: { type: Function, default: null },
   // Every step of the file, so its references can be named.
   steps: { type: Array, default: () => [] },
   // The tab's words for it (workflowTabs), and CA's status row ({status, best_cost, ...}).
@@ -31,6 +35,9 @@ const props = defineProps({
   // Saves a calibration step's settings: async (step, settings) => '' when done, else why
   // not. Without it the settings are shown as the file has them.
   saveSettings: { type: Function, default: null },
+  // Saves a shared fit step's ties and optimiser: async ({stepId, tie, paramIdMethod,
+  // optimiserOptions}) => '' when done, else why not.
+  saveSharedFit: { type: Function, default: null },
   // The workflow's description (useWorkflow.described), which panelSettings reads.
   described: { type: Object, default: null },
   // What the Calibration panel is given: CA's methods and their options, and the gradient
@@ -72,7 +79,8 @@ const ORIGIN = { calibration: 'Calibrated: an optimiser fits these values',
   sweep: 'A simulation', simulate: 'A simulation', figure: 'Figures drawn from other steps\' results',
   identifiability: 'An analysis', sensitivity: 'An analysis',
   uq: 'An analysis', reduction: 'An analysis',
-  combine: 'Chosen by cost: one value per parameter from the steps it combines' }
+  combine: 'Chosen by cost: one value per parameter from the steps it combines',
+  shared_fit: 'Calibrated in one shared fit: one optimiser fits every part\'s model to its data at once' }
 const COMBINE_WORDS = { best_fit: 'the input with the lowest cost', mean: "each parameter's mean over its inputs" }
 const refs = computed(() => (props.step ? referencesOf(props.step, props.steps) : []))
 const panel = computed(() => stepPanel(kind.value))
@@ -109,6 +117,40 @@ async function save(run) {
   saveError.value = await props.saveSettings(id, formSettings.value)
   saving.value = false
   if (!saveError.value && run) emit('run', { fromStep: id })
+}
+
+// The bounds the step fits within, read from its own params_for_id: [{name, min, max}], or
+// null while unread (or when it names none). A step keeps the file it was set up with, so
+// these can differ from the study's params_for_id edited since.
+const bounds = ref(null)
+watch(() => [props.step?.id, props.step?.params_for_id], async ([id, file]) => {
+  bounds.value = null
+  if (!id || typeof file !== 'string' || !props.readInput) return
+  try {
+    const { content } = await props.readInput(id, 'params_for_id')
+    const doc = typeof content === 'string' ? JSON.parse(content) : content
+    if (props.step?.id !== id) return
+    bounds.value = (doc?.params ?? []).map((p) => ({
+      name: p.name ?? (p.targets ?? []).join(' + '), min: p.min, max: p.max }))
+  } catch {
+    bounds.value = null
+  }
+}, { immediate: true })
+// The other steps naming the same params_for_id file: an edit given to one is not theirs.
+const sharedWith = computed(() => (typeof props.step?.params_for_id === 'string'
+  ? props.steps.filter((s) => s.id !== props.step.id && s.params_for_id === props.step.params_for_id)
+    .map((s) => s.id)
+  : []))
+function fmtBound(v) {
+  return typeof v === 'number' ? Number(v.toPrecision(4)).toString() : '—'
+}
+
+// The step's obs_data from a file the user picks.
+const obsFile = ref(null)
+function onObsFile(event) {
+  const file = event.target.files?.[0]
+  if (file && props.step) emit('pick-input', { stepId: props.step.id, role: 'obs_data', file })
+  event.target.value = ''
 }
 
 // The step's params_for_id from a file the user picks (JSON, or a CSV CUFLynx converts).
@@ -157,7 +199,7 @@ function num(value) {
         />
       </form>
       <p v-if="renameError" class="sd-error" data-testid="workflow-step-rename-error">{{ renameError }}</p>
-      <p class="sd-origin" :data-kind="kind">{{ ORIGIN[kind] ?? kind }} · {{ kind }}</p>
+      <p class="sd-origin" :data-kind="kind">{{ ORIGIN[kind] ?? kind }} · {{ kind.replaceAll('_', ' ') }}</p>
       <p v-if="step.description" class="sd-hint">{{ step.description }}</p>
       <div class="sd-run" data-testid="workflow-step-detail-run">
         <Button
@@ -198,7 +240,7 @@ function num(value) {
         />
       </div>
       <dl class="sd-kv">
-        <template v-if="kind !== 'figure'">
+        <template v-if="kind !== 'figure' && kind !== 'shared_fit'">
           <dt>Model</dt>
           <dd>{{ step.model ? modelLabel(step.model, true) : (detail?.detail || '—') }}</dd>
         </template>
@@ -220,11 +262,58 @@ function num(value) {
             </div>
           </dd>
         </template>
+        <template v-else-if="kind === 'shared_fit'">
+          <dt>Parts</dt>
+          <dd data-testid="workflow-step-detail-parts">
+            <div v-for="p in step.parts ?? []" :key="p.id" class="sd-part" :data-testid="`workflow-step-detail-part-${p.id}`">
+              <b>{{ p.id }}</b>: {{ p.model ? modelLabel(p.model, true) : 'the target' }};
+              <code>{{ path(p.obs_data) }}</code>, <code>{{ path(p.params_for_id) }}</code>
+            </div>
+          </dd>
+          <dt>Shared</dt>
+          <dd data-testid="workflow-step-detail-tie">
+            <template v-if="step.tie?.length">{{ step.tie.map((g) => g.join(' = ')).join('; ') }}</template>
+            <template v-else>only values two parts both fit</template>
+          </dd>
+        </template>
         <template v-else-if="kind !== 'set'">
           <dt>obs_data</dt>
-          <dd><code>{{ path(step.obs_data) }}</code></dd>
+          <dd class="sd-input">
+            <code>{{ path(step.obs_data) }}</code>
+            <span v-if="configurable" class="sd-input-actions">
+              <Button label="Edit" size="small" text :disabled="busy || saving"
+                      data-testid="workflow-step-edit-obs"
+                      @click="emit('edit-input', { stepId: step.id, role: 'obs_data', preselect: [] })" />
+              <Button label="Change…" size="small" text :disabled="busy || saving"
+                      title="Give this step an obs_data file of its own"
+                      data-testid="workflow-step-change-obs" @click="obsFile?.click()" />
+            </span>
+          </dd>
           <dt>params_for_id</dt>
-          <dd><code>{{ path(step.params_for_id ?? (step.params_for_id_from ? `from ${step.params_for_id_from}` : null)) }}</code></dd>
+          <dd class="sd-input">
+            <code>{{ path(step.params_for_id ?? (step.params_for_id_from ? `from ${step.params_for_id_from}` : null)) }}</code>
+            <span v-if="configurable" class="sd-input-actions">
+              <Button label="Edit" size="small" text :disabled="busy || saving"
+                      title="Set the step up again: tick the parameters it fits, or edit the params_for_id"
+                      data-testid="workflow-step-edit-params" @click="emit('select', step.id)" />
+              <Button label="Change…" size="small" text :disabled="busy || saving"
+                      title="Give this step a params_for_id file of its own (JSON, or a CSV)"
+                      data-testid="workflow-step-change-params" @click="paramsFile?.click()" />
+            </span>
+          </dd>
+          <template v-if="bounds?.length">
+            <dt>fits within</dt>
+            <dd data-testid="workflow-step-bounds">
+              <div v-for="b in bounds" :key="b.name" class="sd-bound">
+                <code>{{ String(b.name).split('/').pop() }}</code>
+                {{ fmtBound(b.min) }} … {{ fmtBound(b.max) }}
+              </div>
+              <div v-if="sharedWith.length" class="sd-shared" data-testid="workflow-step-shared">
+                The same file as {{ sharedWith.join(', ') }}: a change given to this step is not
+                theirs.
+              </div>
+            </dd>
+          </template>
         </template>
         <template v-else>
           <dt>Values</dt>
@@ -279,22 +368,13 @@ function num(value) {
           @change="(s) => (formSettings = s)"
         />
         <div class="sd-config-actions">
-          <Button
-            label="Edit obs_data"
-            size="small"
-            outlined
-            :disabled="busy || saving"
-            data-testid="workflow-step-edit-obs"
-            @click="emit('edit-input', { stepId: step.id, role: 'obs_data', preselect: [] })"
-          />
-          <Button
-            label="Edit params_for_id"
-            size="small"
-            outlined
-            :disabled="busy || saving"
-            title="Give this step a params_for_id file of its own (JSON, or a CSV)"
-            data-testid="workflow-step-edit-params"
-            @click="paramsFile?.click()"
+          <input
+            ref="obsFile"
+            type="file"
+            accept=".json"
+            hidden
+            data-testid="workflow-step-obs-file"
+            @change="onObsFile"
           />
           <input
             ref="paramsFile"
@@ -324,6 +404,15 @@ function num(value) {
           />
         </div>
         <p v-if="saveError" class="sd-error" data-testid="workflow-step-save-error">{{ saveError }}</p>
+      </section>
+      <section v-else-if="kind === 'shared_fit'" class="sd-config" data-testid="workflow-step-shared-fit">
+        <WorkflowSharedFitEditor
+          :step="step"
+          :plan-steps="described?.plan?.steps ?? []"
+          :methods="calibrationDefaults?.methods ?? []"
+          :save="saveSharedFit"
+          :busy="busy"
+        />
       </section>
       <details v-else class="sd-settings">
         <summary>Settings, as the workflow file has them</summary>
@@ -444,6 +533,20 @@ function num(value) {
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* an input's path, its Edit and Change… at the row's right end */
+.sd-kv dd.sd-input {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+.sd-bound { font-size: 0.9em; }
+.sd-shared { font-size: 0.85em; opacity: 0.75; margin-top: 0.2rem; }
+.sd-input-actions {
+  margin-left: auto;
+  display: inline-flex;
+  flex: none;
+  gap: 0.2rem;
 }
 .sd-config {
   border-top: 1px solid var(--p-content-border-color, #ccc);

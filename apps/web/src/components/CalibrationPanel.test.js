@@ -608,4 +608,39 @@ describe('CalibrationPanel: a workflow step clicked in the Workflow view', () =>
       param_id_method: 'sp_minimize', max_iterations: 7, start_from: 'current',
     })
   })
+
+  it('says what it fits when its step takes the parameters an orange box chose', async () => {
+    const mk = (fits) => mount(CalibrationPanel, { props: { fits }, global: { stubs } })
+    expect(mk(null).find('[data-testid="cal-fits"]').exists()).toBe(false)
+    const chosen = mk({ from: 'new-1', parameters: ['instance_parameters/K__OC'] })
+    expect(chosen.find('[data-testid="cal-fits"]').text())
+      .toBe('Fits only K__OC, the parameters chosen in new-1.')
+    expect(mk({ from: 'reduce-1', parameters: null }).find('[data-testid="cal-fits"]').text())
+      .toBe('Fits the parameters reduce-1 keeps.')
+  })
+})
+
+describe('CalibrationPanel with a workflow step open', () => {
+  const defaults = { methods: [{ value: 'genetic_algorithm', label: 'GA', gradient_based: false,
+    options: [{ name: 'num_calls_to_function', type: 'int', default: 100 }] }] }
+
+  it("runs the step with the panel's settings, which currentSettings also gives", async () => {
+    const wrapper = mount(CalibrationPanel, {
+      props: { canRun: true, defaults, step: 'calibration-1', writeCalibratedDefault: true },
+      global: { stubs },
+    })
+    const run = wrapper.find('[data-testid="run-calibration"]')
+    expect(run.text()).toBe('Run only calibration-1')
+    await run.trigger('click')
+    const [settings, which] = wrapper.emitted('run')[0]
+    expect(which).toEqual({ only: 'calibration-1', writeCalibrated: true })
+    expect(settings.num_calls_to_function).toBe(100)
+    expect(wrapper.vm.currentSettings()).toEqual(settings)
+  })
+
+  it('runs as before with no step open', async () => {
+    const wrapper = mount(CalibrationPanel, { props: { canRun: true, defaults }, global: { stubs } })
+    await wrapper.find('[data-testid="run-calibration"]').trigger('click')
+    expect(wrapper.emitted('run')[0][1]).toBe(null)
+  })
 })

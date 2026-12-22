@@ -3,24 +3,42 @@ import { mount } from '@vue/test-utils'
 import WorkflowBar from './WorkflowBar.vue'
 
 describe('WorkflowBar', () => {
-  it('with no workflow loaded, is one entry to the workflows: no dropdown', async () => {
+  it('on the plain study, is one button at the right end: "Workflows", nothing else', async () => {
     const bar = mount(WorkflowBar)
-    const entry = bar.find('[data-testid="workflow-toggle"]')
-    expect(entry.element.tagName).toBe('BUTTON')
-    expect(entry.text()).toBe('Workflows: open or start one')
+    const entry = bar.find('[data-testid="workflow-enter"]')
+    expect(entry.text()).toBe('Workflows')
     expect(entry.find('i.pi-sitemap').exists()).toBe(true)
-    expect(bar.find('.pi-chevron-down').exists()).toBe(false)
-    expect(bar.find('[data-testid="workflow-close"]').exists()).toBe(false)
+    expect(entry.classes()).toContain('wf-door')
+    // no breadcrumb, no "New workflow" chip, no Step view
+    expect(bar.element.children).toHaveLength(1)
+    expect(bar.find('[data-testid="workflow-toggle"]').exists()).toBe(false)
+    expect(bar.find('[data-testid="workflow-mode"]').exists()).toBe(false)
+    expect(bar.find('[data-testid="workflow-step-view"]').exists()).toBe(false)
     await entry.trigger('click')
     expect(bar.emitted('enter')).toHaveLength(1)
   })
 
-  it('at the chart with none loaded, offers "Back to the study"', async () => {
+  it('with a workflow loaded behind the study (a panel Run made it), the way in reads "View workflow"', async () => {
+    const bar = mount(WorkflowBar, { props: { loaded: true } })
+    const entry = bar.find('[data-testid="workflow-enter"]')
+    expect(entry.text()).toBe('View workflow')
+    expect(entry.attributes('title')).toContain("study's workflow")
+    await entry.trigger('click')
+    expect(bar.emitted('enter')).toHaveLength(1)
+  })
+
+  it('at the chart with none loaded, "Step view" beside the root goes back to the study', async () => {
     const bar = mount(WorkflowBar, { props: { level: 'chart' } })
-    expect(bar.find('[data-testid="workflow-toggle"]').element.tagName).toBe('SPAN')
-    await bar.find('[data-testid="workflow-leave"]').trigger('click')
-    expect(bar.emitted('leave')).toHaveLength(1)
-    expect(bar.find('[data-testid="workflow-close"]').exists()).toBe(false)
+    const root = bar.find('[data-testid="workflow-toggle"]')
+    expect(root.element.tagName).toBe('SPAN')
+    expect(root.text()).toBe('Workflows')
+    const sv = bar.find('[data-testid="workflow-step-view"]')
+    expect(sv.text()).toBe('Step view')
+    expect(sv.attributes('title')).toBe('Back to the study')
+    expect(root.element.nextElementSibling).toBe(sv.element)
+    expect(bar.find('[data-testid="workflow-enter"]').exists()).toBe(false)
+    await sv.trigger('click')
+    expect(bar.emitted('step-view')).toHaveLength(1)
   })
 
   it('at the chart of a loaded workflow, the root is plain text that cannot close it', async () => {
@@ -31,31 +49,45 @@ describe('WorkflowBar', () => {
     expect(bar.find('.pi-chevron-up').exists()).toBe(false)
     await root.trigger('click')
     expect(Object.keys(bar.emitted())).not.toEqual(
-      expect.arrayContaining(['close', 'leave', 'enter', 'back']))
+      expect.arrayContaining(['step-view', 'enter', 'back']))
     expect(bar.find('[data-testid="workflow-crumb-step"]').exists()).toBe(false)
     expect(bar.find('[data-testid="workflow-step-details"]').exists()).toBe(false)
-    expect(bar.find('[data-testid="workflow-leave"]').exists()).toBe(false)
+    expect(bar.find('[data-testid="workflow-enter"]').exists()).toBe(false)
   })
 
-  it('Close workflow, at the right end, asks to close it', async () => {
+  it("inside a shared fit step, names its parts, marks the open one and opens another", async () => {
+    const bar = mount(WorkflowBar, { props: { name: 'study', loaded: true, level: 'step',
+      step: 'shared', parts: ['sglt1', 'nka'], part: 'nka', sharedCost: 3.874982 } })
+    const chips = bar.find('[data-testid="workflow-crumb-parts"]')
+    expect(chips.text()).toContain('parts')
+    expect(bar.find('[data-testid="workflow-crumb-part-nka"]').attributes('aria-selected')).toBe('true')
+    expect(bar.find('[data-testid="workflow-crumb-shared-cost"]').text()).toBe('shared fit cost 3.875')
+    await bar.find('[data-testid="workflow-crumb-part-nka"]').trigger('click')
+    expect(bar.emitted('part')).toBeUndefined()
+    await bar.find('[data-testid="workflow-crumb-part-sglt1"]').trigger('click')
+    expect(bar.emitted('part')).toEqual([['sglt1']])
+    // another step has no chips
+    const plain = mount(WorkflowBar, { props: { loaded: true, level: 'step', step: 'nka' } })
+    expect(plain.find('[data-testid="workflow-crumb-parts"]').exists()).toBe(false)
+  })
+
+  it('at the chart of a loaded workflow, "Step view" minimises it, and there is no way to close it', async () => {
     const bar = mount(WorkflowBar, { props: { name: 'study', loaded: true, level: 'chart' } })
-    const close = bar.find('[data-testid="workflow-close"]')
-    expect(close.text()).toBe('Close workflow')
-    expect(close.find('i.pi-times').exists()).toBe(true)
-    expect(bar.element.lastElementChild).toBe(close.element)
-    await close.trigger('click')
-    expect(bar.emitted('close')).toHaveLength(1)
+    const sv = bar.find('[data-testid="workflow-step-view"]')
+    expect(sv.attributes('title')).toContain('Minimise the chart')
+    expect(bar.find('[data-testid="workflow-exit"]').exists()).toBe(false)
+    expect(bar.text()).not.toContain('Exit')
+    await sv.trigger('click')
+    expect(bar.emitted('step-view')).toHaveLength(1)
   })
 
-  it('reads "[Editing] sglt1": the chip, then the step it changes', () => {
-    const bar = mount(WorkflowBar, { props: {
-      name: 'enterocyte', loaded: true, level: 'chart',
-      summary: { mode: 'edit', step: 'sglt1', text: 'Changing step sglt1 of enterocyte' },
-    } })
-    expect(bar.find('[data-testid="workflow-mode"]').text()).toBe('Editing')
-    expect(bar.find('[data-testid="workflow-mode-step"]').text()).toBe('sglt1')
-    // the root, the chip, its step and Close workflow: no model name, no step tabs
-    expect(bar.element.children).toHaveLength(4)
+  it('names no step to edit: the highlighted box on the chart does that', () => {
+    const bar = mount(WorkflowBar, { props: { name: 'enterocyte', loaded: true, level: 'chart' } })
+    expect(bar.find('[data-testid="workflow-mode"]').exists()).toBe(false)
+    expect(bar.find('[data-testid="workflow-mode-step"]').exists()).toBe(false)
+    // only the root and Step view
+    expect(bar.element.children).toHaveLength(1)
+    expect(bar.find('.wf-nav').element.children).toHaveLength(2)
     expect(bar.find('[data-testid="workflow-toggle"]').text()).toBe('Workflow: enterocyte')
   })
 
@@ -67,20 +99,9 @@ describe('WorkflowBar', () => {
     expect(bar.find('[data-testid="workflow-crumb-step"]').text()).toBe('calib-1')
     await root.trigger('click')
     expect(bar.emitted('back')).toHaveLength(1)
-    expect(bar.emitted('close')).toBeUndefined()
     await bar.find('[data-testid="workflow-step-details"]').trigger('click')
     expect(bar.emitted('details')).toHaveLength(1)
-    expect(bar.find('[data-testid="workflow-close"]').exists()).toBe(true)
-  })
-
-  it('says when the next run adds a step or starts a workflow', () => {
-    for (const [mode, words] of [['new_step', 'New step'], ['new_workflow', 'New workflow']]) {
-      const bar = mount(WorkflowBar, { props: { summary: { mode, step: null, text: '' } } })
-      expect(bar.find('[data-testid="workflow-mode"]').attributes('data-mode')).toBe(mode)
-      expect(bar.find('[data-testid="workflow-mode"]').text()).toBe(words)
-    }
-    // a new step put on the chart is named: "[New step] new-1"
-    const bar = mount(WorkflowBar, { props: { summary: { mode: 'new_step', step: 'new-1', text: '' } } })
-    expect(bar.find('[data-testid="workflow-mode-step"]').text()).toBe('new-1')
+    // inside a step the root link goes back; no Step view
+    expect(bar.find('[data-testid="workflow-step-view"]').exists()).toBe(false)
   })
 })

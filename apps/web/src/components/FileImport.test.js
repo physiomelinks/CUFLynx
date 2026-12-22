@@ -4,6 +4,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 vi.mock('../lib/api', () => ({
   uploadOmex: vi.fn(),
   uploadCellML: vi.fn(),
+  fetchModelFile: vi.fn(),
   uploadObsData: vi.fn(),
   uploadParamsForId: vi.fn(),
   getObsDataOptions: vi.fn(),
@@ -22,6 +23,7 @@ import FileImport from './FileImport.vue'
 import { PHLYNX_URL, phlynxOpenUrl } from '../lib/examples'
 import {
   uploadCellML,
+  fetchModelFile,
   uploadObsData,
   uploadParamsForId,
   fetchExampleModel,
@@ -47,11 +49,11 @@ const ButtonStub = {
     '<button :disabled="disabled" :title="title" v-bind="$attrs" @click="$emit(\'click\')">{{ label }}</button>',
 }
 const EditParamsStub = {
-  props: ['visible'],
+  props: ['visible', 'filePrefix'],
   template: '<div v-if="visible" data-testid="edit-dialog">open</div>',
 }
 const EditObsStub = {
-  props: ['visible'],
+  props: ['visible', 'filePrefix'],
   template: '<div v-if="visible" data-testid="edit-obs-dialog">open</div>',
 }
 // Exposes the visible state + a button to emit select-example, so the load flow
@@ -87,6 +89,9 @@ const stubs = {
   EditObsDataDialog: EditObsStub,
   StartDialog: StartDialogStub,
 }
+
+const modelBrowser = (wrapper) =>
+  wrapper.findAllComponents({ name: 'FileBrowserDialog' }).find((b) => b.props('mode') === 'any')
 
 // jsdom's File has no .text(); browsers do. Stub it for obs_data JSON reads.
 function jsonFile(name, text) {
@@ -141,13 +146,13 @@ describe('FileImport', () => {
     'a dropped study manifest opens its study (%s)',
     async (box) => {
       openStudyManifest.mockResolvedValue({ dir: '/abs/study', study_name: 'RAAS6' })
-      const wrapper = mount(FileImport, { global: { stubs } })
+      const wrapper = mount(FileImport, { props: { workingDir: '/w ' }, global: { stubs } })
       const text = '{"schema": 1, "study_dir": "/abs/study"}'
       await wrapper
         .find(`[data-testid="${box}"]`)
         .trigger('drop', { dataTransfer: { files: [jsonFile('RAAS6_cuflynx_study.json', text)] } })
       await flushPromises()
-      expect(openStudyManifest).toHaveBeenCalledWith(text, undefined)
+      expect(openStudyManifest).toHaveBeenCalledWith(text, undefined, '/w')
       expect(wrapper.emitted('update:workingDir')[0]).toEqual(['/abs/study'])
       expect(wrapper.emitted('load-working-dir')).toHaveLength(1)
       expect(uploadCellML).not.toHaveBeenCalled()
@@ -203,6 +208,21 @@ describe('FileImport', () => {
     await wrapper.setProps({ needsObsData: false })
     expect(wrapper.find('[data-testid="obs-drop"]').classes()).not.toContain('attention')
     expect(wrapper.find('[data-testid="obs-needed"]').exists()).toBe(false)
+  })
+
+  it("keeps showing the files cleared for a loading box's study until its own arrive", async () => {
+    const wrapper = mount(FileImport, {
+      props: { modelId: 'm1', loadedObsFilename: 'a_obs.json', loadedFilename: 'a_params.json' },
+      global: { stubs },
+    })
+    await wrapper.setProps({ loading: 'fit-b', loadedObsFilename: null, loadedFilename: null })
+    expect(wrapper.find('[data-testid="obs-loaded"]').text()).toBe('a_obs.json')
+    expect(wrapper.find('[data-testid="params-loaded"]').text()).toBe('a_params.json')
+    await wrapper.setProps({ loadedObsFilename: 'b_obs.json' })
+    expect(wrapper.find('[data-testid="obs-loaded"]').text()).toBe('b_obs.json')
+    // loaded with no params_for_id: the row says so once the load is over
+    await wrapper.setProps({ loading: '' })
+    expect(wrapper.find('[data-testid="params-loaded"]').exists()).toBe(false)
   })
 
   it("names the workflow box whose study is loading, its files dimmed until it arrives", async () => {
@@ -309,6 +329,118 @@ describe('FileImport', () => {
     expect(wrapper.emitted('model-loaded')[0][0].filename).toBe('3compartment.cellml')
   })
 
+  it('offers the folder and file pickers when a lone model is missing its sister files', async () => {
+    const message =
+      '3compartment.cellml imports 3compartment_modules.cellml, which were not picked with it.'
+    uploadCellML.mockRejectedValue({
+      response: {
+        status: 422,
+        data: { detail: { message, missing_imports: ['3compartment_modules.cellml'] } },
+      },
+    })
+    const wrapper = mount(FileImport, { global: { stubs }, attachTo: document.body })
+    const main = new File(['<model/>'], '3compartment.cellml', { type: 'application/xml' })
+    await wrapper.find('[data-testid="cellml-drop"]').trigger('drop', { dataTransfer: { files: [main] } })
+    await flushPromises()
+    const shown = wrapper.find('[data-testid="import-error"]')
+    expect(shown.text()).toBe(message)
+    // long file names break inside the message rather than running past it
+    expect(shown.classes()).toContain('import-error')
+    const fileClick = vi.spyOn(wrapper.find('[data-testid="cellml-drop"] input').element, 'click')
+    await wrapper.find('[data-testid="missing-sisters-folder"]').trigger('click')
+    expect(modelBrowser(wrapper).props('visible')).toBe(true)
+    await wrapper.find('[data-testid="missing-sisters-files"]').trigger('click')
+    expect(fileClick).toHaveBeenCalledOnce()
+  })
+
+  it('offers no pickers for an upload error that names no missing files', async () => {
+    uploadCellML.mockRejectedValue({ response: { status: 422, data: { detail: 'bad CellML' } } })
+    const wrapper = mount(FileImport, { global: { stubs } })
+    const file = new File(['<model/>'], 'm.cellml', { type: 'application/xml' })
+    await wrapper.find('[data-testid="cellml-drop"]').trigger('drop', { dataTransfer: { files: [file] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="import-error"]').text()).toBe('bad CellML')
+    expect(wrapper.find('[data-testid="missing-sisters"]').exists()).toBe(false)
+  })
+
+  it('sends a dropped folder whole, whatever its files, and loads it as an archive', async () => {
+    uploadCellML.mockResolvedValue({
+      model_id: 'abc',
+      name: 'decay',
+      model_filename: 'model.cellml',
+      obs_data: null,
+      params_for_id: null,
+    })
+    const wrapper = mount(FileImport, { global: { stubs } })
+    const entry = (fullPath) => ({
+      isFile: true,
+      isDirectory: false,
+      fullPath,
+      file: (ok) => ok(new File(['x'], fullPath.split('/').pop())),
+    })
+    const children = [
+      entry('/decay_study/model.cellml'),
+      entry('/decay_study/document.sedml'),
+      entry('/decay_study/units/ticks.cellml'),
+    ]
+    const folder = {
+      isFile: false,
+      isDirectory: true,
+      fullPath: '/decay_study',
+      createReader: () => ({ readEntries: (ok) => ok(children.splice(0)) }),
+    }
+    await wrapper.find('[data-testid="cellml-drop"]').trigger('drop', {
+      dataTransfer: { items: [{ webkitGetAsEntry: () => folder }], files: [] },
+    })
+    await flushPromises()
+    expect(uploadCellML).toHaveBeenCalledOnce()
+    // The .sedml is not refused: a folder is the server's to read.
+    expect(uploadCellML.mock.calls[0][0]).toHaveLength(3)
+    expect(wrapper.find('[data-testid="import-error"]').exists()).toBe(false)
+    expect(wrapper.emitted('model-loaded')[0][0].filename).toBe('model.cellml')
+    expect(wrapper.find('[data-testid="import-notice"]').text()).toContain('Loaded decay_study')
+  })
+
+  it('opens the model browser at the working dir from the button beside the CellML box', async () => {
+    const wrapper = mount(FileImport, { props: { workingDir: '/study' }, global: { stubs } })
+    expect(modelBrowser(wrapper).props('visible')).toBe(false)
+    await wrapper.find('[data-testid="cellml-folder-pick"]').trigger('click')
+    expect(modelBrowser(wrapper).props()).toMatchObject({ visible: true, startDir: '/study' })
+  })
+
+  it('loads a file picked in the model browser as a dropped one', async () => {
+    const file = new File(['<model/>'], 'm.cellml')
+    fetchModelFile.mockResolvedValue(file)
+    uploadCellML.mockResolvedValue({ model_id: 'abc', name: 'm' })
+    const wrapper = mount(FileImport, { props: { workingDir: '/study' }, global: { stubs } })
+    modelBrowser(wrapper).vm.$emit('select', '/study/m.cellml')
+    await flushPromises()
+    expect(fetchModelFile).toHaveBeenCalledWith('/study/m.cellml', false)
+    expect(uploadCellML).toHaveBeenCalledWith([file], '/study')
+    expect(wrapper.emitted('model-loaded')[0][0].filename).toBe('m.cellml')
+  })
+
+  it('loads a folder picked in the model browser as an archive', async () => {
+    const zip = new File(['zip'], 'decay_study.zip')
+    fetchModelFile.mockResolvedValue(zip)
+    uploadOmex.mockResolvedValue({ model_id: 'abc', name: 'decay', model_filename: 'model.cellml' })
+    const wrapper = mount(FileImport, { props: { workingDir: '/study' }, global: { stubs } })
+    modelBrowser(wrapper).vm.$emit('select-dir', '/study/decay_study')
+    await flushPromises()
+    expect(fetchModelFile).toHaveBeenCalledWith('/study/decay_study', true)
+    expect(uploadOmex).toHaveBeenCalledWith(zip, '/study')
+    expect(wrapper.emitted('model-loaded')[0][0].filename).toBe('model.cellml')
+    expect(wrapper.find('[data-testid="import-notice"]').text()).toContain('Loaded decay_study')
+  })
+
+  it('shows why a picked file or folder could not be read', async () => {
+    fetchModelFile.mockRejectedValue({ response: { data: { detail: '/big holds more than 512 MB.' } } })
+    const wrapper = mount(FileImport, { global: { stubs } })
+    modelBrowser(wrapper).vm.$emit('select-dir', '/big')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="import-error"]').text()).toContain('more than 512 MB')
+  })
+
   it('accepts an EasyML .model and shows what the reader had to decide', async () => {
     // An EasyML file leaves the membrane equation out -- openCARP's tissue
     // solver owns V -- so something was invented on the way in. That is not a
@@ -409,6 +541,30 @@ describe('FileImport', () => {
     })
   })
 
+  // A workflow tab is a new model that brings its own inputs: a file loaded on
+  // the previous model must not replace them, nor one already attached once.
+  it('attaches a loaded obs_data or params_for_id to no later model', async () => {
+    uploadObsData.mockResolvedValue({ model_id: 'abc', experiment_count: 1 })
+    uploadParamsForId.mockResolvedValue({ params: [] })
+    const wrapper = mount(FileImport, { global: { stubs } })
+    const queued = jsonFile('queued.json', '{"protocol_info":{}}')
+    await wrapper.find('[data-testid="obs-drop"]').trigger('drop', { dataTransfer: { files: [queued] } })
+    await wrapper.setProps({ modelId: 'abc' })
+    await flushPromises()
+    const obs = jsonFile('old.json', '{"protocol_info":{}}')
+    await wrapper.find('[data-testid="obs-drop"]').trigger('drop', { dataTransfer: { files: [obs] } })
+    const csv = new File(['vessel_name,param_name\n'], 'p.csv', { type: 'text/csv' })
+    await wrapper.find('[data-testid="params-drop"]').trigger('drop', { dataTransfer: { files: [csv] } })
+    await flushPromises()
+    expect(uploadObsData).toHaveBeenCalledTimes(2)
+    expect(uploadParamsForId).toHaveBeenCalledTimes(1)
+
+    await wrapper.setProps({ modelId: 'katp-tab' })
+    await flushPromises()
+    expect(uploadObsData).toHaveBeenCalledTimes(2)
+    expect(uploadParamsForId).toHaveBeenCalledTimes(1)
+  })
+
   it('test_params_dropped_before_model_is_queued_then_attached', async () => {
     uploadParamsForId.mockResolvedValue({ params: [{ name: 'p' }] })
     const wrapper = mount(FileImport, { global: { stubs } })
@@ -485,18 +641,18 @@ describe('FileImport', () => {
     expect(wrapper.find('[data-testid="edit-obs-dialog"]').exists()).toBe(true)
   })
 
-  // Issue #91: the box beside the CellML dropzone reads "Create" until a model
+  // Issue #91: the box beside the CellML dropzone reads "New" until a model
   // is loaded, then "Edit".
-  it('shows Create with no model and Edit with a model', async () => {
+  it('shows New with no model and Edit with a model', async () => {
     const wrapper = mount(FileImport, { global: { stubs } }) // no modelId
     const btn = wrapper.find('[data-testid="start-edit"]')
     expect(btn.exists()).toBe(true)
-    expect(btn.text()).toBe('Create')
+    expect(btn.text()).toBe('New')
     await wrapper.setProps({ modelId: 'abc' })
     expect(wrapper.find('[data-testid="start-edit"]').text()).toBe('Edit')
   })
 
-  it('Create opens the dialog, and picking the example loads the whole study', async () => {
+  it('New opens the dialog, and picking the example loads the whole study', async () => {
     // The example ships as a COMBINE archive, so one click brings the model,
     // its obs_data and its params_for_id (#180).
     const file = new File(['PK'], '3compartment.omex', { type: 'application/zip' })
@@ -940,6 +1096,13 @@ describe('FileImport drop feedback (#137)', () => {
       expect(zone(wrapper, 'obs-drop').text()).not.toContain('or click to browse')
     })
 
+    it("gives the edit dialogs the study's file_prefix to name a saved copy after (#595)", () => {
+      const wrapper = mountImport({ modelId: 'abc', modelName: 'CardiovascularSystem',
+        filePrefix: 'SN_Argus2026_flat' })
+      expect(wrapper.findComponent(EditObsStub).props('filePrefix')).toBe('SN_Argus2026_flat')
+      expect(wrapper.findComponent(EditParamsStub).props('filePrefix')).toBe('SN_Argus2026_flat')
+    })
+
     it('names the model for the CellML zone', () => {
       const wrapper = mountImport({ modelId: 'abc', modelName: '3compartment' })
       expect(wrapper.find('[data-testid="cellml-loaded"]').text()).toBe('3compartment')
@@ -1300,6 +1463,15 @@ describe('FileImport — working dir field', () => {
     const field = wrapper.findComponent('[data-testid="config-working-dir"]')
     field.vm.$emit('update:modelValue', '/studies/lung')
     expect(wrapper.emitted('update:workingDir')[0]).toEqual(['/studies/lung'])
+  })
+
+  it('browsing for a working dir starts in the one already set', () => {
+    const wrapper = mount(FileImport, {
+      props: { workingDir: '/studies/heart' }, global: { stubs },
+    })
+    const browser = wrapper.findAllComponents({ name: 'FileBrowserDialog' })
+      .find((c) => c.props('title') === 'Select a working dir')
+    expect(browser.props('startDir')).toBe('/studies/heart')
   })
 })
 

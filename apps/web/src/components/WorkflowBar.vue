@@ -2,15 +2,19 @@
 /**
  * The Workflow bar above the centre column, the header of the level the Workflow view is at.
  *
- * With a workflow loaded the column is always in it, so the bar is a breadcrumb, not a
- * toggle: "Workflow: name" (plain at the chart, a link back to it inside a step), then
- * "› calib-1" and its Details inside a step, and Close workflow at the right end, which
- * closes the workflow and returns to the plain study. With none loaded it is one entry,
- * "Workflows: open or start one", to the chart where one is opened or started, and from
- * there "Back to the study". Then what the next run does -- "[Editing] sglt1", or that it
- * adds a step, or starts a workflow.
+ * On the plain study it is one quiet button at the right end, "Workflows" (or "View workflow"
+ * with one loaded), to the chart where one is opened or started: someone not using workflows
+ * need not think about them. In the workflows the left is a breadcrumb -- "Workflows", or
+ * "Workflow: name" (plain at the chart, a link back to it inside a step), then "› calib-1" and
+ * its Details inside a step. It does not name the step the next run changes: the highlighted
+ * box on the chart already does, and inside a step a second name would contradict the crumb.
+ *
+ * At the chart, "Step view" beside the crumb minimises the chart into the step view: one step's
+ * Output plots, Progress and Analysis, with the mini map's dot for each step (App.vue picks the
+ * step). With no workflow loaded it goes back to the plain study. There is no way to close a
+ * workflow here: a new one starts from the chart's New workflow (Finbar, 2026-12-21).
  */
-const props = defineProps({
+defineProps({
   name: { type: String, default: '' },
   // Whether a workflow is loaded: then the column is always in it (`level` never null).
   loaded: { type: Boolean, default: false },
@@ -18,97 +22,90 @@ const props = defineProps({
   level: { type: String, default: null },
   // The step the view is inside (its plots, progress and analysis), or null: at the chart.
   step: { type: String, default: null },
-  // What the next run from the open panel is (lib/workflowTarget modeSummary):
-  // {mode: 'new_workflow' | 'new_step' | 'edit', step, text}.
-  summary: { type: Object, default: null },
+  // A shared fit step's parts (the models it fits together) and the one open: each is its
+  // own model, with the values the shared fit gave it.
+  parts: { type: Array, default: () => [] },
+  part: { type: String, default: null },
+  // The shared fit's best cost, for the part chips' words.
+  sharedCost: { type: Number, default: null },
 })
-// enter: with no workflow loaded, to the chart (open or start one); leave: from there back
-// to the study; back: from inside a step to the chart; details: the step's details
-// (WorkflowStepDetail); close: close the loaded workflow
-const emit = defineEmits(['enter', 'leave', 'back', 'details', 'close'])
+// enter: from the plain study to the chart (open or start one); step-view: from the chart to
+// the step view; back: from inside a step to the chart; details: the step's details
+// (WorkflowStepDetail); part: another part of the shared fit step open
+const emit = defineEmits(['enter', 'step-view', 'back', 'details', 'part'])
 
-// the chip says what the next run does; the step it changes follows it: "[Editing] sglt1"
-function chip(summary) {
-  if (!summary) return ''
-  if (summary.mode === 'edit') return 'Editing'
-  return summary.mode === 'new_step' ? 'New step' : 'New workflow'
-}
 </script>
 
 <template>
   <div class="workflow-bar" data-testid="workflow-bar">
-    <button
-      v-if="step"
-      class="wf-toggle wf-root-link"
-      type="button"
-      title="Back to the workflow's chart"
-      data-testid="workflow-toggle"
-      @click="emit('back')"
-    >
-      <i class="pi pi-sitemap" /> Workflow<template v-if="name">: {{ name }}</template>
-    </button>
-    <span
-      v-else-if="level"
-      class="wf-root"
-      aria-current="page"
-      data-testid="workflow-toggle"
-    >
-      <i class="pi pi-sitemap" /> {{ loaded ? 'Workflow' : 'Workflows' }}<template v-if="loaded && name">: {{ name }}</template>
-    </span>
-    <button
-      v-else
-      class="wf-toggle"
-      type="button"
-      title="The workflows of this working dir: open one, or start one"
-      data-testid="workflow-toggle"
-      @click="emit('enter')"
-    >
-      <i class="pi pi-sitemap" /> Workflows: open or start one
-    </button>
-    <template v-if="step">
-      <span class="wf-crumb-sep" aria-hidden="true">›</span>
-      <strong class="wf-crumb" data-testid="workflow-crumb-step">{{ step }}</strong>
+    <div v-if="level" class="wf-nav">
       <button
+        v-if="step"
+        class="wf-toggle wf-root-link"
+        type="button"
+        title="Back to the workflow's chart"
+        data-testid="workflow-toggle"
+        @click="emit('back')"
+      >
+        <i class="pi pi-sitemap" /> Workflow<template v-if="name">: {{ name }}</template>
+      </button>
+      <span v-else class="wf-root" aria-current="page" data-testid="workflow-toggle">
+        <i class="pi pi-sitemap" /> {{ loaded ? 'Workflow' : 'Workflows' }}<template v-if="loaded && name">: {{ name }}</template>
+      </span>
+      <button
+        v-if="!step"
         class="wf-details"
         type="button"
-        title="This step's details: its settings, inputs and result"
-        data-testid="workflow-step-details"
-        @click="emit('details')"
+        :title="loaded ? 'Minimise the chart: one step\'s Output plots, Progress and Analysis, a dot for each step'
+          : 'Back to the study'"
+        data-testid="workflow-step-view"
+        @click="emit('step-view')"
       >
-        <i class="pi pi-info-circle" /> Details
+        <i class="pi pi-window-minimize" /> Step view
       </button>
-    </template>
+      <template v-if="step">
+        <span class="wf-crumb-sep" aria-hidden="true">›</span>
+        <strong class="wf-crumb" data-testid="workflow-crumb-step">{{ step }}</strong>
+        <span v-if="parts.length" class="wf-parts" role="tablist" aria-label="The parts it fits together"
+              data-testid="workflow-crumb-parts">
+          <span class="wf-parts-label">parts</span>
+          <button
+            v-for="p in parts"
+            :key="p"
+            type="button"
+            role="tab"
+            class="wf-part"
+            :class="{ on: p === part }"
+            :aria-selected="p === part"
+            :title="`${p}'s model, data and outputs at the shared fit`"
+            :data-testid="`workflow-crumb-part-${p}`"
+            @click="p !== part && emit('part', p)"
+          >{{ p }}</button>
+          <span v-if="sharedCost != null" class="wf-parts-label" data-testid="workflow-crumb-shared-cost"
+                title="The cost the shared fit minimised: the mean over every part's observables">
+            shared fit cost {{ Number(sharedCost).toPrecision(4) }}</span>
+        </span>
+        <button
+          class="wf-details"
+          type="button"
+          title="This step's details: its settings, inputs and result"
+          data-testid="workflow-step-details"
+          @click="emit('details')"
+        >
+          <i class="pi pi-info-circle" /> Details
+        </button>
+      </template>
+    </div>
     <button
-      v-if="level && !loaded"
-      class="wf-details"
+      v-if="!level"
+      class="wf-details wf-door"
       type="button"
-      title="Leave the workflows for the study"
-      data-testid="workflow-leave"
-      @click="emit('leave')"
+      :title="loaded ? 'The study\'s workflow, which its runs are steps of: its chart and steps'
+        : 'Calibration workflows: open one, or start one'"
+      data-testid="workflow-enter"
+      @click="emit('enter')"
     >
-      <i class="pi pi-arrow-left" /> Back to the study
-    </button>
-    <span
-      v-if="props.summary"
-      class="wf-mode"
-      :title="props.summary.text"
-      data-testid="workflow-mode"
-      :data-mode="props.summary.mode"
-    >{{ chip(props.summary) }}</span>
-    <strong
-      v-if="props.summary?.step && props.summary.mode !== 'new_workflow'"
-      class="wf-step"
-      data-testid="workflow-mode-step"
-    >{{ props.summary.step }}</strong>
-    <button
-      v-if="loaded"
-      class="wf-details wf-close"
-      type="button"
-      title="Close this workflow and go back to the study"
-      data-testid="workflow-close"
-      @click="emit('close')"
-    >
-      <i class="pi pi-times" /> Close workflow
+      <i class="pi pi-sitemap" /> {{ loaded ? 'View workflow' : 'Workflows' }}
     </button>
   </div>
 </template>
@@ -118,10 +115,18 @@ function chip(summary) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.3rem 0.5rem;
+  gap: 0.4rem 0.75rem;
+  padding: 0.4rem 0.75rem;
   border-bottom: 1px solid var(--p-content-border-color, #444);
   font-size: 0.8rem;
+}
+/* where you are and what the next run does, on the left */
+.wf-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
 }
 .wf-toggle {
   display: inline-flex;
@@ -138,6 +143,18 @@ function chip(summary) {
   white-space: nowrap;
 }
 /* the root crumb inside a step: a link back to the chart */
+.wf-parts { display: inline-flex; align-items: center; gap: 0.25rem; }
+.wf-parts-label { color: var(--p-text-muted-color, #999); }
+.wf-part {
+  padding: 0.05rem 0.5rem;
+  border: 1px solid var(--p-content-border-color, #555);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.wf-part.on { border-color: var(--p-primary-color, #4f8cff); color: var(--p-primary-color, #4f8cff); font-weight: 600; }
 .wf-root-link {
   border-color: transparent;
   padding-left: 0;
@@ -159,7 +176,7 @@ function chip(summary) {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.1rem 0.45rem;
+  padding: 0.15rem 0.6rem;
   border: 1px solid var(--p-content-border-color, #555);
   border-radius: 4px;
   background: transparent;
@@ -168,18 +185,14 @@ function chip(summary) {
   cursor: pointer;
   white-space: nowrap;
 }
-.wf-close {
+/* the way in and the way out: one button at the right end, the same size in every state */
+.wf-door {
   margin-left: auto;
+  width: 8.5rem;
+  justify-content: center;
 }
 .wf-crumb-sep {
   opacity: 0.6;
-}
-.wf-mode {
-  padding: 0.1rem 0.5rem;
-  border-radius: 999px;
-  font-weight: 600;
-  white-space: nowrap;
-  background: color-mix(in srgb, var(--p-primary-color, #4f8cff) 28%, transparent);
 }
 .wf-model {
   opacity: 0.8;
