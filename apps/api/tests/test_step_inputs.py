@@ -177,7 +177,8 @@ def test_a_subset_uploaded_for_another_box_leaves_the_steps_file(tab):
     assert record.params_path == tab.file.parent / "mine_params_for_id.json"
 
 
-def test_a_direct_run_keeps_the_generated_model_with_its_results(tab, monkeypatch):
+@pytest.mark.integration
+def test_a_direct_run_keeps_the_generated_model_with_its_results(tab, monkeypatch, requires_simulation):
     import study_workflow
 
     monkeypatch.setattr(study_workflow, "enabled", lambda: False)
