@@ -497,8 +497,7 @@ def _modifier_affine(op: str, meta: dict, baselines: dict, inputs: dict | None,
         return {t: [b, 0.0] for t, b in baselines.items()}
     from ca_imports import ca_from  # noqa: PLC0415
 
-    get_modifier_funcs, probe_affine = ca_from(
-        "param_id.modifier_funcs", "get_modifier_funcs", "probe_affine")
+    probe_affine = ca_from("param_id.modifier_funcs", "probe_affine")
 
     def default(qname: str) -> float:
         value = value_of(qname)
@@ -508,7 +507,7 @@ def _modifier_affine(op: str, meta: dict, baselines: dict, inputs: dict | None,
 
     resolved = {name: [default(q) for q in names] if isinstance(names, list) else default(names)
                 for name, names in (inputs or {}).items()}
-    fn = get_modifier_funcs(user_funcs.external_path("modifier", funcs_dir))[op]
+    fn = user_funcs.modifier_funcs(user_funcs.external_path("modifier", funcs_dir))[op]
     return {t: list(probe_affine(fn, b, resolved, op)) for t, b in baselines.items()}
 
 
