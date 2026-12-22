@@ -125,16 +125,21 @@ def load_doc(data: bytes | str | dict, modifiers_path: str | None = None) -> dic
     resolve = _ca_doc_resolver()
     if resolve is not None and params:
         own = {}
+        unread = ""
         if modifiers_path:
-            from ca_imports import ca_from  # noqa: PLC0415
+            import user_funcs  # noqa: PLC0415
 
-            get_modifier_funcs = ca_from("param_id.modifier_funcs", "get_modifier_funcs")
-            own = {"modifier_funcs": get_modifier_funcs(modifiers_path)}
+            try:
+                own = {"modifier_funcs": user_funcs.modifier_funcs(modifiers_path)}
+            except Exception as exc:  # noqa: BLE001 - a user's file may raise anything
+                # Only a document that CA refuses without the file needs it.
+                unread = (f" The modifier functions in {modifiers_path} could not be read: "
+                          f"{type(exc).__name__}: {exc}")
         try:
             resolved = resolve({"version": version, "defaults": defaults, "params": params},
                                **own)
         except ValueError as exc:
-            raise ParamsJsonError(str(exc)) from exc
+            raise ParamsJsonError(f"{exc}{unread}") from exc
         return {"version": version, "defaults": defaults, "params": resolved}
 
     return {

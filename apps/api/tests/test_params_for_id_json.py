@@ -423,6 +423,47 @@ def test_a_users_own_modifier_is_read_from_the_working_dir(tmp_path):
     assert entry.initial_value == 0.0
 
 
+def _own_modifier(tmp_path, source):
+    import user_funcs
+
+    user_funcs.save_user_func("modifier", None, user_funcs._MODIFIER_TEMPLATES["basic"],
+                              base_dir=str(tmp_path))
+    path = Path(user_funcs.external_path("modifier", str(tmp_path)))
+    if source:
+        path.write_text(source)
+    return path, {"params": [{"name": "o", "modifies": ["a/C"], "modifier": "my_modifier",
+                              "min": -1.0, "max": 1.0}]}
+
+
+@pytest.mark.parametrize("doc", [
+    {"params": [{"name": "p", "targets": ["a/C"], "min": 0.0, "max": 9.0}]},
+    {"params": [{"name": "s", "modifies": ["a/C"], "modifier": "scale", "min": 0.5, "max": 2.0}]},
+])
+def test_a_broken_modifier_file_does_not_stop_a_document_that_needs_none(
+        tmp_path, requires_ca_resolver, doc):
+    _own_modifier(tmp_path, "def broken(:\n")
+    entry = parse_params_for_id(doc, {"a/C": 4.0}, funcs_dir=str(tmp_path))[0]
+    assert entry.qname == "a/C"
+    assert entry.warning is None
+
+
+def test_a_document_that_needs_a_broken_modifier_file_is_refused_naming_it(
+        tmp_path, requires_ca_resolver):
+    path, doc = _own_modifier(tmp_path, "def broken(:\n")
+    with pytest.raises(ParamsForIdError, match="SyntaxError") as err:
+        parse_params_for_id(doc, {"a/C": 4.0}, funcs_dir=str(tmp_path))
+    assert str(path) in str(err.value)
+    assert "my_modifier" in str(err.value)
+
+
+def test_a_modifier_file_edited_in_place_is_read_again(tmp_path, requires_ca_resolver):
+    path, doc = _own_modifier(tmp_path, None)
+    values = {"a/C": 4.0}
+    assert parse_params_for_id(doc, values, funcs_dir=str(tmp_path))[0].affine == {"a/C": [1.0, 4.0]}
+    path.write_text(path.read_text().replace("baseline + theta", "baseline + 2 * theta"))
+    assert parse_params_for_id(doc, values, funcs_dir=str(tmp_path))[0].affine == {"a/C": [2.0, 4.0]}
+
+
 def test_modifier_baselines_keep_file_order():
     """baselines[i] pairs with modifies[i]; reordering would scale the wrong
     parameter by the wrong default."""

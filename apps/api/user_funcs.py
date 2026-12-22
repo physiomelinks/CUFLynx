@@ -566,6 +566,19 @@ def external_path(kind: str, base_dir: str | FuncPaths | None = None) -> str | N
     return str(path) if path.is_file() else None
 
 
+def modifier_funcs(path: str | None) -> dict:
+    """CA's modifier functions with those of the user's file at ``path``, as the file is
+    now: CA keeps the first read of a path for the life of the process, and a file can be
+    edited in place (by hand, or in a working dir that keeps one copy of each input)."""
+    from ca_imports import ca_import  # noqa: PLC0415
+
+    module = ca_import("param_id.modifier_funcs")
+    cached = getattr(module, "_external_funcs_cached", None)
+    if hasattr(cached, "cache_clear"):
+        cached.cache_clear()
+    return module.get_modifier_funcs(path)
+
+
 def external_paths(base_dir: str | None = None, *, include_modules: bool = True) -> dict:
     """``{ca_config_key: path}`` for every kind whose file exists — splat into a
     run config so CA loads the user funcs (``operation_funcs_external_path`` /
