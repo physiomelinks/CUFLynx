@@ -773,7 +773,7 @@ def test_a_completed_workflow_sends_its_target_back_with_the_merged_values(
 
 
 def test_a_sent_system_never_carries_use_builtin_modules():
-    """libcuflynx 0.8.1 drops built-in modules and the key (Q-0397): a workflow written for an
+    """libcuflynx 0.9.0 drops built-in modules and the key (Q-0397): a workflow written for an
     older CA sends only its module sources, so CA reads the study without refusing it."""
     from workflow_manager import sent_system
 
