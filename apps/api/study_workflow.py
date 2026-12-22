@@ -667,11 +667,12 @@ RUN_SETTINGS = ("model_type", "solver", "solver_info", "dt", "pre_time", "sim_ti
                 "emulator_settings")
 
 
-def kept_settings(old: dict, new: dict, cleared=()) -> dict:
+def kept_settings(old: dict, new: dict, sent=()) -> dict:
     """``new``, a changed step's settings as the run gives them, with those of ``old`` it does
     not give: the options of the same method (an optimiser's ``cost_type`` and ``seed``, which
     the panel does not show) and any other key but the run's own (:data:`RUN_SETTINGS`, its
-    funcs files, the ``debug_`` copies). ``cleared``: options the user emptied."""
+    funcs files, the ``debug_`` copies). ``sent``: the options the panel sent, which it decides
+    even where the run writes none (one emptied, or a box unticked)."""
     out = dict(new)
     for key, value in old.items():
         if key == "solver_info" or key.startswith("debug_"):
@@ -680,8 +681,8 @@ def kept_settings(old: dict, new: dict, cleared=()) -> dict:
         if isinstance(value, dict) and isinstance(given, dict):
             if value.get("method") == given.get("method"):
                 out[key] = {**{k: copy.deepcopy(v) for k, v in value.items()
-                               if k not in cleared}, **given}
-        elif key not in new and key not in RUN_SETTINGS \
+                               if k not in sent}, **given}
+        elif key not in new and key not in sent and key not in RUN_SETTINGS \
                 and not key.endswith("_funcs_external_path"):
             out[key] = copy.deepcopy(value)
     for key in new:
@@ -830,10 +831,17 @@ class Plan:
     POINT_KEYS = ("start_from", "result_from")
 
     #: Set when the run names the step it changes (``workflow_target`` mode ``edit``), whose
-    #: panel was filled from it: the step keeps the settings the run does not give, except the
-    #: options in ``cleared`` (sent empty).
+    #: panel was filled from it: the step keeps the settings the panel did not send (``sent``
+    #: names those it did).
     keep_settings: bool = False
-    cleared: frozenset | set = frozenset()
+    sent: frozenset | set = frozenset()
+
+    def own_options(self, block: str, method: str, keys) -> dict:
+        """Those of ``keys`` the changed step's own options ``block`` sets, for a run whose
+        panel does not show them; none for another method, or when :attr:`keep_settings` is off."""
+        step = (self.before.get(self.edit) or {}) if self.keep_settings else {}
+        own = (step.get("settings") or {}).get(block) or {}
+        return {k: own[k] for k in keys if k in own} if own.get("method") == method else {}
 
     def _keep_drawn(self, path: str) -> None:
         """The changed step keeps the arrows drawn to it in the Workflow view, a prior's
@@ -863,7 +871,7 @@ class Plan:
                 changed = True
         if self.keep_settings:
             settings = kept_settings(old.get("settings") or {}, step.get("settings") or {},
-                                     self.cleared)
+                                     self.sent)
             if settings != (step.get("settings") or {}):
                 step["settings"] = settings
                 changed = True

@@ -4935,7 +4935,7 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
     plan.configure_only = _configuring(config)
     if edit and wanted.get("mode") == "edit":
         plan.keep_settings = True
-        plan.cleared = {k for k, v in (config.get("settings") or {}).items() if v is None}
+        plan.sent = set(config.get("settings") or {})
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:
@@ -5436,6 +5436,8 @@ def _study_uq(record, config: dict, configured: str) -> list:
         qnames = [q for e in _study_entries(record) for q in e.qnames]
         # MCMC and Laplace take ln L = -cost: the obs_data with an MLE cost on every item,
         # stored as an input of its own (as the direct runner stores it)
+        settings = {**plan.own_options("UQ_options", method, ("cost_type", "cost_convergence")),
+                    **settings}
         cost_type = settings.get("cost_type", "gaussian_MLE")
         obs = _mle_obs_path(config, cost_type)
         own = plan.main_id(study_workflow.LABELS["profile"] if profile

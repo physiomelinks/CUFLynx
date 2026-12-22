@@ -312,6 +312,66 @@ def test_a_run_of_an_open_step_keeps_the_settings_its_panel_does_not_show(
     assert now["debug_optimiser_options"] == now["optimiser_options"]
 
 
+@pytest.mark.parametrize("kind, block, settings", [
+    ("sensitivity", "sa_options", {"method": "sobol", "num_samples": 8}),
+    ("sensitivity", "sa_options", {"method": "local", "nominal": "model", "rel_step": 0.01}),
+    ("emulator", "emulator_settings", {}),
+])
+def test_a_box_unticked_in_an_open_step_is_turned_off(client, fake_runs, tmp_path, kind, block,
+                                                      settings):
+    """The runners write ``include_prediction_items`` only when it is on: off, the step's own
+    must not be kept in its place, while an option the panel does not show is."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    _new_workflow(client, model_id, work)
+    assert _configure(client, kind, model_id, work, _box(_draft(client)),
+                      include_prediction_items=True, **settings).status_code == 200
+    (step,) = _steps(work)
+    path = work / "workflow" / "study" / "calibration_workflow.json"
+    raw = json.loads(path.read_text())
+    raw["steps"][0]["settings"][block]["own"] = 3
+    path.write_text(json.dumps(raw))
+    assert _steps(work)[step]["settings"][block]["include_prediction_items"] is True
+
+    r = _configure(client, kind, model_id, work,
+                   {"mode": "edit", "step": step, "workflow": str(path)},
+                   include_prediction_items=False, **settings)
+    assert r.status_code == 200, r.text
+    now = _steps(work)[step]["settings"][block]
+    assert "include_prediction_items" not in now
+    assert now["own"] == 3
+
+
+def test_a_uq_step_keeps_its_own_cost(client, fake_runs, tmp_path):
+    """The UQ panel does not show the cost, which decides the likelihood sampled: the step's
+    own stays, in its options and on the obs_data it is given."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    _new_workflow(client, model_id, work)
+    assert _configure(client, "calibration", model_id, work, _box(_draft(client)),
+                      **CALIBRATION).status_code == 200
+    box = _draft(client)
+    _link(client, "calibration-1", box, "result_from")
+    assert _configure(client, "uq", model_id, work, _box(box), method="mcmc",
+                      num_steps=10).status_code == 200
+    path = work / "workflow" / "study" / "calibration_workflow.json"
+    raw = json.loads(path.read_text())
+    uq = next(s for s in raw["steps"] if s.get("kind") == "uq")
+    uq["settings"]["UQ_options"].update(cost_type="gaussian_MLE_robust", cost_convergence=0.01)
+    path.write_text(json.dumps(raw))
+
+    r = _configure(client, "uq", model_id, work,
+                   {"mode": "edit", "step": uq["id"], "workflow": str(path)},
+                   method="mcmc", num_steps=20)
+    assert r.status_code == 200, r.text
+    now = _steps(work)[uq["id"]]
+    options = now["settings"]["UQ_options"]
+    assert (options["num_steps"], options["cost_type"], options["cost_convergence"]) == (
+        20, "gaussian_MLE_robust", 0.01)
+    obs = json.loads((path.parent / now["obs_data"]).read_text())
+    assert {i["cost_type"] for i in obs["data_items"]} == {"gaussian_MLE_robust"}
+
+
 def test_a_run_from_a_step_tab_solves_as_the_tab_does(client, fake_runs, tmp_path):
     """The tab is simulated with its step's dt and solver_info: so is its run."""
     work = tmp_path / "w"
