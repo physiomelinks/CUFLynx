@@ -853,6 +853,36 @@ class WorkflowManager:
                         work_dir=os.path.join(work_dir, "model"),
                         module_library_dirs=self.module_library_dirs)
 
+    def sent_parameters(self, returned: dict[str, bytes] | None, work_dir: str,
+                        ) -> dict[str, list[str]]:
+        """The target's parameters as PhLynx is given them (``workflow_origin.parameter_values``):
+        those of the ``returned`` files (:meth:`calibrated_target`), which hold every one, else
+        the target's own completed with its modules' defaults, as PhLynx completes them (its
+        own alone when it leaves a parameter without a value). {} for a target that is not a
+        module array and its parameters."""
+        from workflow_origin import parameter_values  # noqa: PLC0415
+
+        target = self._read_raw().get("target")
+        own = target.get("parameters") if isinstance(target, dict) else None
+        if not isinstance(own, str):
+            return {}
+        try:
+            if returned:
+                name = list(returned)[1]   # calibrated_target's order
+                os.makedirs(work_dir, exist_ok=True)
+                path = os.path.join(work_dir, name)
+                with open(path, "wb") as fh:
+                    fh.write(returned[name])
+                return parameter_values(path)
+            values = parameter_values(self._resolve(own))
+        except (OSError, ValueError):
+            return {}
+        try:
+            generated = self.target_model(work_dir).get("parameters_path")
+            return {**(parameter_values(generated) if generated else {}), **values}
+        except (OSError, ValueError):   # a WorkflowError is a ValueError
+            return values
+
     def target_modules(self) -> list[dict]:
         """Each module version the open workflow's module-array target uses, once for each
         parameterisation it has (its default first), as the model of a step that analyses it

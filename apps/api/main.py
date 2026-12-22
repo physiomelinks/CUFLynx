@@ -2391,11 +2391,11 @@ def phlynx_send(req: PhlynxSendRequest):
     workflow_values = None
     if workflow.loaded and _workflow_view_models.get(req.model_id) == workflow.path:
         workflow_files = _packed_workflow()
-        # where it came from, so the study returning from PhLynx can update it (#640)
-        study["workflow_origin"] = workflow_origin.record(workflow.path, workflow_files)
         # A completed workflow also sends back its target with the merged values and the
         # chosen ones over them, for PhLynx to open (Q-0263); otherwise the response says why not.
         returned, workflow_values = _calibrated_target(values)
+        # where it came from, so the study returning from PhLynx can update it (#640)
+        study["workflow_origin"] = _workflow_origin(workflow_files, returned)
         if returned:
             study["system"] = _sent_system(returned, workflow_files)
             # CA's generator reads <file_prefix>_module_array.*, so the study that
@@ -2471,6 +2471,18 @@ def _calibrated_target(values: dict[str, float] | None = None,
     return files, said
 
 
+def _workflow_origin(workflow_files: dict[str, bytes],
+                     returned: dict[str, bytes] | None = None) -> dict:
+    """The record of the open workflow a send carries (``workflow_origin.record``), with the
+    parameter values PhLynx opens the study at: those of ``returned``, else the target's own."""
+    work_dir = UPLOAD_DIR / "workflow_values" / uuid.uuid4().hex
+    try:
+        return workflow_origin.record(workflow.path, workflow_files,
+                                      workflow.sent_parameters(returned, str(work_dir)))
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
 def _sent_system(returned: dict[str, bytes], workflow_files: dict[str, bytes]) -> dict:
     """The study manifest's ``system`` naming the sent target's module array and parameters
     file, the files its flat CellML was generated from. PhLynx opens the study at these
@@ -2543,7 +2555,7 @@ def workflow_export(output_dir: str = "") -> Response:
             or "workflow"
         funcs, study = _study_for_archive(name, output_dir)
         workflow_files = _packed_workflow()
-        study["workflow_origin"] = workflow_origin.record(workflow.path, workflow_files)
+        study["workflow_origin"] = _workflow_origin(workflow_files)
         blob, _report = omex_export.build_archive(
             cellml_text=cellml, values={}, model_name=f"{name}.cellml", study=study,
             funcs=funcs, workflow_files=workflow_files)

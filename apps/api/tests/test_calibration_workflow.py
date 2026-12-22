@@ -2013,3 +2013,119 @@ def test_a_library_module_steps_inputs_name_its_constants_as_ca_does(tmp_path):
     # the study's own files are left as they were
     assert "parameters/alpha_mod" in params.read_text()
     assert wm.module_step_inputs(None, "None", str(tmp_path / "x")) == (None, "None")
+
+
+def _scaled_study(client, tmp_path):
+    """CA's chain target with one set step scaling the model's own ``C/k`` by 5, whose
+    parameters file leaves ``C/q`` to its module, loaded in its working dir:
+    ``(working dir, parameters file)``."""
+    build, _constants = _selection_ca()
+    work = tmp_path / "work"
+    paths = build(str(work / "library"))
+    arrays = Path(paths["arrays"])
+    params = arrays / "chain_parameters.json"
+    doc = json.loads(params.read_text())
+    del doc["C"]["q"]
+    params.write_text(json.dumps(doc))
+    path = arrays / "scaled_workflow.json"
+    path.write_text(json.dumps({
+        "schema_version": 1, "workflow_name": "scaled", "module_library_dirs": [paths["modules"]],
+        "target": {"module_array": "chain_module_array.json", "parameters": params.name},
+        "steps": [{"id": "scale-k", "kind": "set", "set": [
+            {"parameter": "C/k", "scale": 5, "of": "inherited", "reason": "five of them"}]}]}))
+    assert client.post("/api/config", json={"python_path": sys.executable}).status_code == 200
+    r = client.post("/api/workflow/load",
+                    json={"path": str(path), "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    return work, params
+
+
+def _returned_by_phlynx(omex, edits=None):
+    """The archive ``omex`` as PhLynx returns it: the parameters it opened the study at, every
+    one written into the packed workflow's target file, with ``edits`` (``{(instance,
+    variable): value}``) made there."""
+    with zipfile.ZipFile(io.BytesIO(omex)) as zf:
+        members = {n: zf.read(n) for n in zf.namelist()}
+    manifest = json.loads(next(b for n, b in members.items()
+                               if n.endswith("_cuflynx_study.json")))
+    target = json.loads(members["workflow/calibration_workflow.json"])["target"]
+    packed = f"workflow/{target['parameters']}"
+    doc = json.loads(members[(manifest.get("system") or {}).get("parameters", packed)])
+    # an instance's variable the file has no value for, at its module's default
+    for place, (value, units, reference) in manifest["workflow_origin"].get("parameters", {}).items():
+        instance, variable = place.rsplit("/", 1)
+        doc.setdefault(instance, {}).setdefault(
+            variable, {"value": float(value), "units": units, "data_reference": reference})
+    for (instance, variable), value in (edits or {}).items():
+        doc[instance][variable]["value"] = value
+    members[packed] = json.dumps(doc).encode()
+    return _archive(members)
+
+
+def _import(client, omex, work):
+    r = client.post("/api/omex/upload", params={"working_dir": str(work)},
+                    files={"file": ("back.omex", omex, "application/zip")})
+    assert r.status_code == 200, r.text
+    return r.json()["calibration_workflow"]
+
+
+@pytest.mark.slow
+def test_a_scaled_value_is_not_scaled_again_after_phlynx(client, requires_simulation, tmp_path):
+    """#708: PhLynx returns the values the workflow's steps set. Update it brings back only
+    those changed in PhLynx, so a step scaling the inherited value gives what it gave."""
+    work, params = _scaled_study(client, tmp_path)
+
+    def scaled_k():
+        _calibrate(client)
+        target = client.post("/api/workflow/view", json={"view": "target"})
+        assert target.status_code == 200, target.text
+        return target.json()["model_id"], {
+            c["model_name"]: c["value"] for c in target.json()["workflow_view"]["calibrated"]}["k_C"]
+
+    start = params.read_bytes()
+    model_id, first = scaled_k()
+    assert first == pytest.approx(5.0)
+    sent = client.post("/api/phlynx/send", json={"model_id": model_id, "source": "as_imported"})
+    assert sent.status_code == 200, sent.text
+    omex = base64.b64decode(sent.json()["base64"])
+
+    offered = _import(client, _returned_by_phlynx(omex), work)
+    assert offered["origin"]["changed"] is False
+    update = {"archive_workflow": offered["path"], "working_dir": str(work)}
+    assert client.post("/api/workflow/update_from_archive", json=update).json()["written"] == []
+    assert params.read_bytes() == start
+    assert scaled_k()[1] == pytest.approx(first)
+
+    # a value changed in PhLynx is brought back, alone
+    offered = _import(client, _returned_by_phlynx(omex, {("A", "p"): 2.5}), work)
+    assert offered["origin"]["changed"] is True
+    update["archive_workflow"] = offered["path"]
+    assert client.post("/api/workflow/update_from_archive",
+                       json=update).json()["written"] == [str(params)]
+    after = {n: float(r["value"]) for n, r in _rows(params).items()}
+    assert after == {"A/p": 2.5, "C/k": 1.0}
+    assert scaled_k()[1] == pytest.approx(first)
+
+    # one changed there that a step scales is named, not written: the step would scale it again
+    offered = _import(client, _returned_by_phlynx(omex, {("A", "p"): 2.5, ("C", "k"): 6}), work)
+    assert offered["origin"]["changed"] is False
+    (held,) = offered["origin"]["held"]
+    assert (held["name"], float(held["value"]), held["steps"]) == ("C/k", 6.0, ["scale-k"])
+    assert {n: float(r["value"]) for n, r in _rows(params).items()} == after
+
+
+@pytest.mark.slow
+def test_an_exported_workflow_records_the_defaults_phlynx_fills_in(
+        client, requires_simulation, tmp_path):
+    """With no values from a run, PhLynx opens the target's own, completed with its modules'
+    defaults: returned unedited, they are not written into the parameters file."""
+    work, params = _scaled_study(client, tmp_path)
+    start = params.read_bytes()
+    r = client.get("/api/workflow/export.omex", params={"output_dir": str(work)})
+    assert r.status_code == 200, r.text
+    back = _returned_by_phlynx(r.content)
+    with zipfile.ZipFile(io.BytesIO(back)) as zf:
+        assert "q" in json.loads(zf.read("workflow/" + json.loads(zf.read(
+            "workflow/calibration_workflow.json"))["target"]["parameters"]))["C"]
+    assert _import(client, back, work)["origin"]["changed"] is False
+    assert params.read_bytes() == start

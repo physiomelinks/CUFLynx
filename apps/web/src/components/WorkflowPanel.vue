@@ -40,7 +40,7 @@ const props = defineProps({
   // even with no workflow open, so the first box can be put on it before any run.
   blank: { type: Boolean, default: false },
   offered: { type: Object, default: null },
-  // What updating the workflow from an archive did ({written, added, conflicts, backup}).
+  // What updating the workflow from an archive did ({written, added, held, conflicts, backup}).
   updated: { type: Object, default: null },
   // A step's parameters nothing gives a value ({step_id, names}), for its protocol to set.
   unset: { type: Object, default: null },
@@ -86,6 +86,10 @@ const loaded = computed(() => !!props.described?.loaded)
 // An archive's workflow (#636), offered whether or not another is open, until it is the open one.
 const showOffer = computed(() => !!props.offered && props.described?.path !== props.offered.path)
 const baseName = (path) => path.split(/[\\/]/).pop()
+// The values changed in PhLynx that a step gives, which an update does not write.
+const heldLine = (held) =>
+  held.map((h) => `${h.name} = ${h.value}${h.units ? ` ${h.units}` : ''} (${h.steps.join(', ')})`)
+    .join('; ')
 const updatedLine = computed(() => {
   const u = props.updated
   if (!u) return ''
@@ -488,7 +492,13 @@ const progressText = computed(() => {
         (<code :title="offered.origin.path">{{ offered.origin.name }}</code>)<template
           v-if="offered.origin.changed">, changed in PhLynx.
           Updating it writes those changes into it, keeping its steps and a backup of each
-          file it replaces.</template><template v-else>, with nothing changed since it was sent.</template>
+          file it replaces.</template><template
+          v-else-if="!offered.origin.held?.length">, with nothing changed since it was sent.</template><template
+          v-else>.</template>
+        <span v-if="offered.origin.held?.length" data-testid="workflow-offered-held">
+          Changed in PhLynx, but a step gives the value, so it is not written:
+          {{ heldLine(offered.origin.held) }}. Change it in that step.
+        </span>
         <Button
           v-if="offered.origin.changed"
           label="Update it"
@@ -525,8 +535,12 @@ const progressText = computed(() => {
     >
       Updated from PhLynx's archive: {{ updatedLine }}
       <template v-if="updated.backup">The files it replaced are kept in <code>{{ updated.backup }}</code>.</template>
+      <span v-if="updated.held?.length" data-testid="workflow-updated-held">
+        Changed in PhLynx, but a step gives the value, so it was not written:
+        {{ heldLine(updated.held) }}. Change it in that step.
+      </span>
       <template v-if="updated.conflicts.length">
-        Also changed here since it was sent, and replaced:
+        Also changed here since it was sent, and updated:
         <code>{{ updated.conflicts.map(baseName).join(', ') }}</code>.
       </template>
     </Message>
