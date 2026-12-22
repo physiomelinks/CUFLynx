@@ -5923,10 +5923,11 @@ def _drop_superseded(keep: str) -> None:
 
 
 def _input_stats(view: str) -> tuple:
-    """When the obs_data and params_for_id a tab's step names were last written; empty for
-    the target and a library module, which name none."""
+    """When the obs_data and params_for_id a tab shows were last written: the step's own, or
+    every step's for the target, whose tab has those of a step CA picks; empty for a library
+    module, which names none."""
     try:
-        paths = workflow.step_input_paths(view).values()
+        paths = workflow.input_paths(view)
     except workflow_manager.WorkflowError:
         return ()
     stats = []
@@ -5940,9 +5941,9 @@ def _input_stats(view: str) -> tuple:
 
 
 def _view_key(req) -> tuple | None:
-    """What a tab's study depends on: the workflow file, the step's own inputs, every step's result in its run
-    directory (a run, a rerun or a deletion changes them), the CA dir, the tab, whether
-    its inputs come with it and whose they are. A workflow never run has no run directory yet: no results.
+    """What a tab's study depends on: the workflow file, the inputs the tab shows, every step's
+    result in its run directory (a run, a rerun or a deletion changes them), the CA dir, the
+    tab, whether its inputs come with it and whose they are. A workflow never run has no run directory yet: no results.
     None when no workflow is open. (The working dir matters only to an external model's
     tab, which is not kept.)"""
     out = workflow.output_dir

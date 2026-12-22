@@ -969,6 +969,13 @@ class WorkflowManager:
                 if isinstance(step.get(role), str) and step[role] else None
                 for role in STEP_INPUTS}
 
+    def input_paths(self, view: str) -> list:
+        """The obs_data and params_for_id files a tab may show (None for one a step names none
+        of): the step's, or every step's for the target, which shows those of a step on it."""
+        steps = ([s["id"] for s in self._read_raw().get("steps") or [] if s.get("id")]
+                 if view == "target" else [view])
+        return [path for step in steps for path in self.step_input_paths(step).values()]
+
     def step_settings(self, view: str) -> dict:
         """The settings a tab's runs use: the workflow's with the step's on top, one level
         of dict merge (CA's ``step_settings``), and a shared fit part's (``step/part``) over its

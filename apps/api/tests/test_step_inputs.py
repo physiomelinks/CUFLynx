@@ -151,6 +151,20 @@ def test_the_targets_tab_has_the_files_of_the_step_on_it(tab):
     assert record.obs_path == tab.file.parent / "mine_obs_data.json"
 
 
+def test_the_targets_tab_opened_again_shows_an_edit_of_the_step_on_it(tab):
+    def value():
+        r = tab.client.post("/api/workflow/view", json={
+            "view": "target", "config_outputs_dir": str(tab.work)})
+        assert r.status_code == 200, r.text
+        return r.json()["obs_data"]["data_items"][0]["value"]
+
+    assert value() != 12.5
+    doc = tab.obs()  # the step's tab
+    doc["data_items"][0]["value"] = 12.5
+    tab.save_obs(doc)
+    assert value() == 12.5
+
+
 def test_a_subset_uploaded_for_another_box_leaves_the_steps_file(tab):
     import main
 
