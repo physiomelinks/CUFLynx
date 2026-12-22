@@ -266,13 +266,13 @@ def test_the_picker_route_refuses_a_file_with_no_solver_settings(client, blob):
 # ---------------------------------------------------------------------------
 def test_a_run_without_dt_gets_the_engines():
     engine.dt = 0.005
-    assert main._with_engine_dt({"DEBUG": True}) == {"DEBUG": True, "dt": 0.005}
-    assert main._with_engine_dt({"dt": None})["dt"] == 0.005
+    assert main._with_engine_dt({"DEBUG": True}, None) == {"DEBUG": True, "dt": 0.005}
+    assert main._with_engine_dt({"dt": None}, None)["dt"] == 0.005
 
 
 def test_an_explicit_dt_still_wins():
     engine.dt = 0.005
-    assert main._with_engine_dt({"dt": 0.02})["dt"] == 0.02
+    assert main._with_engine_dt({"dt": 0.02}, None)["dt"] == 0.02
 
 
 @pytest.mark.parametrize("route", ["calibration", "sensitivity", "uq"])
