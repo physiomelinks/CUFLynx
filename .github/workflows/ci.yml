@@ -89,8 +89,8 @@ jobs:
           # CUFLynx CI. It must never go back before the merge of circulatory_autogen#495
           # (the first CA carrying libcuflynx.parsers.MyokitParsers and .EasyMLParsers,
           # which this app delegates every .mmt and .model conversion to with no local
-          # fallback). During the 0.9.0 release prep this is the CA master
-          # commit to be tagged v0.9.0 (it is built on master, not devel).
+          # fallback). This is master at the libcuflynx v0.9.0 tag, the commit PyPI's
+          # 0.9.0 is built from.
           #
           # The `libcuflynx v<X.Y.Z>` marker is not decoration: it is the only
           # offline record of *which release* this SHA is, and
@@ -106,7 +106,7 @@ jobs:
           # `@devel` too. When libcuflynx is released, pin the release's merge commit
           # with a plain `v<X.Y.Z>` marker and drop those `@devel` installs, so the
           # integration tier resolves the release from PyPI.
-          ref: efb2e8cba38755ac93eab427c5ea9456488816fa  # libcuflynx v0.9.0+devel
+          ref: efb2e8cba38755ac93eab427c5ea9456488816fa  # libcuflynx v0.9.0
           path: circulatory_autogen
       - uses: actions/setup-python@v7
         with:
