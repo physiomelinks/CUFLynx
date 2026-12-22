@@ -15,6 +15,7 @@ vi.mock('../lib/api', () => ({
 }))
 
 import {
+  loadObsExtractConfig,
   getObsDataOptions,
   scanDatasets,
   startObsExtract,
@@ -238,6 +239,59 @@ describe('AddFromDatasetDialog', () => {
       { workingDir: '/out' },
     )
     expect(wrapper.find('[data-testid="obsx-saved"]').text()).toContain('/out/')
+  })
+
+  it('opens a saved config picked in Browse, and a folder picked there', async () => {
+    const wrapper = await scanned()
+    const saved = {
+      source: { root: '/data/Wistar' },
+      model_binding: { current_command_scale: 0.001 },
+      subprotocols: { 'Other|Currentsteps': { used: false, input: 'current', features: [] } },
+      datasets: [],
+    }
+    loadObsExtractConfig.mockResolvedValue({ config: saved, path: '/w/rat.json' })
+    const browser = wrapper.findComponent({ name: 'FileBrowserDialog' })
+    expect(browser.props('mode')).toBe('any')
+    browser.vm.$emit('select', '/w/rat.json')
+    await flushPromises()
+    expect(loadObsExtractConfig).toHaveBeenCalledWith('/w/rat.json')
+    expect(wrapper.find('[data-testid="obsx-current-scale"]').element.value).toBe('0.001')
+    browser.vm.$emit('select-dir', '/data/other')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="obsx-root"]').element.value).toBe('/data/other')
+  })
+
+  it('shows the current scale the extraction uses, and saves a changed one', async () => {
+    saveObsExtractConfig.mockResolvedValue({ path: '/out/c.json' })
+    const wrapper = await scanned()
+    const scale = wrapper.find('[data-testid="obsx-current-scale"]')
+    expect(scale.element.value).toBe('-0.001')
+    await scale.setValue('0.001')
+    await scale.trigger('change')
+    await wrapper.find('[data-testid="obsx-save-config"]').trigger('click')
+    await flushPromises()
+    expect(saveObsExtractConfig.mock.lastCall[0].model_binding.current_command_scale).toBe(0.001)
+    scale.element.value = '' // what a number field reads while only "-" is typed
+    await scale.trigger('input')
+    expect(scale.element.value).toBe('')
+    await scale.trigger('change')
+    expect(scale.element.value).toBe('-0.001')
+  })
+
+  it("sets one recording's role and sweeps apart from its group's", async () => {
+    saveObsExtractConfig.mockResolvedValue({ path: '/out/c.json' })
+    const wrapper = await openGroup()
+    const row = wrapper.find('[data-testid="obsx-dataset-row"]')
+    await row.find('[data-testid="obsx-dataset-role"]').setValue('validation')
+    await row.find('[data-testid="obsx-dataset-sweeps"]').setValue('1, 5, 13')
+    await wrapper.find('[data-testid="obsx-save-config"]').trigger('click')
+    await flushPromises()
+    const [first, second] = saveObsExtractConfig.mock.lastCall[0].datasets
+    expect([first.study_role, first.sweep_indices]).toEqual(['validation', [1, 5, 13]])
+    expect([second.study_role, second.sweep_indices]).toEqual([null, null])
+    await row.find('[data-testid="obsx-dataset-role"]').setValue('')
+    await row.find('[data-testid="obsx-dataset-sweeps"]').setValue('')
+    expect([first.study_role, first.sweep_indices]).toEqual([null, null])
   })
 
   it('shows the reason a save was refused', async () => {
