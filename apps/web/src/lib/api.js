@@ -380,14 +380,6 @@ export async function rejectInbox() {
 // *scripts* a navigation. pywebview's macOS backend forwards a new window only
 // for `WKNavigationTypeLinkActivated`, so a scripted `window.open` was silently
 // dropped and the packaged Mac app sent nothing (#340).
-// Whether `source: 'best_fit'` below has a calibration's best fit to send.
-export async function phlynxBestFitAvailable(modelId, workingDir = '') {
-  const { data } = await axios.get(url('/api/phlynx/best-fit'), {
-    params: { model_id: modelId, working_dir: workingDir },
-  })
-  return data.available
-}
-
 // `source` is 'current' | 'best_fit' | 'as_imported'.
 export async function sendToPhlynx(modelId, { source = 'current', values = {}, workingDir = '' } = {}) {
   const { data } = await axios.post(url('/api/phlynx/send'), {
@@ -397,6 +389,14 @@ export async function sendToPhlynx(modelId, { source = 'current', values = {}, w
     working_dir: workingDir,
   })
   return data
+}
+
+// Whether `source: 'best_fit'` above has a calibration's best fit to send.
+export async function phlynxBestFitAvailable(modelId, workingDir = '') {
+  const { data } = await axios.get(url('/api/phlynx/best-fit'), {
+    params: { model_id: modelId, working_dir: workingDir },
+  })
+  return data.available
 }
 
 export async function uploadObsData(modelId, obsData, save = null) {
