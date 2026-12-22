@@ -163,8 +163,18 @@ describe('EditObsDataDialog', () => {
     expect(document).toEqual(edited)
     expect(save.filename).toMatch(/^obs_\d{6}\.json$/)
     expect(save.workingDir).toBe('/out')
+    expect(save.forStep).toBe(true) // in a workflow step's tab, the step's own file
     expect(wrapper.emitted('saved')[0][0]).toMatchObject({ n_data_items: 1 })
     expect(wrapper.emitted('update:visible').at(-1)).toEqual([false])
+  })
+
+  it("names the step's own file when the server wrote that one (#695)", async () => {
+    uploadObsData.mockResolvedValueOnce({ n_data_items: 1, filename: 'kir_obs_data.json' })
+    const wrapper = mountDialog()
+    await flushPromises()
+    await saveButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('saved')[0][0].filename).toBe('kir_obs_data.json')
   })
 
   it("names a copy saved with no file loaded after the study's file_prefix, not the CellML model (#595)", async () => {

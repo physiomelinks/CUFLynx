@@ -102,6 +102,10 @@ the history)** under Working dir. Then git keeps the history instead of dated fo
 - a save in the obs_data or params_for_id editor drops its `_<yymmdd>` suffix, so
   it overwrites the input's one copy.
 
+A workflow step opened as the study uses the step's own obs_data and params_for_id, in any
+working dir. Saving either in its editor writes the file the step names, or gives the step a
+file of its own when other steps read that one, so `inputs/` holds no second copy of it.
+
 Commit after a run to keep that run's inputs. The setting is kept in
 `inputs/index.json`, so it applies to every study inside the working dir. Folders
 already dated stay as they are: delete them, or use **Prepare working dir for export**.

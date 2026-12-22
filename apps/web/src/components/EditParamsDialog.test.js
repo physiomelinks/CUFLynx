@@ -270,6 +270,7 @@ describe('EditParamsDialog', () => {
     const [fileArg, idArg, saveArg] = uploadParamsForId.mock.calls[0]
     expect(idArg).toBe('abc')
     expect(saveArg.workingDir).toBe('/tmp/study')
+    expect(saveArg.forStep).toBe(true) // in a workflow step's tab, the step's own file (#695)
     expect(saveArg.filename).toMatch(/^p_\d{6}\.json$/)
     expect(fileArg).toBeInstanceOf(File)
     expect(fileArg.name).toMatch(/^p_\d{6}\.json$/) // <stem>_<yymmdd>.json

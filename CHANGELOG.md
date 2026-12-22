@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A workflow step opened as the study uses the step's own obs_data and params_for_id: saving either in its editor changes the step's file (or gives the step one of its own when other steps read it), and no copy of them, nor of the model generated for the step, is added to `inputs/`. (#695)
+
 ## 0.8.0 (unreleased)
 
 Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).

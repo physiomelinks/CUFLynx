@@ -32,6 +32,13 @@ elsewhere. The old name, "Outputs directory", survives only in the aliases below
   `latest`. Something written by a converter or CA first (a conversion,
   PhLynx state, an unpacked workflow, the variable mapping) is written into a scratch folder
   and that folder or file stored.
+- **A workflow step's tab uses the step's own files** (`_ModelRecord.step_files`,
+  `main._open_on_step_files`): an editor's save (`for_step`) goes through
+  `workflow.write_step_input`, and `_bind_working_dir` stores neither those files nor the
+  model CA generated (`generated_model`; `_keep_generated_model` stores it for a run outside
+  the workflow). An upload without `for_step` is a file of the study's, never the step's. A
+  step shown a copy (vessel renamed `mod`, or protocol factors resolved) is written back
+  through `step_inputs.to_step`.
 - **Which version is current** is the record's (`working_model`, `obs_path`, `params_path`,
   the paths a run is given and the manifest records), or for a file kept per working dir
   (funcs, `user_model.py`, the variable mapping) `working_dir.latest` (libcuflynx's
