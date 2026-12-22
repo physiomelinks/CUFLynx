@@ -106,7 +106,7 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - The Surrogate tab has a Reduced-order model section, built and fitted through libcuflynx. (#415, #416)
 - The Analysis tab's error bars come from the error vectors libcuflynx writes, including for a stopped calibration. (#424)
 - Left-hand tabs show standard settings first and the rest under a collapsed Advanced settings section. (#419)
-- The analysis panels keep updating while the first result after a start is read. Before, that read could block them for tens of seconds on a fresh install. (#712)
+- The calibration and UQ panels keep updating while the first result after a start is read. Before, that read could block them for tens of seconds on a fresh install. (#712)
 
 ### Solvers and settings
 - `BE_batched_c` is offered, runs live, in protocols and in all analyses, and has its own step defaults. (#384)
