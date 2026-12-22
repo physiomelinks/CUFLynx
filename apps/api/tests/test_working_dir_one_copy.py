@@ -6,6 +6,8 @@ stand in for it and check what the app asks and answers.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 import working_dir
 
@@ -21,7 +23,7 @@ def ca(monkeypatch, tmp_path):
         (roots.add if on else roots.discard)(directory)
 
     def one_copy_root(directory):
-        return next((r for r in roots if directory == r or directory.startswith(r + "/")), None)
+        return next((r for r in roots if Path(directory).is_relative_to(r)), None)
 
     fakes = {"keep_one_copy": keep_one_copy, "one_copy_root": one_copy_root}
     monkeypatch.setattr(working_dir, "_ca", lambda name, needs=None: fakes[name])
