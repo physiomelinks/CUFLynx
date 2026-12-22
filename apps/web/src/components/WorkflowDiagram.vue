@@ -73,7 +73,7 @@ const props = defineProps({
   // Whether a step can be renamed (the right-click menu's Rename).
   canRename: { type: Boolean, default: false },
 })
-const emit = defineEmits(['select', 'open', 'pick', 'key', 'new-step-instead', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
+const emit = defineEmits(['select', 'open', 'pick', 'key', 'new-step-instead', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft', 'choose-step',
   'name-column', 'shift-columns',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
   'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction',
@@ -752,6 +752,7 @@ const drawOrder = computed(() => [...edges.value].sort((a, b) => Number(isLit(a)
 const draftHelp = 'A new step: click it, then run a panel (a calibration, an analysis, a ' +
   'surrogate) to make it a step of that kind, with the arrows drawn to it. Drag it to move ' +
   'it; drag from its handle to draw an arrow from it.'
+const placeholderHelp = computed(() => `Click to choose a step to add. ${nextRunWords.value}`)
 
 const modelName = computed(() =>
   cellmlFile(props.target) || externalFile(props.target) || modelLabel(props.target) || 'the model',
@@ -1025,7 +1026,10 @@ function onBoxClick(step) {
     justMoved = false
     return
   }
-  if (step.placeholder) return
+  if (step.placeholder) {
+    emit('choose-step')
+    return
+  }
   selectedArrow.value = null
   if (step.draft) {
     openBox(step)
@@ -1603,7 +1607,7 @@ onBeforeUnmount(closeMenu)
           failed: isFailed(b.step),
         }]"
         :style="boxStyle(b)"
-        :title="b.step.draft ? draftHelp : data(b.step)"
+        :title="b.step.placeholder ? placeholderHelp : b.step.draft ? draftHelp : data(b.step)"
         :data-node="b.step.id"
         :data-testid="`workflow-node-${b.step.id}`"
         @pointerdown="onBoxDown($event, b.step.id)"

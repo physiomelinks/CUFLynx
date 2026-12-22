@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useLate } from '../lib/late'
 import Button from 'primevue/button'
 import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
@@ -47,17 +48,22 @@ onBeforeUnmount(() => clearInterval(tick))
 const elapsedMs = computed(() =>
   props.startedAt == null ? 0 : Math.max(0, now.value - props.startedAt),
 )
+// A run too short for a loader leaves the last one's status in place.
+const late = useLate(() => props.status === 'running')
+let before = 'idle'
+watch(() => props.status, (_, was) => (before = was === 'ok' || was === 'cancelled' ? was : 'idle'), { flush: 'sync' })
+const shown = computed(() => (props.status === 'running' && !late.value ? before : props.status))
 const slow = computed(() => props.status === 'running' && elapsedMs.value >= SLOW_RUN_MS)
 </script>
 
 <template>
   <footer class="status-bar">
     <ProgressSpinner
-      v-if="status === 'running'"
+      v-if="shown === 'running'"
       style="width: 1rem; height: 1rem"
       stroke-width="6"
     />
-    <span v-if="status === 'running'" data-testid="status-running">
+    <span v-if="shown === 'running'" data-testid="status-running">
       Simulating…<span v-if="slow"> {{ Math.floor(elapsedMs / 1000) }} s</span>
     </span>
     <Button
@@ -69,13 +75,13 @@ const slow = computed(() => props.status === 'running' && elapsedMs.value >= SLO
       data-testid="status-cancel"
       @click="emit('cancel')"
     />
-    <span v-if="status === 'running' && cancelNote" class="idle" data-testid="status-cancel-note">
+    <span v-if="shown === 'running' && cancelNote" class="idle" data-testid="status-cancel-note">
       {{ cancelNote }}
     </span>
     <span v-else-if="activity" class="activity" data-testid="status-activity">
       <i class="pi pi-spin pi-spinner" aria-hidden="true" /> {{ activity }}
     </span>
-    <span v-else-if="status === 'ok'" class="ok">
+    <span v-else-if="shown === 'ok'" class="ok">
       Done<span v-if="lastRunMs != null"> in {{ Math.round(lastRunMs) }} ms</span>
     </span>
     <!--
@@ -84,7 +90,7 @@ const slow = computed(() => props.status === 'running' && elapsedMs.value >= SLO
       keeps those breaks instead of running them into one wall of text.
     -->
     <Message
-      v-else-if="status === 'error'"
+      v-else-if="shown === 'error'"
       severity="error"
       :closable="false"
       class="status-error"
@@ -92,11 +98,11 @@ const slow = computed(() => props.status === 'running' && elapsedMs.value >= SLO
     >
       {{ message }}
     </Message>
-    <span v-else-if="status === 'cancelled'" class="idle" data-testid="status-cancelled">
+    <span v-else-if="shown === 'cancelled'" class="idle" data-testid="status-cancelled">
       Cancelled. The plots show the last finished run.
     </span>
-    <span v-else-if="status !== 'running'" class="idle">Ready</span>
-    <span v-if="info && status !== 'error'" class="idle status-info" data-testid="status-info">
+    <span v-else-if="shown !== 'running'" class="idle">Ready</span>
+    <span v-if="info && shown !== 'error'" class="idle status-info" data-testid="status-info">
       {{ info }}
     </span>
     <Message

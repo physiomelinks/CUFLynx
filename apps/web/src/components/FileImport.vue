@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { useLate } from '../lib/late'
 import Message from 'primevue/message'
 import InputText from 'primevue/inputtext'
 import Button from 'primevue/button'
@@ -11,6 +12,7 @@ import StartDialog from './StartDialog.vue'
 import PrepareExportDialog from './PrepareExportDialog.vue'
 import {
   uploadCellML,
+  fetchModelFile,
   uploadObsData,
   uploadParamsForId,
   fetchExampleModel,
@@ -98,6 +100,7 @@ const startOpen = ref(false)
 const pendingZip = ref(null)
 const zipDest = ref('')
 const zipBusy = ref(false)
+const showZipBusy = useLate(zipBusy)
 // Set when the chosen folder already holds files: extracting there needs a second press.
 const zipOverwrite = ref('')
 const zipDestBrowserOpen = ref(false)
@@ -216,6 +219,7 @@ const SEND_SOURCES = [
 const sendOpen = ref(false)
 const sendSource = ref('current')
 const sending = ref(false)
+const showSending = useLate(sending)
 
 // A best fit is read from the working dir, so without one there is
 // nowhere to read it from. It can come from a *previous* session's run, which
@@ -442,6 +446,7 @@ async function adoptDerivedObs() {
 // the origin the archive came from rather than just asking "load this?".
 const pendingStudy = ref(null)
 const inboxBusy = ref(false)
+const showInboxBusy = useLate(inboxBusy)
 let inboxTimer = null
 
 // Polled because the frontend has no push channel and deliberately assumes no
@@ -500,8 +505,9 @@ onUnmounted(() => {
   if (inboxTimer) clearInterval(inboxTimer)
 })
 
-// The hidden folder picker (`webkitdirectory`) behind the CellML box's folder button.
-const folderInput = ref(null)
+// The in-app browser behind the CellML box's folder button, opened at the working dir
+// (a browser's own picker cannot be told where to start).
+const modelBrowserOpen = ref(false)
 // The CellML box's own file picker, opened again to pick a model with its sister files.
 const cellmlInput = ref(null)
 // A model picked without the files it imports: the server names them (#214). Shown
@@ -616,12 +622,12 @@ async function handleOmex(files) {
   return true
 }
 
-async function importOmexFile(omex) {
+async function importOmexFile(omex, label = omex.name) {
   error.value = ''
   warnings.value = []
   try {
     const data = await uploadOmex(omex, props.workingDir)
-    applyImportedStudy(data, omex.name)
+    applyImportedStudy(data, label)
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)
   }
@@ -785,6 +791,19 @@ async function onManifestPick(event) {
   await handleStudyManifest(files)
 }
 
+// A model picked in the in-app browser loads as if it were dropped; a folder as an archive.
+async function onModelPicked(path, isDir = false) {
+  error.value = ''
+  warnings.value = []
+  try {
+    const file = await fetchModelFile(path, isDir)
+    if (isDir) await importOmexFile(file, file.name.replace(/\.zip$/, ''))
+    else await onCellmlDrop({ target: { files: [file] } })
+  } catch (e) {
+    error.value = e?.response?.data?.detail || String(e)
+  }
+}
+
 async function onCellmlDrop(event) {
   event.preventDefault?.()
   // Claimed, so the page-wide handler in App.vue leaves it alone. An explicit
@@ -799,9 +818,9 @@ async function onCellmlDrop(event) {
   const files = await droppedFiles(event)
   resetPicker(event)
   if (!files.length) return
-  // A folder (dropped, or chosen with "Choose a folder") goes whole: the server reads it
-  // as an archive, so a modular model keeps its module and units files (#524), and an
-  // obs_data or params_for_id in it loads too.
+  // A dropped folder goes whole: the server reads it as an archive, so a modular model
+  // keeps its module and units files (#524), and an obs_data or params_for_id in it
+  // loads too.
   if (fromFolder(files)) {
     await uploadBundle(files, folderName(files) || relativePath(files[0]))
     return
@@ -952,7 +971,7 @@ async function onParamsDrop(event) {
       Imports
       <span
         v-if="loading"
-        class="import-loading"
+        class="import-loading late-loader"
         data-testid="import-loading"
         :title="`Loading ${loading}: its model, obs_data and params_for_id replace these when it arrives.`"
       ><i class="pi pi-spin pi-spinner" /> Loading {{ loading }}…</span>
@@ -992,17 +1011,9 @@ async function onParamsDrop(event) {
         size="small"
         class="params-edit-btn"
         data-testid="cellml-folder-pick"
-        title="Choose a folder: a modular CellML model (its main model, modules and units/), loaded with its files kept"
-        aria-label="Choose a model folder"
-        @click="folderInput?.click()"
-      />
-      <input
-        ref="folderInput"
-        type="file"
-        webkitdirectory
-        hidden
-        data-testid="cellml-folder-input"
-        @change="onCellmlDrop"
+        title="Choose a model file, or a modular CellML model's folder (its main model, modules and units/, kept with it), starting in the working dir"
+        aria-label="Choose a model file or folder"
+        @click="modelBrowserOpen = true"
       />
       <Button
         :label="startEditLabel"
@@ -1099,7 +1110,7 @@ async function onParamsDrop(event) {
         label="Choose the folder"
         size="small"
         data-testid="missing-sisters-folder"
-        @click="folderInput?.click()"
+        @click="modelBrowserOpen = true"
       />
       <Button
         icon="pi pi-file"
@@ -1257,7 +1268,8 @@ async function onParamsDrop(event) {
           <Button label="Cancel" severity="secondary" text @click="sendOpen = false" />
           <Button
             label="Send"
-            :loading="sending"
+            :loading="showSending"
+            :disabled="sending"
             data-testid="phlynx-send-confirm"
             @click="onSendConfirm"
           />
@@ -1322,7 +1334,8 @@ async function onParamsDrop(event) {
         />
         <Button
           label="Load study"
-          :loading="inboxBusy"
+          :loading="showInboxBusy"
+          :disabled="inboxBusy"
           data-testid="inbox-accept"
           @click="onAcceptStudy"
         />
@@ -1364,8 +1377,8 @@ async function onParamsDrop(event) {
         <Button
           :label="zipOverwrite ? 'Extract anyway' : 'Extract and open'"
           :severity="zipOverwrite ? 'warn' : undefined"
-          :loading="zipBusy"
-          :disabled="!zipDest.trim()"
+          :loading="showZipBusy"
+          :disabled="zipBusy || !zipDest.trim()"
           data-testid="zip-extract"
           @click="onExtractZip"
         />
@@ -1377,6 +1390,16 @@ async function onParamsDrop(event) {
       mode="dir"
       title="Select the folder to put the study in"
       @select="onZipParentPicked"
+    />
+
+    <FileBrowserDialog
+      v-model:visible="modelBrowserOpen"
+      mode="any"
+      title="Choose a model file, or a model's folder"
+      :start-dir="workingDir"
+      data-testid="model-browser"
+      @select="onModelPicked($event)"
+      @select-dir="onModelPicked($event, true)"
     />
 
     <FileBrowserDialog
@@ -1513,6 +1536,7 @@ async function onParamsDrop(event) {
 }
 .is-loading .params-row > * {
   opacity: 0.45;
+  transition: opacity 0s 0.2s;
 }
 .dropzone {
   border: 1px dashed var(--p-content-border-color, #555);

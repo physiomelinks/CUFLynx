@@ -431,6 +431,26 @@ describe('useWorkflow', () => {
     expect(wf.view.value).toBeNull()
   })
 
+  it('knows a workflow the server kept over a page reload, until it is used', async () => {
+    getWorkflow.mockResolvedValue({ ...DESCRIBED })
+    const wf = useWorkflow()
+    await wf.refresh({ onLoad: true })
+    expect(wf.carriedOver()).toBe(true)
+    // re-reading it is not using it
+    followWorkingDir.mockResolvedValueOnce({ ...DESCRIBED })
+    await wf.followWorkingDir('/same')
+    await wf.refresh()
+    expect(wf.carriedOver()).toBe(true)
+    openWorkflowView.mockResolvedValueOnce({ model_id: 'm1', workflow_view: { view: 'rest' } })
+    await wf.select('rest', '/same')
+    expect(wf.carriedOver()).toBe(false)
+
+    loadWorkflow.mockResolvedValueOnce({ ...DESCRIBED })
+    await wf.refresh({ onLoad: true })
+    await wf.open({ path: '/w/calibration_workflow.json' })
+    expect(wf.carriedOver()).toBe(false)
+  })
+
   it('the same workflow kept across a working dir change keeps its tab', async () => {
     loadWorkflow.mockResolvedValueOnce(DESCRIBED)
     openWorkflowView.mockResolvedValueOnce({ model_id: 'm1', workflow_view: { view: 'rest' } })

@@ -6,6 +6,7 @@
  * the workflow file.
  */
 import { computed, ref, watch } from 'vue'
+import { useLate } from '../lib/late'
 import Button from 'primevue/button'
 
 const props = defineProps({
@@ -45,6 +46,7 @@ const calls = ref(null)
 const patience = ref(null)
 const why = ref('')
 const saving = ref(false)
+const showSaving = useLate(saving)
 
 /** Start the form again from the step as the file has it. */
 function reset() {
@@ -168,7 +170,7 @@ async function onSave() {
     <p v-if="why" class="je-why" data-testid="workflow-shared-fit-why">{{ why }}</p>
     <div class="je-actions">
       <Button label="Save" size="small" :disabled="!save || !changed || short || saving || busy"
-              :loading="saving" data-testid="workflow-shared-fit-save" @click="onSave" />
+              :loading="showSaving" data-testid="workflow-shared-fit-save" @click="onSave" />
       <Button label="Undo changes" size="small" text :disabled="!changed" @click="reset" />
     </div>
   </section>

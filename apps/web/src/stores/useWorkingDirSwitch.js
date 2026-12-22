@@ -9,7 +9,9 @@
  *
  * A workflow the user opened would close in the new working dir: the server leaves it open
  * with `would_close`, and WorkflowBringDialog asks (`closing`) whether to bring it into the
- * new working dir (`bring`) or close it (`closeIt`).
+ * new working dir (`bring`) or close it (`closeIt`). One only carried over a page reload and
+ * not used since (`wf.carriedOver`) closes without asking, unless it was opened with no
+ * working dir (`opened_in`), where nothing else keeps it.
  */
 import { ref, watch } from 'vue'
 import { errorMessage, openNewWindow } from '../lib/api'
@@ -33,8 +35,11 @@ export function useWorkingDirSwitch(workingDir, wf) {
 
   async function switchTo(dir, action = '') {
     closing.value = null
+    const unused = wf.carriedOver?.()
     const d = await wf.followWorkingDir(dir, action)
-    if (d?.would_close) closing.value = d.would_close
+    if (!d?.would_close) return
+    if (unused && d.would_close.opened_in) await wf.followWorkingDir(dir, 'close')
+    else closing.value = d.would_close
   }
 
   /** Switch the workflow to `dir`, unless that has to be asked first. */

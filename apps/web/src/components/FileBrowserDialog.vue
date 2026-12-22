@@ -8,7 +8,7 @@ import { listDir, makeDir } from '../lib/api'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
-  mode: { type: String, default: 'file' }, // 'file' picks a file, 'dir' a folder
+  mode: { type: String, default: 'file' }, // 'file' picks a file, 'dir' a folder, 'any' either (a folder emits `select-dir`)
   title: { type: String, default: 'Browse' },
   // Absolute file path to open at (its folder) and pre-select in 'file' mode —
   // e.g. default "Reset to saved" to the last-saved params file (#106).
@@ -19,7 +19,7 @@ const props = defineProps({
   // anything else is selected. A file clicked in the list fills it.
   pathBox: { type: Boolean, default: false },
 })
-const emit = defineEmits(['update:visible', 'select'])
+const emit = defineEmits(['update:visible', 'select', 'select-dir'])
 
 const path = ref('')
 const parent = ref(null)
@@ -111,7 +111,7 @@ async function createFolder() {
 
 function onEntryClick(entry) {
   if (entry.is_dir) load(entry.path)
-  else if (props.mode === 'file') selectedFile.value = typed.value = entry.path
+  else if (props.mode !== 'dir') selectedFile.value = typed.value = entry.path
 }
 
 // The path box's Enter, or Select with a path typed: a folder opens, anything else is chosen.
@@ -132,6 +132,12 @@ function confirm() {
   const chosen = props.mode === 'dir' ? path.value : selectedFile.value
   if (!chosen) return
   emit('select', chosen)
+  emit('update:visible', false)
+}
+
+// 'any' mode's second button: the open folder, whether or not a file in it is selected.
+function confirmDir() {
+  emit('select-dir', path.value)
   emit('update:visible', false)
 }
 </script>
@@ -207,9 +213,18 @@ function confirm() {
     <template #footer>
       <Button label="Cancel" size="small" text @click="emit('update:visible', false)" />
       <Button
+        v-if="mode === 'any'"
+        label="Select this folder"
+        size="small"
+        severity="secondary"
+        :disabled="!path"
+        data-testid="fb-confirm-dir"
+        @click="confirmDir"
+      />
+      <Button
         :label="mode === 'dir' ? 'Select this folder' : 'Select'"
         size="small"
-        :disabled="mode === 'file' && !selectedFile && !(pathBox && typed.trim())"
+        :disabled="mode !== 'dir' && !selectedFile && !(pathBox && typed.trim())"
         data-testid="fb-confirm"
         @click="confirm"
       />
