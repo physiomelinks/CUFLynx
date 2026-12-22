@@ -106,7 +106,8 @@ def _read_archive(path: str) -> bytes:
 
 def python_files(working_dir: str, workflow: str | None) -> list[str]:
     """The Python the study carries, which CA runs: its stored inputs, and the funcs files its
-    manifest and the workflow's steps name. Relative to the working dir where inside it."""
+    manifest and the workflow's steps name. Relative to the working dir where inside it, and
+    spelled with ``/`` on every platform."""
     root = Path(working_dir)
     found = {str(p) for folder in ("inputs", "user_funcs") for p in (root / folder).rglob("*.py")}
     found |= {str(p) for p in study_manifest.user_funcs(working_dir).values() if p}
@@ -114,7 +115,8 @@ def python_files(working_dir: str, workflow: str | None) -> list[str]:
         folder = os.path.dirname(workflow)
         for step in study_workflow.read_raw(workflow).get("steps") or []:
             found |= set(study_workflow.step_funcs(step, folder).values())
-    return sorted(os.path.relpath(p, root) if Path(p).is_relative_to(root) else p for p in found)
+    return sorted({Path(os.path.relpath(p, root) if Path(p).is_relative_to(root) else p).as_posix()
+                   for p in found})
 
 
 class ReviewRelay:
