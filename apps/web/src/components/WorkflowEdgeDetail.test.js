@@ -55,9 +55,42 @@ describe('WorkflowEdgeDetail', () => {
       { name: 'm/K', value: 1, units: 'mM', note: 'smith2001', calibrated_by: ['fit-a', 'fit-b'] },
       { name: 'm/V', value: 2, units: 'mM', note: 'smith2001', calibrated_by: [] }] } })
     const rows = d.find('[data-testid="workflow-origin-values"]')
-    expect(rows.text()).toContain('calibrated or set in')
+    expect(rows.text()).toContain('used in, then replaced by')
     await d.find('[data-testid="workflow-origin-step-fit-b"]').trigger('click')
     expect(d.emitted('step')).toEqual([['fit-b']])
+  })
+
+  it('names the uq step that estimates a value, and opens it', async () => {
+    const d = mountIt({ origin: { title: 'Values to be calibrated', mark: 'to_calibrate', values: [
+      { name: 'm/C', value: 2, units: 'pF', note: '', calibrated_by: [], estimated_by: ['ox1', 'cpvt'] }] } })
+    const link = d.find('[data-testid="workflow-origin-estimated-in-cpvt"]')
+    expect(link.text()).toBe('cpvt')
+    expect(d.find('[data-testid="workflow-origin-estimated-in-ox1"]').exists()).toBe(true)
+    await link.trigger('click')
+    expect(d.emitted('step')).toEqual([['cpvt']])
+  })
+
+  it('names the steps that use a value and those that replace it (R-0395)', async () => {
+    const d = mountIt({ origin: { title: 'Values from literature', mark: 'measured', values: [
+      { name: 'm/K', value: 1, units: 'mM', note: '', calibrated_by: ['fit'], estimated_by: ['uq'],
+        used_by: ['fit', 'uq'], in_target: true, set_in: [],
+        replaced_by: [{ step: 'fit', how: 'calibration' }, { step: 'uq', how: 'estimation' },
+          { step: 'hand', how: 'reset' }],
+        use: 'used in fit, uq; replaced by calibration in fit, estimation in uq, reset in hand' },
+      { name: 'C/x', value: 0.5, units: '', note: '', calibrated_by: [], used_by: ['c-alone'],
+        in_target: false, replaced_by: [], use: 'used in c-alone but replaced in the final model' }] } })
+    const rows = d.find('[data-testid="workflow-origin-values"]')
+    expect(rows.text()).toContain('used in')
+    expect(rows.text()).toContain('calibrated')
+    expect(rows.text()).toContain('estimated')
+    expect(d.find('[data-testid="workflow-origin-not-kept-C/x"]').text()).toBe('replaced in the final model')
+    expect(d.find('[data-testid="workflow-origin-not-kept-m/K"]').exists()).toBe(false)
+    const cell = d.find('[data-testid="workflow-origin-used-in-c-alone"]').element.closest('td')
+    expect(cell.getAttribute('title')).toBe('used in c-alone but replaced in the final model')
+    await d.find('[data-testid="workflow-origin-used-in-uq"]').trigger('click')
+    expect(d.emitted('step')).toEqual([['uq']])
+    await d.find('[data-testid="workflow-origin-reset-in-hand"]').trigger('click')
+    expect(d.emitted('edit-step')).toEqual([['hand']])
   })
 
   const KINDS = ['measured', 'inherited', 'set_by_hand', 'derived', 'calibrated']
@@ -236,7 +269,7 @@ describe('WorkflowEdgeDetail', () => {
     expect(options).not.toContain('python')
   })
 
-  it("offers Faraday's constant as one, with its CODATA value and reference (#517)", async () => {
+  it("offers Faraday's constant as one, keeping the model's value under its CODATA reference (#517, #552)", async () => {
     const saveOrigin = vi.fn().mockResolvedValue('')
     const box = { ...UNRECORDED, values: [
       { name: 'env/F', value: 96.485, units: 'C_per_mmol', note: '', origin: null, data_reference: '',
@@ -251,28 +284,28 @@ describe('WorkflowEdgeDetail', () => {
     await all.find('button').trigger('click')
     await flushPromises()
     expect(saveOrigin).toHaveBeenCalledTimes(2)
+    const cited = "CODATA 2018: Faraday's constant, 96485.33212 C/mol (exact in the 2019 SI); model uses 96.485 C_per_mmol"
     expect(saveOrigin.mock.calls[0][0]).toEqual({ name: 'env/F', origin: 'measured', reason: '',
-      dataReference: "CODATA 2018: Faraday's constant, 96485.33212 C/mol (exact in the 2019 SI)" })
-    // or one, from its form: the value in the model's units
+      dataReference: cited })
+    // or one, from its form, the same way: the model's value kept, the same reference
     saveOrigin.mockClear()
     await d.find('[data-testid="workflow-origin-edit-env/F"]').trigger('click')
     await d.find('[data-testid="workflow-origin-looks-like"] a').trigger('click')
-    expect(d.find('[data-testid="workflow-origin-value"]').element.value).toBe('96.48533212')
+    expect(d.find('[data-testid="workflow-origin-value"]').element.value).toBe('96.485')
     await d.find('[data-testid="workflow-origin-form"]').trigger('submit')
     await flushPromises()
     expect(saveOrigin).toHaveBeenCalledWith(expect.objectContaining({ name: 'env/F',
-      origin: 'measured', value: 96.48533212 }))
+      origin: 'measured', dataReference: cited, value: null }))
   })
 
-  it('sets several ticked values one way at once, each keeping its value (#517)', async () => {
-    const saveOrigin = vi.fn().mockResolvedValue('')
-    const calibrateValue = vi.fn().mockResolvedValue('')
+  it('sets several ticked values one way at once, each keeping its value, as one edit (#517, #554)', async () => {
+    const editValues = vi.fn().mockResolvedValue('')
     const box = { ...UNRECORDED, values: [...UNRECORDED.values,
       { name: 'm/gamma', value: 3, units: '', note: '', origin: null, data_reference: '', reason: '', calibrated_by: [] },
       { name: 'm/T', value: 300, units: 'K', note: 'room', origin: 'set_by_hand', reason: 'room', calibrated_by: [],
         set_in: ['room'] }] }
-    const d = mountIt({ origin: box, boxes: [box], originKinds: KINDS, saveOrigin, calibrateValue,
-      calibrations: ['fit'] })
+    const d = mountIt({ origin: box, boxes: [box], originKinds: KINDS, saveOrigin: vi.fn(),
+      calibrateValue: vi.fn(), editValues, calibrations: ['fit'] })
     // a value a set step sets is changed in that step's form, not here
     expect(d.find('[data-testid="workflow-origin-tick-m/T"]').exists()).toBe(false)
     expect(d.find('[data-testid="workflow-origin-edit-m/T"]').exists()).toBe(false)
@@ -285,9 +318,9 @@ describe('WorkflowEdgeDetail', () => {
     await d.find('[data-testid="workflow-origin-bulk-reference"]').setValue('Smith 2001, Table 2')
     await d.find('[data-testid="workflow-origin-bulk"]').trigger('submit')
     await flushPromises()
-    expect(saveOrigin.mock.calls.map((c) => c[0])).toEqual([
-      { name: 'm/delta', origin: 'measured', dataReference: 'Smith 2001, Table 2', reason: '', value: null },
-      { name: 'm/gamma', origin: 'measured', dataReference: 'Smith 2001, Table 2', reason: '', value: null }])
+    expect(editValues.mock.calls.map((c) => c[0])).toEqual([{
+      values: [{ name: 'm/delta' }, { name: 'm/gamma' }], calibrate: false, step: null,
+      origin: 'measured', dataReference: 'Smith 2001, Table 2', reason: '' }])
     expect(d.find('[data-testid="workflow-origin-bulk"]').exists()).toBe(false)
 
     // calibrated: each a decade either side, in the step chosen
@@ -296,7 +329,34 @@ describe('WorkflowEdgeDetail', () => {
     await d.find('[data-testid="workflow-origin-bulk-step"]').setValue('fit')
     await d.find('[data-testid="workflow-origin-bulk"]').trigger('submit')
     await flushPromises()
-    expect(calibrateValue).toHaveBeenCalledWith({ name: 'm/gamma', min: 0.3, max: 30, step: 'fit' })
+    expect(editValues).toHaveBeenLastCalledWith(expect.objectContaining({
+      values: [{ name: 'm/gamma', min: 0.3, max: 30 }], calibrate: true, step: 'fit' }))
+    expect(editValues).toHaveBeenCalledTimes(2)
+
+    // refused: the reason, naming the value, and the values stay ticked
+    editValues.mockResolvedValueOnce('m/delta: CA refused it')
+    await d.find('[data-testid="workflow-origin-tick-all"]').setValue(true)
+    await d.find('[data-testid="workflow-origin-bulk"]').trigger('submit')
+    await flushPromises()
+    expect(d.text()).toContain('m/delta: CA refused it')
+    expect(d.find('[data-testid="workflow-origin-bulk"]').text()).toContain('2 ticked')
+  })
+
+  it('a search box shows only the values whose names match; Tick every value ticks only those', async () => {
+    const box = { ...UNRECORDED, values: [...UNRECORDED.values,
+      { name: 'm/gamma', value: 3, units: '', note: '', origin: null, data_reference: '', reason: '', calibrated_by: [] }] }
+    const d = mountIt({ origin: box, boxes: [box], originKinds: KINDS, saveOrigin: vi.fn(),
+      calibrateValue: vi.fn(), editValues: vi.fn() })
+    const names = () => d.findAll('.ed-name').map((c) => c.text())
+    expect(names()).toEqual(['m/delta', 'm/gamma'])
+    await d.find('[data-testid="workflow-origin-search"]').setValue('GAM')
+    expect(names()).toEqual(['m/gamma'])
+    await d.find('[data-testid="workflow-origin-tick-all"]').setValue(true)
+    expect(d.find('[data-testid="workflow-origin-bulk"]').text()).toContain('1 ticked')
+    await d.find('[data-testid="workflow-origin-search"]').setValue('')
+    expect(names()).toEqual(['m/delta', 'm/gamma'])
+    expect(d.find('[data-testid="workflow-origin-tick-m/gamma"]').element.checked).toBe(true)
+    expect(d.find('[data-testid="workflow-origin-tick-m/delta"]').element.checked).toBe(false)
   })
 
   it("shows why an origin was not recorded, and keeps the form", async () => {

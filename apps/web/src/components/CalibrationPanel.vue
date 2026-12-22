@@ -1,9 +1,13 @@
 <script setup>
 import { ref, watch, nextTick, computed } from 'vue'
 import Button from 'primevue/button'
+import RunSplitButton from './RunSplitButton.vue'
 import CalibrationSettingsForm from './CalibrationSettingsForm.vue'
 
 const props = defineProps({
+  // the workflow step open for editing whose settings this panel shows, or null (RunSplitButton)
+  step: { type: String, default: null },
+  writeCalibratedDefault: { type: Boolean, default: false },
   defaults: { type: Object, default: () => ({}) },
   canRun: { type: Boolean, default: false },
   lines: { type: Array, default: () => [] },
@@ -19,6 +23,8 @@ const props = defineProps({
   // False when no MPI launcher is available: cores>1 would silently run on one
   // core, so mark the Cores field invalid and block the run until it's set to 1.
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores, which the form's blank Cores stands for.
+  globalCores: { type: Number, default: 1 },
   // The workflow step this run makes or changes takes its parameters from a reduction (an
   // orange box): {from, parameters}, parameters null when its run finds them; else null.
   fits: { type: Object, default: null },
@@ -37,7 +43,7 @@ const optionValues = computed(() => form.value?.optionValues)
 function applySettings(values) {
   form.value?.applySettings(values)
 }
-defineExpose({ applySettings })
+defineExpose({ applySettings, currentSettings: () => form.value?.buildSettings() })
 
 const running = computed(() => props.state === 'running')
 
@@ -52,9 +58,9 @@ watch(
 
 // cores>1 only runs with an MPI launcher available; otherwise invalid + blocked (the form
 // says which, at the render the click comes from).
-function onRun(coresInvalid, buildSettings) {
+function onRun(coresInvalid, buildSettings, which = null) {
   if (coresInvalid) return
-  emit('run', buildSettings())
+  emit('run', buildSettings(), which)
 }
 </script>
 
@@ -82,17 +88,18 @@ function onRun(coresInvalid, buildSettings) {
       :ad-available="adAvailable"
       :gradient-sources="gradientSources"
       :mpiexec-available="mpiexecAvailable"
+      :global-cores="globalCores"
       @change="(s) => emit('change', s)"
     >
       <template #default="{ coresInvalid, buildSettings }">
         <div class="cal-actions">
-          <Button
+          <RunSplitButton
             label="Run calibration"
-            icon="pi pi-play"
-            size="small"
-            data-testid="run-calibration"
+            testid="run-calibration"
             :disabled="!canRun || running || coresInvalid"
-            @click="onRun(coresInvalid, buildSettings)"
+            :step="step"
+            :write-calibrated-default="writeCalibratedDefault"
+            @run="(which) => onRun(coresInvalid, buildSettings, which)"
           />
           <Button
             v-if="running"

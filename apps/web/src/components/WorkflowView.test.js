@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import WorkflowView from './WorkflowView.vue'
+import { getWorkflowTargetModules } from '../lib/api'
+
+vi.mock('../lib/api', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getWorkflowTargetModules: vi.fn(async () => []),
+}))
 
 const ButtonStub = {
   props: ['label', 'disabled'],
@@ -19,6 +25,7 @@ const stubs = {
   WorkflowSweepForm: true,
   WorkflowFigureForm: true,
   WorkflowCombineForm: true,
+  WorkflowSharedFitMakeForm: true,
   WorkflowStepPrep: true,
   Select: true,
   Message: { template: '<div v-bind="$attrs"><slot /></div>' },
@@ -51,6 +58,40 @@ describe('WorkflowView: New step', () => {
     await flushPromises()
     expect(addDraft).toHaveBeenCalledWith(null, null, false, null, 'set')
     v.unmount()
+  })
+
+  it("offers the target's module versions, asked for each time the box opens (#632)", async () => {
+    const KATP = { module_type: 'Katp_SS', version: 'Katp', parameterisation: 'Katp_SS' }
+    getWorkflowTargetModules.mockResolvedValueOnce([{ model: KATP, instances: ['Katp'] }])
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, stepKinds: ['calibration'],
+        described: { workflow: { target: 'm.json', steps: [] } } },
+      global: { stubs: { ...stubs, WorkflowStepPrep: false } },
+      attachTo: document.body,
+    })
+    await v.find('[data-testid="workflow-new-step"]').trigger('click')
+    await flushPromises()
+    expect(getWorkflowTargetModules).toHaveBeenCalled()
+    await v.find('[data-testid="workflow-prep-models"]').trigger('click')
+    expect(v.find('[data-testid="workflow-prep-models-list"]').text()).toContain('in the target as Katp')
+    v.unmount()
+  })
+})
+
+describe("WorkflowView: the bar's buttons on a narrow bar", () => {
+  it('keep a name when they show only their icons', () => {
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, described: { workflow: { target: 'm.cellml', steps: [] } } },
+      global: { stubs: { ...stubs, Button: { ...ButtonStub,
+        template: '<button v-bind="$attrs"><slot>{{ label }}</slot></button>' } } },
+    })
+    for (const [id, name] of [['workflow-open-menu', 'Open'], ['workflow-new-step', 'New step']]) {
+      const b = v.find(`[data-testid="${id}"]`)
+      expect(b.attributes('aria-label')).toBe(name)
+      expect(b.attributes('title')).toBeTruthy()
+    }
+    // Open's own label is a span the bar's container query can hide
+    expect(v.find('[data-testid="workflow-open-menu"] .wv-label').text()).toBe('Open')
   })
 })
 
@@ -212,7 +253,12 @@ describe('WorkflowView: New workflow (#479)', () => {
     })
     expect(v.find('[data-testid="workflow-new-step"]').attributes('disabled')).toBeUndefined()
     expect(v.find('[data-run-blocked]').attributes('data-run-blocked')).toBe('true')
-    await v.find('[data-testid="workflow-new-step"]').trigger('click')
+    // the dashed New step box on the chart opens the box menu, as the button does
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('choose-step')
+    await v.vm.$nextTick()
+    expect(v.findComponent({ name: 'WorkflowStepPrep' }).exists()).toBe(true)
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('choose-step')
+    await v.vm.$nextTick()
     // the box menu offers the study's model, not the models of the workflow that is open
     const prep = v.findComponent({ name: 'WorkflowStepPrep' })
     expect(prep.exists()).toBe(true)
@@ -323,6 +369,18 @@ describe('WorkflowView: an output step edited with its own form', () => {
     expect(v.vm.editStep('fig16')).toBe('figure')
     expect(v.vm.editStep('calibration-1')).toBe(null)
     expect(v.emitted('configure-step')).toEqual([['calibration-1']])
+  })
+
+  it("Edit settings on a shared fit step opens its detail, where its ties are edited", async () => {
+    const shared = { id: 'shared', kind: 'shared_fit',
+                     parts: [{ id: 'a', obs_data: 'o.json', params_for_id: 'p.json' },
+                             { id: 'b', obs_data: 'o.json', params_for_id: 'p.json' }] }
+    const v = view({ steps: [...STEPS, shared] })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('edit-step', 'shared')
+    await flushPromises()
+    expect(v.findComponent({ name: 'WorkflowStepDetail' }).props('step')?.id).toBe('shared')
+    expect(v.emitted('select-step')).toBeUndefined()
+    expect(v.emitted('configure-step')).toBeUndefined()
   })
 })
 
@@ -501,6 +559,8 @@ describe('WorkflowView: New workflow blanks the menu run and paste too', () => {
     const chart = () => v.findComponent({ name: 'WorkflowDiagram' })
     expect(chart().props('canRun')).toBe(true)
     chart().vm.$emit('pick', 'calibration-1')
+    // App hears of it too: the picked box is the left Step tab's step
+    expect(v.emitted('pick')).toEqual([['calibration-1']])
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true }))
     await v.setProps({ target: { mode: 'new_workflow' } })
     expect(chart().props('canRun')).toBe(false)
@@ -575,6 +635,30 @@ describe('WorkflowView: action boxes open their forms', () => {
   })
 })
 
+describe('WorkflowView: Fit calibrations together', () => {
+  const part = (source) => ({ source, target: 'new-5', key: 'parts' })
+  const layout = (links = []) => ({ positions: {}, links, drafts: [{ id: 'new-5', action: 'shared_fit' }] })
+
+  it('opens its form when its second calibration is drawn, and makes the step through the editor', async () => {
+    const form = (v) => v.findComponent({ name: 'WorkflowSharedFitMakeForm' })
+    const makeSharedFit = vi.fn().mockResolvedValue('')
+    const v = view({ layout: layout(), editor: { makeSharedFit } })
+    await v.setProps({ layout: layout([part('kir')]) })
+    expect(form(v).props('draft')).toBe(null)
+    await v.setProps({ layout: layout([part('kir'), part('katp')]) })
+    expect(form(v).props('draft')).toBe('new-5')
+    expect(form(v).props('inputs')).toEqual(['kir', 'katp'])
+    expect(await form(v).props('save')({ draft: 'new-5' })).toBe('')
+    expect(makeSharedFit).toHaveBeenCalledWith({ draft: 'new-5' })
+  })
+
+  it("tells the arrow editor the box is one, so it offers 'a part of one shared fit'", () => {
+    const v = view({ layout: layout() })
+    const steps = v.findComponent({ name: 'WorkflowLinkEditor' }).props('steps')
+    expect(steps.find((s) => s.id === 'new-5')).toMatchObject({ draft: true, action: 'shared_fit' })
+  })
+})
+
 describe('WorkflowView: Calibrate these', () => {
   it("an orange box's Calibrate these goes through the editor, its refusal shown", async () => {
     const calibrateReduction = vi.fn().mockResolvedValueOnce('').mockResolvedValueOnce('no model')
@@ -634,6 +718,42 @@ describe('WorkflowView: the picked step\'s views', () => {
   })
 })
 
+describe('WorkflowView: the colour key', () => {
+  it("sits in the chart's corner overlay, not in a strip below it", async () => {
+    const v = mount(WorkflowView, {
+      props: { target: { mode: 'default' }, steps: [{ id: 'calibration-3' }], described: { loaded: true } },
+      global: { stubs: { ...stubs, WorkflowDiagram: { name: 'WorkflowDiagram',
+        template: '<div data-testid="chart"><slot name="overlay" /></div>' } } },
+    })
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('key', ['cal'])
+    await flushPromises()
+    expect(v.find('[data-testid="chart"] [data-testid="workflow-key"]').exists()).toBe(true)
+    expect(v.findAll('[data-testid="workflow-key"]')).toHaveLength(1)
+  })
+})
+
+describe('WorkflowView: New workflow in the bottom-right corner', () => {
+  const corner = (props) => mount(WorkflowView, {
+    props: { target: { mode: 'default' }, steps: [{ id: 'calibration-3' }], ...props },
+    global: { stubs: { ...stubs, WorkflowDiagram: { name: 'WorkflowDiagram',
+      template: '<div data-testid="chart"><slot name="corner" /></div>' } } },
+  })
+
+  it('starts a blank chart, as the picker\'s New workflow does', async () => {
+    const v = corner({ described: { loaded: true } })
+    const btn = v.find('[data-testid="chart"] [data-testid="workflow-new-corner"]')
+    expect(btn.text()).toBe('New workflow')
+    await btn.trigger('click')
+    expect(v.emitted('new-workflow')).toEqual([[]])
+  })
+
+  it('is not shown with no workflow loaded, or on the blank chart already', async () => {
+    expect(corner({ described: { loaded: false } }).find('[data-testid="workflow-new-corner"]').exists()).toBe(false)
+    const blank = corner({ described: { loaded: true }, target: { mode: 'new_workflow' } })
+    expect(blank.find('[data-testid="workflow-new-corner"]').exists()).toBe(false)
+  })
+})
+
 describe('WorkflowView: the workflow picker and Open', () => {
   it('opens a picked workflow or starts one; Open ▾ opens one from elsewhere', async () => {
     const file = { openFile: vi.fn(), upload: vi.fn(), history: vi.fn() }
@@ -668,5 +788,72 @@ describe('WorkflowView: the workflow picker and Open', () => {
     await v.vm.$nextTick()
     expect(v.find('[data-testid="workflow-open-path"]').exists()).toBe(false)
     v.unmount()
+  })
+})
+
+describe("WorkflowView: an arrow's Remove", () => {
+  const diagramStub = { emits: ['remove-edge'], template: '<div data-testid="diagram" />' }
+  const mountView = (props) => mount(WorkflowView, {
+    props: { target: { mode: 'default' }, ...props },
+    global: { stubs: { ...stubs, WorkflowDiagram: diagramStub } },
+  })
+
+  it('asks first, listing what the arrow passes, then stops each through the editor', async () => {
+    const unlink = vi.fn().mockResolvedValue('')
+    const v = mountView({ editor: { unlink } })
+    v.findComponent(diagramStub).vm.$emit('remove-edge',
+      { source: 'calibration-1', target: 'mcmc-1', keys: ['priors_from', 'start_from'] })
+    await flushPromises()
+    const ask = v.find('[data-testid="workflow-confirm-unlink"]')
+    expect(ask.text()).toContain('calibration-1 → mcmc-1')
+    expect(v.find('[data-testid="workflow-unlink-keys"]').text()).toBe('a prior, a start point')
+    expect(unlink).not.toHaveBeenCalled()
+    await v.find('[data-testid="workflow-confirm-unlink-yes"]').trigger('click')
+    await flushPromises()
+    expect(unlink.mock.calls).toEqual([
+      [{ source: 'calibration-1', target: 'mcmc-1', key: 'priors_from' }],
+      [{ source: 'calibration-1', target: 'mcmc-1', key: 'start_from' }],
+    ])
+    expect(v.find('[data-testid="workflow-confirm-unlink"]').exists()).toBe(false)
+    expect(v.find('[data-testid="workflow-edit-error"]').exists()).toBe(false)
+  })
+
+  it('removes nothing when cancelled, and stops at a refusal, showing why', async () => {
+    const unlink = vi.fn().mockResolvedValue('mcmc-1 needs a start point')
+    const v = mountView({ editor: { unlink } })
+    const arrow = { source: 'a', target: 'b', keys: ['start_from', 'fixed_from'] }
+    v.findComponent(diagramStub).vm.$emit('remove-edge', arrow)
+    await flushPromises()
+    await v.find('[data-testid="workflow-confirm-unlink-no"]').trigger('click')
+    expect(v.find('[data-testid="workflow-confirm-unlink"]').exists()).toBe(false)
+    expect(unlink).not.toHaveBeenCalled()
+    v.findComponent(diagramStub).vm.$emit('remove-edge', arrow)
+    await flushPromises()
+    await v.find('[data-testid="workflow-confirm-unlink-yes"]').trigger('click')
+    await flushPromises()
+    expect(unlink).toHaveBeenCalledTimes(1)
+    expect(v.find('[data-testid="workflow-edit-error"]').text()).toContain('needs a start point')
+  })
+
+  it('cannot remove while busy', async () => {
+    const v = mountView({ editor: { unlink: vi.fn() }, busy: true })
+    v.findComponent(diagramStub).vm.$emit('remove-edge', { source: 'a', target: 'b', keys: ['start_from'] })
+    await flushPromises()
+    expect(v.find('[data-testid="workflow-confirm-unlink-yes"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('WorkflowView: what it is waiting on (#585)', () => {
+  it('says it over the chart, and dims the chart a workflow opening replaces', () => {
+    const quiet = view({})
+    expect(quiet.find('[data-testid="workflow-activity"]').exists()).toBe(false)
+
+    const loading = view({ activity: 'Loading the target: building its model…' })
+    expect(loading.find('[data-testid="workflow-activity"]').text())
+      .toBe('Loading the target: building its model…')
+    expect(loading.find('workflow-diagram-stub').classes()).not.toContain('wv-dimmed')
+
+    const opening = view({ activity: 'Opening enterocyte…', opening: true })
+    expect(opening.find('workflow-diagram-stub').classes()).toContain('wv-dimmed')
   })
 })

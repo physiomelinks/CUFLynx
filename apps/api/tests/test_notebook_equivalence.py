@@ -202,7 +202,7 @@ def _cuflynx_route(out: Path, obs: dict, solver_info: dict | None) -> dict:
 
     import main
 
-    client = TestClient(main.app)
+    client = TestClient(main.app, base_url="http://localhost")
     work = out / "work"
     work.mkdir(parents=True)
 

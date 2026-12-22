@@ -91,8 +91,7 @@ parameter, which is how the send warns about a value written outside
 to a *running* CUFLynx by posting the archive to `/api/inbox` on localhost. Four
 things about it are load-bearing:
 
-- **CORS stops a page reading our responses; it does not stop it sending
-  requests.** So anything running in the user's browser can reach the inbox, and
+- **Any page may deliver.** Anything running in the user's browser can reach the inbox, and
   the endpoint therefore **stages** rather than imports. The confirmation dialog in
   `FileImport.vue` is the security control — it names the *sending origin*, which
   is the only basis a user has for judging a payload they never asked for — and a
@@ -113,7 +112,11 @@ things about it are load-bearing:
   there to be one function on each side, not two that agree today.
 
 `ALLOWED_ORIGINS` is an explicit list and never `*`: it is the only door into an
-API that is otherwise trusted because nothing off-machine can reach it. Chrome
+API that is otherwise trusted because nothing off-machine can reach it. It only decides
+who may *read* an answer, so `_refuse_other_pages` (`main.py`) also refuses (403) every request
+another page sends, PhLynx's included, except `OTHER_PAGES_MAY`: `GET /api/health` and
+`POST /api/inbox`. So a page cannot accept its own delivery. `TrustedHostMiddleware`
+refuses a Host other than `localhost` / `127.0.0.1` (DNS rebinding). Chrome
 additionally treats public→private as Private Network Access, so a small
 middleware answers its preflight with `Access-Control-Allow-Private-Network` —
 `CORSMiddleware` knows nothing about that header. That corner of the platform is
@@ -143,7 +146,9 @@ where truncation bites in the low thousands of characters. What is load-bearing:
   page. A stale file (nothing answering, or a different token) means start anew.
 - **Every platform runs `<exe> --open-url <link>`.** The release is a folder
   per OS (a .app on macOS) with no installer, so the app registers itself per user on a
-  frozen launch (`register_if_needed`, redone when the executable moves): a
+  frozen launch (`register_if_needed`, redone when the executable moves; skipped for
+  an executable under a temp or cache folder, so a test or review build never takes
+  the links from the installed app): a
   `.desktop` + `xdg-mime` on Linux, `HKCU\Software\Classes\cuflynx` on Windows,
   and on macOS an AppleScript applet in `~/Applications` whose Info.plist declares
   `CFBundleURLTypes` -- LaunchServices only routes schemes to bundles, and sends the

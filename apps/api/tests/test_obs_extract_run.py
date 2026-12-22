@@ -238,3 +238,14 @@ def test_a_run_recovers_for_the_next_one(client, tmp_path, requires_ca):
                          json={"config": cfg, "output_dir": str(tmp_path / "o2")})
     assert second.status_code == 200
     _wait(client, second.json()["job_id"])
+
+
+def test_preview_draws_one_recording_and_refuses_an_unknown_one(client, tmp_path):
+    cfg = _config(_corpus(tmp_path))
+    case = cfg["datasets"][0]["case_name"]
+    body = client.post("/api/obs_extract/preview",
+                       json={"config": cfg, "case_name": case}).json()
+    assert set(body) == {"png", "window", "ranges", "sweeps", "notes"}
+    assert body["window"]["detected"]
+    resp = client.post("/api/obs_extract/preview", json={"config": cfg, "case_name": "x"})
+    assert resp.status_code == 422

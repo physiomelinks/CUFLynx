@@ -21,6 +21,17 @@ html.cellml-dark body {
   color: #e0e0e0;
 }
 
+/* A native <select>'s popup draws each option with the option's own colours:
+   left transparent, it falls back to a white popup, under dark mode's light text. */
+option {
+  background-color: #ffffff;
+  color: #1a1a1a;
+}
+html.cellml-dark option {
+  background-color: #1e1e1e;
+  color: #e0e0e0;
+}
+
 h1,
 h2 {
   font-weight: 600;
@@ -30,4 +41,21 @@ h2 {
   font-size: 0.95rem;
   margin: 0 0 0.5rem;
   opacity: 0.85;
+}
+
+/* The side panels can be dragged narrow (#582): a control beside its label in
+   a settings form shrinks to fit, rather than running past the panel's edge. */
+.field .p-inputnumber,
+.field .p-inputtext,
+.field .p-select {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+/* A loader that only appears beside things: hidden for its first 0.2 s (lib/late.js) */
+@keyframes late-loader {
+  from { visibility: hidden; }
+}
+.late-loader {
+  animation: late-loader 0s 0.2s backwards;
 }

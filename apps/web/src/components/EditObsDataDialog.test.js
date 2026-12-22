@@ -76,7 +76,7 @@ function mountDialog(props = {}) {
       visible: true,
       modelId: 'abc',
       modelVariables: MODEL_VARIABLES,
-      modelName: 'M',
+      filePrefix: 'M',
       loadedFilename: 'obs.json',
       workingDir: '/out',
       ...props,
@@ -106,11 +106,11 @@ describe('EditObsDataDialog', () => {
     expect(editor(wrapper).props('vocabulary').operations.map((o) => o.name)).toEqual(['max', 'min'])
   })
 
-  it('fills plot_type separate_vs_subexp for a constant in units other than its operand', async () => {
+  it('writes no plot_type for a constant in units other than its operand: CA gives the default', async () => {
     getObsDataOptions.mockResolvedValue({
       operations: ['max', 'min'],
       cost_types: ['gaussian_MLE'],
-      plot_types: ['', 'horizontal', 'separate_vs_subexp'],
+      plot_types: ['', 'horizontal', 'pooled'],
     })
     const peak = STUDY_OBS.data_items[0]
     getObsDataDocument.mockResolvedValue({
@@ -120,8 +120,8 @@ describe('EditObsDataDialog', () => {
     const wrapper = mountDialog()
     await flushPromises()
     const items = editor(wrapper).props('document').data_items
-    // m/x is dimensionless: the first stays as it was, the second is in other units.
-    expect(items.map((d) => d.plot_type)).toEqual([undefined, 'separate_vs_subexp'])
+    // m/x is dimensionless; the second is in other units, and is still passed on as written.
+    expect(items.map((d) => d.plot_type)).toEqual([undefined, undefined])
   })
 
   it("gives the editor the model's variables by kind, unit and value", async () => {
@@ -165,6 +165,16 @@ describe('EditObsDataDialog', () => {
     expect(save.workingDir).toBe('/out')
     expect(wrapper.emitted('saved')[0][0]).toMatchObject({ n_data_items: 1 })
     expect(wrapper.emitted('update:visible').at(-1)).toEqual([false])
+  })
+
+  it("names a copy saved with no file loaded after the study's file_prefix, not the CellML model (#595)", async () => {
+    const wrapper = mountDialog({ loadedFilename: null, filePrefix: 'SN_Argus2026_flat' })
+    await flushPromises()
+    editor(wrapper).vm.$emit('update:document', STUDY_OBS)
+    await flushPromises()
+    await saveButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(uploadObsData.mock.calls[0][2].filename).toMatch(/^SN_Argus2026_flat_obs_data_\d{6}\.json$/)
   })
 
   it('starts a study without obs_data from a protocol of one experiment', async () => {
@@ -227,11 +237,41 @@ describe('EditObsDataDialog', () => {
     expect(saveButton(wrapper).attributes('disabled')).toBeDefined()
   })
 
+  it('names schema errors before an older plot type, as libcuflynx reads the file (protocol-kit 0.6.7)', async () => {
+    getObsDataDocument.mockResolvedValue({
+      ...STUDY_OBS,
+      data_items: [{ ...STUDY_OBS.data_items[0], plot_type: 'separate_vs_subexp', colour: 'red' }],
+      prediction_items: [{ variable: 'm/y', unit: 'dimensionless', experiment_idx: 0, plot_type: 'separate_vs_subexp' }],
+    })
+    const wrapper = mountDialog()
+    await flushPromises()
+    const problems = wrapper.vm.problems.join('\n')
+    expect(problems).toContain("Unknown data_item keys not in schema: ['colour']")
+    expect(problems).not.toContain('older plot_type')
+    expect(saveButton(wrapper).attributes('disabled')).toBeDefined()
+  })
+
   it("accepts the data_reference libcuflynx writes on data and prediction items (CA #618)", async () => {
     getObsDataDocument.mockResolvedValue({
       ...STUDY_OBS,
       data_items: [{ ...STUDY_OBS.data_items[0], data_reference: 'Smith et al. 2020, Fig. 3' }],
       prediction_items: [{ variable: 'm/y', unit: 'dimensionless', experiment_idx: 0, data_reference: 'doi:10.1000/xyz' }],
+    })
+    const wrapper = mountDialog()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="eo-problems"]').exists()).toBe(false)
+    expect(saveButton(wrapper).attributes('disabled')).toBeUndefined()
+  })
+
+  it('saves a series whose values are in files, as Add from dataset writes it', async () => {
+    getObsDataDocument.mockResolvedValue({
+      ...STUDY_OBS,
+      data_items: [{
+        data_item_name: 'x_trace', data_type: 'series', operands: ['environment/time', 'm/x'],
+        unit: 'dimensionless', weight: 1, std: 0.5, obs_dt: 0.1,
+        t_path: '/out/series/case_sw0_t.npy', value_path: '/out/series/case_sw0_v.npy',
+        experiment_idx: 0, subexperiment_idx: 0, plot_type: 'series',
+      }],
     })
     const wrapper = mountDialog()
     await flushPromises()

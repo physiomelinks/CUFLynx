@@ -44,6 +44,7 @@ old place of each file (``user_funcs/``, ``generated_models/`` and the top level
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from ca_imports import CaImportError, ca_from
@@ -81,15 +82,21 @@ NEEDS_CA = (
     "Point Settings -> CA dir at one, or upgrade libcuflynx.")
 
 
+NEEDS_ONE_COPY = (
+    "Keeping one copy of each input needs a circulatory_autogen (libcuflynx) with "
+    "utilities.cuflynx_study.keep_one_copy (physiomelinks/circulatory_autogen#896). "
+    "Point Settings -> CA dir at one, or upgrade libcuflynx.")
+
+
 class WorkingDirUnavailable(RuntimeError):
     """The configured CA cannot store a working dir's inputs (:data:`NEEDS_CA`)."""
 
 
-def _ca(name: str):
+def _ca(name: str, needs: str = NEEDS_CA):
     try:
         return ca_from("utilities.cuflynx_study", name)
     except CaImportError as exc:
-        raise WorkingDirUnavailable(NEEDS_CA) from exc
+        raise WorkingDirUnavailable(needs) from exc
 
 
 def _kind(kind: str) -> str:
@@ -164,6 +171,21 @@ def stored_version(path: str | os.PathLike) -> tuple[Path, str, Path] | None:
     return None
 
 
+def stored_at(path: str | os.PathLike) -> str:
+    """When the version holding ``path`` was last stored, the order :func:`latest` goes by
+    (``inputs/index.json``'s ``stored``, else ``updated``, else ``first_used``), as an ISO
+    time; "" when ``path`` is not in a stored version."""
+    found = stored_version(path)
+    if found is None:
+        return ""
+    root, _kind_, folder = found
+    for version in _ca("read_index")(str(root)):
+        if version.get("folder") and (root / str(version["folder"])).resolve() == folder:
+            return str(version.get("stored") or version.get("updated")
+                       or version.get("first_used") or "")
+    return ""
+
+
 def readable(working_dir: str | os.PathLike, kind: str, name: str) -> Path | None:
     """The file ``name`` of ``kind`` in this working dir: the :func:`latest` stored
     version, else where a folder in the older layout keeps it (see :data:`LEGACY`), else
@@ -186,3 +208,83 @@ def sensitivity_dir(working_dir: str | os.PathLike) -> Path:
 def saved_params_dir(working_dir: str | os.PathLike) -> Path:
     """``<W>/saved_params/``: where saved manual parameter sets go."""
     return Path(working_dir) / SAVED_PARAMS
+
+
+def runs(working_dir: str | os.PathLike, in_use: dict[str, str] | None = None) -> list[dict]:
+    """The runs ``working_dir`` holds, newest first (libcuflynx's ``working_dir_runs``).
+
+    :param working_dir: the working dir.
+    :param in_use: ``{folder: reason}`` to lock as well.
+    :returns: ``[{"id", "kind", "label", "method", "status", "updated", "bytes", "within",
+        "locked", "reason"}]``.
+    """
+    return _ca("working_dir_runs")(str(working_dir), in_use)
+
+
+def prune(working_dir: str | os.PathLike, keep: list[str],
+          in_use: dict[str, str] | None = None, dry_run: bool = False) -> dict:
+    """Delete the runs of ``working_dir`` not in ``keep`` and not locked, and the input versions
+    only they used (libcuflynx's ``prune_working_dir``).
+
+    :param working_dir: the working dir.
+    :param keep: the ids of the runs to keep.
+    :param in_use: ``{folder: reason}`` to lock as well.
+    :param dry_run: say what would be deleted and delete nothing.
+    :returns: ``{"runs", "inputs", "bytes"}``: what was (or would be) deleted.
+    """
+    return _ca("prune_working_dir")(str(working_dir), list(keep), in_use, dry_run)
+
+
+def export(working_dir: str | os.PathLike, zip_path: str | os.PathLike,
+           leave_out: str = "nothing") -> list[dict]:
+    """Write a zip of ``working_dir`` to share it (libcuflynx's ``export_working_dir``).
+
+    :param working_dir: the working dir.
+    :param zip_path: where the zip goes.
+    :param leave_out: ``nothing``, ``traces`` (sweep and simulate steps' results) or
+        ``results`` (every run: the zip is the inputs).
+    :returns: the paths left behind, as libcuflynx says them.
+    """
+    return _ca("export_working_dir")(str(working_dir), str(zip_path), leave_out=leave_out)
+
+
+def one_copy(working_dir: str | os.PathLike) -> str | None:
+    """The working dir keeping one copy per input that ``working_dir`` is, or is inside
+    (libcuflynx's ``one_copy_root``), or None: None too when the configured CA predates it.
+
+    :param working_dir: the working dir.
+    :returns: that working dir's absolute path, or None.
+    """
+    try:
+        return _ca("one_copy_root")(str(working_dir))
+    except WorkingDirUnavailable:
+        return None
+
+
+def set_one_copy(working_dir: str | os.PathLike, on: bool) -> None:
+    """Make ``working_dir`` keep one copy of each input, overwritten when it changes (``on``),
+    or a dated copy of each content (libcuflynx's ``keep_one_copy``), for a working dir whose
+    history git keeps. Raises :class:`WorkingDirUnavailable` when the configured CA predates it.
+
+    :param working_dir: the working dir.
+    :param on: keep one copy (True) or dated copies (False).
+    :returns: None.
+    """
+    _ca("keep_one_copy", NEEDS_ONE_COPY)(str(working_dir), on)
+
+
+#: The ``_<yymmdd>`` suffixes the config editors add to a saved file's stem, one per save.
+_DATE_SUFFIXES = re.compile(r"(?:_\d{6})+$")
+
+
+def undated_name(name: str) -> str:
+    """``name`` without the ``_<yymmdd>`` suffixes the editors add to its stem
+    (``katp_obs_data_261217_261221.json`` -> ``katp_obs_data.json``); unchanged when the stem
+    is nothing but a date.
+
+    :param name: a file name.
+    :returns: the name without them.
+    """
+    stem, suffix = os.path.splitext(name)
+    undated = _DATE_SUFFIXES.sub("", stem)
+    return f"{undated}{suffix}" if undated else name

@@ -258,7 +258,7 @@ def best_param_values(output_dir: str) -> dict:
 def modifiers(output_dir: str) -> list:
     """Modifier metadata for the frontend, from CA's ``param_modifiers.json``.
 
-    ``{name, anchor, targets, operation, baselines, theta}`` per modifier. CA
+    ``{name, anchor, targets, operation, baselines, affine, theta}`` per modifier. CA
     writes the file twice -- once at parse time with baselines still None, then
     again once they are resolved -- so a finished run's copy carries the
     resolved values and the probed affine coefficients.
@@ -292,8 +292,36 @@ def modifiers(output_dir: str) -> list:
             "targets": targets,
             "operation": record.get("modifier") or record.get("operation"),
             "baselines": None if baselines is None else [float(b) for b in baselines],
+            "affine": record.get("affine"),
             "theta": theta,
         })
+    return out
+
+
+def physical_params(best: dict, mods: list | None) -> dict:
+    """``best`` (raw slot values, :func:`best_param_values`) as the model's own values: each
+    modifier's target i holds a_i * theta + b_i, CA's ``affine`` coefficients
+    (``expandBestFitParams`` in the frontend). A record without them is a scale's, theta times
+    the baseline; any other target is left out rather than given a wrong value."""
+    out = dict(best)
+    for mod in mods or []:
+        theta = best.get(mod.get("anchor"))
+        if theta is None:
+            continue
+        targets = mod.get("targets") or []
+        affine = mod.get("affine")
+        if affine:
+            coefficients = list(zip(affine["a"], affine["b"]))
+        elif mod.get("operation") in (None, "scale"):
+            coefficients = [(b, 0.0) for b in mod.get("baselines") or []]
+        else:
+            coefficients = []
+        for i, target in enumerate(targets):
+            if i < len(coefficients):
+                a, b = coefficients[i]
+                out[target] = a * theta + b
+            else:
+                out.pop(target, None)
     return out
 
 
@@ -1168,6 +1196,7 @@ def emulator_summary(emu_dir: str) -> dict | None:
         "best_r2": ordered[-1] if ordered else None,
         "num_samples": design.get("num_used"),
         "num_stages": design.get("num_stages"),
+        "param_names": list(meta.get("param_entry_labels") or []),
         "reused_samples": bool(design.get("reused_samples")),
         "reusable": emulator_reusable(emu_dir),
         "modified": modified,

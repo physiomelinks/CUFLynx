@@ -24,7 +24,12 @@ elsewhere. The old name, "Outputs directory", survives only in the aliases below
   nothing is ever rewritten in place. So no file under a plain name can look current by
   mistake. Kinds: `model`, `obs_data` (also `uq_obs_data.json`), `params_for_id`,
   `user_inputs`, `funcs`, `variable_mapping`, `obs_extraction`, `workflows/<wf>`,
-  `generated_models/<prefix>`. Something written by a converter or CA first (a conversion,
+  `generated_models/<prefix>`. A working dir keeping one copy per input (#676, libcuflynx
+  `keep_one_copy`, `"copies": "one"` in `inputs/index.json`, set by
+  `POST /api/working-dir/one-copy`) is the exception, for git to keep the history: an input
+  inside it is used where it is, one outside it has one folder `inputs/<kind>/<name>/`
+  overwritten in place. Still write only through `working_dir.store` and read through
+  `latest`. Something written by a converter or CA first (a conversion,
   PhLynx state, an unpacked workflow, the variable mapping) is written into a scratch folder
   and that folder or file stored.
 - **Which version is current** is the record's (`working_model`, `obs_path`, `params_path`,

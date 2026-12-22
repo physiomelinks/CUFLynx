@@ -8,20 +8,24 @@ import { listDir, makeDir } from '../lib/api'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
-  mode: { type: String, default: 'file' }, // 'file' picks a file, 'dir' a folder
+  mode: { type: String, default: 'file' }, // 'file' picks a file, 'dir' a folder, 'any' either (a folder emits `select-dir`)
   title: { type: String, default: 'Browse' },
   // Absolute file path to open at (its folder) and pre-select in 'file' mode —
   // e.g. default "Reset to saved" to the last-saved params file (#106).
   startPath: { type: String, default: '' },
   // Absolute folder to open when there's no startPath (else the home dir).
   startDir: { type: String, default: '' },
+  // 'file' mode: a box above the list for a typed or pasted path; a folder there is opened,
+  // anything else is selected. A file clicked in the list fills it.
+  pathBox: { type: Boolean, default: false },
 })
-const emit = defineEmits(['update:visible', 'select'])
+const emit = defineEmits(['update:visible', 'select', 'select-dir'])
 
 const path = ref('')
 const parent = ref(null)
 const entries = ref([])
 const selectedFile = ref('')
+const typed = ref('')
 const error = ref('')
 const loading = ref(false)
 // Hide dotfiles/dot-dirs by default; the toolbar checkbox reveals them.
@@ -51,6 +55,7 @@ const visibleEntries = computed(() =>
     : entries.value.filter((e) => !e.name.startsWith('.')),
 )
 
+// Lists `p` (the home dir when empty); false when it can't be listed.
 async function load(p) {
   loading.value = true
   error.value = ''
@@ -61,15 +66,18 @@ async function load(p) {
     parent.value = data.parent
     entries.value = data.entries
     selectedFile.value = ''
+    return true
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)
+    return false
   } finally {
     loading.value = false
   }
 }
 
 // Open the folder of `startPath` (pre-selecting that file), else `startDir`, else
-// the user's home dir — each time the dialog is shown.
+// the user's home dir — each time the dialog is shown. A start folder that can't be
+// listed (deleted, or not created yet) falls back to the home dir.
 function _dirOf(p) {
   return p.replace(/[/\\][^/\\]*$/, '') || p
 }
@@ -79,8 +87,9 @@ watch(
     if (!v) return
     creatingFolder.value = false
     newFolderName.value = ''
+    typed.value = ''
     const openAt = props.startPath ? _dirOf(props.startPath) : props.startDir || null
-    await load(openAt)
+    if (!(await load(openAt)) && openAt) await load(null)
     // load() clears selectedFile; restore the pre-selection afterwards.
     if (props.mode === 'file' && props.startPath) selectedFile.value = props.startPath
   },
@@ -102,13 +111,33 @@ async function createFolder() {
 
 function onEntryClick(entry) {
   if (entry.is_dir) load(entry.path)
-  else if (props.mode === 'file') selectedFile.value = entry.path
+  else if (props.mode !== 'dir') selectedFile.value = typed.value = entry.path
+}
+
+// The path box's Enter, or Select with a path typed: a folder opens, anything else is chosen.
+async function useTyped() {
+  const p = typed.value.trim()
+  if (!p) return
+  if (p !== selectedFile.value && (await load(p))) {
+    typed.value = ''
+    return
+  }
+  error.value = ''
+  emit('select', p)
+  emit('update:visible', false)
 }
 
 function confirm() {
+  if (props.pathBox && typed.value.trim()) return useTyped()
   const chosen = props.mode === 'dir' ? path.value : selectedFile.value
   if (!chosen) return
   emit('select', chosen)
+  emit('update:visible', false)
+}
+
+// 'any' mode's second button: the open folder, whether or not a file in it is selected.
+function confirmDir() {
+  emit('select-dir', path.value)
   emit('update:visible', false)
 }
 </script>
@@ -158,6 +187,15 @@ function confirm() {
       <Button label="Create" size="small" data-testid="fb-new-folder-create" @click="createFolder" />
       <Button label="Cancel" size="small" text @click="creatingFolder = false" />
     </div>
+    <InputText
+      v-if="pathBox && mode === 'file'"
+      v-model="typed"
+      size="small"
+      class="fb-typed"
+      placeholder="Or type or paste a path, then Enter"
+      data-testid="fb-typed-path"
+      @keyup.enter="useTyped"
+    />
     <p v-if="error" class="fb-error" data-testid="fb-error">{{ error }}</p>
     <ul class="fb-list">
       <li
@@ -175,9 +213,18 @@ function confirm() {
     <template #footer>
       <Button label="Cancel" size="small" text @click="emit('update:visible', false)" />
       <Button
+        v-if="mode === 'any'"
+        label="Select this folder"
+        size="small"
+        severity="secondary"
+        :disabled="!path"
+        data-testid="fb-confirm-dir"
+        @click="confirmDir"
+      />
+      <Button
         :label="mode === 'dir' ? 'Select this folder' : 'Select'"
         size="small"
-        :disabled="mode === 'file' && !selectedFile"
+        :disabled="mode !== 'dir' && !selectedFile && !(pathBox && typed.trim())"
         data-testid="fb-confirm"
         @click="confirm"
       />
@@ -186,6 +233,10 @@ function confirm() {
 </template>
 
 <style scoped>
+.fb-typed {
+  width: 100%;
+  margin-bottom: 0.5rem;
+}
 .fb-toolbar {
   display: flex;
   align-items: center;

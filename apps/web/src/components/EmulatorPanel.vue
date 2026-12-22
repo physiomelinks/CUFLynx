@@ -1,10 +1,12 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import Button from 'primevue/button'
+import RunSplitButton from './RunSplitButton.vue'
 import Checkbox from 'primevue/checkbox'
 import EmulatorBundleDialog from './EmulatorBundleDialog.vue'
 import EmulatorSettingsForm from './EmulatorSettingsForm.vue'
 import { EXTERNAL_PYTHON_INSTALL_URL } from '../lib/examples'
+import { fmtSigFigs } from '../lib/format'
 import RomSection from './RomSection.vue'
 
 /**
@@ -22,12 +24,17 @@ import RomSection from './RomSection.vue'
  * schema, so a new emulator option in CA appears here without a change to this file.
  */
 const props = defineProps({
+  // the workflow step open for editing whose settings this panel shows, or null (RunSplitButton)
+  step: { type: String, default: null },
+  writeCalibratedDefault: { type: Boolean, default: false },
   defaults: { type: Object, default: () => ({}) },
   canRun: { type: Boolean, default: false },
   lines: { type: Array, default: () => [] },
   state: { type: String, default: 'idle' },
   error: { type: String, default: '' },
   mpiexecAvailable: { type: Boolean, default: true },
+  // The top bar's Cores, which the form's blank Cores stands for.
+  globalCores: { type: Number, default: 1 },
   /** CA's emulator_metadata.json for the trained emulator, or null. */
   metadata: { type: Object, default: null },
   /** Per-feature {label, r2, rmse} rows derived from it. */
@@ -69,7 +76,7 @@ const stageMethods = computed(() => form.value?.stageMethods)
 function applySettings(values) {
   form.value?.applySettings(values)
 }
-defineExpose({ applySettings })
+defineExpose({ applySettings, currentSettings: () => form.value?.buildSettings() })
 
 const supported = computed(() => props.defaults.supported !== false)
 
@@ -189,9 +196,9 @@ watch(
 
 // cores>1 only runs with an MPI launcher available; otherwise invalid + blocked (the form
 // says which, at the render the click comes from).
-function onRun(coresInvalid, buildSettings) {
+function onRun(coresInvalid, buildSettings, which = null) {
   if (coresInvalid) return
-  emit('run', buildSettings())
+  emit('run', buildSettings(), which)
 }
 </script>
 
@@ -299,7 +306,7 @@ function onRun(coresInvalid, buildSettings) {
                 <span v-if="f.prediction" class="pred-tag" data-testid="emu-prediction-tag" title="A prediction item's feature (include_prediction_items)">prediction</span>
               </td>
               <td :class="{ bad: f.r2 != null && f.r2 < minR2 }">{{ fmt(f.r2) }}</td>
-              <td>{{ fmt(f.rmse, 3) }}</td>
+              <td>{{ fmtSigFigs(f.rmse) || '—' }}</td>
             </tr>
           </tbody>
         </table>
@@ -326,19 +333,20 @@ function onRun(coresInvalid, buildSettings) {
         ref="form"
         :defaults="defaults"
         :mpiexec-available="mpiexecAvailable"
+        :global-cores="globalCores"
         :reusable="reusable"
         :prediction-feature-count="predictionFeatureCount"
         @change="(s) => emit('change', s)"
       >
         <template #default="{ coresInvalid, buildSettings }">
           <div class="cal-actions">
-            <Button
+            <RunSplitButton
               :label="metadata ? 'Retrain emulator' : 'Train emulator'"
-              icon="pi pi-play"
-              size="small"
-              data-testid="train-emulator"
+              testid="train-emulator"
               :disabled="!canRun || running || coresInvalid"
-              @click="onRun(coresInvalid, buildSettings)"
+              :step="step"
+              :write-calibrated-default="writeCalibratedDefault"
+              @run="(which) => onRun(coresInvalid, buildSettings, which)"
             />
             <Button
               v-if="running"

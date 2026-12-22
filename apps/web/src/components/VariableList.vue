@@ -81,6 +81,7 @@ const hasVariables = computed(() =>
 }
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.25rem;
   margin-bottom: 0.5rem;
 }

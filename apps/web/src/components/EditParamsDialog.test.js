@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
-vi.mock('../lib/api', () => ({ uploadParamsForId: vi.fn(), getConfig: vi.fn() }))
+vi.mock('../lib/api', () => ({ uploadParamsForId: vi.fn(), getConfig: vi.fn(), getOneCopy: vi.fn() }))
 
 import EditParamsDialog from './EditParamsDialog.vue'
-import { uploadParamsForId, getConfig } from '../lib/api'
+import { uploadParamsForId, getConfig, getOneCopy } from '../lib/api'
 
 // The prior vocabulary as CA reports it through /api/config.
 const PRIOR_TYPES = {
@@ -68,7 +68,7 @@ const baseProps = {
   ],
   modelVariables: { params: ['v/a', 'v/b'], initial_values: { 'v/b': 2 } },
   loadedFilename: 'p.csv',
-  modelName: 'M',
+  filePrefix: 'M',
 }
 
 function mountDialog(props = {}) {
@@ -115,6 +115,24 @@ describe('EditParamsDialog', () => {
     expect(checks[0].element.checked).toBe(true) // v/a from CSV
     expect(checks[1].element.checked).toBe(false) // v/b from model
     expect(wrapper.text()).toContain('1 included')
+  })
+
+  it("offers a generated model's hoisted constants by vessel, as CA writes them (#673)", () => {
+    const wrapper = mountDialog({
+      currentParams: [],
+      modelVariables: {
+        params: ['parameters/kappa_ATP_ATP_diffusion', 'parameters_global/F'],
+        aliases: {
+          'ATP_diffusion_module/kappa_ATP': 'parameters/kappa_ATP_ATP_diffusion',
+          'ATP_diffusion/kappa_ATP': 'parameters/kappa_ATP_ATP_diffusion',
+        },
+        initial_values: { 'parameters/kappa_ATP_ATP_diffusion': 4 },
+      },
+    })
+    const text = wrapper.findAll('[data-testid="ep-row"]').map((r) => r.text()).join(' ')
+    expect(text).toContain('ATP_diffusion/kappa_ATP')
+    expect(text).toContain('global/F')
+    expect(text).not.toContain('parameters')
   })
 
   it('filters the visible rows by the search box (qname / plot label)', async () => {
@@ -942,3 +960,20 @@ describe('tour anchors', () => {
     expect(wrapper.find('[data-testid="ep-create-modifier"]').exists()).toBe(true)
   })
 })
+
+describe('EditParamsDialog save hint', () => {
+  it('says a save overwrites the one copy in a one-copy working dir, else adds a dated file', async () => {
+    getOneCopy.mockResolvedValueOnce({ on: true, root: '/repo' })
+    const oneCopy = mountDialog({ workingDir: '/repo' })
+    await flushPromises()
+    expect(getOneCopy).toHaveBeenCalledWith('/repo')
+    expect(oneCopy.find('.ep-hint').text()).toContain("overwrites this input's one copy")
+    expect(oneCopy.find('.ep-hint').text()).not.toContain('_yymmdd')
+
+    getOneCopy.mockResolvedValueOnce({ on: false, root: null })
+    const dated = mountDialog({ workingDir: '/elsewhere' })
+    await flushPromises()
+    expect(dated.find('.ep-hint').text()).toContain('…_yymmdd.json')
+  })
+})
+

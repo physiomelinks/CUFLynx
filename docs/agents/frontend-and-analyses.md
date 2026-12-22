@@ -4,7 +4,7 @@ Agent reference, linked from `CLAUDE.md`. Read the section you need.
 
 ## Key files
 
-- `apps/web/src/App.vue` — main UI (tabs: Parameters · Surrogate · Identifiability · Sensitivity · Calibration · UQ; center: Output plots · Progress · Analysis)
+- `apps/web/src/App.vue` — main UI (left tabs: Parameters and the Step tab, whose menu picks Surrogate · Identifiability · Sensitivity · Calibration · UQ; `leftTab` is the panel shown; center: Output plots · Progress · Analysis)
 - `apps/web/src/components/TourOverlay.vue` + `lib/tourSteps.js` — the **Tutorial**
   button's guided tour. **Every anchor is a `data-testid`** and nothing else:
   renaming one breaks a tour step silently in the app, which is why
@@ -30,6 +30,13 @@ Agent reference, linked from `CLAUDE.md`. Read the section you need.
   obs_data rather than in the CellML. `/api/models/upload` returns it as
   `protocol_obs_data`; `FileImport.vue` adopts it only when the user has no
   obs_data of their own, so a hand-written one is never replaced by a derived one
+- **Trace plots** (`lib/plot.js` block "slide-35 trace plots", `PlotPanel.vue`,
+  `App.vue` `plotGroups`): each experiment's trace cell carries a collapsible
+  controlled strip (one small chart per changing input), grey phase shading from
+  the sub-experiment windows (labels from `protocol_info.subexperiment_labels`,
+  else the varying inputs), ±1 std bands, and legend/heading sources from
+  `data_reference`. The same rules live in CA's
+  `libcuflynx/param_id/trace_plot_rules.py` for its static plots: change both together
 - `scripts/package.py` — build the desktop app, a folder per OS (see below)
 - `apps/desktop/app.py` — pywebview shell; `packaging/cuflynx.spec` — PyInstaller spec
 - `README.md` — user-facing quick start
@@ -110,15 +117,24 @@ ordinary study. The workflow is the level **above** a step (`workflowLevel` in `
 #467): `'chart'` gives the centre column to the chart (no plots tabs); double-clicking a box
 (or a `WorkflowMiniMap.vue` dot) goes into the step (`'step'`: `WorkflowBar`'s breadcrumb +
 Details, the mini map, and its Output plots / Progress / Analysis, whose tabs stay inside the
-step); `null` is the plain study. A click on a box only selects it; opening a step
-(`onOpenWorkflowStep`) loads it once, to look at: it never calls `wf.editStep` (only the
-details' "Change its settings", `onSelectWorkflowStep`, does), and a step that has run is
+step); `null` is the plain study. In the column (`workflowOpen`) the left Step tab (named Step when none is selected) has no
+menu: it is the kind of the step selected (`stepTab`: the box clicked, `onPickWorkflowStep`,
+else the step or draft a panel Run makes), and with none it says to select one. A click on a
+box of a kind a panel makes, opening a step (`onOpenWorkflowStep`) and the details' "Change its
+settings" (`onSelectWorkflowStep`) all load it once and mark it "Editing" with its panel filled
+with its settings (`editWorkflowStep`). That panel's Run is then a
+split button (`RunSplitButton.vue`, `panelStepProps`): "Run only <step>" and the Workflow
+view's runs, each writing the panel's settings to the step first (`writeStepSettings`, a
+configure_only start) and then running the workflow (`runOpenStep`); the Workflow view's
+own Run also writes them first when they changed since the panel was filled (`noteFilled`,
+`onRunWorkflow`), and a refused write runs nothing. A step that has run is
 held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output
 plots' Simulate is pressed, which shows its saved results meanwhile. A workflow loaded does
 not open the column by itself: a tab's run makes and reloads the study workflow, and someone
 working from the tabs (how CUFLynx is taught) is never taken to it. The column goes to
 `'chart'` when asked (the bar's entry, opening a workflow or its run directory, a study that
-carries one), and only the bar's Exit workflows (`wf.close()`) leaves.
+carries one), and only the bar's Exit workflows (`wf.close()`) leaves. With a workflow loaded
+behind the plain study, the bar's way in reads "View workflow".
 The way in and out is one button at the bar's right end, one fixed width, two labels:
 "Workflows" on the plain study (to the chart's open/new controls) and "Exit workflows" in the
 workflows (leaves, closing a loaded workflow). That is on purpose: kept apart from the
@@ -137,7 +153,7 @@ identifiability; CA #585) is shown in the step list with what it takes from wher
 reduction has no model, so no tab. Neither has a `figure` step (CA #705): its arrows are its
 inputs (`input:<parameter>`, `figureInputs`), describe's status lists the files a done one drew
 (`ca_run_history.step_figures`, rebased onto the run dir), `/api/workflow/figure` serves only
-those, and Analysis shows them (`lib/workflowFigures.js`). A **Draw figures** action box makes one (`WorkflowFigureForm.vue`, `workflow_layout.figure_functions` / `make_figure`, `POST /api/workflow/figure_step`): a function of libcuflynx's standard figures (copied beside the workflow by its `write_standard_figures` when first named) or of a script under `figures/`, and per parameter a step and one of CA's `INPUT_KINDS` that step's kind gives; CA declares no kind per parameter, so the form only guesses one named like the parameter (or a one-input function), and the user picks the rest. `make_figure` runs CA's `check_script` too, which `parse_workflow` does not. A `simulate` step is shown like a sweep. A stage or outputs column of the chart holding two boxes or more folds into one summary box (its header's chevron; arrows to its boxes end on that box; a column left with one box unfolds); the folds are a viewing preference, kept only in the browser (`localStorage` `cuflynx-workflow-folds:<workflow path>`, a stage by the layout's raw column, an outputs column as `out:<n>` after the target), never in the layout file. An existing figure, simulate or sweep step is edited with the same form (`WorkflowView`'s `editStep(id)`: the right-click menu's Edit settings or the step window's Change its settings): the routes take `step_id` instead of `draft` (exactly one) and `make_figure` / `make_sweep` rewrite that step in place, same id and place, keys the form does not write kept, checked by CA as a new one is. The chart's boxes of where values come from cover every value of the target, each in one box by the origin its parameters file records, from CA's plan (`target_values`, `workflow_edges.parameter_origins`): a value a step calibrates stays in its origin's box, marked "calibrated in <step>", and one with none (or inherited) that a step calibrates is "to be calibrated"; a libcuflynx without `target_values` gives the provenance graph's boxes. A step box says, in chips across its top edge (outside the box, which clips its text), when a later step replaces a value it gives (`↻ n replaced later`, the plan step's `overwritten_by`) and when it and a step on one serial path run with different values of a parameter (`≠ n value(s) differ`, the plan's `value_differences`; CA's warning shows as a problem too), each parameter in the badge's tooltip (`lib/workflowOverwrites.js`); a libcuflynx without them shows neither. **Export .omex** (`/api/workflow/export`) puts the
+those, and Analysis shows them (`lib/workflowFigures.js`). A **Draw figures** action box makes one (`WorkflowFigureForm.vue`, `workflow_layout.figure_functions` / `make_figure`, `POST /api/workflow/figure_step`): a function of libcuflynx's standard figures (copied beside the workflow by its `write_standard_figures` when first named) or of a script under `figures/`, and per parameter a step and one of CA's `INPUT_KINDS` that step's kind gives; CA declares no kind per parameter, so the form only guesses one named like the parameter (or a one-input function), and the user picks the rest. `make_figure` runs CA's `check_script` too, which `parse_workflow` does not. A **Fit calibrations together** action box (`WorkflowSharedFitMakeForm.vue`, `workflow_layout.make_shared_fit`, `POST /api/workflow/shared_fit/make`) turns the calibrations drawn into it into the parts of one `shared_fit` step, in their place; its `parts` arrows live only in the layout, and it refuses, with every reason, when a calibration cannot be a part or a step that reads one cannot read a shared fit. A `simulate` step is shown like a sweep. A stage or outputs column of the chart holding two boxes or more folds into one summary box (its header's chevron; arrows to its boxes end on that box; a column left with one box unfolds); the folds are a viewing preference, kept only in the browser (`localStorage` `cuflynx-workflow-folds:<workflow path>`, a stage by the layout's raw column, an outputs column as `out:<n>` after the target), never in the layout file. An existing figure, simulate or sweep step is edited with the same form (`WorkflowView`'s `editStep(id)`: the right-click menu's Edit settings or the step window's Change its settings): the routes take `step_id` instead of `draft` (exactly one) and `make_figure` / `make_sweep` rewrite that step in place, same id and place, keys the form does not write kept, checked by CA as a new one is. The chart's boxes of where values come from cover every value of the target, each in one box by the origin its parameters file records, from CA's plan (`target_values`, `workflow_edges.parameter_origins`): a value a step calibrates stays in its origin's box, marked "calibrated in <step>", and one with none (or inherited) that a step calibrates is "to be calibrated"; a libcuflynx without `target_values` gives the provenance graph's boxes. A step box says, in chips across its top edge (outside the box, which clips its text), when a later step replaces a value it gives (`↻ n replaced later`, the plan step's `overwritten_by`) and when it and a step on one serial path run with different values of a parameter (`≠ n value(s) differ`, the plan's `value_differences`; CA's warning shows as a problem too), each parameter in the badge's tooltip (`lib/workflowOverwrites.js`); a libcuflynx without them shows neither. **Export .omex** (`/api/workflow/export`) puts the
 target model and the workflow as CA's `pack_workflow` packs it under `workflow/` in an
 archive (no results), and a study sent from a workflow tab carries the pack too; an
 imported archive's `workflow/` is unpacked whole into the uploads dir and offered, so

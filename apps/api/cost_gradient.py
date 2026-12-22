@@ -317,6 +317,10 @@ def evaluate(
     names = [n for n in (param_names or list(params)) if n in params and n not in claimed]
     if not names and not modifiers:
         raise GradientUnavailable("no parameters to measure")
+    # CA would need the function's inputs and the user's own file; differencing does not.
+    other = next((m for m in modifiers or [] if (m.get("operation") or "scale") != "scale"), None)
+    if other:
+        raise GradientUnavailable(f"modifier {other.get('name')!r} is not a scale")
 
     # Keyed by the obs_data's *content*: the caller rebuilds the document per
     # request, so an identity key would never hit and every drag would recompile.

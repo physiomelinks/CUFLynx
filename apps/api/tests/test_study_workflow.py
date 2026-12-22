@@ -9,9 +9,12 @@ The real runs are in ``test_study_workflow_integration.py``.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -191,6 +194,19 @@ def test_a_calibration_from_the_sliders_is_a_set_step_and_a_calibration(
     assert any("Study workflow: step calibration-1" in line for line in status["lines"])
     # results are read from the step's param_id dir
     assert status["best_params"][f"{LV}/alpha"] == 1.0
+
+
+def test_a_panel_run_of_a_step_is_recorded_for_the_workflow_view(
+        client, fake_runs, tmp_path, monkeypatch):
+    """So a step the run failed shows failed there (workflow_manager.record_study_step)."""
+    import workflow_manager
+
+    seen = []
+    monkeypatch.setattr(workflow_manager, "record_study_step",
+                        lambda step, lines, code, started_at: seen.append((step, code)))
+    status = _calibrate(client, _setup(client), tmp_path / "w")
+    assert status["state"] == "done"
+    assert [(step["step"], code) for step, code in seen] == [("calibration-1", 0)]
 
 
 def test_starting_from_the_best_fit_names_the_calibration_step(client, fake_runs, tmp_path):
@@ -458,6 +474,34 @@ def test_another_model_in_the_working_dir_starts_a_new_workflow(client, fake_run
     assert fake_runs()[-1]["workflow_output_dir"] == str(work / "workflow" / "study-2" / "output")
 
 
+def test_a_new_step_on_a_library_module_box_stays_in_the_open_workflow(
+        client, fake_runs, tmp_path):
+    """#649: the study of a box on a library module is the module alone, never the workflow's
+    target, so the run keeps the open workflow (keep) rather than one of the study's model,
+    and its step is on the box's module."""
+    import main  # noqa: PLC0415
+    import workflow_layout  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    path = study_workflow.workflow_path(str(work))
+    katp = {"module_type": "Katp_SS", "version": "Katp", "parameterisation": "Katp_SS"}
+    module_box = workflow_layout.add_draft(path, model=katp)
+    plain_box = workflow_layout.add_draft(path)
+
+    assert main._library_draft_model(path, {"mode": "new_step", "draft": module_box}) == katp
+    assert main._library_draft_model(path, {"mode": "new_step", "draft": plain_box}) is None
+    assert main._library_draft_model(path, {"mode": "edit", "step": "calibration-1"}) is None
+
+    other = {"cellml_model_path": str(tmp_path / "elsewhere.cellml")}
+    builder, note = study_workflow.open_workflow(str(work), other, path=path, keep=True)
+    assert os.path.abspath(os.fspath(builder.path)) == os.path.abspath(path) and note is None
+    # without keep, another model starts a workflow of its own, as before
+    builder, note = study_workflow.open_workflow(str(work), other, path=path)
+    assert "study-2" in os.fspath(builder.path)
+
+
 @pytest.mark.integration
 def test_the_workflow_opens_in_the_workflow_tab_and_again_with_the_working_dir(
         client, fake_runs, tmp_path):
@@ -519,6 +563,55 @@ def test_a_reopened_working_dirs_calibration_step_is_the_previous_best_fit(
     record = main._get_model(model_id)
     assert main._previous_best_fit(record, {"config_outputs_dir": str(work)}) == dict(
         zip(QNAMES, [1.0, 0.5, 0.25, 2.0]))
+
+
+def _sent_initial_values(client, model_id, work) -> dict:
+    """The parameter values in the model a best-fit send hands to PhLynx."""
+    from cellml_meta import parse_cellml
+
+    r = client.post("/api/phlynx/send", json={
+        "model_id": model_id, "source": "best_fit", "working_dir": str(work)})
+    assert r.status_code == 200, r.text
+    blob = base64.b64decode(r.json()["base64"])
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        name = next(n for n in archive.namelist() if n.endswith(".cellml"))
+        return parse_cellml(archive.read(name).decode("utf-8")).initial_values
+
+
+@pytest.mark.parametrize("reopened", [False, True])
+@pytest.mark.parametrize("modifier, affine, beta", [
+    (None, None, 0.5),
+    ("scale", None, 0.5 * 4.0),
+    ("scale", {"a": [4.0], "b": [0.0]}, 0.5 * 4.0),
+    ("my_offset", {"a": [1.0], "b": [4.0]}, 0.5 + 4.0),
+])
+def test_a_workflow_calibrations_best_fit_is_sent_to_phlynx(
+        client, fake_runs, tmp_path, reopened, modifier, affine, beta):
+    """The working dir's only calibration is a workflow step's, below
+    workflow/<name>/output/<step>, and "Last calibration best fit" sends it; a modifier's
+    targets get the values the calibration gave them."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    offered = lambda: client.get("/api/phlynx/best-fit", params={  # noqa: E731
+        "model_id": model_id, "working_dir": str(work)}).json()["available"]
+    assert not offered()
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    step_dir = work / "workflow" / "study" / "output" / "calibration-1"
+    case = step_dir / "param_id" / "CMA-ES_case"
+    (step_dir / "step_result.json").write_text(json.dumps({
+        "step": "calibration-1", "kind": "calibration", "status": "done",
+        "finished": "2026-11-17T10:00:00", "param_id_output_dir": str(case)}))
+    if modifier:
+        mods = [{"name": "k", "index": 1, "targets": [QNAMES[1]], "modifier": modifier,
+                 "baselines": [4.0], "affine": affine}]
+        (case / "param_modifiers.json").write_text(json.dumps(mods))
+        calibration_mod.calibration._job.modifiers = main.ca_run_history.modifiers(str(step_dir))
+    if reopened:
+        calibration_mod.calibration.reset()
+
+    assert offered()
+    sent = _sent_initial_values(client, model_id, work)
+    assert [sent[q] for q in QNAMES] == pytest.approx([1.0, beta, 0.25, 2.0])
 
 
 def test_a_new_working_dir_closes_another_folders_study_workflow(
@@ -618,7 +711,11 @@ def test_changing_working_dir_closes_a_workflow_that_runs_elsewhere(
     own = _with_study_workflow(work)
     _open_elsewhere(tmp_path / "entero" / "enterocyte_workflow.json", tmp_path / "entero" / "run")
 
-    client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(work)})
+    asked = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(work)})
+    assert asked.json()["would_close"]["study_workflow"] == own
+    assert opened_files == []
+    client.post("/api/workflow/working-dir",
+                json={"config_outputs_dir": str(work), "action": "close"})
     assert opened_files == [own]
 
     # A folder without a study workflow: a user's workflow running in it stays open.
@@ -1244,3 +1341,39 @@ def test_an_emulation_step_keeps_the_quality_the_user_accepts(
     emu = step["settings"]["emulator_settings"]
     assert emu["min_r2"] == 0.5 and emu["num_train_samples"] == 16
     assert not {"working_dir", "output_dir", "outputs_dir", "config_outputs_dir"} & set(emu)
+
+
+def test_a_module_array_models_parameters_path_is_resolved_too(tmp_path):
+    """A step run from its tab is on its own model: every file path of it, its parameters
+    file's too, is made absolute against the workflow's folder, not left for the run's
+    temp folder to resolve (#614)."""
+    folder = tmp_path / "workflow" / "study"
+    model = {"module_array": "../../modules/m_module_array.json",
+             "parameters": "../../modules/m_parameters.json"}
+    resolved = study_workflow.resolved_model(model, str(folder))
+    assert resolved == {"module_array": str(tmp_path / "modules" / "m_module_array.json"),
+                        "parameters": str(tmp_path / "modules" / "m_parameters.json")}
+
+
+def test_a_new_working_dir_closes_a_workflow_opened_in_another(client, tmp_path):
+    """A workflow opened from a folder of the working dir that is not a study workflow's
+    (check 28's working-dir/wf/) closes when another working dir is chosen and the user
+    says "close", though that one has no study workflow; returning to the one it was opened
+    in (a reload) keeps it with nothing asked."""
+    work, other = tmp_path / "working-dir", tmp_path / "working-dir-prefix"
+    other.mkdir()
+    opened = work / "wf" / "calibration_workflow.json"
+    _open_elsewhere(opened, work / "wf" / "output")
+    main.workflow.opened_in = str(work)
+
+    client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(work)})
+    assert main.workflow.path == str(opened)
+
+    _open_elsewhere(opened, tmp_path / "runs")
+    main.workflow.opened_in = str(work)
+    asked = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(other)})
+    assert asked.json()["would_close"]["to"] == str(other)
+    assert main.workflow.loaded
+    client.post("/api/workflow/working-dir",
+                json={"config_outputs_dir": str(other), "action": "close"})
+    assert not main.workflow.loaded

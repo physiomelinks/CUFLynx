@@ -13,6 +13,13 @@ describe('physical constants (#517)', () => {
     expect(recognise('env/Faraday_constant', 96485.33212)?.constant.key).toBe('F')
   })
 
+  it("recognises the spellings of Avogadro's constant, the demo model's N_avo among them (#553)", () => {
+    for (const name of ['N_avo', 'N_Avogadro', 'N_A', 'NA', 'Avogadro_constant']) {
+      expect(recognise(`parameters_global/${name}`, 6.02e23)?.constant.key).toBe('N_A')
+    }
+    expect(recognise('parameters_global/N_avoid', 6.02e23)).toBeNull()
+  })
+
   it('takes neither a name alone nor a value alone', () => {
     // a resistance called R
     expect(recognise('circuit/R', 120)).toBeNull()
@@ -24,7 +31,14 @@ describe('physical constants (#517)', () => {
 
   it('cites CODATA, and lists only constants not yet recorded as measured', () => {
     const f = recognise('env/F', 96485).constant
-    expect(reference(f)).toBe("CODATA 2018: Faraday's constant, 96485.33212 C/mol (exact in the 2019 SI)")
+    const cited = "CODATA 2018: Faraday's constant, 96485.33212 C/mol (exact in the 2019 SI)"
+    expect(reference(f)).toBe(cited)
+    // the model's own value is named where it is not the CODATA one, in the model's units
+    expect(reference(f, { name: 'env/F', value: 96485, units: 'C_per_mol' }))
+      .toBe(`${cited}; model uses 96485 C_per_mol`)
+    expect(reference(f, { name: 'env/F', value: 96.485, units: 'C_per_mmol' }))
+      .toBe(`${cited}; model uses 96.485 C_per_mmol`)
+    expect(reference(f, { name: 'env/F', value: 96.48533212, units: 'C_per_mmol' })).toBe(cited)
     const rows = [
       { name: 'env/F', value: 96485, origin: null },
       { name: 'env/R', value: 8314, origin: 'measured' },

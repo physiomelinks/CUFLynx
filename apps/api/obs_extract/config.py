@@ -58,13 +58,14 @@ _PREPROCESS = {"clamp_output_hz": None, "savgol_window_seconds": None,
 _BINDING = {"clamp_mode_param": None, "voltage_command_param": None,
             "current_command_param": None, "measured_voltage_variable": None,
             "measured_current_variable": None, "current_command_scale": None,
-            "voltage_command_scale": None, "units": None, "model_name": None}
+            "voltage_command_scale": None, "units": None, "model_name": None,
+            "commands": None, "measured": None}
 _RANGE = {"basis": None, "start_s": None, "end_s": None}
 _STD = {"mode": None, "value": None, "fallback": None}
 _FEATURE = {"id": None, "operation": None, "operation_kwargs": None,
             "range": _RANGE, "unit": None, "unit_confirmed": None, "std": _STD,
             "weight": None, "cost_type": None, "cost_kwargs": None,
-            "plot_type": None, "name_suffix": None}
+            "plot_type": None, "name_suffix": None, "channel": None}
 _TIMELINE = {"pre_time_s": None, "settle_time_s": None,
              "stim_subexperiment_index": None}
 _SUBPROTOCOL = {"used": None, "study_role": None, "input": None,
@@ -72,7 +73,7 @@ _SUBPROTOCOL = {"used": None, "study_role": None, "input": None,
                 "param_pre_value": None, "param_stim_value": None,
                 "include_pre_stim_zerofrequency": None,
                 "emit_ground_truth_series": None, "plot_time_window": None,
-                "command_median_s": None,
+                "command_median_s": None, "command_channel": None,
                 "timeline": _TIMELINE, "features": _FEATURE}
 _READER = {"format": None, "sample_rate_hz": None, "transpose": None,
            "delimiter": None, "has_header": None, "sweep_column": None,
@@ -113,6 +114,11 @@ DEFAULT_TIMELINE = {
                 "stim_subexperiment_index": 0},
     "current": {"pre_time_s": 1.0, "settle_time_s": 1.0,
                 "stim_subexperiment_index": 1},
+    # Any other recording: no pre-time, and a settle of None means the
+    # recording's own lead-in before the stimulus, so the model runs the sweep
+    # from its first sample, as the data did.
+    "command": {"pre_time_s": 0.0, "settle_time_s": None,
+                "stim_subexperiment_index": 1},
 }
 
 
@@ -137,7 +143,7 @@ def new_config(name: str = "extraction", root: str = "", *,
                    "suffixes": list(SUPPORTED_SUFFIXES), "exclude": []},
         "data_modifiers": [],
         "preprocess": copy.deepcopy(DEFAULT_PREPROCESS),
-        "model_binding": _binding_to_config(binding),
+        "model_binding": binding.to_config(),
         "channel_map": {},
         "subprotocols": {},
         "datasets": [],
@@ -146,21 +152,6 @@ def new_config(name: str = "extraction", root: str = "", *,
         "outputs": {"obs_data_filename": f"{name}_obs_data.json",
                     "series_subdir": "series_data",
                     "docs_subdir": f"{name}_docs"},
-    }
-
-
-def _binding_to_config(binding: ModelBinding) -> dict:
-    return {
-        "clamp_mode_param": {"qname": binding.clamp_mode_param,
-                             "voltage_value": binding.clamp_voltage_value,
-                             "current_value": binding.clamp_current_value},
-        "voltage_command_param": binding.voltage_command_param,
-        "current_command_param": binding.current_command_param,
-        "measured_voltage_variable": binding.measured_voltage_variable,
-        "measured_current_variable": binding.measured_current_variable,
-        "current_command_scale": binding.current_command_scale,
-        "voltage_command_scale": binding.voltage_command_scale,
-        "units": dict(binding.units or {}),
     }
 
 
@@ -281,10 +272,10 @@ def validate(config: dict) -> list[str]:
         if not isinstance(group, dict):
             raise ObsExtractError(f"subprotocols[{key!r}] is not an object")
         kind = group.get("input")
-        if kind not in (None, "current", "voltage"):
+        if kind not in (None, "current", "voltage", "command"):
             raise ObsExtractError(
-                f"subprotocols[{key!r}].input is {kind!r}; expected 'current' or "
-                f"'voltage'")
+                f"subprotocols[{key!r}].input is {kind!r}; expected 'current', "
+                f"'voltage' or 'command'")
         width = group.get("command_median_s")
         if width is not None:
             try:
@@ -298,7 +289,7 @@ def validate(config: dict) -> list[str]:
             if kind != "voltage":
                 warnings.append(
                     f"subprotocols[{key!r}].command_median_s is set but the group "
-                    f"is current clamp; it applies only to a voltage command.")
+                    f"is not voltage clamp; it applies only to a voltage command.")
         for i, feature in enumerate(group.get("features") or []):
             where = f"subprotocols[{key!r}].features[{i}]"
             if not isinstance(feature, dict):

@@ -48,7 +48,7 @@ from .features import accepts_range, evaluate, plan_call
 from .modifiers import apply_modifiers, check_references, load_modifiers
 from .preprocess import command_trace, median_window_samples, running_median
 from .readers import CURRENT, VOLTAGE, open_recording
-from .windows import detect_stim_window, resolve_range
+from .windows import command_baseline, detect_stim_window, resolve_range
 
 #: A feature named this is the recorded sweep itself rather than an operation.
 SERIES_FEATURE = "series"
@@ -236,19 +236,10 @@ def _extract_dataset(doc, config, dataset, group, features, recording, binding,
     stimulus = group.get("input") or "current"
     timeline = config_mod.timeline_for(group)
     roles = {c.name: c.role for c in recording.channels}
-    measured_role = VOLTAGE if stimulus == "current" else CURRENT
-    command_role = CURRENT if stimulus == "current" else VOLTAGE
-
-    measured_name = recording.name_for_role(measured_role)
-    command_name = recording.name_for_role(command_role)
-    if measured_name is None:
-        outcome.skip(case, f"no {measured_role} channel to measure")
-        return False
-    if command_name is None:
-        # Under current clamp the injected current is usually recorded; without
-        # it there is no command trace and no stimulus window. Say which channel
-        # is missing rather than failing later on an empty protocol row.
-        outcome.skip(case, f"no {command_role} channel to build the clamp command from")
+    try:
+        command_name, measured_name = resolve_channels(group, recording, binding)
+    except ObsExtractError as exc:
+        outcome.skip(case, str(exc))
         return False
 
     try:
@@ -273,32 +264,20 @@ def _extract_dataset(doc, config, dataset, group, features, recording, binding,
             continue
 
         try:
-            signals, notes = apply_modifiers(signals, roles, modifiers)
+            signals, window, notes, median_n = prepare_sweep(
+                t, signals, roles, modifiers, group, prep, stimulus, command_name)
         except ObsExtractError as exc:
             outcome.skip(case, f"sweep {sweep_index}: {exc}", sweep=sweep_index)
             continue
         for note in notes:
             if "not applied" in note:
                 outcome.warnings.append(f"{case}: {note}")
-
-        median_s = group.get("command_median_s")
-        if median_s and stimulus == "voltage" and len(t) > 1:
-            # After the modifiers (the transient is in the corrected command
-            # too) and before window detection and smoothing, so neither sees it.
+        if median_n and not median_noted:
+            median_noted = True
             rate = 1.0 / float(np.median(np.diff(t)))
-            n = median_window_samples(float(median_s), rate)
-            signals = dict(signals)
-            signals[command_name] = running_median(signals[command_name], n)
-            if not median_noted:
-                median_noted = True
-                outcome.notes.append(
-                    f"{case}: voltage command median-filtered over {n} samples "
-                    f"({float(median_s) * 1e3:g} ms at {rate:.0f} Hz)")
-
-        window = detect_stim_window(
-            t, signals[command_name], stimulus,
-            current_threshold=(prep["stim_detect"] or {}).get("current_threshold", 10.0),
-            voltage_threshold=(prep["stim_detect"] or {}).get("voltage_threshold", 5.0))
+            outcome.notes.append(
+                f"{case}: voltage command median-filtered over {median_n} samples "
+                f"({float(group['command_median_s']) * 1e3:g} ms at {rate:.0f} Hz)")
         if not window.detected:
             outcome.warnings.append(
                 f"{case} sweep {sweep_index}: no stimulus was detected, so the "
@@ -308,7 +287,7 @@ def _extract_dataset(doc, config, dataset, group, features, recording, binding,
         experiment = len(doc["protocol_info"]["sim_times"])
         _append_experiment(doc, config, dataset, group, timeline, binding, stimulus,
                            t, signals[command_name], window, sweep_index, prep,
-                           experiment, outcome)
+                           experiment, outcome, command_name=command_name)
 
         emitted = _emit_features(
             doc, features, operation_funcs, binding, stimulus, t, signals,
@@ -324,13 +303,79 @@ def _extract_dataset(doc, config, dataset, group, features, recording, binding,
     return used_any
 
 
+def resolve_channels(group: dict, recording, binding: ModelBinding):
+    """``(command channel, measured channel)`` for one recording in ``group``.
+
+    Patch clamp finds both by role: under current clamp the current is the
+    command and the voltage is measured, under voltage clamp the other way
+    round. A ``"command"`` group names its command channel, and each feature
+    names the channel it measures, so the measured channel is None here.
+    Raises :class:`ObsExtractError` saying what is missing.
+    """
+    stimulus = group.get("input") or "current"
+    if stimulus == "command":
+        name = group.get("command_channel")
+        names = [c.name for c in recording.channels]
+        if not name:
+            raise ObsExtractError("the group names no command channel")
+        if name not in names:
+            raise ObsExtractError(
+                f"no channel {name!r} to read the command from (channels: "
+                f"{', '.join(names)})")
+        if not (binding.commands or {}).get(name):
+            raise ObsExtractError(
+                f"command channel {name!r} is bound to no parameter")
+        return name, None
+    measured_role = VOLTAGE if stimulus == "current" else CURRENT
+    command_role = CURRENT if stimulus == "current" else VOLTAGE
+    measured_name = recording.name_for_role(measured_role)
+    command_name = recording.name_for_role(command_role)
+    if measured_name is None:
+        raise ObsExtractError(f"no {measured_role} channel to measure")
+    if command_name is None:
+        # Under current clamp the injected current is usually recorded; without
+        # it there is no command trace and no stimulus window. Say which channel
+        # is missing rather than failing later on an empty protocol row.
+        raise ObsExtractError(
+            f"no {command_role} channel to build the clamp command from")
+    return command_name, measured_name
+
+
+def prepare_sweep(t, signals, roles, modifiers, group, prep, stimulus, command_name):
+    """One sweep as extraction sees it: ``(signals, window, notes, median_n)``.
+
+    Applies the data modifiers, then the group's command median filter (after the
+    modifiers, since the transient is in the corrected command too, and before
+    window detection, so the window does not see it), then detects the stimulus
+    window. ``median_n`` is the filter's width in samples, or None. Shared by the
+    build and the dialog's preview, so a preview shows what will be measured.
+    Raises :class:`ObsExtractError` when a modifier cannot be applied.
+    """
+    signals, notes = apply_modifiers(signals, roles, modifiers)
+    median_n = None
+    median_s = group.get("command_median_s")
+    if median_s and stimulus == "voltage" and len(t) > 1:
+        rate = 1.0 / float(np.median(np.diff(t)))
+        median_n = median_window_samples(float(median_s), rate)
+        signals = dict(signals)
+        signals[command_name] = running_median(signals[command_name], median_n)
+    window = detect_stim_window(
+        t, signals[command_name], stimulus,
+        current_threshold=(prep["stim_detect"] or {}).get("current_threshold", 10.0),
+        voltage_threshold=(prep["stim_detect"] or {}).get("voltage_threshold", 5.0),
+        command_fraction=(prep["stim_detect"] or {}).get("command_fraction", 0.05))
+    return signals, window, notes, median_n
+
+
 def _append_experiment(doc, config, dataset, group, timeline, binding, stimulus,
                        t, command_values, window, sweep_index, prep, experiment,
-                       outcome) -> None:
+                       outcome, *, command_name=None) -> None:
     """One protocol_info row: the timing, the command trace, the parameters."""
     info = doc["protocol_info"]
+    general = stimulus == "command"
+    scale = 1.0 if general else binding.command_scale(stimulus)
     t_win = window.slice(t)
-    y_win = window.slice(command_values) * binding.command_scale(stimulus)
+    y_win = window.slice(command_values) * scale
     t_rel = t_win - (t_win[0] if t_win.size else 0.0)
 
     windows = prep.get("savgol_window_seconds") or {}
@@ -349,6 +394,8 @@ def _append_experiment(doc, config, dataset, group, timeline, binding, stimulus,
     }
 
     settle = timeline.get("settle_time_s")
+    if general and settle is None and window.t_start > float(t[0]):
+        settle = window.t_start - float(t[0])
     duration = max(window.duration, 1e-6)
     info["pre_times"].append(float(timeline.get("pre_time_s") or 0.0))
     info["sim_times"].append([float(settle), float(duration)] if settle
@@ -358,11 +405,17 @@ def _append_experiment(doc, config, dataset, group, timeline, binding, stimulus,
     stim_sub = min(stim_sub, n_sub - 1)
 
     params = info["params_to_change"]
-    command_param = binding.command_param(stimulus)
-    other_param = binding.command_param(
-        "voltage" if stimulus == "current" else "current")
+    if general:
+        command_param = binding.commands.get(command_name)
+        other_param = None
+        baseline = command_baseline(command_values) * scale
+    else:
+        command_param = binding.command_param(stimulus)
+        other_param = binding.command_param(
+            "voltage" if stimulus == "current" else "current")
+        baseline = 0.0
 
-    def row(value_at_stim, default=0.0):
+    def row(value_at_stim, default=baseline):
         out = [default] * n_sub
         out[stim_sub] = value_at_stim
         return out
@@ -371,7 +424,7 @@ def _append_experiment(doc, config, dataset, group, timeline, binding, stimulus,
         params.setdefault(command_param, {})[experiment] = row(trace_id)
     if other_param and other_param != command_param:
         params.setdefault(other_param, {})[experiment] = row(0.0)
-    if binding.clamp_mode_param:
+    if binding.clamp_mode_param and not general:
         value = binding.clamp_value(stimulus)
         params.setdefault(binding.clamp_mode_param, {})[experiment] = [value] * n_sub
 
@@ -401,7 +454,7 @@ def _auto(value, default: float = 1.0) -> float:
 
 
 def _trace_name(stimulus: str, experiment: int, case: str, sweep: int) -> str:
-    prefix = "Ic" if stimulus == "current" else "Vc"
+    prefix = {"current": "Ic", "voltage": "Vc"}.get(stimulus, "Cmd")
     safe = "".join(c if c.isalnum() else "_" for c in str(case))
     return f"{prefix}_exp{experiment}_{safe}_sw{sweep}"
 
@@ -416,8 +469,6 @@ def _emit_features(doc, features, operation_funcs, binding, stimulus, t, signals
     ``held_out`` sends every item to ``prediction_items`` instead of
     ``data_items`` (see the module docstring).
     """
-    measured_variable = binding.measured_variable(stimulus)
-    x = signals[measured_name]
     stim_sub = int(timeline.get("stim_subexperiment_index") or 0)
     n_sub = len(doc["protocol_info"]["sim_times"][experiment])
     stim_sub = min(stim_sub, n_sub - 1)
@@ -425,6 +476,13 @@ def _emit_features(doc, features, operation_funcs, binding, stimulus, t, signals
 
     for feature in features:
         operation = feature.get("operation")
+        try:
+            feature, channel, measured_variable = _measured_for(
+                feature, binding, stimulus, measured_name, signals)
+        except ObsExtractError as exc:
+            outcome.skip(case, str(exc), sweep=sweep_index)
+            continue
+        x = signals[channel]
         if operation == SERIES_FEATURE:
             if held_out:
                 doc["prediction_items"].append(_held_out_series_item(
@@ -435,7 +493,8 @@ def _emit_features(doc, features, operation_funcs, binding, stimulus, t, signals
                 continue
             item = _series_item(feature, measured_variable, t, x, window,
                                 experiment, stim_sub, case, sweep_index,
-                                provenance, names_used, recording, series_dir)
+                                provenance, names_used, recording, series_dir,
+                                channel=channel if stimulus == "command" else None)
             if item is not None:
                 doc["data_items"].append(item)
                 emitted = True
@@ -488,6 +547,33 @@ def _emit_features(doc, features, operation_funcs, binding, stimulus, t, signals
     return emitted
 
 
+def _measured_for(feature, binding, stimulus, measured_name, signals):
+    """``(feature, channel, variable)``: what one feature measures.
+
+    Patch clamp measures the one channel its clamp mode implies. A ``"command"``
+    group measures the feature's own ``channel``, or the only bound measured
+    channel this recording has; its items are named after the channel, so two
+    channels' peaks do not collide.
+    """
+    if stimulus != "command":
+        return feature, measured_name, binding.measured_variable(stimulus)
+    bound = {c: v for c, v in (binding.measured or {}).items() if v and c in signals}
+    channel = feature.get("channel")
+    if not channel:
+        if len(bound) != 1:
+            raise ObsExtractError(
+                f"{feature.get('operation')}: name the channel it measures "
+                f"({', '.join(bound) or 'no measured channel is bound'})")
+        channel = next(iter(bound))
+    if channel not in signals:
+        raise ObsExtractError(f"no channel {channel!r} to measure")
+    if channel not in bound:
+        raise ObsExtractError(f"channel {channel!r} is bound to no model variable")
+    if not feature.get("name_suffix"):
+        feature = {**feature, "name_suffix": f"{channel}_{feature.get('operation')}"}
+    return feature, channel, bound[channel]
+
+
 #: Every key a ``prediction_item`` may carry (CA #535/#536). A held-out item is
 #: built as a data_item and cut down to these: ``weight``, ``cost_type`` and
 #: ``cost_kwargs`` have no meaning for an item that is never scored, and
@@ -538,7 +624,7 @@ def _held_out_series_item(feature, measured_variable, t, x, window, experiment,
     scale = float(np.max(np.abs(x_win))) if x_win.size else 1.0
     return {
         "data_item_name": name,
-        "trace_name_for_plotting": f"{case} sw{sweep_index}",
+        "trace_name_for_plotting": _trace_label(case, sweep_index),
         "item_name_for_plotting": name,
         "data_type": "series",
         "operands": [measured_variable],
@@ -552,9 +638,15 @@ def _held_out_series_item(feature, measured_variable, t, x, window, experiment,
     }
 
 
+def _trace_label(case: str, sweep_index: int) -> str:
+    """The recording and sweep as CA can label a plot: its LaTeX labels take one
+    underscore at most, and a file name like ``4AP_200926_005.wcp`` has more."""
+    return f"{case.replace('_', '-')} sw{sweep_index}"
+
+
 def _series_item(feature, measured_variable, t, x, window, experiment,
                  subexperiment, case, sweep_index, provenance, names_used,
-                 recording, series_dir) -> dict | None:
+                 recording, series_dir, *, channel=None) -> dict | None:
     """The recorded sweep itself, as a series data_item.
 
     Written as ``.npy`` sidecars rather than inline: a sweep is tens of
@@ -569,7 +661,7 @@ def _series_item(feature, measured_variable, t, x, window, experiment,
     if not series_dir:
         return None
     os.makedirs(series_dir, exist_ok=True)
-    stem = f"{_slug(case)}_sw{sweep_index}"
+    stem = f"{_slug(case)}_sw{sweep_index}" + (f"_{_slug(channel)}" if channel else "")
     t_win, x_win = window.slice(t), window.slice(x)
     t_path = os.path.join(series_dir, f"{stem}_t.npy")
     v_path = os.path.join(series_dir, f"{stem}_v.npy")
@@ -583,7 +675,7 @@ def _series_item(feature, measured_variable, t, x, window, experiment,
                         sweep_index, names_used)
     return {
         "data_item_name": name,
-        "trace_name_for_plotting": f"{case} sw{sweep_index}",
+        "trace_name_for_plotting": _trace_label(case, sweep_index),
         "item_name_for_plotting": name,
         "data_type": "series",
         "operands": ["time", measured_variable],
@@ -605,7 +697,7 @@ def _data_item(feature, plan, value, experiment, subexperiment, case, sweep_inde
     name = _unique_name(feature, plan, case, sweep_index, names_used)
     item = {
         "data_item_name": name,
-        "trace_name_for_plotting": f"{case} sw{sweep_index}",
+        "trace_name_for_plotting": _trace_label(case, sweep_index),
         "item_name_for_plotting": name,
         "data_type": "constant",
         "operation": plan.operation,

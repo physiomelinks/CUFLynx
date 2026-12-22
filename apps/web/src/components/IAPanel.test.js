@@ -144,6 +144,15 @@ describe('IAPanel parameter reduction results', () => {
   })
 })
 
+describe('IAPanel Laplace table', () => {
+  it('shows no relative Std for a parameter without a Std, rather than 0', () => {
+    const wrapper = mount(IAPanel, {
+      props: { iaParams: [{ qname: 'soma/g_Na', mean: 5.71, std: null }] }, global: { stubs } })
+    const cells = wrapper.findAll('[data-testid="ia-laplace"] tbody td').map((c) => c.text())
+    expect(cells.slice(2)).toEqual(['—', '—'])
+  })
+})
+
 describe('IAPanel: a step clicked in the Workflow view', () => {
   it("fills the analysis from the step's ia_options and runs with them", async () => {
     const wrapper = mountPanel()
@@ -235,5 +244,27 @@ describe('IAPanel identifiability analysis', () => {
     const text = wrapper.find('[data-testid="ia-profiles"]').text()
     expect(text).toContain('m/a')
     expect(text).toContain('unbounded')
+  })
+})
+
+describe('IAPanel with a workflow step open', () => {
+  it("puts a reduction step on Reduce and leaves the analysis's Run plain", async () => {
+    const wrapper = mountPanel({ step: 'reduce-1', stepKind: 'reduction' })
+    expect(wrapper.find('[data-testid="pr-run"]').text()).toBe('Run only reduce-1')
+    expect(wrapper.find('[data-testid="ia-run"]').text()).toBe('Run')
+    await wrapper.find('[data-testid="pr-source-sobol"]').trigger('change')
+    await wrapper.find('[data-testid="pr-run"]').trigger('click')
+    const [settings, which] = wrapper.emitted('run-reduction')[0]
+    expect(which).toEqual({ only: 'reduce-1', writeCalibrated: false })
+    expect(wrapper.vm.currentSettings('reduction')).toEqual(settings)
+  })
+
+  it('puts an identifiability step on Run', async () => {
+    const wrapper = mountPanel({ step: 'ia-1', stepKind: 'identifiability' })
+    expect(wrapper.find('[data-testid="pr-run"]').text()).toBe('Reduce')
+    await wrapper.find('[data-testid="ia-run"]').trigger('click')
+    const [settings, which] = wrapper.emitted('run-ia')[0]
+    expect(which).toEqual({ only: 'ia-1', writeCalibrated: false })
+    expect(wrapper.vm.currentSettings('identifiability')).toEqual(settings)
   })
 })

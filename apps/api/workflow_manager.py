@@ -39,6 +39,7 @@ their errors and solver warnings (#465), only while there is any.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import warnings
@@ -68,6 +69,61 @@ import workflow_derivations
 RUNNER_PATH = str(runner_path("workflow_runner.py"))
 WORKFLOW_FILE_NAME = "calibration_workflow.json"
 TARGET_VIEW = "target"
+#: The start of a tab's name for a library module no step uses yet (#649), built alone.
+MODULE_VIEW_PREFIX = "module-"
+#: The keys of a library module model, in the order its tab's name joins them.
+MODULE_KEYS = ("module_type", "version", "parameterisation")
+#: The one instance (vessel) CA gives a step on a library module.
+MODULE_VESSEL = "mod"
+
+
+def module_step_name(name: str) -> str:
+    """A constant's name in a library module's generated model (``parameters/K_mod``,
+    ``parameters_global/F``, CA's hoisting convention) as a step on that module names it in
+    its inputs (``mod/K``, ``global/F``); any other name unchanged."""
+    if not isinstance(name, str):
+        return name
+    component, _, variable = name.rpartition("/")
+    if component == "parameters_global":
+        return f"global/{variable}"
+    suffix = f"_{MODULE_VESSEL}"
+    if component == "parameters" and variable.endswith(suffix) and len(variable) > len(suffix):
+        return f"{MODULE_VESSEL}/{variable[:-len(suffix)]}"
+    return name
+
+
+def module_step_inputs(obs_path: str | None, params_path: str | None,
+                       out_dir: str) -> tuple[str | None, str | None]:
+    """Copies in ``out_dir`` of a study's obs_data and params_for_id (JSON) with the names its
+    library module's generated model gives (``parameters/K_mod``) put as a step on the module
+    names them (:func:`module_step_name`): the params_for_id's targets and names, the
+    obs_data's ``params_to_change``. A path that is not a file is returned as it is (#649)."""
+    def copy_to(path, change):
+        if not path or not os.path.isfile(path):
+            return path
+        with open(path, encoding="utf-8") as handle:
+            doc = json.load(handle)
+        change(doc)
+        os.makedirs(out_dir, exist_ok=True)
+        out = os.path.join(out_dir, os.path.basename(path))
+        with open(out, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle, indent=1)
+        return out
+
+    def params(doc):
+        for entry in doc.get("params") or [] if isinstance(doc, dict) else []:
+            if isinstance(entry.get("targets"), list):
+                entry["targets"] = [module_step_name(t) for t in entry["targets"]]
+            if "name" in entry:
+                entry["name"] = module_step_name(entry["name"])
+
+    def obs(doc):
+        info = doc.get("protocol_info") if isinstance(doc, dict) else None
+        changes = info.get("params_to_change") if isinstance(info, dict) else None
+        if isinstance(changes, dict):
+            info["params_to_change"] = {module_step_name(k): v for k, v in changes.items()}
+
+    return copy_to(obs_path, obs), copy_to(params_path, params)
 #: The provenance CA writes into a workflow run directory (``reporting.provenance``).
 PROVENANCE_FILES = {"svg": "provenance.svg", "graph": "provenance_graph.json"}
 #: A step's own input files, and the suffix a new one is named with (``<step><suffix>``).
@@ -295,6 +351,18 @@ def _strings(obj, seen: set | None = None):
         yield from _strings(item, seen)
 
 
+_WARNINGS_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _ca_warnings(action: str):
+    """``warnings.catch_warnings`` with CA's UserWarnings set to ``action``, for one request at a
+    time: it swaps process-wide state, so two at once would record each other's warnings."""
+    with _WARNINGS_LOCK, warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter(action, UserWarning)
+        yield caught
+
+
 def _ca_call(name: str, *args, **kwargs):
     """Call a CA workflow function, turning CA's refusal into a WorkflowError.
 
@@ -392,6 +460,18 @@ def _provenance_file(output_dir: str | None, key: str) -> str | None:
     return path if os.path.isfile(path) else None
 
 
+def raw_step(raw: dict, view: str) -> dict | None:
+    """The step ``view`` of a workflow file's ``raw``, or for ``"step/part"`` that part of
+    shared fit step ``step`` (CA's view of it); None when there is none. The dict is ``raw``'s
+    own, so a change to it is a change to the file's."""
+    step_id, _, part = view.partition("/")
+    step = next((s for s in raw.get("steps") or [] if s.get("id") == step_id), None)
+    if not part:
+        return step
+    return next((p for p in (step or {}).get("parts") or []
+                 if isinstance(p, dict) and p.get("id") == part), None)
+
+
 class WorkflowManager:
     """The workflow the session has open, and its one run at a time."""
 
@@ -399,10 +479,15 @@ class WorkflowManager:
         self.runner_path = RUNNER_PATH
         self.path: str | None = None
         self.output_dir: str | None = None
+        # the working dir the workflow was opened in (None: none was set): it stays open there
+        self.opened_in: str | None = None
+        self.name: str | None = None
         self.module_library_dirs: list[str] = []
         # model_id -> the tab it was loaded for, so the target's variable mapping can be
         # kept where CA's methods writer looks for it (beside the target's parameters file).
         self.view_models: dict[str, str] = {}
+        # a library module's tab (module_view) -> its model {module_type, version, parameterisation}
+        self.module_views: dict[str, dict] = {}
         # an uploaded workflow's files named relative to its folder and not there (UPLOAD_HINT)
         self.upload_missing: list[str] = []
         # the copy of a stored version ``_edit`` is writing into, while it does
@@ -417,9 +502,10 @@ class WorkflowManager:
         with self._lock:
             job = self._job
             self._job = None
-            self.path = self.output_dir = None
+            self.path = self.output_dir = self.opened_in = self.name = None
             self.module_library_dirs = []
             self.view_models = {}
+            self.module_views = {}
             self.upload_missing = []
         if job and job.proc and job.proc.poll() is None:
             job.proc.terminate()
@@ -461,6 +547,7 @@ class WorkflowManager:
                 raise
             name = raw.get("workflow_name") or Path(path).stem
         self.path = path
+        self.name = name
         self.output_dir = os.path.abspath(output_dir) if output_dir else None
         self.module_library_dirs = list(module_library_dirs)
         self.upload_missing = []
@@ -523,6 +610,7 @@ class WorkflowManager:
         except (ImportError, AttributeError):
             out["link_kinds"] = {}
         out["fixed_parameters"] = workflow_layout.fixed_parameters_supported()
+        out["fixed_all"] = workflow_layout.fixed_all_supported()
         out["step_kinds"] = workflow_layout.step_kinds()
         out["manual_reduction"] = workflow_layout.manual_reduction_supported()
         if out["workflow"].get("steps") == []:
@@ -534,8 +622,7 @@ class WorkflowManager:
         try:
             # CA's warnings about the workflow itself (two steps calibrating one parameter of
             # the target, the later replacing the earlier) are shown as problems in the view
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always", UserWarning)
+            with _ca_warnings("always") as caught:
                 out["plan"] = _ca_call("plan_workflow", path, libs)
             problems = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
             # two steps giving one parameter to the target, neither taking from the other: CA
@@ -605,22 +692,76 @@ class WorkflowManager:
         states = saved.get("step_states") or {}
         errors = saved.get("step_errors") or {}
         warns = saved.get("step_warnings") or {}
+        failed_at = saved.get("failed_at") or {}
         for step, row in rows.items():
             if not isinstance(row, dict):
                 continue
-            if step in states and row.get("status") != "done":
+            if step in states and (row.get("status") != "done" or self._failed_run_wrote(
+                    output_dir, step, failed_at.get(step))):
                 row["status"] = states[step]
             if step in errors:
                 row["error"] = errors[step]
             if step in warns:
                 row["warning"] = warns[step]
 
+    @staticmethod
+    def _failed_run_wrote(output_dir: str | None, step: str, since: float | None) -> bool:
+        """Whether the result CA has for ``step`` is the run's that failed it (started at
+        ``since``) rather than an earlier run's: one copy of the runner can finish a step
+        the run failed, as several singletons racing on it do. Then it is not done."""
+        if not output_dir or since is None:
+            return False
+        try:
+            written = os.path.getmtime(
+                os.path.join(output_dir, step, ca_run_history.STEP_RESULT_FILE))
+        except OSError:
+            return False
+        return written >= since - 1
+
+    def module_view(self, model: dict) -> str:
+        """The tab of a library module no step uses yet (a box for a new step on it), which
+        :meth:`view` builds alone: its name, ``module-<type>-<version>-<parameterisation>``."""
+        if not isinstance(model, dict) or not all(isinstance(model.get(k), str) and model[k]
+                                                  for k in MODULE_KEYS):
+            raise WorkflowError("a module's tab needs its module_type, version and parameterisation")
+        spec = {key: model[key] for key in MODULE_KEYS}
+        name = MODULE_VIEW_PREFIX + "-".join(
+            "".join(c if c.isalnum() or c in "._" else "_" for c in spec[key]) for key in MODULE_KEYS)
+        with self._lock:
+            self.module_views[name] = spec
+        return name
+
+    def _module_model(self, view: str, model: dict, work_dir: str) -> dict:
+        """A library module's tab: the module alone, generated as CA generates a step's library
+        model, with the workflow's libraries and settings, and no obs_data or params_for_id."""
+        with _ca_warnings("ignore"):
+            resolved = _ca_call("resolve_workflow",
+                                _ca_call("load_workflow", self.path, self.module_library_dirs))
+        settings = self._read_raw().get("settings") or {}
+        library_inputs = {**dict(resolved.library_inputs), "validate_generated_model": False}
+        extra = {key: settings[key] for key in ("model_type", "solver") if settings.get(key)}
+        generated = _ca_call("generate_model", ca_workflow("Target")(**model),
+                             os.path.join(work_dir, view), view,
+                             library_inputs=library_inputs, **extra)
+        return {"view": view, "kind": "module", "model": dict(model), "step_id": None,
+                "place": None, "model_path": generated["model_path"],
+                "flat_model_path": generated.get("flat_model_path"),
+                "parameters_path": generated.get("parameters_path"),
+                "obs_data_path": None, "params_for_id_path": None, "fixed": [],
+                "calibrated": [], "waiting_for": [], "stale": [], "result": None,
+                "param_id_output_dir": None}
+
     def view(self, view: str, work_dir: str) -> dict:
-        """The model, obs_data and params_for_id one tab shows (CA's workflow_model)."""
+        """The model, obs_data and params_for_id one tab shows (CA's workflow_model), or a
+        library module's alone (:meth:`module_view`)."""
         if not self.loaded:
             raise WorkflowError("no workflow is open")
         if not self.output_dir:
             raise WorkflowError("the workflow has no run directory; set a working dir")
+        with self._lock:
+            module = self.module_views.get(view)
+        if module:
+            return self._module_model(view, module, work_dir)
         # a tab's model needs no trial run: the live simulation compiles it straight after,
         # so CA's validation compile (seconds) is skipped where CA can (CA #693)
         extra = {"validate": False} if _takes(ca_workflow("workflow_model"), "validate") else {}
@@ -712,12 +853,45 @@ class WorkflowManager:
                         work_dir=os.path.join(work_dir, "model"),
                         module_library_dirs=self.module_library_dirs)
 
+    def target_modules(self) -> list[dict]:
+        """Each module version the open workflow's module-array target uses, once for each
+        parameterisation it has (its default first), as the model of a step that analyses it
+        alone (#632): ``{model: {module_type, version, parameterisation}, instances}``, in the
+        order the target first uses them. None for any other target; a supermodule's
+        submodules are not listed."""
+        with self._lock:
+            path, libs = self.path, self.module_library_dirs
+        if path is None:
+            raise WorkflowError("no workflow is open")
+        # the view shows CA's warnings about the workflow already (describe's problems)
+        with _ca_warnings("ignore"):
+            resolved = _ca_call("resolve_workflow", _ca_call("load_workflow", path, libs))
+        if getattr(resolved.target, "kind", None) != "array":
+            return []
+        available = ca_from("utilities.parameterisations", "available_parameterisations")
+        instances: dict[tuple, list[str]] = {}
+        for record in resolved.target.records:
+            instances.setdefault((record["module_type"], record["module_subtype"]), []
+                                 ).append(record["name"])
+        out = []
+        for (module_type, version), names in instances.items():
+            entry = (resolved.components or {}).get((module_type, version))
+            if not entry or not entry.get("config_path"):
+                continue
+            default = entry.get("default_parameterisation")
+            found = available(entry["config_path"])
+            for name in [default] * (default in found) + [n for n in found if n != default]:
+                out.append({"model": {"module_type": module_type, "version": version,
+                                      "parameterisation": name},
+                            "instances": names})
+        return out
+
     # -- a step's inputs -----------------------------------------------------
 
     def _step(self, raw: dict, step_id: str, role: str) -> dict:
         if role not in STEP_INPUTS:
             raise WorkflowError(f"a step's input is obs_data or params_for_id, not {role!r}")
-        step = next((s for s in raw.get("steps") or [] if s.get("id") == step_id), None)
+        step = raw_step(raw, step_id)
         if step is None:
             raise WorkflowError(f'the workflow has no step "{step_id}"')
         if step.get("kind") == "reduction":
@@ -758,8 +932,7 @@ class WorkflowManager:
         """``{obs_data_path, params_for_id_path}`` the step names, resolved; None for one it
         names none of (a step that fits what another kept names no params_for_id). What a step
         run on the target is opened with: the target's model and these (``view``'s keys)."""
-        raw = self._read_raw()
-        step = next((s for s in raw.get("steps") or [] if s.get("id") == step_id), None)
+        step = raw_step(self._read_raw(), step_id)
         if step is None:
             raise WorkflowError(f'the workflow has no step "{step_id}"')
         return {f"{role}_path": self._resolve(step[role])
@@ -768,16 +941,17 @@ class WorkflowManager:
 
     def step_settings(self, view: str) -> dict:
         """The settings a tab's runs use: the workflow's with the step's on top, one level
-        of dict merge (CA's ``step_settings``); the workflow's alone for the target.
-        Paths as the file writes them."""
+        of dict merge (CA's ``step_settings``), and a shared fit part's (``step/part``) over its
+        step's; the workflow's alone for the target. Paths as the file writes them."""
         raw = self._read_raw()
         settings = copy.deepcopy(raw.get("settings") or {})
-        step = next((s for s in raw.get("steps") or [] if s.get("id") == view), None)
-        for key, value in ((step or {}).get("settings") or {}).items():
-            if isinstance(value, dict) and isinstance(settings.get(key), dict):
-                settings[key] = {**settings[key], **value}
-            else:
-                settings[key] = value
+        step_id, _, part = view.partition("/")
+        for step in (raw_step(raw, step_id), raw_step(raw, view) if part else None):
+            for key, value in ((step or {}).get("settings") or {}).items():
+                if isinstance(value, dict) and isinstance(settings.get(key), dict):
+                    settings[key] = {**settings[key], **value}
+                else:
+                    settings[key] = value
         return settings
 
     def func_paths(self, view: str) -> dict[str, str]:
@@ -851,10 +1025,17 @@ class WorkflowManager:
         hand or measured (else the one the file or model has). A CellML target with no
         parameters file is given one first (:meth:`_give_target_parameters`). Returns the
         file's path."""
+        return self.set_value_origins([name], origin, data_reference, reason, value)
+
+    def set_value_origins(self, names, origin: str | None, data_reference: str = "",
+                          reason: str = "", value: float | None = None) -> str:
+        """:meth:`set_value_origin` for each of the target's values ``names`` as one edit
+        (#554): CA plans the workflow once, and the parameters file is written once, only when
+        every value is accepted (an error names its value). Returns the file's path."""
         if self.busy:
             raise RuntimeError("a workflow is running; its inputs change after it")
-        return self._edit(lambda: self._write_value_origin(name, origin or None,
-                                                           data_reference, reason, value))
+        return self._edit(lambda: self._write_value_origins(list(names), origin or None,
+                                                            data_reference, reason, value))
 
     def python_derivation(self, name: str) -> dict | None:
         """The target's own Python derivation ``name``, for its form
@@ -973,36 +1154,41 @@ class WorkflowManager:
                 "an edited copy as a new version and point the workflow at that")
         return pf, plan, path, kind, row
 
-    def _write_value_origin(self, name, origin, data_reference, reason, value=None) -> str:
-        pf, _, path, kind, row = self._target_parameters(name)
+    def _write_value_origins(self, names, origin, data_reference, reason, value=None) -> str:
+        pf, plan, path, kind, _ = self._target_parameters()
         if origin is not None and origin not in pf.ORIGINS:
             raise WorkflowError(f'"{origin}" is not an origin: one of {", ".join(pf.ORIGINS)}')
+        rows = {v.get("name"): v for v in plan.get("target_values") or []}
         doc = pf.read_parameters_file(path, kind=kind) if os.path.isfile(path) else pf.new_document()
-        where = pf.name_path(name, kind)
-        leaf = dict(pf.get_leaf(doc, where) or {
-            "value": row.get("value"), "units": row.get("units") or "", "data_reference": ""})
-        leaf["data_reference"] = str(data_reference or "").strip()
-        if value is not None:
-            try:
-                leaf["value"] = str(float(value))
-            except (TypeError, ValueError) as exc:
-                raise WorkflowError(f"{name}: {value!r} is not a number") from exc
-        if leaf.get("value") is None:
-            # a derivation's obs_data input: each step's obs_data gives its value until the
-            # parameters file has one of its own
-            raise WorkflowError(f"{name}: each step's obs_data gives its value; give it a value "
-                                "to set it by hand")
-        for key, text in (("origin", origin), ("reason", str(reason or "").strip())):
-            if text:
-                leaf[key] = text
-            else:
-                leaf.pop(key, None)
-        if origin != pf.DERIVED:
-            # a value a derivation calculates has origin derived (libcuflynx's schema): one set
-            # another way no longer names the derivation
-            leaf.pop(pf.DERIVATION, None)
-            leaf.pop(pf.FIXED_CONSTANTS, None)
-        pf.set_leaf(doc, where, leaf)
+        for name in names:
+            row = rows.get(name)
+            if row is None:
+                raise WorkflowError(f'the target has no parameter "{name}"')
+            where = pf.name_path(name, kind)
+            leaf = dict(pf.get_leaf(doc, where) or {
+                "value": row.get("value"), "units": row.get("units") or "", "data_reference": ""})
+            leaf["data_reference"] = str(data_reference or "").strip()
+            if value is not None:
+                try:
+                    leaf["value"] = str(float(value))
+                except (TypeError, ValueError) as exc:
+                    raise WorkflowError(f"{name}: {value!r} is not a number") from exc
+            if leaf.get("value") is None:
+                # a derivation's obs_data input: each step's obs_data gives its value until the
+                # parameters file has one of its own
+                raise WorkflowError(f"{name}: each step's obs_data gives its value; give it a "
+                                    "value to set it by hand")
+            for key, text in (("origin", origin), ("reason", str(reason or "").strip())):
+                if text:
+                    leaf[key] = text
+                else:
+                    leaf.pop(key, None)
+            if origin != pf.DERIVED:
+                # a value a derivation calculates has origin derived (libcuflynx's schema): one
+                # set another way no longer names the derivation
+                leaf.pop(pf.DERIVATION, None)
+                leaf.pop(pf.FIXED_CONSTANTS, None)
+            pf.set_leaf(doc, where, leaf)
         pf.write_parameters_file(path, doc)
         return path
 
@@ -1110,7 +1296,7 @@ class WorkflowManager:
         if num_cores > 1:
             mpiexec = resolve_mpiexec(python)
             if mpiexec is None:
-                _warn_no_mpiexec(num_cores)
+                _warn_no_mpiexec(num_cores, python)
                 return base
             return [mpiexec, "-n", str(num_cores), *base]
         return base
@@ -1252,8 +1438,29 @@ class WorkflowManager:
                         failure = next((ln[len(FAIL_MARKER):].strip() for ln in reversed(job.lines)
                                         if ln.startswith(FAIL_MARKER)), "")
                         job.error = failure or f"workflow runner exited with code {code}"
-                    self._attribute_failure(job)
+                    self._fail_steps(job)
             self._save_step_status(job)
+
+    @staticmethod
+    def _fail_steps(job: WorkflowJob) -> None:
+        """The steps of a run that failed: each a ``step_failed`` named, or that started
+        more often than it ended, is failed though a ``step_finished`` also came. Only
+        rank 0 reports a step, so in a sound run they pair up; several copies of the
+        runner each reporting it (an mpiexec of another MPI than mpi4py's starts N
+        singletons) is a run where one copy finishing the step says nothing of the rest.
+        Then :meth:`_attribute_failure` for a failure no step event names."""
+        started: dict[str, int] = {}
+        for event in job.events:
+            step = event.get("step")
+            if event.get("event") == "step_started":
+                started[step] = started.get(step, 0) + 1
+            elif event.get("event") in ("step_finished", "step_failed"):
+                started[step] = started.get(step, 0) - 1
+        for step, unended in started.items():
+            if step in job.step_errors or (unended > 0 and job.step_states.get(step) == "done"):
+                job.step_states[step] = "failed"
+                job.step_errors.setdefault(step, job.error or "failed")
+        WorkflowManager._attribute_failure(job)
 
     @staticmethod
     def _attribute_failure(job: WorkflowJob) -> None:
@@ -1299,8 +1506,13 @@ class WorkflowManager:
         states = dict(saved.get("step_states") or {})
         errors = dict(saved.get("step_errors") or {})
         warns = dict(saved.get("step_warnings") or {})
+        failed_at = dict(saved.get("failed_at") or {})
         new_warnings = self.step_warnings(job)
         for step, state in job.step_states.items():
+            if state == "failed":
+                failed_at[step] = job.started_at
+            elif state in ("cancelled", "done"):
+                failed_at.pop(step, None)
             if state in ("failed", "cancelled"):
                 states[step] = state
                 if step in job.step_errors:
@@ -1321,7 +1533,7 @@ class WorkflowManager:
             if states or errors or warns:
                 with open(path, "w") as fh:
                     json.dump({"step_states": states, "step_errors": errors,
-                               "step_warnings": warns,
+                               "step_warnings": warns, "failed_at": failed_at,
                                "finished": time.strftime("%Y-%m-%dT%H:%M:%S")}, fh, indent=2)
             elif os.path.exists(path):
                 os.remove(path)
@@ -1347,10 +1559,11 @@ class WorkflowManager:
 
     @staticmethod
     def _step_progress(job: WorkflowJob) -> dict | None:
-        """The running calibration step's progress, as CA's run history has it so far (the
-        Progress tab's curves); None for any other step, or before it has written one."""
+        """The running calibration or shared fit step's progress, as CA's run history has it so
+        far (the Progress tab's curves; a shared fit's is the cost of all its parts); None for
+        any other step, or before it has written one."""
         step = job.current_step
-        if not step or (job.step_info.get(step) or {}).get("kind") != "calibration":
+        if not step or (job.step_info.get(step) or {}).get("kind") not in ("calibration", "shared_fit"):
             return None
         # CA's param_id_output_dir for a calibration step (calibration.study_read_dir)
         read_dir = os.path.join(job.output_dir, step, "param_id")
@@ -1361,6 +1574,17 @@ class WorkflowManager:
         except (OSError, ValueError):
             return None
         return {"step": step, **progress} if progress.get("cost_history") else None
+
+    def wait_stopped(self, timeout: float) -> None:
+        """Wait up to ``timeout`` seconds for a cancelled run's runner to exit (cancel only asks
+        it to); a run still going is not waited for."""
+        job = self._job
+        if job is None or job.state == "running" or job.proc is None:
+            return
+        try:
+            job.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            pass
 
     def cancel(self, job_id: str) -> bool:
         job = self._job
@@ -1375,6 +1599,35 @@ class WorkflowManager:
                 if job.proc and job.proc.poll() is None:
                     _stop(job.proc)
         return True
+
+
+def record_study_step(step: dict | None, lines: list[str], code: int,
+                      started_at: float) -> None:
+    """A panel's run of a study-workflow step (``study_step``), kept in the run directory's
+    :data:`STEP_STATUS_FILE` as a Workflow-tab run of it is: failed when the runner failed
+    (not a teardown after it finished), else the entry dropped. Never raises: the panel's
+    own result stands whatever happens here."""
+    if not step:
+        return
+    try:
+        from workflow_runner import DONE_MARKER, EVENT_MARKER, FAIL_MARKER  # noqa: PLC0415
+
+        job = WorkflowJob("panel", step["run_dir"])
+        job.first_step, job.started_at = step["step"], started_at
+        for line in lines:
+            if line.startswith(EVENT_MARKER):
+                try:
+                    WorkflowManager._apply_event(job, json.loads(line[len(EVENT_MARKER):]))
+                except ValueError:
+                    pass
+        if code != 0 and not finished_before_exiting(lines, DONE_MARKER, FAIL_MARKER):
+            job.error = job.error or next(
+                (ln[len(FAIL_MARKER):].strip() for ln in reversed(lines)
+                 if ln.startswith(FAIL_MARKER)), "") or f"runner exited with code {code}"
+            WorkflowManager._fail_steps(job)
+        workflow._save_step_status(job)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _stop(proc: subprocess.Popen) -> None:

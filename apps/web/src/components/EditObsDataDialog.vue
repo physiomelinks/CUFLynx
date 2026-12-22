@@ -10,6 +10,7 @@
  * each gets a lane with no value yet, which the editor reports until it is filled in.
  */
 import { ref, computed, watch } from 'vue'
+import { useLate } from '../lib/late'
 import Dialog from 'primevue/dialog'
 import Button from 'primevue/button'
 import Message from 'primevue/message'
@@ -23,7 +24,7 @@ import {
 import { ObsDataEditor } from '@physiomelinks/protocol-kit/editor'
 import '@physiomelinks/protocol-kit/editor.css'
 import { versionedJsonName, withParameters } from '../lib/obsDataJson'
-import { fillSeparatePlotTypes } from '../lib/plot'
+import { useOneCopy } from '../lib/oneCopy'
 import { errorMessage, getObsDataDocument, getObsDataOptions, uploadObsData } from '../lib/api'
 import { readStoredWorkingDir } from '../lib/workingDir'
 import AddFromDatasetDialog from './AddFromDatasetDialog.vue'
@@ -34,7 +35,8 @@ const props = defineProps({
   modelId: { type: String, default: null },
   // Model variables store slice: {params, odes, algebraic, all_names, initial_values, units}.
   modelVariables: { type: Object, default: () => ({}) },
-  modelName: { type: String, default: null },
+  // The study's file_prefix: what a saved copy is named after when no file was loaded (#595).
+  filePrefix: { type: String, default: null },
   loadedFilename: { type: String, default: null },
   // Where Save writes the dated copy (#215); '' falls back to the config dir.
   workingDir: { type: String, default: '' },
@@ -50,11 +52,14 @@ const props = defineProps({
   hint: { type: String, default: '' },
 })
 const emit = defineEmits(['update:visible', 'saved'])
+// a save overwrites the input's one copy when the working dir keeps one (#676)
+const oneCopy = useOneCopy(() => props.workingDir, () => props.visible)
 
 const doc = ref(null)
 const vocabulary = ref(DATA_ITEM_VOCABULARY)
 const loading = ref(false)
 const saving = ref(false)
+const showSaving = useLate(saving)
 const error = ref('')
 // "Custom funcs" authoring dialog (issue #58).
 const opFuncsOpen = ref(false)
@@ -93,13 +98,9 @@ watch(
         }
       }
       // An obs_data always has a protocol_info: a new one starts from one experiment.
-      // A constant in units other than its operand's shows the plot_type it is drawn
-      // with (separate_vs_subexp), which Save then writes.
-      doc.value = fillSeparatePlotTypes(
-        withParameters(start ?? null, props.preselect),
-        props.modelVariables?.units,
-        vocabulary.value.plotTypes,
-      )
+      // A constant with no plot_type keeps none: CA's parser gives it its default, and
+      // the editor names that default in its plot_type box.
+      doc.value = withParameters(start ?? null, props.preselect)
     } finally {
       loading.value = false
     }
@@ -219,7 +220,7 @@ async function onSave() {
     if (props.save) {
       emit('saved', await props.save(doc.value))
     } else {
-      const filename = versionedJsonName(props.loadedFilename, props.modelName)
+      const filename = versionedJsonName(props.loadedFilename, props.filePrefix)
       // Written server-side into the output directory (#215), not downloaded.
       const summary = await uploadObsData(props.modelId, doc.value, {
         filename,
@@ -248,8 +249,14 @@ async function onSave() {
     <p class="eo-hint">
       <template v-if="hint">{{ hint }}</template>
       <template v-else>
-        Edit the observation targets. Saving writes a new
-        <code>…_yymmdd.json</code> to the output directory (the original is kept) and applies it.
+        Edit the observation targets. <template v-if="oneCopy">
+          Saving overwrites this input's one copy in the working dir (git keeps the history)
+          and applies it.
+        </template>
+        <template v-else>
+          Saving writes a new <code>…_yymmdd.json</code> to the output directory (the
+          original is kept) and applies it.
+        </template>
       </template>
     </p>
 
@@ -322,7 +329,7 @@ async function onSave() {
         label="Save"
         size="small"
         :disabled="!canSave"
-        :loading="saving"
+        :loading="showSaving"
         data-testid="eo-save"
         @click="onSave"
       />

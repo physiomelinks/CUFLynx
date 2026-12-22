@@ -51,9 +51,19 @@ def study_popen_kwargs(config: dict) -> dict:
     return {"cwd": step["run_dir"]}
 
 
-def _warn_no_mpiexec(num_cores: int) -> None:
+def _warn_no_mpiexec(num_cores: int, python: str | None = None) -> None:
     """Warn (to the server log) that a requested parallel run fell back to a
-    single core because ``mpiexec`` is not installed."""
+    single core because no ``mpiexec`` matching ``python``'s mpi4py was found."""
+    mismatch = _launch_mismatch.get(python or "")
+    if mismatch:
+        print(
+            f"warning: num_cores={num_cores} requested but {mismatch}; running on a "
+            "single core instead. Install a launcher of the same MPI, or put it first "
+            "on PATH, to enable parallel runs.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
     print(
         f"warning: num_cores={num_cores} requested but 'mpiexec' was not found "
         "on PATH; running on a single core instead. Install an MPI runtime "
@@ -85,26 +95,109 @@ def resolve_mpiexec(python: str | None) -> str | None:
     raises TypeError and the caller's num_cores>1 request dies as an HTTP 500,
     which is exactly what the mpiexec-missing fallback exists to prevent.
 
+    The launcher must also be of the same MPI as ``python``'s mpi4py. When the
+    runtime's family is known, the launchers are tried in order -- the
+    interpreter's bindirs, the directory of the ``mpicc`` mpi4py was built with,
+    then every ``mpiexec`` / ``mpirun`` on PATH -- and the first of that family
+    is taken. A launcher of another MPI is never returned: an MPICH ``mpiexec``
+    starting an Open MPI mpi4py starts N singletons, each running the whole
+    analysis on its own and racing the others on its output dir. Then this
+    returns None and :func:`_warn_no_mpiexec` names the mismatch.
+
     Returns the launcher path, or None when none can be found.
     """
+    return _choose_mpiexec(python)[0]
+
+
+#: ``{python: why no launcher was taken}`` of the last resolution that found only
+#: launchers of another MPI, for :func:`_warn_no_mpiexec`.
+_launch_mismatch: dict[str, str] = {}
+
+#: ``{(probe, arg): result}``: each family probe is a subprocess, and a run would
+#: otherwise pay several each time. Cleared by :func:`reset_python_cache`.
+_mpi_probes: dict = {}
+
+
+def _probed(probe, arg: str):
+    """``probe(arg)``, once per process (until :func:`reset_python_cache`)."""
+    key = (probe, arg)
+    if key not in _mpi_probes:
+        _mpi_probes[key] = probe(arg)
+    return _mpi_probes[key]
+
+
+def _choose_mpiexec(python: str | None) -> tuple[str | None, str | None]:
+    """``(launcher, nearest)``: the launcher :func:`resolve_mpiexec` returns, and
+    the first one it looked at (for the picker to name when none matched)."""
     if not python:
         # Packaged app, no external interpreter: the ranks are the bundle itself,
         # loading the bundle's MPICH. Prefer the MPICH Hydra launcher bundled
         # beside the app so launcher and runtime are the same MPI by construction;
         # a PATH mpiexec from a different MPI (e.g. system Open MPI) would abort
         # every rank at MPI_Init with "unsupported PMI version PMIx".
-        return bundled_mpiexec() or shutil.which("mpiexec")
+        found = bundled_mpiexec() or shutil.which("mpiexec")
+        return found, found
     # `python` may be a bare command name; resolve it to a real path first so
     # that its directory is meaningful.
     exe = python if os.sep in python else (shutil.which(python) or python)
-    for bindir in _interpreter_bindirs(exe):
+    own = _launchers_in(_interpreter_bindirs(exe))
+    _launch_mismatch.pop(python, None)
+    runtime = _probed(_runtime_family, python)
+    if not runtime:
+        # mpi4py will not say which MPI it is: the launcher beside it, else PATH's
+        found = own[0] if own else shutil.which("mpiexec")
+        return found, found
+    seen: list[tuple[str, str]] = []
+    for launcher in _launcher_candidates(python, own):
+        family = _probed(_launcher_family, launcher)
+        if family == runtime:
+            return launcher, launcher
+        seen.append((launcher, family or "unrecognised"))
+    # one in the interpreter's own environment that will not say what it is: the old rule
+    unread = next((launcher for launcher in own if not _probed(_launcher_family, launcher)),
+                  None)
+    if unread:
+        return unread, unread
+    if not seen:
+        return None, None
+    found = ", ".join(f"{path} ({family})" for path, family in seen)
+    _launch_mismatch[python] = (f"mpi4py in {python} uses {runtime} and no {runtime} "
+                                f"launcher was found (found {found})")
+    return None, seen[0][0]
+
+
+def _launchers_in(dirs) -> list[str]:
+    """Every ``mpiexec`` / ``mpirun`` in ``dirs``, in order."""
+    found: list[str] = []
+    for bindir in dirs:
         for name in ("mpiexec", "mpirun"):
             # shutil.which(path=...) confines the search to that one dir and
             # still handles Windows extensions + the exec bit.
-            found = shutil.which(name, path=str(bindir))
-            if found:
-                return found
-    return shutil.which("mpiexec")
+            hit = shutil.which(name, path=str(bindir))
+            if hit and hit not in found:
+                found.append(hit)
+    return found
+
+
+def _launcher_candidates(python: str, own: list[str]):
+    """The launchers that may match ``python``'s mpi4py, nearest first: its own
+    bindirs, beside the ``mpicc`` mpi4py was built with, then PATH's (all of them,
+    its first ``mpiexec`` first)."""
+    seen: set[str] = set()
+
+    def fresh(paths):
+        for path in paths:
+            if path and path not in seen:
+                seen.add(path)
+                yield path
+
+    yield from fresh(own)
+    compiler_dir = _probed(_mpi4py_compiler_dir, python)
+    if compiler_dir:
+        yield from fresh(_launchers_in([compiler_dir]))
+    yield from fresh([shutil.which("mpiexec")])
+    yield from fresh(_launchers_in(p for p in os.environ.get("PATH", os.defpath).split(os.pathsep)
+                                   if p))
 
 
 def _interpreter_bindirs(exe: str) -> list[Path]:
@@ -225,7 +318,8 @@ def clear_run_config(config_path: str | None) -> None:
     shutil.rmtree(os.path.dirname(config_path), ignore_errors=True)
 
 
-def _read_interrupted_best_params(output_dir: str, params_path: str | None) -> dict | None:
+def _read_interrupted_best_params(output_dir: str, params_path: str | None,
+                                  funcs_dir: str | None = None) -> dict | None:
     """Best-so-far params of a run that ended early, mapped to ``{qname: value}``.
 
     Reads CA's incrementally-saved ``best_param_vals.npy`` (a bare value array,
@@ -235,6 +329,8 @@ def _read_interrupted_best_params(output_dir: str, params_path: str | None) -> d
     member qname, the same expansion the finished run's results.json gets from CA's
     list-of-lists ``param_names``. Returns None if the file/params are missing or
     the counts don't line up, so a misaligned guess is never returned.
+    ``funcs_dir`` is the working dir holding the user's modifier functions, when it
+    is not ``output_dir`` (a workflow step's results are in the step's own dir).
     Best-effort — never raises.
     """
     if not params_path:
@@ -250,7 +346,8 @@ def _read_interrupted_best_params(output_dir: str, params_path: str | None) -> d
         from params_for_id import parse_params_for_id  # noqa: E402
 
         vals = np.load(npy).reshape(-1)
-        entries = parse_params_for_id(Path(params_path).read_bytes())
+        entries = parse_params_for_id(Path(params_path).read_bytes(),
+                                      funcs_dir=funcs_dir or output_dir)
         if not entries or len(entries) != len(vals):
             return None
         return {
@@ -264,6 +361,28 @@ def _read_interrupted_best_params(output_dir: str, params_path: str | None) -> d
 
 REQUIRED_MODULES = ["myokit", "libcellml"]
 OPTIONAL_MODULES = ["nevergrad", "mpi4py"]
+
+
+def min_libcellml_version() -> str | None:
+    """The oldest libCellML CA's generators accept, or None when CA does not say."""
+    try:
+        from ca_imports import ca_from
+        return str(ca_from("utilities.libcellml_helper_funcs", "MIN_LIBCELLML_VERSION"))
+    except Exception:  # noqa: BLE001 - an older CA just gets no version check
+        return None
+
+
+def _version_tuple(version: str) -> tuple:
+    parts = []
+    for piece in str(version).split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
+def libcellml_too_old(version: str | None, minimum: str | None) -> bool:
+    """True when a known libCellML version is older than a known minimum."""
+    return bool(version and minimum and _version_tuple(version) < _version_tuple(minimum))
 
 
 def _candidate_python_paths() -> list[str]:
@@ -367,6 +486,24 @@ def _runtime_family(path: str) -> str:
     return _mpi_family(out.stdout) if out.returncode == 0 else ""
 
 
+def _mpi4py_compiler_dir(path: str) -> str:
+    """The directory of the ``mpicc`` ``path``'s mpi4py was built with, or "" (a
+    wheel records none). Its launcher is of the same MPI. Probed as
+    :func:`_runtime_family` is, for the same reason."""
+    try:
+        out = subprocess.run(
+            [path, "-c", "import mpi4py;print(mpi4py.get_config().get('mpicc', ''))"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env=subprocess_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    mpicc = out.stdout.strip().split()[0] if out.returncode == 0 and out.stdout.strip() else ""
+    return os.path.dirname(mpicc) if os.path.isabs(mpicc) else ""
+
+
 def _interpreter_mpi(path: str, has_mpi4py: bool = True) -> tuple[bool, str | None]:
     """Whether picking ``path`` actually enables multi-core runs, plus the
     launcher :func:`resolve_mpiexec` would use for it.
@@ -391,12 +528,13 @@ def _interpreter_mpi(path: str, has_mpi4py: bool = True) -> tuple[bool, str | No
     if not has_mpi4py:
         # No mpi4py, no multi-core, whatever launchers are lying around.
         return False, resolve_mpiexec(path)
-    launcher = resolve_mpiexec(path)
+    launcher, nearest = _choose_mpiexec(path)
     if not launcher:
-        return False, None
+        # only launchers of another MPI: named, so the picker can say which it found
+        return False, nearest
 
-    runtime = _runtime_family(path)
-    launcher_family = _launcher_family(launcher)
+    runtime = _probed(_runtime_family, path)
+    launcher_family = _probed(_launcher_family, launcher)
     if runtime and launcher_family:
         return runtime == launcher_family, launcher
 
@@ -407,8 +545,8 @@ def _interpreter_mpi(path: str, has_mpi4py: bool = True) -> tuple[bool, str | No
 
 
 def _probe_python(path: str) -> dict | None:
-    """Return {path, version, ready, missing, mpi, mpiexec} for an interpreter,
-    or None.
+    """Return {path, version, ready, missing, libcellml_version, libcellml_min,
+    libcellml_too_old, mpi, mpiexec} for an interpreter, or None.
 
     ``mpi`` is True when the interpreter's own environment provides a matched
     MPI launcher (see :func:`_interpreter_mpi`), i.e. picking it enables
@@ -452,6 +590,17 @@ def _probe_python(path: str) -> dict | None:
             else mods
         )
         ready = all(m not in missing for m in REQUIRED_MODULES)
+        libcellml_version = None
+        if "libcellml" not in missing:
+            cellml = subprocess.run(
+                [path, "-c", "from libcellml import versionString;print(versionString())"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                env=subprocess_env(),
+            )
+            libcellml_version = (cellml.stdout.strip() or None) if cellml.returncode == 0 else None
+        libcellml_min = min_libcellml_version()
         mpi, mpiexec = _interpreter_mpi(path, has_mpi4py="mpi4py" not in missing)
         return {
             "path": path,
@@ -464,6 +613,10 @@ def _probe_python(path: str) -> dict | None:
             "prefix": prefix,
             "ready": ready,
             "missing": missing,
+            # BE_batched_c's generator refuses a libCellML older than libcellml_min.
+            "libcellml_version": libcellml_version,
+            "libcellml_min": libcellml_min,
+            "libcellml_too_old": libcellml_too_old(libcellml_version, libcellml_min),
             "mpi": mpi,
             "mpiexec": mpiexec,
         }
@@ -482,6 +635,7 @@ def reset_python_cache() -> None:
     """
     global _python_cache
     _python_cache = None
+    _mpi_probes.clear()
 
 
 def list_python_interpreters(refresh: bool = False) -> list[dict]:
@@ -489,6 +643,7 @@ def list_python_interpreters(refresh: bool = False) -> list[dict]:
     global _python_cache
     if _python_cache is not None and not refresh:
         return _python_cache
+    _mpi_probes.clear()  # a refresh asks again which MPI each launcher and mpi4py is
     result = []
     seen: set[str] = set()
     # The interpreter the user actually chose comes first and is always probed,
@@ -603,6 +758,14 @@ class CalibrationManager:
             return None
         return job.best_params or None
 
+    def last_completed_modifiers(self, model_id: str) -> list:
+        """The modifiers of the calibration :meth:`last_completed_best_params` reads; one
+        stopped early has them only in its run directory."""
+        job = self._job
+        if job is None or job.model_id != model_id:
+            return []
+        return job.modifiers or ca_run_history.modifiers(job.output_dir)
+
     def last_completed_step(self, model_id: str, finished_only: bool = True) -> dict | None:
         """The study-workflow step of the most recent calibration of ``model_id`` that
         finished, or None. A step stopped early has no step result, so it counts only with
@@ -636,7 +799,7 @@ class CalibrationManager:
         if num_cores > 1:
             mpiexec = resolve_mpiexec(python)
             if mpiexec is None:
-                _warn_no_mpiexec(num_cores)
+                _warn_no_mpiexec(num_cores, python)
                 return base
             return [mpiexec, "-n", str(num_cores), *base]
         return base
@@ -710,6 +873,12 @@ class CalibrationManager:
             # runner. It also means an exception in `_finalize` no longer leaks the temp
             # dir, since the cleanup has already happened.
             clear_run_config(job.config_path)
+            if job.state != "cancelled":
+                # before the terminal state, which is when the Workflow view re-reads
+                import workflow_manager  # noqa: PLC0415
+
+                workflow_manager.record_study_step(job.study_step, job.lines, code,
+                                                   job.started_at)
             self._finalize(job, code)
             if job.state == "cancelled":
                 self._stopped_errors(job)
@@ -769,7 +938,9 @@ class CalibrationManager:
                                          "stopped; restored the one before it")
                 except OSError as exc:
                     job.lines.append(f"warning: could not restore the best so far: {exc}")
-                job.best_params = _read_interrupted_best_params(job.output_dir, job.params_path)
+                job.best_params = _read_interrupted_best_params(
+                    job.output_dir, job.params_path, job.config.get("output_dir"))
+                job.modifiers = ca_run_history.modifiers(job.output_dir)
                 return
             # A non-zero exit *after* the DONE marker is a teardown failure, not
             # a failed run -- see finished_before_exiting.

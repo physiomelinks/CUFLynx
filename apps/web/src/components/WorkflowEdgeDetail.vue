@@ -12,6 +12,8 @@ import Dialog from 'primevue/dialog'
 import { errorMessage, getWorkflowEdge } from '../lib/api'
 import { fmtSci } from '../lib/format'
 import WorkflowEdgeBody from './WorkflowEdgeBody.vue'
+import ParamSearch from './ParamSearch.vue'
+import { matchesSearch } from '../lib/paramSearch'
 import PythonDerivationForm from './PythonDerivationForm.vue'
 import { CONSTANTS, recognise, reference, unrecordedConstants } from '../lib/physicalConstants'
 
@@ -21,7 +23,8 @@ const props = defineProps({
   // The clicked external figure ({id, description, command, reads, writes}), or null.
   figure: { type: Object, default: null },
   // The clicked box of values by origin ({id, title, mark, values: [{name, value, units, note,
-  // calibrated_by, origin, data_reference, reason}]}).
+  // calibrated_by, estimated_by, origin, data_reference, reason, set_in, used_by, in_target,
+  // replaced_by: [{step, how}], use}]}).
   origin: { type: Object, default: null },
   // Every box of values by origin, to say where an edited value has gone.
   boxes: { type: Array, default: () => [] },
@@ -32,14 +35,18 @@ const props = defineProps({
   // async ({name, min, max, step}) => '' when the value is sent to be calibrated (a step's
   // params_for_id, or a new calibration step with no step), else why not (#517)
   calibrateValue: { type: Function, default: null },
+  // async ({values: [{name, min, max}], calibrate, origin, dataReference, reason, step}) => ''
+  // when the ticked values are recorded or sent to be calibrated as one edit, with one CA
+  // check (#554), else why not, naming the value
+  editValues: { type: Function, default: null },
   // The workflow's calibration steps, by id, a value can be added to.
   calibrations: { type: Array, default: () => [] },
   // {read(name), save({output, derivation}), remove(name)} for a value set by a Python
   // derivation (Q-0337; PythonDerivationForm), null when it cannot be written
   pythonDerivations: { type: Object, default: null },
 })
-// step: a step id named in "calibrated in", to open that step; edit-step: the set step a
-// value is set in, to open its form (#517); open-origin: a box id
+// step: a step id named under "used in" or "set in, then replaced by", to open that step; edit-step: a set
+// step a value is set or reset in, to open its form (#517); open-origin: a box id
 const emit = defineEmits(['close', 'step', 'edit-step', 'open-origin'])
 
 
@@ -118,14 +125,12 @@ async function startEdit(r) {
   saved.value = null
 }
 
-/** A physical constant chosen: its CODATA value in the model's units, and its reference. */
+/** A physical constant chosen: its reference, naming the value the model keeps (Q-0534). */
 function useConstant(key) {
   const constant = CONSTANTS.find((c) => c.key === key)
   if (!constant) return
-  const seen = recognise(editingRow.value?.name, editingRow.value?.value)
-  const scale = seen?.constant.key === key ? seen.scale : 1
   form.value = { ...form.value, how: 'constant', constant: key,
-    value: Number((constant.value * scale).toPrecision(12)), dataReference: reference(constant) }
+    value: editingRow.value?.value ?? '', dataReference: reference(constant, editingRow.value) }
 }
 
 async function save() {
@@ -155,14 +160,21 @@ async function save() {
 
 // -- several values at once (#517): tick them, then one way for all of them --------------
 const ticked = ref([])
+const search = ref('')
+// the values the search box shows; Tick every value ticks only these
+const shownValues = computed(() => (props.origin?.values ?? []).filter((r) => matchesSearch(search.value, r.name)))
 const editable = (r) => !(r.set_in ?? []).length
+// the set steps that reset a value another source gives
+const replacers = (r) => (r.calibrated_by?.length ?? 0) + (r.estimated_by?.length ?? 0) + resets(r).length
+const resets = (r) => (r.replaced_by ?? []).filter((x) => x.how === 'reset').map((x) => x.step)
 // a derived value, or an obs_data input, is kept one at a time, from its own form
-const tickable = computed(() => (props.origin?.values ?? [])
+const tickable = computed(() => shownValues.value
   .filter((r) => editable(r) && !keepsOnly(r)).map((r) => r.name))
 const allTicked = computed(() => tickable.value.length > 0
   && tickable.value.every((n) => ticked.value.includes(n)))
 function tickAll(on) {
-  ticked.value = on ? [...tickable.value] : []
+  const rest = ticked.value.filter((n) => !tickable.value.includes(n))
+  ticked.value = on ? [...rest, ...tickable.value] : rest
 }
 // no value of its own, nor a constant, for several: each keeps its value
 const bulkHows = computed(() => hows.value.filter((h) => !['constant'].includes(h.id)))
@@ -178,22 +190,14 @@ async function applyBulk() {
     return
   }
   applying.value = true
-  saveError.value = ''
   const rows = (props.origin?.values ?? []).filter((r) => ticked.value.includes(r.name))
-  for (const r of rows) {
-    const why = b.how === 'calibrate'
-      ? await props.calibrateValue?.({ name: r.name, ...bounds(r.value), step: b.step || null })
-      : await props.saveOrigin?.({ name: r.name, origin: how?.origin ?? b.how,
-        dataReference: bulkShows('reference') ? b.dataReference : '',
-        reason: bulkShows('reason') ? b.reason : '', value: null })
-    if (why) {
-      saveError.value = `${r.name}: ${why}`
-      break
-    }
-    ticked.value = ticked.value.filter((n) => n !== r.name)
-    // a new calibration step takes the first value; the rest go into it
-    if (b.how === 'calibrate' && !b.step) b.step = props.calibrations.at(-1) ?? ''
-  }
+  const calibrate = b.how === 'calibrate'
+  saveError.value = !props.editValues ? 'editing is not available' : (await props.editValues({
+    values: rows.map((r) => ({ name: r.name, ...(calibrate ? bounds(r.value) : {}) })),
+    calibrate, step: b.step || null, origin: how?.origin ?? b.how,
+    dataReference: bulkShows('reference') ? b.dataReference : '',
+    reason: bulkShows('reason') ? b.reason : '' })) ?? ''
+  if (!saveError.value) ticked.value = []
   applying.value = false
 }
 
@@ -206,7 +210,7 @@ async function recordConstants() {
   saveError.value = ''
   for (const m of constantsHere.value) {
     const why = await props.saveOrigin?.({ name: m.row.name, origin: 'measured',
-      dataReference: reference(m.constant), reason: '' })
+      dataReference: reference(m.constant, m.row), reason: '' })
     if (why) {
       saveError.value = `${m.row.name}: ${why}`
       break
@@ -226,6 +230,7 @@ watch(() => props.origin?.id, (id, before) => {
   if (id === before) return
   editing.value = null
   ticked.value = []
+  search.value = ''
   saveError.value = ''
   if (!id) saved.value = null
 })
@@ -281,7 +286,9 @@ function splitName(qname) {
     <template v-if="origin">
       <p class="ed-hint">
         Each value's origin and its reason or data reference come from the model's parameters
-        files; a step named under "calibrated in" fits it.
+        files. "Used in, then replaced by" names the steps whose model uses a value (one the
+        final model does not keep is marked "replaced in the final model"), the set step that
+        gives it, and the steps that replace it by calibration, estimation or a reset.
         <template v-if="originKinds.length">Edit sets a value by hand, records where it is from,
           or sends it to be calibrated; the value then moves to its box.</template>
       </p>
@@ -341,7 +348,8 @@ function splitName(qname) {
       </form>
       <p v-if="saveError && !editing" class="ed-error" data-testid="workflow-origin-error">{{ saveError }}</p>
       <p v-if="!origin.values.length" class="ed-hint">No values are left in this box.</p>
-      <div v-else class="ed-scroll">
+      <ParamSearch v-if="origin.values.length > 1" v-model="search" testid="workflow-origin-search" />
+      <div v-if="origin.values.length" class="ed-scroll">
       <table class="ed-table" data-testid="workflow-origin-values">
         <tr>
           <th v-if="originKinds.length" class="ed-tick">
@@ -354,10 +362,10 @@ function splitName(qname) {
               @change="tickAll($event.target.checked)"
             />
           </th>
-          <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>calibrated or set in</th>
+          <th>parameter</th><th class="ed-num-cell">value</th><th>units</th><th>why</th><th>used in, then replaced by</th>
           <th v-if="originKinds.length" />
         </tr>
-        <template v-for="r in origin.values" :key="r.name">
+        <template v-for="r in shownValues" :key="r.name">
           <tr>
             <td v-if="originKinds.length" class="ed-tick">
               <input
@@ -373,15 +381,26 @@ function splitName(qname) {
             </td>
             <td class="ed-num-cell">{{ fmtSci(r.value) }}</td><td class="ed-units">{{ r.units }}</td>
             <td class="ed-hint ed-why">{{ r.note }}</td>
-            <td class="ed-steps">
+            <td class="ed-steps" :title="r.use || null">
+              <div v-if="r.used_by?.length || r.in_target === false" class="ed-line">
+              <span v-if="r.used_by?.length" class="ed-steplabel">used in</span>
               <a
-                v-for="s in r.calibrated_by ?? []"
-                :key="s"
+                v-for="s in r.used_by ?? []"
+                :key="`use-${s}`"
                 href="#"
                 class="ed-step"
-                :data-testid="`workflow-origin-step-${s}`"
+                title="Its model uses this value"
+                :data-testid="`workflow-origin-used-in-${s}`"
                 @click.prevent="emit('step', s)"
               >{{ s }}</a>
+              <span
+                v-if="r.in_target === false"
+                class="ed-hint ed-replaced"
+                :data-testid="`workflow-origin-not-kept-${r.name}`"
+              >replaced in the final model</span>
+              </div>
+              <div v-if="(r.set_in ?? []).length || replacers(r)" class="ed-line">
+              <span v-if="r.set_in?.length" class="ed-steplabel">set in</span>
               <a
                 v-for="s in r.set_in ?? []"
                 :key="`set-${s}`"
@@ -391,6 +410,36 @@ function splitName(qname) {
                 :data-testid="`workflow-origin-set-in-${s}`"
                 @click.prevent="emit('edit-step', s)"
               >{{ s }}</a>
+              <span v-if="r.calibrated_by?.length" class="ed-steplabel">calibrated</span>
+              <a
+                v-for="s in r.calibrated_by ?? []"
+                :key="s"
+                href="#"
+                class="ed-step"
+                :data-testid="`workflow-origin-step-${s}`"
+                @click.prevent="emit('step', s)"
+              >{{ s }}</a>
+              <span v-if="r.estimated_by?.length" class="ed-steplabel">estimated</span>
+              <a
+                v-for="s in r.estimated_by ?? []"
+                :key="`est-${s}`"
+                href="#"
+                class="ed-step"
+                title="Estimated in this uq step"
+                :data-testid="`workflow-origin-estimated-in-${s}`"
+                @click.prevent="emit('step', s)"
+              >{{ s }}</a>
+              <span v-if="resets(r).length" class="ed-steplabel">reset</span>
+              <a
+                v-for="s in resets(r)"
+                :key="`reset-${s}`"
+                href="#"
+                class="ed-step"
+                title="Reset by hand in this set step: open its form"
+                :data-testid="`workflow-origin-reset-in-${s}`"
+                @click.prevent="emit('edit-step', s)"
+              >{{ s }}</a>
+              </div>
             </td>
             <td v-if="originKinds.length" class="ed-action">
               <Button
@@ -505,7 +554,7 @@ function splitName(qname) {
     </template>
 
     <template v-else-if="edge">
-      <p v-if="loading" class="ed-hint">Reading the run…</p>
+      <p v-if="loading" class="ed-hint late-loader">Reading the run…</p>
       <p v-if="error" class="ed-error">{{ error }}</p>
       <WorkflowEdgeBody v-if="detail" :edge="edge" :detail="detail" />
     </template>
@@ -582,7 +631,10 @@ function splitName(qname) {
 }
 .ed-steps .ed-step { white-space: nowrap; color: var(--p-primary-color, #10b981); }
 .ed-action { text-align: right; white-space: nowrap; }
-.ed-step + .ed-step { margin-left: 0.5em; }
+.ed-step + .ed-step, .ed-step + .ed-replaced { margin-left: 0.5em; }
+.ed-steplabel { white-space: nowrap; font-size: 0.82em; color: var(--p-text-muted-color, #888); margin-right: 0.3em; }
+.ed-steplabel:not(:first-child) { margin-left: 0.6em; }
+.ed-replaced { font-size: 0.85em; white-space: nowrap; }
 .ed-moved {
   margin: 0.3rem 0;
   font-size: 0.88em;

@@ -27,6 +27,36 @@ const workflow = {
 }
 
 describe('WorkflowStepPrep', () => {
+  it("offers the target's module versions no step uses, after the workflow's models (#632)", async () => {
+    const KATP = { module_type: 'Katp_SS', version: 'Katp', parameterisation: 'Katp_SS' }
+    const targetModules = [
+      // a step's model, its keys in another order: one box, still used by the steps
+      { model: { parameterisation: 'krapivinsky1998', module_type: 'i_K1', version: 'v1' }, instances: ['Kir'] },
+      { model: KATP, instances: ['Katp'] },
+    ]
+    const prep = mount(WorkflowStepPrep, { props: { workflow, stepKinds: ['calibration'], targetModules },
+      attachTo: document.body })
+    const models = prep.find('[data-testid="workflow-prep-models"]')
+    await models.trigger('click')
+    const options = prep.findAll('[data-testid="workflow-prep-models-list"] .sp-option')
+    expect(options.map((o) => o.find('.sp-title').text())).toEqual(
+      ['enterocyte_module_array.csv', 'i_K1 · krapivinsky1998', 'Katp_SS · Katp_SS'])
+    expect(options[1].text()).toContain('used by kir, kir_again')
+    expect(options[2].text()).toContain('in the target as Katp · no step yet')
+    await options[2].trigger('click')
+    const data = { setData: vi.fn(), effectAllowed: '' }
+    await models.trigger('dragstart', { dataTransfer: data })
+    expect(data.setData).toHaveBeenCalledWith('application/x-cuflynx-new-step', JSON.stringify({ model: KATP }))
+    prep.unmount()
+  })
+
+  it('says where models come from when there are none to choose', () => {
+    const models = mount(WorkflowStepPrep, { props: { workflow: null, stepKinds: ['calibration'] } })
+      .find('[data-testid="workflow-prep-models"]')
+    expect(models.text()).toContain('open a workflow, or import a model')
+    expect(models.text()).not.toContain('0 to choose from')
+  })
+
   it('drop-downs drawn as the boxes they give; the chosen box drags from the drop-down', async () => {
     const prep = mount(WorkflowStepPrep, { props: { workflow, stepKinds: ['calibration', 'set'] },
       attachTo: document.body })
@@ -104,7 +134,7 @@ describe('WorkflowStepPrep', () => {
     // every action says what it does; one this libcuflynx lacks says why, visibly and as a tooltip
     await prep.find('[data-testid="workflow-prep-actions"]').trigger('click')
     const boxes = prep.findAll('[data-testid="workflow-prep-actions-list"] .sp-option')
-    expect(boxes).toHaveLength(5)
+    expect(boxes).toHaveLength(6)
     for (const box of boxes) expect(box.find('.sp-about').text().length).toBeGreaterThan(10)
     const combine = prep.find('[data-testid="workflow-prep-option-action:combine"]')
     const reason = "This libcuflynx has no 'combine' step"
@@ -112,7 +142,7 @@ describe('WorkflowStepPrep', () => {
     expect(combine.attributes('title')).toContain(reason)
     const sweep = prep.find('[data-testid="workflow-prep-option-action:sweep"]')
     expect(sweep.find('.sp-reason').exists()).toBe(false)
-    expect(sweep.attributes('title')).toContain('drag it straight onto the chart')
+    expect(sweep.attributes('title')).toContain('drag it straight onto the workflow')
     // the chosen action's box shows what it does
     await sweep.trigger('click')
     expect(prep.find('[data-testid="workflow-prep-actions"]').text()).toContain('over ranges of parameters')

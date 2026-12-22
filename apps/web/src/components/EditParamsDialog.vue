@@ -14,6 +14,7 @@ import {
   removeModifier,
 } from '../lib/paramsCsv'
 import { rowsToDoc, versionedJsonName } from '../lib/paramsJson'
+import { useOneCopy } from '../lib/oneCopy'
 import { evalPriorDefault, formatPriorDefault } from '../lib/priorDefaults'
 import { uploadParamsForId, getConfig } from '../lib/api'
 
@@ -25,7 +26,8 @@ const props = defineProps({
   // Model variables store slice: { params: [qname], initial_values: {qname: v} }.
   modelVariables: { type: Object, default: () => ({}) },
   loadedFilename: { type: String, default: null },
-  modelName: { type: String, default: null },
+  // The study's file_prefix: what a saved copy is named after when no file was loaded (#595).
+  filePrefix: { type: String, default: null },
   // The CasADi backend refuses grouped and modifier rows at run time
   // (casadi_backend refuses them by design), so the buttons that create them
   // are disabled rather than letting the run fail later.
@@ -34,6 +36,8 @@ const props = defineProps({
   workingDir: { type: String, default: '' },
 })
 const emit = defineEmits(['update:visible', 'saved'])
+// a save overwrites the input's one copy when the working dir keeps one (#676)
+const oneCopy = useOneCopy(() => props.workingDir, () => props.visible)
 
 const rows = ref([])
 const saving = ref(false)
@@ -360,7 +364,7 @@ async function onSave() {
   // Saved as the JSON form from here on: the CSV cannot express an override of
   // differently-named parameters, nor a modifier at all. CSV stays load-only.
   const text = JSON.stringify(rowsToDoc(savedRows.value), null, 1)
-  const filename = versionedJsonName(props.loadedFilename, props.modelName)
+  const filename = versionedJsonName(props.loadedFilename, props.filePrefix)
   saving.value = true
   try {
     const file = new File([text], filename, { type: 'application/json' })
@@ -394,8 +398,15 @@ async function onSave() {
     @update:visible="emit('update:visible', $event)"
   >
     <p class="ep-hint">
-      Tick the parameters to include and set their ranges. Saving writes a new
-      <code>…_yymmdd.json</code> to the output directory (the original is kept) and applies it.
+      Tick the parameters to include and set their ranges.
+      <template v-if="oneCopy">
+        Saving overwrites this input's one copy in the working dir (git keeps the history)
+        and applies it.
+      </template>
+      <template v-else>
+        Saving writes a new <code>…_yymmdd.json</code> to the output directory (the
+        original is kept) and applies it.
+      </template>
       <i
         class="pi pi-info-circle ep-hint-info"
         data-testid="ep-ranges-hint"
@@ -705,7 +716,9 @@ async function onSave() {
           data-testid="ep-modifier-targets"
         >
           <p class="ep-group-hint">
-            θ multiplies each target's model default (θ = {{ row.initial_value ?? 1 }} leaves
+            {{ (row.operation ?? 'scale') === 'scale'
+              ? "θ multiplies each target's model default"
+              : `${row.operation} sets each target from θ` }} (θ = {{ row.initial_value ?? 1 }} leaves
             them at their baselines). Bounds above are θ's, not a target's.
           </p>
           <div class="ep-group-list">

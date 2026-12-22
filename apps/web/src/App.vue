@@ -10,7 +10,7 @@ import CalibrationPanel from './components/CalibrationPanel.vue'
 import EmulatorPanel from './components/EmulatorPanel.vue'
 import ProgressPanel from './components/ProgressPanel.vue'
 import { applyReopenedProgress } from './lib/runProgress'
-import { runSteps } from './lib/workflowRunState'
+import { runSteps, showsRunningProgress } from './lib/workflowRunState'
 import SensitivityPanel from './components/SensitivityPanel.vue'
 import UQPanel from './components/UQPanel.vue'
 import WorkflowBar from './components/WorkflowBar.vue'
@@ -18,7 +18,9 @@ import WorkflowView from './components/WorkflowView.vue'
 import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
-import { PANEL_KINDS, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
+import { PANEL_KINDS, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
+import { useLate } from './lib/late'
+import { createStepRuns } from './lib/stepRuns'
 import { workflowFigures } from './lib/workflowFigures'
 import EditObsDataDialog from './components/EditObsDataDialog.vue'
 import EditVariableMappingDialog from './components/EditVariableMappingDialog.vue'
@@ -47,7 +49,7 @@ import { pointToSliderValues } from './lib/pointParams'
 import { useEmulator } from './stores/useEmulator'
 import { useSensitivity } from './stores/useSensitivity'
 import { useUQ } from './stores/useUQ'
-import { anyRunEnded, useWorkflow } from './stores/useWorkflow'
+import { anyRunEnded, cellmlFile, externalFile, useWorkflow } from './stores/useWorkflow'
 import { useParamReduction, useIdentifiabilityAnalysis } from './stores/useIdentifiability'
 import {
   startCalibration,
@@ -99,21 +101,27 @@ import {
   overlayItemsFor,
   attachOutputSeries,
   attachModelValues,
-  isSameScaleItem,
-  offScaleGroups,
-  featureInput,
+  isOnTrace,
   controlledSeries,
+  controlledSummary,
+  phaseSpans,
+  dataTitle,
+  isFitted,
   buildExtraPlotCells,
   unitForVars,
   hasMixedUnits,
   withOverlayVars,
   timeUnit,
 } from './lib/plot'
+import { resolvePlotTypes } from '@physiomelinks/protocol-kit'
+import { keepsTimeCourse, pooledCells } from './lib/dataItemPlots'
+import { metricCells } from './lib/metricBars'
 import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
 import WorkflowChoiceDialog from './components/WorkflowChoiceDialog.vue'
 import WorkingDirSwitchDialog from './components/WorkingDirSwitchDialog.vue'
+import WorkflowBringDialog from './components/WorkflowBringDialog.vue'
 import { useWorkingDirSwitch } from './stores/useWorkingDirSwitch'
 import { requestNotificationPermission } from './lib/notify'
 import { useRunNotifications } from './stores/useRunNotifications'
@@ -227,9 +235,16 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
   const dir = workingDir.value.trim()
   if (!dir || loadingOutputs.value) return
   loadingOutputs.value = true
+  const modelBefore = model.modelId.value
   try {
     const found = await loadWorkingDir(
       dir, model.filePrefix.value || undefined, runDir, workflowPath)
+    // a model loaded while the folder was read is the study now: the answer is too late,
+    // but the server may have opened the folder's workflow, which the page then shows
+    if (model.modelId.value !== modelBefore) {
+      if (found.study_workflow?.opened) await wf.refresh()
+      return
+    }
     loadedOutputs.value = found
     loadedOutputsWarnings.value = found.warnings ?? []
     // A calibration workflow's run directory holds no one study: its steps each
@@ -288,9 +303,14 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
     const opened = study?.opened
       ? `. Opened ${study.name || 'the study'}${study.calibrated ? ' (calibrated model)' : ''}`
       : ''
-    const studyFailed = study?.error ? `. Could not open the study: ${study.error}` : ''
+    const studyFailed = study?.error
+      ? `. Could not open ${study.opened ? 'part of ' : ''}the study: ${study.error}`
+      : ''
+    // what opening it changed (the solver settings it carries): said, not reported as a failure
+    const studyNotes = study?.notes?.length ? `. ${study.notes.join(' ').replace(/\.$/, '')}` : ''
     const workflowPart = workflowNote ? `. ${workflowNote}` : ''
-    loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + studyFailed
+    loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + studyNotes
+      + studyFailed
       + workflowPart
     if (!found.found.length) sim.setError(loadedOutputsSummary.value)
   } catch (e) {
@@ -312,11 +332,12 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
  * that import uses, so a reopened study and a dropped one cannot diverge.
  *
  * Never fatal: results are worth showing even when the model that produced them
- * cannot be opened, so a failure is reported and the panels still fill.
+ * cannot be opened, so a failure is reported and the panels still fill. A folder with
+ * no run has no model to open a study from, which is not a failure (#641).
  */
 async function openLoadedStudy(dir, found) {
   const study = found.study || {}
-  if (!study.model && !study.obs_data && !study.params_for_id) return null
+  if (!study.model) return null
   try {
     const opened = await openStudyFromOutputs(dir, found.run_dir ?? null,
                                               model.filePrefix.value || null)
@@ -333,15 +354,12 @@ async function openLoadedStudy(dir, found) {
     // A part that would not parse is the same failure a dropped archive has,
     // and is reported the same way rather than leaving a tab quietly empty.
     const parts = [opened.obs_data, opened.params_for_id].filter((part) => part?.error)
-    const trouble = [
-      ...parts.map((part) => `${part.filename}: ${part.error}`),
-      ...(opened.warnings ?? []),
-    ]
     return {
       opened: true,
       name: opened.name,
       calibrated: !!opened.model_is_calibrated,
-      error: trouble.length ? trouble.join('; ') : '',
+      error: parts.map((part) => `${part.filename}: ${part.error}`).join('; '),
+      notes: opened.warnings ?? [],
     }
   } catch (e) {
     return { opened: false, error: errorMessage(e) }
@@ -419,8 +437,10 @@ function applyLoadedOutputs(found) {
   // likelihood sections.
   applyReopenedProgress(found.run_progress, { sa, emu, ia: iaJob })
 }
-// On open, ask the user for a working dir (the first thing they see).
+// On open, ask the user for a working dir (the first thing they see). A working dir set
+// any other way (a study opened from a cuflynx:// link, a dropped manifest) answers it.
 const workingDirSetupOpen = ref(false)
+watch(workingDir, () => { workingDirSetupOpen.value = false })
 
 // Raw params_for_id entries (incl. param_type, which the slider store drops) and
 // the loaded CSV filename — fed to the params Edit dialog so it can pre-fill rows
@@ -537,6 +557,12 @@ const compilerAlternatives = computed(() =>
 // UQ reproducible. Persisted server-side via /api/config, so it survives a restart.
 const seed = ref(null)
 
+// Cores (mpiexec -n N) every run uses unless its panel overrides them under Advanced
+// settings; a workflow run always uses them. Top bar; persisted server-side like the seed.
+const numCores = ref(1)
+// The top bar's Cores need an MPI launcher.
+const coresBarInvalid = computed(() => (numCores.value || 1) > 1 && !mpiexecAvailable.value)
+
 // Where the "Edit" button sends a study (Settings popup, developer setting).
 // Blank = the production PhLynx that `lib/examples.js` names. Persisted
 // server-side via /api/config, so it survives a restart.
@@ -555,6 +581,8 @@ const variableMappingOpen = ref(false)
 let serverPythonPath = ''
 // Same guard for the seed: hydrating it must not immediately POST it back.
 let serverSeed = null
+// And for the cores.
+let serverNumCores = 1
 // And for the PhLynx URL.
 let serverPhlynxUrl = ''
 
@@ -577,6 +605,8 @@ function applyConfigPayload(c) {
   serverPythonPath = pythonPath.value
   seed.value = c.seed ?? null
   serverSeed = seed.value
+  numCores.value = c.num_cores ?? 1
+  serverNumCores = numCores.value
   phlynxUrl.value = c.phlynx_url ?? ''
   serverPhlynxUrl = phlynxUrl.value
   moduleLibraryDirs.value = [...(c.module_library_dirs ?? [])]
@@ -622,6 +652,18 @@ watch(seed, async (s) => {
   try {
     serverSeed = s
     await setConfig({ seed: s == null ? '' : s })
+  } catch {
+    /* keep the in-session choice even if persisting fails */
+  }
+})
+
+// Persist the global cores; a blank field means 1.
+watch(numCores, async (n) => {
+  const cores = Math.max(1, Number(n) || 1)
+  if (cores === serverNumCores) return
+  try {
+    serverNumCores = cores
+    await setConfig({ numCores: cores })
   } catch {
     /* keep the in-session choice even if persisting fails */
   }
@@ -674,7 +716,7 @@ const WORKFLOW_TAB_NAMES = { calibration: 'Calibration', sensitivity: 'Sensitivi
 const workflowSummary = computed(() =>
   modeSummary(wf.target.value, PANEL_KINDS[leftTab.value] ?? 'calibration', wf.described.value),
 )
-// The Analysis tab's section for the workflow step selected (a step clicked in the chart):
+// The Analysis tab's section for the workflow step selected (a step clicked in the workflow):
 // only it is open by default. No step selected: every section is.
 const ANALYSIS_SECTIONS = { calibration: 'calibration', combine: 'calibration',
   sensitivity: 'sensitivity', uq: 'uq', emulation: 'emulator', reduction: 'reduction',
@@ -712,28 +754,71 @@ const PANEL_REFS = { calibration: calibrationPanel, sensitivity: sensitivityPane
  * A step's settings to change (its details' "Change its settings"): the next run from its
  * panel changes this step (and reruns what takes from it); a run of another kind leaves it
  * alone (runTargetFor). Its panel opens on the left with its settings, and the step loads as
- * the study (loadWorkflowStep). Only this marks a step "Editing": opening one to look at it
- * (onOpenWorkflowStep) does not.
+ * the study (loadWorkflowStep). Opening a step (onOpenWorkflowStep) does the same but
+ * leaves the left tab as it is.
  */
 async function onSelectWorkflowStep(stepId) {
   const step = workflowFileSteps.value.find((s) => s.id === stepId)
-  if (!step) return
+  if (step) await editWorkflowStep(step, { showPanel: true })
+}
+/**
+ * `step` marked "Editing" and its panel (kept mounted) filled with its settings at once; its
+ * model then loads behind (CA generates it, seconds on a library model), so a click is not
+ * held up by it. `showPanel` brings that panel's tab to the front.
+ */
+async function editWorkflowStep(step, { showPanel = false } = {}) {
   wf.error.value = ''
-  // Selected and its panel filled at once; its model then loads behind (CA generates it,
-  // seconds on a library model), so a click is not held up by it.
-  wf.editStep(stepId)
+  wf.editStep(step.id)
   const panel = stepPanel(step.kind)
   const fill = PANEL_REFS[panel]
     ? () => PANEL_REFS[panel].value?.applySettings?.(panelSettings(step, wf.described.value))
     : null
-  if (fill) {
+  if (fill && showPanel) {
     leftTab.value = panel
     await nextTick()
-    fill()
   }
+  fill?.()
+  await noteFilled(step)
   const loaded = await loadWorkflowStep(step)
   // a study loaded may re-seed a panel's defaults: fill it again, if still this step's
-  if (loaded && fill && wf.target.value?.step === stepId) fill()
+  if (loaded && fill && wf.target.value?.step === step.id) {
+    fill()
+    await noteFilled(step)
+  }
+}
+
+// The step open for editing ("Editing"): the left panel showing its settings runs it with
+// them (RunSplitButton's "Run only <step>"), and every workflow run writes them to it first.
+const editingStep = computed(() => {
+  const t = wf.target.value
+  return t?.mode === 'edit' ? workflowFileSteps.value.find((s) => s.id === t.step) ?? null : null
+})
+const workflowWritesCalibrated = computed(() => {
+  const d = wf.described.value
+  const target = d?.plan?.target ?? d?.workflow?.target ?? null
+  return !!(externalFile(target) || cellmlFile(target))
+})
+/** The props that tell the panel on left tab `tab` which step it is set to (if any). */
+function panelStepProps(tab) {
+  const step = editingStep.value
+  const mine = !!step && stepPanel(step.kind) === tab
+  return {
+    step: mine ? step.id : null,
+    writeCalibratedDefault: workflowWritesCalibrated.value,
+    ...(tab === 'ia' ? { stepKind: mine ? (step.kind ?? 'calibration') : null } : {}),
+  }
+}
+/** The settings `step`'s panel would give it now, or null. */
+function panelSettingsNow(step) {
+  return PANEL_REFS[stepPanel(step.kind)]?.value?.currentSettings?.(step.kind ?? 'calibration') ?? null
+}
+// What the open step's panel showed when it was filled from (or last written to) the step,
+// {step, json}: a change since is written to the step before a workflow run.
+let filledSettings = null
+async function noteFilled(step) {
+  await nextTick()
+  const now = panelSettingsNow(step)
+  filledSettings = now ? { step: step.id, json: JSON.stringify(now) } : null
 }
 
 // A step that has run, opened: its saved results are what is shown (Progress, Analysis), and
@@ -742,11 +827,15 @@ async function onSelectWorkflowStep(stepId) {
 // is in ('loading'), then while the parameters and obs_data are still the ones it loaded
 // (`{params, obs}`): a slider moved, a value changed or Simulate runs it as always.
 const savedView = ref(null)
+// The plots area kept as it is on screen (v-memo) while a step whose last run is kept loads: that
+// run's plots replace it in one go.
+const plotsHeld = ref(false)
 let liveHold = null
 let holdSeq = 0
 function releaseLiveHold() {
   liveHold = null
   savedView.value = null
+  plotsHeld.value = false
 }
 function liveRunHeld() {
   if (!liveHold) return false
@@ -756,6 +845,13 @@ function liveRunHeld() {
   releaseLiveHold()
   return false
 }
+// The step opened on its saved results ({view, sig}: the values it opened at) and, per step, the
+// last live run at those values (`stepRuns`, arrays kept by reference): the step opened again
+// shows that run rather than asking for Simulate. A run at other values (a slider moved) is not kept.
+let runStep = null
+const stepRuns = createStepRuns()
+const stepRunSig = () => `${JSON.stringify(sliders.paramDict.value)}\n${JSON.stringify(obs.obsData.value)}`
+watch(workingDir, () => stepRuns.clear())
 /** The Output plots' Simulate, on a step's saved results: the live run at these values. */
 function onSimulateSavedStep() {
   releaseLiveHold()
@@ -770,28 +866,47 @@ function onSimulateSavedStep() {
  */
 async function loadWorkflowStep(step) {
   const stepId = step.id
-  const view = workflowDetails.value[stepId]?.viewable !== false ? stepId
-    : step.on_target ? 'target' : null
+  // a shared fit step is viewed a part at a time (CA's "step/part"): the part last open, else its first
+  const parts = sharedFitParts(step)
+  if (parts.length && !parts.includes(workflowParts.value[stepId])) {
+    workflowParts.value = { ...workflowParts.value, [stepId]: parts[0] }
+  }
+  const view = parts.length ? `${stepId}/${workflowParts.value[stepId]}`
+    : workflowDetails.value[stepId]?.viewable !== false ? stepId
+      : step.on_target ? 'target' : null
   if (!view) return false
   const mine = ++holdSeq
   const hold = ['done', 'stale'].includes(wf.stateOf(stepId))
+  // a step that has run says so at once, so the plots of the step left do not flash up meanwhile;
+  // one with a kept run is about to show its own plots, so what is on screen stays until then
   if (hold) {
     liveHold = 'loading'
-    savedView.value = null
+    plotsHeld.value = stepRuns.has(view)
+    if (!plotsHeld.value) savedView.value = stepId
   } else releaseLiveHold()
   let loaded = false
   try {
-    loaded = await onSelectWorkflowTab(view, view === stepId ? {} : { inputsFrom: stepId })
+    // a step run on the target takes the target's model with its own inputs; a shared fit part has its own
+    loaded = await onSelectWorkflowTab(view, view === 'target' ? { inputsFrom: stepId } : {})
   } finally {
     if (hold && mine === holdSeq) {
       if (loaded) {
         // the watchers the load set off have run (and been held) by the next tick
         await nextTick()
         if (mine === holdSeq) {
-          liveHold = { params: JSON.stringify(sliders.paramDict.value), obs: obs.obsData.value }
-          savedView.value = stepId
+          runStep = { view, sig: stepRunSig() }
+          const run = stepRuns.recall(view, runStep.sig)
+          if (run) {
+            sim.setExperiments(run.experiments, run.warnings, null, run.cost)
+            lastRunAt.value = paramSignature()
+            releaseLiveHold()
+          } else {
+            liveHold = { params: JSON.stringify(sliders.paramDict.value), obs: obs.obsData.value }
+            savedView.value = stepId
+            plotsHeld.value = false
+          }
         }
-      } else liveHold = null
+      } else releaseLiveHold()
     }
   }
   return loaded
@@ -818,19 +933,28 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
     needsObsData.value = !loadedObsFilename.value
     return
   }
+  if (PANEL_REFS[panel]) draftPanels.value = { ...draftPanels.value, [draft]: panel }
   const same = (m) => JSON.stringify(m ?? null) === JSON.stringify(boxModel ?? null)
   const step = boxModel ? workflowFileSteps.value.find((s) => s.model && same(s.model)) : null
   const target = wf.described.value?.workflow?.target
   // a new workflow with no step yet (#512) is of the study already loaded, and CA builds no
   // target of it until it has one: the box goes on as the study is
+  // a box on a model no step uses and that is not the target (a module of the target, or a
+  // library module): a new step on it starts with no obs_data or params_for_id (#647), and a
+  // library module's model loads alone, as a new step on it runs it (#649)
+  const fresh = !!boxModel && !step && !same(target) && !wf.described.value?.empty
+  const module = fresh && boxModel.module_type ? boxModel : null
   const view = wf.described.value?.empty ? null
     : step && workflowDetails.value[step.id]?.viewable !== false ? step.id
-      : boxModel && !step && same(target) ? 'target' : null
+      : boxModel && !step && same(target) ? 'target' : module ? 'module' : null
+  if (fresh) clearStudyInputs()
+  // the view's model without its inputs: a new step brings its own
+  const opening = { inputs: false, ...(module ? { module } : {}) }
   if (configure) {
     // the Configure dialog: on the target's model (every step of a working dir's study
     // workflow is), the study stays as it is, its obs_data and params_for_id the step's to
     // take; a box on another model (a library module) loads that model, as the tab would
-    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, { inputs: false })
+    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, opening)
     wf.chooseDraft(draft)
     configureBox.value = { id: draft, form: PANEL_FORMS[panel], mode: 'draft', tab: panel,
       model: boxModel ?? null }
@@ -841,12 +965,12 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
     // params_for_id. On the target's model the study stays as it is, so its params_for_id is
     // there to choose from and the form opens at once; Imports ask for one only when there is
     // none (or the box is on another model, which loads with none)
-    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, { inputs: false })
+    if (view && boxModel && !same(target)) await onSelectWorkflowTab(view, opening)
     needsParams.value = !loadedParamsFilename.value
     reductionDraft.value = draft
     return
   }
-  if (view) await onSelectWorkflowTab(view, { inputs: false })
+  if (view) await onSelectWorkflowTab(view, opening)
   needsObsData.value = !simulation || !loadedObsFilename.value || !!view
   if (simulation) {
     // no panel makes it: Add simulation in the Workflow view does, once it has its obs_data
@@ -877,12 +1001,16 @@ const FORM_RUNS = {
 // Each form's props: what its tab gives it.
 const configureFormProps = computed(() => ({
   calibration: { defaults: calibDefaults.value, adAvailable: adAvailable.value,
-    gradientSources: gradientSources.value, mpiexecAvailable: mpiexecAvailable.value },
+    gradientSources: gradientSources.value, mpiexecAvailable: mpiexecAvailable.value,
+    globalCores: numCores.value || 1 },
   sensitivity: { defaults: saDefaults.value, adAvailable: adAvailable.value,
     gradientSources: localGradientSources.value, mpiexecAvailable: mpiexecAvailable.value,
+    globalCores: numCores.value || 1,
     predictionFeatureCount: predictionFeatureCount.value },
-  uq: { defaults: uqDefaults.value, mpiexecAvailable: mpiexecAvailable.value },
+  uq: { defaults: uqDefaults.value, mpiexecAvailable: mpiexecAvailable.value,
+    globalCores: numCores.value || 1 },
   emulation: { defaults: emuDefaults.value, mpiexecAvailable: mpiexecAvailable.value,
+    globalCores: numCores.value || 1,
     predictionFeatureCount: predictionFeatureCount.value },
   identifiability: { defaults: iaDefaults.value },
   reduction: { defaults: iaDefaults.value, sobolRuns: sobolRuns.value },
@@ -899,7 +1027,9 @@ const configureArrows = computed(() => {
   const out = []
   for (const key of ['start_from', 'result_from', 'params_for_id_from', 'emulator_from',
     'sensitivity_from', 'fixed_from', 'priors_from']) {
-    for (const v of [].concat(step[key] ?? [])) {
+    const values = key === 'fixed_from' ? fixedFromEntries(step, workflowFileSteps.value)
+      : [].concat(step[key] ?? [])
+    for (const v of values) {
       out.push({ key, source: typeof v === 'string' ? v : (v.step ?? v.from ?? '') })
     }
   }
@@ -954,25 +1084,34 @@ async function saveConfigured({ form, settings, run, fit = null }) {
     // params_for_id editor stores one; the study's own is loaded back after
     return withFitSubset(fit, () => saveConfigured({ form, settings, run }))
   }
-  const [kind, start, slidersToo] = FORM_RUNS[form]
   const where = box.mode === 'draft' ? { mode: 'new_step', draft: box.id }
     : { mode: 'edit', step: box.id }
-  const target = { ...where, workflow: wf.described.value?.path ?? undefined,
-    configure_only: true }
-  let made
+  let steps
   try {
-    made = await start(model.modelId.value, runPayload(kind, settings, target),
-      slidersToo ? { ...sliders.analysisDict.value } : null)
+    steps = await writeStepSettings(form, settings, where)
   } catch (e) {
     return errorMessage(e)
   }
-  await wf.refresh()
   wf.useDefault()
-  const steps = made?.configured ?? []
   if (run && steps.length) {
     onRunWorkflow(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) })
   }
   return ''
+}
+
+/**
+ * Write `settings` (a run of `form`'s) to the step `where` names (a workflow_target), with
+ * workflow_target.configure_only, so nothing runs; the workflow is read again. The ids of the
+ * steps written (a run that makes a calibration first writes two). Throws when refused.
+ */
+async function writeStepSettings(form, settings, where) {
+  const [kind, start, slidersToo] = FORM_RUNS[form]
+  const target = { ...where, workflow: wf.described.value?.path ?? undefined,
+    configure_only: true }
+  const made = await start(model.modelId.value, runPayload(kind, settings, target),
+    slidersToo ? { ...sliders.analysisDict.value } : null)
+  await wf.refresh()
+  return made?.configured ?? []
 }
 
 /**
@@ -1136,6 +1275,7 @@ const workflowEditor = {
   place: (node, col, row) => wf.place(node, col, row),
   placeMany: (positions) => wf.placeMany(positions),
   nameColumn: (col, name) => wf.nameColumn(col, name),
+  setDescription: (text) => wf.setDescription(text),
   shiftColumnNames: (fromCol) => wf.shiftColumnNames(fromCol),
   addDraft: async (col, row, onTarget, boxModel, action) => {
     if (wf.target.value.mode === 'new_workflow') {
@@ -1149,11 +1289,13 @@ const workflowEditor = {
   setValueOrigin: (form) => wf.setValueOrigin(form),
   // a new calibration step fits the study's obs_data
   calibrateValue: (form) => wf.calibrateValue({ ...form, modelId: model.modelId.value }),
+  editValues: (form) => wf.editValues({ ...form, modelId: model.modelId.value }),
   // a Python derivation for a value (Q-0337): read for its form, set, removed
   pythonDerivation: (name) => getWorkflowPythonDerivation(name),
   setPythonDerivation: (form) => wf.setPythonDerivation(form),
   removePythonDerivation: (name) => wf.removePythonDerivation(name),
   combine: (form) => wf.combine(form),
+  makeSharedFit: (form) => wf.makeSharedFit(form),
   makeFigure: (form) => wf.makeFigure(form),
   figureFunctions: () => workflowFigureFunctions(),
   // Create your own: a script beside the workflow, opened, saved and plotted
@@ -1183,34 +1325,45 @@ const needsObsData = ref(false)
  * params_for_id (a new step on that model brings its own). */
 // The latest tab asked for: a slower load of an earlier click is not applied over it.
 let selectSeq = 0
+// The open tab as it was opened, `{tabId, options, params, obs}`: the study is untouched while
+// its sliders and obs_data are still those.
+let openTab = null
+const studyParams = () => JSON.stringify(sliders.paramDict.value)
 // The workflow box whose study is loading, named in Imports until it arrives.
 const loadingStudy = ref('')
 async function onSelectWorkflowTab(tabId, options = {}) {
+  runStep = null
   needsObsData.value = false
+  tabBehind.value = false
+  openTab = null
   const mine = ++selectSeq
   const box = options.inputsFrom || tabId
   loadingStudy.value = box === 'target' ? 'the target' : box
   let opened
+  // loading until its model and inputs are in, so what they replace holds its place till then
   try {
     opened = await wf.select(tabId, workingDir.value.trim(), options)
+    if (mine !== selectSeq) return false
+    if (!opened) {
+      if (wf.error.value) sim.setError(wf.error.value)
+      return false
+    }
+    await onModelLoaded({ ...opened, filename: opened.model_filename })
+    if (opened.obs_data && !opened.obs_data.error) {
+      onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
+    }
+    if (opened.params_for_id && !opened.params_for_id.error) {
+      onParamsLoaded({
+        params: opened.params_for_id.params,
+        filename: opened.params_for_id.filename,
+      })
+    }
   } finally {
     if (mine === selectSeq) loadingStudy.value = ''
   }
-  if (mine !== selectSeq) return false
-  if (!opened) {
-    if (wf.error.value) sim.setError(wf.error.value)
-    return false
-  }
-  await onModelLoaded({ ...opened, filename: opened.model_filename })
-  if (opened.obs_data && !opened.obs_data.error) {
-    onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
-  }
-  if (opened.params_for_id && !opened.params_for_id.error) {
-    onParamsLoaded({
-      params: opened.params_for_id.params,
-      filename: opened.params_for_id.filename,
-    })
-  }
+  // Before the results are read, which changes no slider: one moved meanwhile is the user's.
+  await nextTick()
+  if (mine === selectSeq) openTab = { tabId, options, params: studyParams(), obs: obs.obsData.value }
   // The step's calibration, and its MCMC run beside it, from CA's param_id dir.
   const runDir = opened.workflow_view?.param_id_output_dir
   if (runDir) {
@@ -1229,7 +1382,61 @@ async function onSelectWorkflowTab(tabId, options = {}) {
   return true
 }
 
+// A workflow run has finished steps since the open tab was opened, so the values fixed in it
+// and what it says is not yet calibrated may be out of date. On the chart the tab is opened
+// again, as a click on its box would; inside a step that waits for the return to the chart. A
+// study the user has changed since (a slider, its obs_data) is left until they click a box.
+const tabBehind = ref(false)
+watch(() => wf.jobState.value, (state, before) => {
+  if (before === 'running' && state !== 'running'
+    && Object.values(wf.jobStates.value).includes('done')) tabBehind.value = true
+})
+watch(() => tabBehind.value && workflowLevel.value === 'chart', (reopen) => {
+  if (!reopen || !openTab || openTab.options.inputs === false) return
+  if (wf.selected.value !== openTab.tabId) return
+  if (openTab.params !== studyParams() || openTab.obs !== obs.obsData.value) return
+  onSelectWorkflowTab(openTab.tabId, openTab.options)
+})
+
+// What the Workflow view is waiting on, said over the chart and in the status bar (#585):
+// opening a workflow, then building its target's model, each takes seconds.
+const ACTIVITY_SLOW_MS = 3000
+const workflowActivity = computed(() => {
+  if (wf.opening.value) return `Opening ${wf.opening.value}…`
+  if (!loadingStudy.value) return ''
+  // a click waits for the box the background build is on
+  const behind = wf.warmUp.value?.state === 'building' ? ', after the box being built in the background' : ''
+  return `Loading ${loadingStudy.value}: building its model${behind}…`
+})
+const activityStartedAt = ref(0)
+const activityNow = ref(0)
+let activityTick = null
+watch(
+  () => !!workflowActivity.value,
+  (on) => {
+    clearInterval(activityTick)
+    activityTick = null
+    if (!on) return
+    activityStartedAt.value = activityNow.value = Date.now()
+    activityTick = setInterval(() => (activityNow.value = Date.now()), 1000)
+  },
+)
+onBeforeUnmount(() => clearInterval(activityTick))
+const showActivity = useLate(workflowActivity)
+const workflowActivityLabel = computed(() => {
+  if (!showActivity.value) return ''
+  const ms = activityNow.value - activityStartedAt.value
+  return ms >= ACTIVITY_SLOW_MS ? `${workflowActivity.value} ${Math.floor(ms / 1000)} s` : workflowActivity.value
+})
+
+/** Update the workflow the archive was sent from, and open it as onOpenWorkflow does (#640). */
+async function onUpdateOfferedWorkflow() {
+  const opened = await wf.updateFromOffered(workingDir.value.trim())
+  if (opened?.loaded && !opened.plan_error) await onSelectWorkflowTab('target')
+}
+
 async function onOpenWorkflow(source) {
+  stepRuns.clear()
   const opened = await wf.open({ ...source, workingDir: workingDir.value.trim() })
   // Straight to the supermodule: it is what the workflow is about.
   if (opened?.loaded && !opened.plan_error) await onSelectWorkflowTab('target')
@@ -1252,12 +1459,44 @@ const workflowRun = computed(() => (wf.jobState.value === 'idle' ? null : {
   error: wf.jobError.value,
 }))
 // A running calibration step's curves are the Calibration section's (no calibration of the
-// panel's can run beside a workflow).
-watch(() => wf.stepProgress.value, (p) => { if (p) calib.applyProgress(p) })
+// panel's can run beside a workflow), except inside another step, which keeps its own (#617).
+watch(() => wf.stepProgress.value, (p) => {
+  if (showsRunningProgress(workflowLevel.value, workflowStep.value, p)) calib.applyProgress(p)
+})
 
-function onRunWorkflow(which) {
+/**
+ * Run the workflow (`which`: all of it, or {only | fromStep | toStep | staleOnly}). With a
+ * step open for editing, its panel's settings are written to it first when they changed
+ * since the panel was filled, or always when that panel's own Run started this (`settings`,
+ * its settings then): so the step runs what its panel shows, or the run is refused saying so.
+ */
+async function onRunWorkflow(which, settings = null) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
-  wf.run(which)
+  const step = editingStep.value
+  const now = settings ?? (step && filledSettings?.step === step.id ? panelSettingsNow(step) : null)
+  let run = which
+  if (step && now && (settings || JSON.stringify(now) !== filledSettings.json)) {
+    let steps
+    try {
+      steps = await writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], now,
+        { mode: 'edit', step: step.id })
+    } catch (e) {
+      wf.jobState.value = 'error'
+      wf.jobError.value = `Not run: the settings changed in the ${stepPanel(step.kind)} tab were `
+        + `not written to ${step.id}: ${errorMessage(e)}`
+      return
+    }
+    await noteFilled(step)
+    // a run that also made the calibration it starts from wrote two steps: run both
+    if (run.only && steps.length > 1) run = { ...run, only: '', toStep: steps.at(-1) }
+  }
+  wf.run(run)
+}
+
+/** A left panel's Run with a step open (RunSplitButton): `which` with the panel's settings
+ * written to the step first; the panel's cores (if it names any) are the run's. */
+function runOpenStep(settings, which) {
+  onRunWorkflow({ ...which, numCores: settings?.num_cores || undefined }, settings)
 }
 
 // The protocol editor on a workflow step's own obs_data ({stepId, document, preselect}).
@@ -1592,8 +1831,23 @@ useRunNotifications(
   notifyOnFinish,
 )
 
-// Left column tab: 'params' | 'emulator' | 'ia' | 'sensitivity' | 'calibration' | 'uq'
+// Left column tab: 'params' | 'emulator' | 'ia' | 'sensitivity' | 'calibration' | 'uq'. The
+// column has two tabs, Parameters and the Step tab showing one of the others' panels.
 const leftTab = ref('params')
+// The Step tab's panels, in its menu's order
+const ANALYSIS_TABS = ['emulator', 'ia', 'sensitivity', 'calibration', 'uq']
+// The analysis the tab's menu shows outside the Workflow view: the last one open
+const analysisKind = ref('calibration')
+watch(leftTab, (tab) => { if (tab !== 'params') analysisKind.value = tab })
+const analysisRunning = computed(() => ({
+  emulator: emu.running.value,
+  ia: reduction.running.value || iaJob.running.value,
+  sensitivity: sa.running.value,
+  calibration: calib.running.value,
+  uq: uq.running.value,
+}))
+const runningAnalyses = computed(() =>
+  ANALYSIS_TABS.filter((t) => analysisRunning.value[t]).map((t) => WORKFLOW_TAB_NAMES[t]))
 
 // Every calibration, sensitivity and UQ run is a step of the working dir's study workflow,
 // which the server opens in the Workflow tab: re-read it when a run ends and when the tab
@@ -1622,9 +1876,37 @@ for (const [job, kind] of [[calib, 'calibration'], [sa, 'sensitivity'], [uq, 'uq
 // loaded), 'chart' (the whole chart and its run controls, no plots tabs) or 'step' (inside
 // one step, `workflowStep`: the bar's breadcrumb, the mini map, and its Output plots,
 // Progress and Analysis tabs, which then stay inside the step). While a workflow is loaded
-// the column is always in it: only the bar's Exit workflows, which closes it, gets out.
+// the column is in it, at the chart or a step: the bar's Step view goes from the chart to a
+// step (or, with no steps, to the plain study).
 const workflowLevel = ref(null)
 const workflowStep = ref(null)
+// The part open of each shared fit step, by its id.
+const workflowParts = ref({})
+/**
+ * A shared fit step's part ids, in file order; none for any other step.
+ *
+ * @param {Object} step - A step as the workflow file has it.
+ * @returns {string[]} Its parts' ids.
+ */
+function sharedFitParts(step) {
+  return step?.kind === 'shared_fit' ? (step.parts ?? []).map((p) => p.id).filter(Boolean) : []
+}
+// The open step's shared fit parts, for the bar's chips.
+const workflowStepParts = computed(() =>
+  sharedFitParts(workflowFileSteps.value.find((s) => s.id === workflowStep.value)))
+/**
+ * Open another part of the open shared fit step.
+ *
+ * @param {string} part - One of the step's parts' ids.
+ * @returns {Promise<void>}
+ */
+async function onOpenWorkflowPart(part) {
+  const step = workflowFileSteps.value.find((s) => s.id === workflowStep.value)
+  if (!step) return
+  workflowParts.value = { ...workflowParts.value, [step.id]: part }
+  wf.error.value = ''
+  await loadWorkflowStep(step)
+}
 // The step whose details the chart shows (the bar's Details, inside a step), or null.
 const workflowInspect = ref(null)
 // Whether the Workflow view is open, at either level: opening it goes to the chart. It is
@@ -1643,16 +1925,77 @@ const workflowOpen = computed({
 watch(() => wf.loaded.value, (loaded, before) => {
   if (!loaded && before) workflowLevel.value = null
 }, { immediate: true })
-/** The bar's Exit workflows with one loaded: close it, back to the plain study. */
-async function onCloseWorkflow() {
-  await wf.close()
-  if (!wf.loaded.value) workflowLevel.value = null
+// The panel each draft box's choice opened (onWorkflowDraftAction), by the draft's id
+const draftPanels = ref({})
+// The box last clicked in the workflow, until another step is the one a panel Run makes
+const pickedStep = ref(null)
+watch(() => wf.target.value, (t) => { if (t?.step !== pickedStep.value) pickedStep.value = null })
+watch(workflowOpen, (open) => { if (!open) pickedStep.value = null })
+/**
+ * A box clicked in the workflow is the Step tab's step. One of a kind a panel makes is
+ * selected, as its Change its settings does: its panel holds its settings, and its Run
+ * changes it.
+ */
+async function onPickWorkflowStep(stepId) {
+  const step = workflowFileSteps.value.find((s) => s.id === stepId)
+  if (step && stepPanel(step.kind) && wf.target.value?.step !== stepId) await editWorkflowStep(step)
+  pickedStep.value = stepId
 }
 /**
- * Into a step (a double-click in the chart, a box's view button with its `tab`, a dot of the
- * mini map): it opens as the study,
- * once, to look at. It is not marked for editing (wf.target stays as it was) and its panel
- * is left alone; one that has run shows its saved results with no live run (loadWorkflowStep).
+ * The Step tab in the Workflow view, which has no menu: the step selected in the workflow
+ * (a box clicked, the one a panel Run changes, or the draft box it makes),
+ * `{panel, name, kind}`. `panel` is null with no step selected, or for a kind no panel
+ * makes (a sweep, a figure).
+ */
+const stepTab = computed(() => {
+  const t = wf.target.value
+  const id = pickedStep.value ?? (t?.mode === 'edit' ? t.step : null)
+  if (id) {
+    const step = workflowFileSteps.value.find((s) => s.id === id)
+    if (step) {
+      const kind = step.kind ?? 'calibration'
+      const panel = stepPanel(kind)
+      const words = kind.replaceAll('_', ' ')
+      return { panel, kind, name: panel ? WORKFLOW_TAB_NAMES[panel] : words[0].toUpperCase() + words.slice(1) }
+    }
+  }
+  if (t?.mode === 'new_step') {
+    const panel = t.kind ? stepPanel(t.kind) : (draftPanels.value[t.draft] ?? null)
+    if (panel) return { panel, kind: PANEL_KINDS[panel], name: WORKFLOW_TAB_NAMES[panel] }
+  }
+  return { panel: null, kind: null, name: 'Step' }
+})
+// In the Workflow view with no step (of a panel's kind) selected the tab shows no panel
+const analysisEmpty = computed(() => workflowOpen.value && !stepTab.value.panel)
+// a step selected in the view brings its panel to the front of the Step tab
+watch(() => workflowOpen.value && stepTab.value.panel, (panel) => {
+  if (panel && leftTab.value !== 'params') leftTab.value = panel
+})
+/** The Step tab clicked: the selected step's panel in the Workflow view, else the menu's. */
+function openAnalysisTab() {
+  if (leftTab.value !== 'params') return
+  leftTab.value = (workflowOpen.value && stepTab.value.panel) || analysisKind.value
+}
+
+/**
+ * The bar's Step view, at the chart: the step view of the box last clicked, else the step last
+ * open, else the one being edited, else the first. With no workflow, or one with no steps, the
+ * plain study.
+ */
+async function onStepView() {
+  const ids = workflowFileSteps.value.map((s) => s.id)
+  const t = wf.target.value
+  const id = [pickedStep.value, workflowStep.value, t?.mode === 'edit' ? t.step : null, ids[0]]
+    .find((i) => i && ids.includes(i))
+  if (wf.loaded.value && id) await onOpenWorkflowStep(id)
+  else workflowLevel.value = null
+}
+/**
+ * Into a step (a double-click in the workflow, a box's view button with its `tab`, a dot of the
+ * mini map): it opens as the study, once, marked "Editing" with its panel holding its
+ * settings, so the panel shows and a panel Run changes the step that is open
+ * (editWorkflowStep); one that has run shows its saved results with no live run
+ * (loadWorkflowStep).
  */
 async function onOpenWorkflowStep(stepId, tab = null) {
   // a box's view button: that tab of the step (its Output plots, Progress or Analysis)
@@ -1663,9 +2006,7 @@ async function onOpenWorkflowStep(stepId, tab = null) {
   workflowStep.value = stepId
   workflowLevel.value = 'step'
   const step = workflowFileSteps.value.find((s) => s.id === stepId)
-  if (!step) return
-  wf.error.value = ''
-  await loadWorkflowStep(step)
+  if (step) await editWorkflowStep(step)
 }
 /** The bar's Details, inside a step: back to the chart, with the step's details open. */
 function onWorkflowStepDetails() {
@@ -1700,6 +2041,9 @@ const emuSettings = ref({})
 // own feature label. Null when no emulator is in use — which is what makes the
 // third reference line appear and disappear with the tick box.
 const emulatorFeatureMap = ref(null)
+// The emulator's features are drawn while either switch is on: Use emulator (the analyses use it) or
+// Emulator only (#361, the sliders use it instead of the model).
+const emulatorOverlay = computed(() => emu.useEmulator.value || emu.emulatorOnly.value)
 // What those predicted features cost, from the same request and scored by the
 // same CA path the displayed cost is (#333). With the tick box on, this is the
 // cost a calibration actually minimises, so the gap between it and the solver's
@@ -1856,6 +2200,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearTimeout(timer)
+  clearTimeout(followTimer)
   window.removeEventListener('dragenter', onWindowDragEnter)
   window.removeEventListener('dragleave', onWindowDragLeave)
   window.removeEventListener('dragover', onWindowDragOver)
@@ -2037,7 +2383,7 @@ const currentCost = computed(() => sim.cost.value ?? null)
 // box on -- with the emulator off there is nothing the calibration would have
 // minimised instead -- and only while both figures are of the same point.
 const emCostWhy = computed(() => {
-  if (!emu.useEmulator.value) return ''
+  if (!emulatorOverlay.value) return ''
   if (emCost.value !== null) return ''
   return emulatorCostWhy.value
 })
@@ -2049,7 +2395,7 @@ const emCostStaleTitle =
 // figure and then brought it back a moment later, a flicker on a number that had not
 // actually become unknown. It is shown, and marked, instead.
 const emCost = computed(() => {
-  if (!emu.useEmulator.value) return null
+  if (!emulatorOverlay.value) return null
   return emulatorCost.value ?? null
 })
 // True while the figure describes an earlier set of parameters than the run beside it.
@@ -2125,9 +2471,9 @@ const bestFitBaseline = computed(() => {
   const last = history[history.length - 1]
   return {
     label: 'calibration best fit',
-    // The best cost of the final generation. Left null, both figures read "—"
-    // and the comparison said nothing at all.
-    cost: Array.isArray(last) ? last[0] : null,
+    // CA's best cost. A run stopped early has none: the best of its last generation.
+    // (The history can end before the best point, so it is only the fallback.)
+    cost: calib.cost.value ?? (Array.isArray(last) ? last[0] : null),
     items: labels.map((label, i) => ({
       label,
       percent_error: percent[i] ?? null,
@@ -2415,16 +2761,13 @@ function extraCellsFor(groupKey, time, outputs, expIdx = null) {
  *
  * Every cell goes through this on its way out of `plotGroups`, so the "+"
  * affordance means the same thing on an obs-derived plot as on an added one.
- * The one exception is a `controlled` cell: it draws a params_to_change input
- * on its own synthesised time base, not the run's, so a model variable dropped
- * onto it would be plotted against the wrong x.
  *
  * An overlaid variable brings its saved-run traces (#126) with it — otherwise
  * ticking a saved run would redraw only half of a two-variable comparison.
  */
 function withUserVars(cell, outputs, expIdx = null) {
   // A feature cell plots values, not a model variable over time: nothing to add.
-  if (cell.controlled || cell.featureItems) return cell
+  if (cell.featureItems) return cell
   const added = plotVars.value[cell.key]
   const merged = withOverlayVars(cell, added, outputs, modelUnits.value)
   if (merged === cell) return { ...cell, addable: true }
@@ -2537,7 +2880,7 @@ onMounted(() => {
   settle(getCalibrationPythons(), (v) => (calibPythons.value = v.pythons ?? []))
   settle(getConfig(), applyConfigPayload)
   // A workflow the server still has open (the page was reloaded).
-  wf.refresh()
+  wf.refresh({ onLoad: true })
   refreshEmulatorDefaults()
 })
 
@@ -2564,6 +2907,7 @@ const pythonOptions = computed(() => {
       label:
         `Python ${p.version} — ${p.path}` +
         (p.mpi ? ' — MPI ✓' : '') +
+        (p.libcellml_too_old ? ` — libCellML ${p.libcellml_version} (BE_batched_c needs ≥ ${p.libcellml_min})` : '') +
         (p.ready ? '' : ` (missing: ${(p.missing || []).join(', ')})`),
       value: p.path,
     })),
@@ -2586,6 +2930,14 @@ const selectedPython = computed(() =>
 const pythonNotReady = computed(() => {
   const p = selectedPython.value
   return p && !p.ready ? p.missing : null
+})
+
+// BE_batched_c on an interpreter whose libCellML is older than CA needs: the run
+// would fail deep in the build, so the bar says so before it starts.
+const pythonLibcellmlWarning = computed(() => {
+  const p = selectedPython.value
+  if (solver.value !== 'BE_batched_c' || !p?.libcellml_too_old) return null
+  return `libCellML ${p.libcellml_version} in this interpreter is older than BE_batched_c needs (≥ ${p.libcellml_min}).`
 })
 
 // The chosen interpreter's MPI launcher status, so the bar says whether this
@@ -2744,7 +3096,8 @@ function runPayload(kind, settings, target = null) {
   }
 }
 
-function onRunCalibration(settings) {
+function onRunCalibration(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   if (refuseWithoutWorkingDir(calib)) return
   // Remembered because the cost it reports is only interpretable with it: a
   // calibration on the emulator minimises the em cost, and the Output plots'
@@ -2858,7 +3211,8 @@ async function onExportPlotting() {
 // Sensitivity reuses the same prerequisites as calibration (model + obs + params).
 // When 'run calibration first' is set, fold in the calibration panel's GA
 // settings rather than duplicating those controls in the sensitivity panel.
-function onRunSensitivity(settings) {
+function onRunSensitivity(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   if (refuseWithoutWorkingDir(sa)) return
   sa.start(
     model.modelId.value,
@@ -2899,7 +3253,8 @@ watch(
 
 // "Run a Sobol analysis first" takes the Sensitivity tab's Sobol settings
 // (num_samples, sample_type, cores); the backend sets the method to sobol.
-function onRunReduction(settings) {
+function onRunReduction(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   // a reduction step of the Sobol step's workflow (or of a Sobol step made first)
   reduction.start(
     model.modelId.value,
@@ -2921,14 +3276,16 @@ async function onAdoptReduction(reportDir) {
 }
 
 // CA's identifiability analysis runs through the UQ runner's laplace method.
-function onRunIA(settings) {
+function onRunIA(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   // a Laplace analysis is a uq step of the study workflow; a profile likelihood an
   // identifiability step
   iaJob.start(model.modelId.value, runPayload('ia', settings))
 }
 
 // UQ reuses the same prerequisites as calibration (model + obs + params).
-function onRunUQ(settings) {
+function onRunUQ(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   if (refuseWithoutWorkingDir(uq)) return
   uq.start(model.modelId.value, runPayload('uq', settings))
 }
@@ -2944,7 +3301,8 @@ function onSelectEmulatorBundle(dir) {
   emu.select(dir, model.modelId.value, workingDir.value.trim() || '')
 }
 
-function onTrainEmulator(settings) {
+function onTrainEmulator(settings, which = null) {
+  if (which) return runOpenStep(settings, which)
   if (refuseWithoutWorkingDir(emu)) return
   // The SAME window every other analysis uses (runPayload's runTimes). CA's staleness
   // fingerprint covers protocol_info's sim_times, so an emulator trained on the runner's
@@ -2963,7 +3321,7 @@ function onTrainEmulator(settings) {
  * surrogate could not answer here.
  */
 async function refreshEmulatorFeatures() {
-  if (!emu.useEmulator.value || !model.modelId.value) {
+  if (!emulatorOverlay.value || !model.modelId.value) {
     emulatorFeatureMap.value = null
     emulatorCost.value = null
     emulatorCostWhy.value = ''
@@ -3012,7 +3370,7 @@ async function refreshEmulatorFeatures() {
 // parameter is dragged — which is the only way to see where the surrogate starts
 // disagreeing with the model.
 watch(
-  () => [emu.useEmulator.value, JSON.stringify(sliders.analysisDict.value)],
+  () => [emulatorOverlay.value, JSON.stringify(sliders.analysisDict.value)],
   () => {
     refreshEmulatorFeatures()
   },
@@ -3176,6 +3534,15 @@ watch(
 // model unit -> [{ unit, factor }], for each plot's unit converter (#136)
 const unitOptions = ref({})
 
+/** Clear the study's obs_data and params_for_id, keeping its model. */
+function clearStudyInputs() {
+  obs.clearObsData()
+  paramsForId.clear()
+  loadedParamsRaw.value = []
+  loadedParamsFilename.value = null
+  loadedObsFilename.value = null
+}
+
 async function onModelLoaded(data) {
   // Not awaited: the solver settings an import adopted only need to reach the
   // Settings dialog, and the model must not wait on them.
@@ -3192,11 +3559,7 @@ async function onModelLoaded(data) {
   const openWorkflowNow = data?.calibration_workflow?.select_steps?.length
     ? data.calibration_workflow
     : null
-  obs.clearObsData()
-  paramsForId.clear()
-  loadedParamsRaw.value = []
-  loadedParamsFilename.value = null
-  loadedObsFilename.value = null
+  clearStudyInputs()
   extraPlots.value = []
   // The last run's solver figures belong to the model that produced them, and
   // their URLs are keyed to that run.
@@ -3418,7 +3781,7 @@ async function loadBestFitRun() {
   if (!best || !canRun.value) return null
   // The fit only names the calibrated parameters; everything else stays where
   // the sliders are, so the comparison isolates what calibration changed. A
-  // modifier's slots carry θ and must be expanded to θ·baseline before they
+  // modifier's slots carry θ and must be expanded to physical values before they
   // are handed to a simulation (#208).
   const params = {
     ...sliders.paramDict.value,
@@ -3470,7 +3833,19 @@ async function onPickSavedParams(path) {
   }
 }
 
+/**
+ * Re-read the open workflow after an editor's save, in the background: the file saved may be
+ * one a step names, which CA then reports stale, and the Workflow view would keep its tick.
+ *
+ * @param {Object} data - What the save answered; an editor's save holds `saved_path`.
+ * @returns {void}
+ */
+function refreshWorkflowAfterSave(data) {
+  if (data?.saved_path && wf.loaded.value) wf.refresh()
+}
+
 function onParamsLoaded(data) {
+  refreshWorkflowAfterSave(data)
   paramsForId.importParams(data.params, data.filename)
   // Keep the raw entries (with param_type) + filename for the Edit dialog.
   loadedParamsRaw.value = data.params
@@ -3503,6 +3878,7 @@ function applyBaselines(baselines) {
 }
 
 function onObsDataLoaded(payload) {
+  refreshWorkflowAfterSave(payload)
   obs.setObsData(payload)
   if (payload?.filename) loadedObsFilename.value = payload.filename
   // The experiment grouping changes with the obs_data, so per-experiment added
@@ -3569,6 +3945,8 @@ async function runSimulation() {
   // The parameters this run is about, for the em cost beside it to be checked
   // against (#333): two costs of two different points are not a comparison.
   const at = paramSignature()
+  // a run at the values the step opened at is kept for it (taken now: another step may open meanwhile)
+  const kept = runStep?.sig === stepRunSig() ? runStep : null
   try {
     // Protocol run: pre_times/sim_times come from the obs_data protocol_info,
     // the one place the run window is stated. Request the obs-referenced
@@ -3591,6 +3969,8 @@ async function runSimulation() {
       data.solver_plots ?? [],
     )
     lastRunAt.value = at
+    stepRuns.remember(kept?.view, kept?.sig, {
+      experiments: data.experiments, warnings: data.warnings, cost: data.cost ?? null })
     // Only once the plot the user is watching is on screen, and only if they
     // asked for it (#188).
     scheduleCostSensitivity()
@@ -3640,101 +4020,92 @@ const solverPlotCells = computed(() =>
 )
 
 // The data_items as the plots draw them: each carrying the backend's model value
-// of its feature (`model_value`), which is what the displayed cost scores.
+// of its feature (`model_value`), which is what the displayed cost scores, and a
+// constant the plot_types libcuflynx draws it with, its default included (Q-0383).
+const itemPlotTypes = computed(() => resolvePlotTypes(obs.obsData.value))
 const plotDataItems = computed(() => {
   const items = obs.obsData.value?.data_items ?? []
-  return attachModelValues(items, currentCost.value, items)
+  return attachModelValues(items, currentCost.value, items).map((d, i) =>
+    d?.data_type === 'constant' ? { ...d, plot_type: itemPlotTypes.value[i] } : d)
 })
 
-// A constant is drawn over its operand's trace only when it is in that trace's
-// units (`isSameScaleItem`); the rest (a separate_vs_* plot_type, or a unit of
-// their own: a ratio, a period, a custom operation's result) would sit on the
-// trace's zero.
-const sameScale = (d) => isSameScaleItem(d, modelUnits.value)
-
-// One cell per group of an experiment's off-scale features: their own axis,
-// after the experiment's variables, against the params_to_change entry that
-// varies over its sub-experiments (`featureInput`), else the sub-experiment index.
-function featureCellsFor(keyPrefix, e) {
-  const items = plotDataItems.value.filter((d) => Number(d.experiment_idx ?? 0) === e)
-  const paramsToChange = obs.obsData.value?.protocol_info?.params_to_change
-  return offScaleGroups(items, modelUnits.value).map((g) => {
-    const input = featureInput(g.plotType, paramsToChange, e)
-    return {
-      key: `${keyPrefix}feature:${g.key}`,
-      title: g.name,
-      varLabel: g.name,
-      yUnit: g.unit,
-      xLabel: input ? input.name : 'sub-experiment',
-      xUnit: input ? (modelUnits.value[input.name] ?? '') : '',
-      controlled: false,
-      simResult: { time: [], outputs: {} },
-      featureItems: g.items,
-      featureInput: input,
-      dataItems: [],
-    }
+// The pooled figures of a run: a null params_to_change entry is the model's value, the slider's when it has one.
+const pooledCellsFor = (experiments) =>
+  pooledCells(obs.obsData.value, plotDataItems.value, experiments, {
+    units: modelUnits.value,
+    modelValue: (qname) =>
+      sliders.paramDict.value[qname] ?? model.variables.value.initial_values?.[qname] ?? null,
   })
-}
 
-// Plots grouped by experiment: each group has a heading and its plot cells.
-// A protocol run shows every experiment, prefixing each with the controlled
-// (params_to_change) inputs, then one plot per (experiment, variable).
+// Experiment e's scalar observables that no trace draws, one figure each: target ± std beside the model (#8).
+const metricCellsFor = (e) => metricCells(plotDataItems.value, e, obs.obsData.value, modelUnits.value)
+
+// Plots grouped by experiment: each group has a heading naming its data and its
+// plot cells. A protocol run shows every experiment, one plot per (experiment,
+// variable); each trace carries the experiment's controlled (params_to_change)
+// inputs as a collapsed strip and its phases as shading (T-1065). The pooled
+// figures of data items come first (lib/dataItemPlots), in no experiment's group.
 const plotGroups = computed(() => {
   if (obs.hasProtocol.value && sim.experiments.value.length) {
     const vars = obs.plotVariables.value
     const labels = obs.experimentLabels.value
     const pi = obs.obsData.value?.protocol_info
+    const allItems = plotDataItems.value
+    const itemPlots = pooledCellsFor(sim.experiments.value)
+    const predictionVars = new Set(
+      (obs.predictionItems.value ?? []).map((p) => (p.operands ?? [])[0]).filter(Boolean),
+    )
     const groups = sim.experiments.value.map((exp, e) => {
       const cells = []
-      // Controlled inputs first, flagged so they get a "controlled" label.
-      for (const c of controlledSeries(pi, e)) {
-        cells.push({
-          key: `${e}:ctrl:${c.qname}`,
-          title: c.label,
-          varLabel: c.label,
-          yUnit: unitForVars(modelUnits.value, [c.qname]),
-          controlled: true,
-          simResult: { time: c.time, outputs: { [c.qname]: c.values } },
-          dataItems: [],
-        })
-      }
-      const allItems = plotDataItems.value
+      // On the trace's own time axis, which need not start at 0.
+      const x0 = exp.time?.[0] ?? 0
+      const controls = controlledSeries(pi, e, x0)
+      const controlSummary = controlledSummary(pi, e, { units: modelUnits.value, x0 })
+      const phases = phaseSpans(pi, e, { units: modelUnits.value, x0 })
       for (const v of vars) {
+        const qnames = v.qnames ?? [v.qname]
+        // The whole group's qnames: one trace can be named by several (#347).
+        const drawn = overlayItemsFor({ data_items: allItems }, e, qnames)
+        const overlays = drawn.filter(isOnTrace)
+        const isPrediction = qnames.some((q) => predictionVars.has(q))
+        if (!keepsTimeCourse(drawn.length, overlays.length, isPrediction)) continue
         cells.push({
           key: `${e}:${v.qname}`,
           title: v.label,
           varLabel: v.label,
           yUnit: unitForVars(modelUnits.value, [v.qname]),
-          controlled: false,
           simResult: { time: exp.time, outputs: { [v.qname]: exp.outputs?.[v.qname] ?? [] } },
           savedSeries: savedRuns.seriesFor(v.qname, e),
+          controls,
+          controlSummary,
+          phases,
           // This experiment's sub-experiment durations, so a constant's line is
           // drawn only across the one its operation reduced (#347).
           subexpTimes: (pi?.sim_times ?? [])[e] ?? [],
-          dataItems: attachOutputSeries(
-            // The whole group's qnames: one trace can be named by several (#347).
-            overlayItemsFor({ data_items: allItems }, e, v.qnames ?? [v.qname]).filter(sameScale),
-            exp.output_series,
-            allItems,
-          ),
+          dataItems: attachOutputSeries(overlays, exp.output_series, allItems),
         })
       }
-      cells.push(...featureCellsFor(`${e}:`, e))
       cells.push(...extraCellsFor(`exp${e}`, exp.time, exp.outputs, e))
-      const label = labels[e]
-        ? `Experiment ${e}: ${labels[e]}`
-        : `Experiment ${e}`
+      const named = labels[e] ? `Experiment ${e}: ${labels[e]}` : `Experiment ${e}`
+      // The fitted targets' sources: a not-fitted term (sigma 1e15) names no data.
+      const fitted = (obs.obsData.value?.data_items ?? [])
+        .filter((d) => Number(d.experiment_idx ?? 0) === e && isFitted(d))
+      const label = dataTitle(named, fitted)
       return {
         key: `exp${e}`,
         expIdx: e,
         label,
-        cells: cells.map((c) => withUserVars(c, exp.outputs, e)),
+        cells: [...cells.map((c) => withUserVars(c, exp.outputs, e)), ...metricCellsFor(e)],
       }
     })
     // One run, one set of figures: they go on the last group so they appear once,
     // at the end, rather than repeated under every experiment.
     if (groups.length && solverPlotCells.value.length) {
       groups[groups.length - 1].cells.push(...solverPlotCells.value)
+    }
+    if (itemPlots.length) {
+      // Not an experiment's: "Add plot" has no outputs to draw here.
+      groups.unshift({ key: 'data-items', expIdx: 0, label: 'Data items', noAdd: true, cells: itemPlots })
     }
     return groups
   }
@@ -3747,17 +4118,17 @@ const plotGroups = computed(() => {
       title: v.label,
       varLabel: v.label,
       yUnit: unitForVars(modelUnits.value, [v.qname]),
-      controlled: false,
       simResult: { time: sim.result.value.time, outputs: { [v.qname]: out[v.qname] ?? [] } },
       savedSeries: savedRuns.seriesFor(v.qname),
       dataItems: attachOutputSeries(
-        overlayItemsFor({ data_items: allItems }, 0, v.qnames ?? [v.qname]).filter(sameScale),
+        overlayItemsFor({ data_items: allItems }, 0, v.qnames ?? [v.qname]).filter(isOnTrace),
         sim.result.value.output_series,
         allItems,
       ),
     }))
-    cells.push(...featureCellsFor('', 0))
+    cells.push(...pooledCellsFor([sim.result.value]))
     cells.push(...extraCellsFor('data-only', sim.result.value.time, out))
+    cells.push(...metricCellsFor(0))
     return [
       {
         key: 'data-only',
@@ -3784,7 +4155,6 @@ const plotGroups = computed(() => {
         varLabel: '',
         // Combined plot: only annotated when every trace shares one unit.
         yUnit: unitForVars(modelUnits.value, Object.keys(mainOutputs)),
-        controlled: false,
         simResult: { time: sim.result.value.time, outputs: mainOutputs },
         // The combined cell draws several variables, so it takes each shown
         // run's trace for every one of them.
@@ -3821,7 +4191,21 @@ watch(
 // the study it is a slider of. There is no Run button and no t₁/pre to key on —
 // the window is the protocol's, so a new (or re-edited, which re-uploads and
 // replaces) obs_data is what changes it.
-watch(() => ({ ...sliders.paramDict.value }), scheduleRun, { deep: true })
+// With Emulator only on (#361) a slider move redraws the emulator's features (refreshEmulatorFeatures) and
+// leaves the model to the Run full model button; turning it off catches the model up.
+watch(
+  () => ({ ...sliders.paramDict.value }),
+  () => {
+    if (!emu.emulatorOnly.value) scheduleRun()
+  },
+  { deep: true },
+)
+watch(
+  () => emu.emulatorOnly.value,
+  (on) => {
+    if (!on) scheduleRun()
+  },
+)
 watch(() => obs.obsData.value, scheduleRun)
 </script>
 
@@ -3847,6 +4231,24 @@ watch(() => obs.obsData.value, scheduleRun)
       <!-- Shared Python interpreter for calibration / sensitivity / UQ runs.
            Not a <label>: two controls (Select + browse Button) would make label
            clicks forward to the button and hijack the dropdown. -->
+      <!-- Cores every run uses unless a panel overrides them (Advanced settings). -->
+      <label
+        class="cores-bar"
+        data-testid="cores-bar"
+        :title="coresBarInvalid
+          ? 'No MPI launcher for the selected interpreter: runs need 1 core, or an interpreter marked MPI ✓'
+          : 'mpiexec -n N for every run; a panel can override it under Advanced settings'"
+      >
+        <span class="py-label">Cores</span>
+        <InputNumber
+          v-model="numCores"
+          :min="1"
+          :max="256"
+          size="small"
+          :invalid="coresBarInvalid"
+          data-testid="cores-input"
+        />
+      </label>
       <!-- The solver every run uses (Settings): said here because it decides what a run is
            (which backends, which gradients, whether a model is regenerated), and it is
            otherwise only visible with the Settings dialog open. -->
@@ -3894,6 +4296,14 @@ watch(() => obs.obsData.value, scheduleRun)
           ⚠
         </span>
         <span
+          v-if="pythonLibcellmlWarning"
+          class="py-warn"
+          data-testid="python-libcellml-warning"
+          :title="pythonLibcellmlWarning"
+        >
+          ⚠ libCellML {{ selectedPython.libcellml_version }}
+        </span>
+        <span
           v-if="pythonMpi"
           class="py-mpi"
           :class="{ off: !pythonMpi.mpi }"
@@ -3917,7 +4327,7 @@ watch(() => obs.obsData.value, scheduleRun)
         run over, which is said here.
       -->
       <div
-        v-if="!obs.hasProtocol.value && model.hasModel.value"
+        v-if="!obs.hasProtocol.value && model.hasModel.value && !loadingStudy"
         class="protocol-summary no-protocol"
         data-testid="no-protocol"
       >
@@ -3975,85 +4385,61 @@ watch(() => obs.obsData.value, scheduleRun)
           >
             Parameters
           </button>
-          <button
-            class="left-tab"
-            :class="{ active: leftTab === 'emulator' }"
-            data-testid="tab-emulator"
-            :title="emuUnavailable ? emuUnavailableTitle : null"
-            @click="leftTab = 'emulator'"
+          <!-- The Step tab. Outside the Workflow view its menu chooses the analysis;
+               in the view it has none: it is the kind of the step selected in the workflow. -->
+          <div
+            class="left-tab left-tab-kind"
+            :class="{ active: leftTab !== 'params' }"
+            data-testid="tab-kind"
+            @click="openAnalysisTab"
           >
-            Surrogate
-            <!-- Deliberately unmarked. An emulator is optional, so not having one is
-                 a feature you are not using rather than something wrong, and an amber
-                 tab with a warning glyph made a healthy app look faulty. The tooltip
-                 still names what to install, and the panel says it in full. -->
+            <span v-if="workflowOpen" data-testid="tab-kind-name">{{ stepTab.name }}</span>
+            <select
+              v-else
+              class="left-tab-select"
+              aria-label="Step"
+              data-testid="tab-kind-select"
+              :value="analysisKind"
+              @change="leftTab = $event.target.value"
+            >
+              <!-- Surrogate deliberately unmarked when no emulator can be trained: it is
+                   optional, so not having one is not a fault; the hover names what to
+                   install, and the panel says it in full. -->
+              <option
+                v-for="t in ANALYSIS_TABS"
+                :key="t"
+                :value="t"
+                :data-testid="`kind-${t}`"
+                :title="t === 'emulator' && emuUnavailable ? emuUnavailableTitle : null"
+              >{{ WORKFLOW_TAB_NAMES[t] }}{{ analysisRunning[t] ? ' (running)' : '' }}</option>
+            </select>
             <span
-              v-if="emu.running.value"
+              v-if="runningAnalyses.length"
               class="tab-dot"
-              title="emulator training"
+              :title="`${runningAnalyses.join(', ')} running`"
             />
-            <!-- A dot the other tabs do not have: the emulator is the one tab
-                 whose setting changes what the *other* tabs do, so whether it is
-                 in use has to be visible from any of them. -->
+            <!-- green: the emulator is what the other analyses evaluate, which has to be
+                 visible whichever analysis is open -->
             <span
               v-else-if="emu.useEmulator.value"
               class="tab-dot tab-dot-on"
               title="analyses are using the emulator"
             />
-          </button>
-          <button
-            class="left-tab"
-            :class="{ active: leftTab === 'ia' }"
-            data-testid="tab-ia"
-            @click="leftTab = 'ia'"
-          >
-            Identifiability
-            <span
-              v-if="reduction.running.value || iaJob.running.value"
-              class="tab-dot"
-              title="identifiability running"
-            />
-          </button>
-          <button
-            class="left-tab"
-            :class="{ active: leftTab === 'sensitivity' }"
-            data-testid="tab-sensitivity"
-            @click="leftTab = 'sensitivity'"
-          >
-            Sensitivity
-            <span
-              v-if="sa.running.value"
-              class="tab-dot"
-              title="sensitivity running"
-            />
-          </button>
-          <button
-            class="left-tab"
-            :class="{ active: leftTab === 'calibration' }"
-            data-testid="tab-calibration"
-            @click="leftTab = 'calibration'"
-          >
-            Calibration
-            <span
-              v-if="calib.running.value"
-              class="tab-dot"
-              title="calibration running"
-            />
-          </button>
-          <button
-            class="left-tab"
-            :class="{ active: leftTab === 'uq' }"
-            data-testid="tab-uq"
-            @click="leftTab = 'uq'"
-          >
-            UQ
-            <span v-if="uq.running.value" class="tab-dot" title="UQ running" />
-          </button>
+          </div>
         </div>
 
+        <div
+          v-if="leftTab !== 'params' && analysisEmpty"
+          class="left-pane left-pane-empty"
+          data-testid="tab-kind-empty"
+        >
+          {{ stepTab.kind ? `A ${stepTab.name.toLowerCase()} step is set up in the workflow, not here.`
+            : 'Select a step in the workflow to see its settings.' }}
+        </div>
         <div v-show="leftTab === 'params'" class="left-pane left-pane-scroll">
           <ControlPanel
             :sliders="sliders.sliders"
+            :holding="!!loadingStudy"
             :has-best-fit="hasBestFit"
             :has-uq-median="hasUqMedian"
             @update="onSliderUpdate"
@@ -4065,15 +4451,20 @@ watch(() => obs.obsData.value, scheduleRun)
             @save-current="saveParamsOpen = true"
             @reset-saved="savedParamsBrowserOpen = true"
             @toggle-saved="onToggleSavedRun"
+            :emulator-available="emu.canUse.value"
+            v-model:emulator-only="emu.emulatorOnly.value"
+            @run-full="runSimulation"
           />
         </div>
-        <div v-show="leftTab === 'emulator'" class="left-pane left-pane-scroll">
+        <div v-show="leftTab === 'emulator' && !analysisEmpty" class="left-pane left-pane-scroll">
           <EmulatorPanel
             ref="emulatorPanel"
+            v-bind="panelStepProps('emulator')"
             v-model="emu.useEmulator.value"
             :defaults="emuDefaults"
             :can-run="canCalibrate"
             :mpiexec-available="mpiexecAvailable"
+            :global-cores="numCores || 1"
             :lines="emu.lines.value"
             :state="emu.state.value"
             :error="emu.error.value"
@@ -4090,9 +4481,10 @@ watch(() => obs.obsData.value, scheduleRun)
             @cancel="emu.cancel()"
           />
         </div>
-        <div v-show="leftTab === 'ia'" class="left-pane left-pane-scroll">
+        <div v-show="leftTab === 'ia' && !analysisEmpty" class="left-pane left-pane-scroll">
           <IAPanel
             ref="iaPanel"
+            v-bind="panelStepProps('ia')"
             :defaults="iaDefaults"
             :sobol-runs="sobolRuns"
             :can-run="canCalibrate"
@@ -4112,12 +4504,14 @@ watch(() => obs.obsData.value, scheduleRun)
             @cancel-ia="iaJob.cancel()"
           />
         </div>
-        <div v-show="leftTab === 'sensitivity'" class="left-pane left-pane-scroll">
+        <div v-show="leftTab === 'sensitivity' && !analysisEmpty" class="left-pane left-pane-scroll">
           <SensitivityPanel
             ref="sensitivityPanel"
+            v-bind="panelStepProps('sensitivity')"
             :defaults="saDefaults"
             :can-run="canCalibrate"
             :mpiexec-available="mpiexecAvailable"
+            :global-cores="numCores || 1"
             :ad-available="adAvailable"
             :gradient-sources="localGradientSources"
             :prediction-feature-count="predictionFeatureCount"
@@ -4129,13 +4523,15 @@ watch(() => obs.obsData.value, scheduleRun)
             @cancel="sa.cancel()"
           />
         </div>
-        <div v-show="leftTab === 'calibration'" class="left-pane left-pane-scroll">
+        <div v-show="leftTab === 'calibration' && !analysisEmpty" class="left-pane left-pane-scroll">
           <CalibrationPanel
             ref="calibrationPanel"
+            v-bind="panelStepProps('calibration')"
             :defaults="calibDefaults"
             :can-run="canCalibrate"
             :fits="calibrationFits"
             :mpiexec-available="mpiexecAvailable"
+            :global-cores="numCores || 1"
             :ad-available="adAvailable"
             :gradient-sources="gradientSources"
             :lines="calib.lines.value"
@@ -4148,12 +4544,14 @@ watch(() => obs.obsData.value, scheduleRun)
             @cancel="calib.cancel()"
           />
         </div>
-        <div v-show="leftTab === 'uq'" class="left-pane left-pane-scroll">
+        <div v-show="leftTab === 'uq' && !analysisEmpty" class="left-pane left-pane-scroll">
           <UQPanel
             ref="uqPanel"
+            v-bind="panelStepProps('uq')"
             :defaults="uqDefaults"
             :can-run="canCalibrate"
             :mpiexec-available="mpiexecAvailable"
+            :global-cores="numCores || 1"
             :lines="uq.lines.value"
             :state="uq.state.value"
             :error="uq.error.value"
@@ -4171,11 +4569,14 @@ watch(() => obs.obsData.value, scheduleRun)
           :loaded="wf.loaded.value"
           :level="workflowLevel"
           :step="workflowLevel === 'step' ? workflowStep : null"
+          :parts="workflowLevel === 'step' ? workflowStepParts : []"
+          :part="workflowParts[workflowStep] ?? null"
+          :shared-cost="wf.view.value?.shared_fit?.best_cost ?? null"
+          @part="onOpenWorkflowPart"
           @enter="workflowOpen = true"
-          @leave="workflowOpen = false"
+          @step-view="onStepView"
           @back="workflowLevel = 'chart'"
           @details="onWorkflowStepDetails"
-          @close="onCloseWorkflow"
         />
         <WorkflowMiniMap
           v-if="workflowLevel === 'step'"
@@ -4201,6 +4602,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :origins="wf.described.value?.value_origins ?? null"
           :rename-step="(step, to) => wf.renameStep(step, to)"
           :save-step-settings="(step, s) => wf.saveStepSettings(step, s)"
+          :save-shared-fit="(form) => wf.saveSharedFit(form)"
           :calibration-defaults="calibDefaults"
           :gradient-sources="gradientSources"
           :ad-available="adAvailable"
@@ -4209,6 +4611,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :layout="wf.described.value?.layout ?? null"
           :link-kinds="wf.described.value?.link_kinds ?? {}"
           :fixed-parameters="!!wf.described.value?.fixed_parameters"
+          :fixed-all="!!wf.described.value?.fixed_all"
           :editor="workflowEditor"
           :step-kinds="wf.described.value?.step_kinds ?? []"
           :draft-panels="Object.keys(PANEL_REFS)"
@@ -4224,6 +4627,8 @@ watch(() => obs.obsData.value, scheduleRun)
           :next-run-new="workflowSummary.mode === 'new_workflow' || (workflowSummary.mode === 'new_step' && !workflowSummary.step)"
           :pending-delete="wf.pendingDelete.value"
           :busy="wf.busy.value"
+          :activity="workflowActivityLabel"
+          :opening="!!wf.opening.value"
           :running="wf.running.value"
           :described="wf.described.value"
           :tabs="wf.tabs.value"
@@ -4236,11 +4641,13 @@ watch(() => obs.obsData.value, scheduleRun)
           :lines="wf.lines.value"
           :error="wf.error.value"
           :offered="wf.offered.value"
+          :updated="wf.updated.value"
           :unset="wf.unset.value"
           :warm-up="wf.warmUp.value"
           :working-dir="workingDir"
           :module-library-dirs="moduleLibraryDirs"
           :mpiexec-available="mpiexecAvailable"
+          :global-cores="numCores || 1"
           :provenance="wf.provenance.value"
           @open-workflow="(path) => onOpenWorkflow({ path })"
           @new-workflow="wf.newWorkflow()"
@@ -4253,6 +4660,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @edit-obs-data="openObsDataEditor"
           @reduction-made="onReductionMade"
           @select-step="onSelectWorkflowStep"
+          @pick="onPickWorkflowStep"
           @open-step="onOpenWorkflowStep"
           @delete-step="(id) => wf.deleteStep(id)"
           @confirm-delete="wf.confirmDelete()"
@@ -4260,6 +4668,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @move-step="({ step, index }) => wf.moveStep(step, index)"
           @open-step-view="onSelectWorkflowTab"
           @open="onOpenWorkflow"
+          @update-offered="onUpdateOfferedWorkflow"
           @select="onSelectWorkflowTab"
           @run="onRunWorkflow"
           @cancel="wf.cancel()"
@@ -4381,6 +4790,8 @@ watch(() => obs.obsData.value, scheduleRun)
           {{ loadedOutputsWarnings.join(' ') }}
         </Message>
 
+        <!-- `plotsHeld`: v-memo leaves all of this as drawn until the step loading shows its own -->
+        <div v-memo="plotsHeld ? ['held', centerTab] : [{}]" class="plots-area" :class="{ held: plotsHeld }">
         <Message
           v-if="centerTab === 'plots' && !savedView && sim.warnings.value.length"
           severity="warn"
@@ -4447,6 +4858,7 @@ watch(() => obs.obsData.value, scheduleRun)
             <template v-if="currentCost.incomplete">
               — not comparable with the calibration cost
             </template>
+            <span v-if="currentCost.ca_why" data-testid="cost-ca-why">({{ currentCost.ca_why }})</span>
           </span>
           <!--
             Opt-in, and priced in the tooltip: a gradient is 2M+1 simulations
@@ -4491,6 +4903,7 @@ watch(() => obs.obsData.value, scheduleRun)
               icon="pi pi-play"
               size="small"
               data-testid="workflow-step-simulate"
+              :disabled="!!loadingStudy"
               @click="onSimulateSavedStep"
             />
           </div>
@@ -4533,12 +4946,13 @@ watch(() => obs.obsData.value, scheduleRun)
                 :y-unit="cell.yUnit ?? ''"
                 :x-label="cell.xLabel || 'time'"
                 :x-unit="cell.xUnit ?? timeUnitLabel"
-                :tag="cell.controlled ? 'controlled' : ''"
-                :stepped="cell.controlled"
+                :controls="cell.controls ?? []"
+                :control-summary="cell.controlSummary ?? ''"
+                :phases="cell.phases ?? []"
                 :sim-result="cell.simResult"
                 :data-items="cell.dataItems"
                 :feature-items="cell.featureItems ?? null"
-                :feature-input="cell.featureInput ?? null"
+                :feature-layout="cell.featureLayout ?? null"
                 :emulator-features="emulatorFeatureMap"
                 :saved-series="cell.savedSeries ?? []"
                 :subexp-times="cell.subexpTimes ?? []"
@@ -4557,7 +4971,7 @@ watch(() => obs.obsData.value, scheduleRun)
               />
               </template>
             </div>
-            <div v-if="plottableVariables.length && !effectiveMaximized" class="add-plot-row">
+            <div v-if="plottableVariables.length && !effectiveMaximized && !g.noAdd" class="add-plot-row">
               <Button
                 label="Add plot"
                 icon="pi pi-plus"
@@ -4572,6 +4986,7 @@ watch(() => obs.obsData.value, scheduleRun)
             Upload a CellML model and run a simulation.
           </p>
           </template>
+        </div>
         </div>
         <div v-show="centerTab === 'progress'" class="plot-groups">
           <ProgressPanel
@@ -4593,8 +5008,9 @@ watch(() => obs.obsData.value, scheduleRun)
             :profile-progress="iaJob.progress.value"
             :sensitivity-progress="sa.progress.value"
             :sensitivity-sobol="sa.sobolProgress.value"
-            :workflow-run="workflowRun"
-            :workflow-step="wf.stepProgress.value?.step ?? null"
+            :workflow-run="workflowLevel === 'step' ? null : workflowRun"
+            :workflow-step="workflowLevel === 'step' ? workflowStep
+              : (wf.stepProgress.value?.step ?? null)"
             @set-params="onSetParamsFromPoint"
           />
         </div>
@@ -4647,6 +5063,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :cancel-note="cancelNote"
           :notice="backendFallbackNotice"
           :info="loadedOutputsSummary"
+          :activity="workflowActivityLabel"
           @cancel="cancelSimulation"
         />
       </section>
@@ -4679,6 +5096,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :current-params="loadedParamsRaw"
           :model-variables="model.variables.value"
           :model-name="model.name.value"
+          :file-prefix="model.filePrefix.value"
           :needs-obs-data="needsObsData"
           :needs-params="needsParams"
           :loading="loadingStudy"
@@ -5134,6 +5552,11 @@ watch(() => obs.obsData.value, scheduleRun)
       @select="(d) => (workingDir = d)"
     />
 
+    <WorkflowBringDialog
+      :closing="dirSwitch.closing.value"
+      @bring="dirSwitch.bring()"
+      @close="dirSwitch.closeIt()"
+    />
     <WorkingDirSwitchDialog
       :ask="dirSwitch.ask.value"
       :url="dirSwitch.window.value.url"
@@ -5338,6 +5761,15 @@ watch(() => obs.obsData.value, scheduleRun)
 }
 .spacer {
   flex: 1;
+}
+.cores-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-right: 0.6rem;
+}
+.cores-bar :deep(.p-inputnumber-input) {
+  width: 3.5rem;
 }
 .solver-chip {
   display: flex;
@@ -5564,9 +5996,6 @@ watch(() => obs.obsData.value, scheduleRun)
 }
 .left-tabs {
   display: flex;
-  /* Six left tabs since the Workflow tab: in a narrow column they wrap onto a
-     second row rather than pushing the last one out of view. */
-  flex-wrap: wrap;
   border-bottom: 1px solid var(--p-content-border-color, #333);
 }
 .left-tab {
@@ -5580,23 +6009,26 @@ watch(() => obs.obsData.value, scheduleRun)
   cursor: pointer;
   font-size: 0.85rem;
 }
+.left-tab-kind {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.left-tab-select {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.left-pane-empty {
+  padding: 1rem;
+  opacity: 0.7;
+  font-size: 0.85rem;
+}
 .left-tab.active {
   opacity: 1;
   border-bottom-color: var(--p-primary-color, #5b9bd5);
-}
-/* "This tab works, but this part of the app does not" — the same amber as the
-   compiler warning banner and the running dot, not a second orange. Full
-   opacity, or an inactive tab's 0.6 would mute the very thing being flagged. */
-.left-tab.warn {
-  color: var(--p-message-warn-color, #ffc000);
-  opacity: 1;
-}
-.left-tab.warn.active {
-  border-bottom-color: var(--p-message-warn-color, #ffc000);
-}
-.tab-warn-mark {
-  margin-left: 0.3rem;
-  font-size: 0.8rem;
 }
 .tab-dot {
   display: inline-block;
@@ -5646,6 +6078,15 @@ watch(() => obs.obsData.value, scheduleRun)
   font-size: 0.8rem;
   white-space: pre-wrap;
   font-family: monospace;
+}
+.plots-area {
+  display: contents;
+}
+/* a load slow enough to notice dims the plots it is about to replace */
+.plots-area.held > .plot-groups {
+  opacity: 0.45;
+  transition: opacity 0s 0.2s;
+  pointer-events: none;
 }
 .plot-groups {
   flex: 1;

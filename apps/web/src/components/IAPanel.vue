@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed } from 'vue'
 import Button from 'primevue/button'
+import RunSplitButton from './RunSplitButton.vue'
 import IASettingsForm from './IASettingsForm.vue'
 import ReductionSettingsForm from './ReductionSettingsForm.vue'
 import { fmtSigFigs } from '../lib/format'
@@ -21,6 +22,11 @@ import { fmtSigFigs } from '../lib/format'
  *   UQ runner's laplace method.
  */
 const props = defineProps({
+  // the workflow step open for editing whose settings this panel shows, and its kind: a
+  // reduction step's goes on Reduce, an identifiability step's on Run (RunSplitButton)
+  step: { type: String, default: null },
+  stepKind: { type: String, default: null },
+  writeCalibratedDefault: { type: Boolean, default: false },
   // GET /api/identifiability/defaults: { param_reduction: {options}, ia_options }
   defaults: { type: Object, default: () => ({}) },
   sobolRuns: { type: Array, default: () => [] },
@@ -54,9 +60,12 @@ const canReduce = computed(
     && !!reductionForm.value?.ready,
 )
 
-function onRunReduction() {
+const reductionStep = computed(() => (props.stepKind === 'reduction' ? props.step : null))
+const iaStep = computed(() => (props.stepKind === 'identifiability' ? props.step : null))
+
+function onRunReduction(which = null) {
   if (!canReduce.value) return
-  emit('run-reduction', reductionForm.value.buildSettings())
+  emit('run-reduction', reductionForm.value.buildSettings(), which)
 }
 
 function fmt(v, digits = 3) {
@@ -67,9 +76,9 @@ function fmt(v, digits = 3) {
 const iaForm = ref(null)
 const iaRunning = computed(() => props.iaState === 'running')
 
-function onRunIA() {
+function onRunIA(which = null) {
   if (!props.canRun || iaRunning.value) return
-  emit('run-ia', iaForm.value.buildSettings())
+  emit('run-ia', iaForm.value.buildSettings(), which)
 }
 
 /**
@@ -80,7 +89,11 @@ function applySettings(values) {
   iaForm.value?.applySettings(values)
   reductionForm.value?.applySettings(values)
 }
-defineExpose({ applySettings })
+/** The settings the step of `kind` would get from this panel now. */
+function currentSettings(kind) {
+  return (kind === 'reduction' ? reductionForm : iaForm).value?.buildSettings()
+}
+defineExpose({ applySettings, currentSettings })
 
 function ciBound(profile, side) {
   const v = profile.ci_95?.[side]
@@ -108,8 +121,8 @@ function ciBound(profile, side) {
         @refresh-runs="emit('refresh-runs')"
       />
       <div class="cal-actions">
-        <Button label="Reduce" icon="pi pi-play" size="small" data-testid="pr-run"
-                :disabled="!canReduce" @click="onRunReduction" />
+        <RunSplitButton label="Reduce" testid="pr-run" :disabled="!canReduce" :step="reductionStep"
+                        :write-calibrated-default="writeCalibratedDefault" @run="onRunReduction" />
         <Button v-if="reductionRunning" label="Cancel" icon="pi pi-times" severity="danger"
                 size="small" text @click="emit('cancel-reduction')" />
       </div>
@@ -130,8 +143,8 @@ function ciBound(profile, side) {
     <div class="cal-form" data-testid="ia-settings">
       <IASettingsForm ref="iaForm" :defaults="defaults" />
       <div class="cal-actions">
-        <Button label="Run" icon="pi pi-play" size="small" data-testid="ia-run"
-                :disabled="!canRun || iaRunning" @click="onRunIA" />
+        <RunSplitButton label="Run" testid="ia-run" :disabled="!canRun || iaRunning" :step="iaStep"
+                        :write-calibrated-default="writeCalibratedDefault" @run="onRunIA" />
         <Button v-if="iaRunning" label="Cancel" icon="pi pi-times" severity="danger"
                 size="small" text @click="emit('cancel-ia')" />
         <span class="cal-state" :data-state="iaState">{{ iaState }}</span>
@@ -166,7 +179,7 @@ function ciBound(profile, side) {
             <td>{{ p.qname }}</td>
             <td>{{ fmt(p.mean) }}</td>
             <td>{{ fmt(p.std) }}</td>
-            <td>{{ p.mean ? fmt(p.std / Math.abs(p.mean)) : '—' }}</td>
+            <td>{{ p.mean && p.std != null ? fmt(p.std / Math.abs(p.mean)) : '—' }}</td>
           </tr>
         </tbody>
       </table>
@@ -255,5 +268,12 @@ function ciBound(profile, side) {
   height: 140px;
   overflow-y: auto;
   white-space: pre-wrap;
+}
+/* a long qname wraps, so every column fits the panel */
+.tbl {
+  width: 100%;
+}
+.tbl td:first-child {
+  overflow-wrap: anywhere;
 }
 </style>

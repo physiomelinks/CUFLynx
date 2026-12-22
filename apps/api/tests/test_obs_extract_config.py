@@ -156,7 +156,7 @@ def test_a_dataset_in_a_group_with_no_settings_is_warned_about(tmp_path):
 def test_an_invalid_stimulus_kind_is_refused(tmp_path):
     cfg = _configured(tmp_path)
     cfg["subprotocols"]["4AP|Kv-90"]["input"] = "pressure"
-    with pytest.raises(ObsExtractError, match="expected 'current' or 'voltage'"):
+    with pytest.raises(ObsExtractError, match="expected 'current', 'voltage' or 'command'"):
         C.validate(cfg)
 
 

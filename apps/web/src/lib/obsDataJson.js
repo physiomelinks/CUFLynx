@@ -13,13 +13,13 @@ function yymmdd(date = new Date()) {
 
 /**
  * `<stem>_<yymmdd>.json`. Stem = loaded obs filename minus `.json`, else
- * `<modelName>_obs_data`. The date suffix keeps the original from being
- * overwritten.
+ * `<filePrefix>_obs_data`, the study's name the server gives its own copy (#595). The date
+ * suffix keeps the original from being overwritten.
  */
-export function versionedJsonName(loadedFilename, modelName, date = new Date()) {
+export function versionedJsonName(loadedFilename, filePrefix, date = new Date()) {
   const stem = loadedFilename
     ? loadedFilename.replace(/\.json$/i, '')
-    : `${modelName ?? 'model'}_obs_data`
+    : `${filePrefix || 'model'}_obs_data`
   return `${stem}_${yymmdd(date)}.json`
 }
 

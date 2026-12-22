@@ -351,3 +351,49 @@ describe('tour anchors', () => {
     expect(wrapper.find('[data-testid="control-panel"]').exists()).toBe(true)
   })
 })
+
+describe('Emulator only (#361)', () => {
+  const mountWith = (props) =>
+    mount(ControlPanel, {
+      props: { sliders: sliderState(2), ...props },
+      global: { stubs: { ...stubs, Checkbox: true } },
+    })
+
+  it('is offered only when a trained emulator is loaded', () => {
+    expect(mountWith({}).find('[data-testid="emulator-only-row"]').exists()).toBe(false)
+    expect(mountWith({ emulatorAvailable: true }).find('[data-testid="emulator-only-row"]').exists()).toBe(true)
+  })
+
+  it('sits between the sliders and the reset commands', () => {
+    const html = mountWith({ emulatorAvailable: true }).html()
+    const at = (id) => html.indexOf(`data-testid="${id}"`)
+    expect(at('slider-row')).toBeLessThan(at('emulator-only-row'))
+    expect(at('emulator-only-row')).toBeLessThan(at('reset-init'))
+  })
+
+  it('shows Run full model only while it is on, and emits the switch and the run', async () => {
+    const off = mountWith({ emulatorAvailable: true })
+    expect(off.find('[data-testid="run-full-model"]').exists()).toBe(false)
+    off.findComponent({ name: 'Checkbox' }).vm.$emit('update:modelValue', true)
+    expect(off.emitted('update:emulatorOnly')).toEqual([[true]])
+
+    const on = mountWith({ emulatorAvailable: true, emulatorOnly: true })
+    expect(on.find('[data-testid="emulator-only-hint"]').text()).toContain('traces are from the last full run')
+    await on.find('[data-testid="run-full-model"]').trigger('click')
+    expect(on.emitted('run-full')).toHaveLength(1)
+  })
+
+  it('holding, keeps the cleared sliders in place (dimmed) until the next ones arrive', async () => {
+    const wrapper = mount(ControlPanel, { props: { sliders: sliderState(2) }, global: { stubs } })
+    const rows = () => wrapper.findAll('[data-testid="slider-row"]').length
+    await wrapper.setProps({ holding: true, sliders: {} })
+    expect(rows()).toBe(2)
+    expect(wrapper.find('.empty-hint').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="control-panel"]').classes()).toContain('holding')
+    await wrapper.setProps({ sliders: sliderState(3) })
+    expect(rows()).toBe(3)
+    await wrapper.setProps({ holding: false, sliders: {} })
+    expect(rows()).toBe(0)
+    expect(wrapper.find('.empty-hint').exists()).toBe(true)
+  })
+})

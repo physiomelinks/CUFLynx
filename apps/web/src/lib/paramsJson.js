@@ -82,12 +82,13 @@ function yymmdd(date = new Date()) {
 /**
  * `<stem>_<yymmdd>.json`. The stem is the loaded file's name minus its
  * extension -- a study loaded from CSV saves as JSON from here on, keeping its
- * stem so the lineage stays visible.
+ * stem so the lineage stays visible. With none loaded, `<filePrefix>_params_for_id`, after
+ * the study's name (#595).
  */
-export function versionedJsonName(loadedFilename, modelName, date = new Date()) {
+export function versionedJsonName(loadedFilename, filePrefix, date = new Date()) {
   const stem = loadedFilename
     ? loadedFilename.replace(/\.(csv|json)$/i, '')
-    : `${modelName ?? 'model'}_params_for_id`
+    : `${filePrefix || 'model'}_params_for_id`
   return `${stem}_${yymmdd(date)}.json`
 }
 

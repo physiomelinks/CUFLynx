@@ -41,6 +41,9 @@ ACTION_KEYS = {"combine_from": ("combine",)}
 #: A combine step's methods (CA's ``combine.method``), the first CA's default.
 COMBINE_METHODS = ("best_fit", "mean")
 LINK_KEYS = SINGLE_KEYS + LIST_KEYS
+#: The arrow from a calibration into a Fit calibrations together box: the calibration becomes a
+#: part of the shared fit the box makes. Never written into the workflow file as an arrow.
+PART_KEY = "parts"
 #: What a priors_from entry may say besides its step (CA's ``prior``).
 PRIOR_OPTIONS = ("kind", "inflate", "parameters")
 DRAFT = re.compile(r"new-\d+")
@@ -158,11 +161,11 @@ def shift_column_names(workflow_path: str, from_col: int) -> dict:
 
 #: The boxes of the step prep box's Actions: steps on no model, each made by its own form.
 #: ``set``: values set by hand; ``combine``: a parameter set chosen from several
-#: calibrations by cost; ``figure``: figures drawn from other steps' results; ``simulate``:
+#: calibrations by cost; ``shared_fit``: several calibrations made one fit; ``figure``: figures drawn from other steps' results; ``simulate``:
 #: one run of the merged target through its obs_data's protocol; ``sweep``: runs of the
 #: merged target over ranges of parameters (all but ``set`` only where CA has the kind).
 #: ``figure``, ``simulate`` and ``sweep`` run on the merged target, so they go after it.
-ACTIONS = ("set", "combine", "figure", "simulate", "sweep")
+ACTIONS = ("set", "combine", "shared_fit", "figure", "simulate", "sweep")
 
 
 def add_draft(workflow_path: str, col: int | None = None, row: float | None = None,
@@ -481,6 +484,166 @@ def make_combine(workflow_path: str, draft: str, method: str = "best_fit") -> st
     write(workflow_path, layout)
     apply_pending(workflow_path)
     return draft
+
+
+#: The settings that say how a calibration is fitted, which a shared fit has once, for all of
+#: its parts.
+_FIT_SETTINGS = ("param_id_method", "optimiser_options", "debug_optimiser_options", "DEBUG")
+
+
+def _why_not_part(step: dict, steps: list[dict], links: list[dict], parsed, keys) -> str | None:
+    """Why calibration ``step`` cannot be a part of a shared fit (whose parts have ``keys``), or
+    None. ``parsed``: CA's workflow of the file; ``links``: the arrows not in the file yet."""
+    name = step["id"]
+    if step.get("kind", "calibration") != "calibration":
+        return f"{name} is a {step['kind']} step; only calibrations are fitted together"
+    takes = study_workflow.references(step, steps=steps)
+    takes += [(k["key"], k["source"]) for k in links if k["target"] == name]
+    if takes:
+        taken = ", ".join(f"{source} ({key})" for key, source in takes)
+        return f"{name} takes from {taken}, and a part of a shared fit takes from no step"
+    extra = [k for k, v in step.items() if k != "kind" and k not in keys and v]
+    if extra:
+        return f"{name} has {', '.join(extra)}, which a part of a shared fit cannot have"
+    from ca_imports import ca_from  # noqa: PLC0415
+
+    parser = ca_from("parsers.PrimitiveParsers", "ObsAndParamDataParser")
+    of = parsed.step(name)
+    funcs = parsed.step_settings(of).get("modifier_funcs_external_path")
+    try:
+        info = parser(modifier_funcs_external_path=funcs).get_param_id_info(of.params_for_id)
+    except Exception as exc:  # noqa: BLE001  (CA's parser raises a variety of errors)
+        return f"the params_for_id of {name} cannot be read: {exc}"
+    if info.get("modifiers"):
+        return f"{name} calibrates modifier entries, which a shared fit does not fit yet"
+    return None
+
+
+def _why_not_reader(step: dict, steps: list[dict], parts: list[str]) -> list[str]:
+    """Why ``step``, which takes from some of the calibrations ``parts``, cannot take from the
+    shared fit they become: a reason per thing it takes that a shared fit does not give."""
+    from ca_imports import ca_from  # noqa: PLC0415
+
+    name, why = step["id"], []
+    sources = study_workflow.source_kinds()
+    for key, source in study_workflow.references(step, parts, steps):
+        if "shared_fit" not in sources.get(key, ()):
+            why.append(f"{name} takes {key} from {source}, which a shared fit does not give")
+    for entry in study_workflow.fixed_from_entries(step, steps):
+        if isinstance(entry, dict) and entry.get("parameters") \
+                and study_workflow._list_ref(entry) in parts:
+            # CA names them as the calibration's own model does, a shared fit's as the target's
+            why.append(f"{name} fixes only some of the values of "
+                       f"{study_workflow._list_ref(entry)}: fix all of them first")
+    combined = set(step.get("combine_from") or [])
+    if combined & set(parts):
+        if (step.get("combine") or {}).get("method", COMBINE_METHODS[0]) == "best_fit":
+            why.append(f"{name} chooses between calibrations by their cost, so it cannot read a "
+                       f"shared fit: delete it first")
+        elif not combined - set(parts):
+            why.append(f"{name} combines only these calibrations, so it would have nothing to "
+                       f"combine: delete it first")
+    for source in (step.get("inputs") or {}).values():
+        for kind, of in source.items():
+            if of in parts and "shared_fit" not in ca_from(
+                    "calibration_workflow.figures", "INPUT_KINDS")[kind].step_kinds:
+                why.append(f"{name} draws the {kind} of {of}, which a shared fit does not give")
+    return why
+
+
+def make_shared_fit(workflow_path: str, draft: str) -> str:
+    """Make the action box ``draft`` a shared fit step (CA's ``kind: shared_fit``) whose parts
+    are the calibrations drawn into it (its ``parts`` arrows): each leaves the workflow and
+    becomes a part under its own id, with its model, files and settings, so it is fitted once,
+    with the others. The steps that read a calibration read the shared fit. It is fitted as the
+    first calibration drawn was (its method and optimiser options) and has no ties yet: its
+    detail sets both. Checked by CA.
+
+    Raises:
+        StudyWorkflowError: fewer than two calibrations, one that cannot be a part, or a step
+            that reads one and cannot read a shared fit; with every reason, and nothing changed.
+    """
+    layout = read(workflow_path)
+    if not any(d.get("id") == draft for d in layout["drafts"]):
+        raise StudyWorkflowError(f"there is no new step {draft!r}")
+    raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
+    steps = raw.get("steps") or []
+    by_id = {s["id"]: s for s in steps}
+    into = [k for k in layout["links"] if k["target"] == draft and k["source"] in by_id]
+    parts = [k["source"] for k in into if k["key"] == PART_KEY]
+    if len(parts) < 2:
+        raise StudyWorkflowError("draw arrows from two or more calibrations into it first")
+
+    parsed = study_workflow._checked(raw, workflow_path)
+    keys = _workflow_schema()["$defs"]["shared_fit_part"]["properties"]
+    why = [_why_not_part(by_id[i], steps, layout["links"], parsed, keys) for i in parts]
+    why += [f"{k['source']} cannot be both a part of {draft} and give it {k['key']}"
+            for k in into if k["key"] != PART_KEY and k["source"] in parts]
+    costs = {i: _cost_type(parsed, i) for i in parts}
+    if len(set(costs.values())) > 1:
+        why.append("they use different cost functions ("
+                   + ", ".join(f"{i}: {c or 'the default'}" for i, c in costs.items())
+                   + "), and a shared fit has one")
+    rest = [s for s in steps if s["id"] not in parts]
+    # an arrow waiting for a new step is what that step will take
+    outgoing = [k for k in layout["links"] if k["source"] in parts and k["target"] != draft]
+    for step in rest + [{"id": k["target"], k["key"]: _entries(k)} for k in outgoing
+                        if k["key"] != "combine_from"]:
+        why += _why_not_reader(step, steps, parts)
+    why = [w for w in why if w]
+    if why:
+        raise StudyWorkflowError("These calibrations cannot become one shared fit: "
+                                 + "; ".join(why) + ".")
+
+    made = {"id": draft, "kind": "shared_fit", "parts": []}
+    first = by_id[parts[0]].get("settings") or {}
+    fit = {k: first[k] for k in _FIT_SETTINGS if k in first}
+    for i in parts:
+        part = {k: v for k, v in by_id[i].items() if k in keys}
+        own = {k: v for k, v in (part.pop("settings", None) or {}).items()
+               if k not in _FIT_SETTINGS}
+        made["parts"].append({**part, **({"settings": own} if own else {})})
+    if fit:
+        made["settings"] = fit
+    for step in rest:
+        for key, source in study_workflow.references(step, parts):
+            study_workflow._replace_ref(step, key, source, draft)
+        for source in (step.get("inputs") or {}).values():
+            source.update({kind: draft for kind, of in source.items() if of in parts})
+    # where the first of them was, so before every step that reads one
+    at = min(steps.index(by_id[i]) for i in parts)
+    raw["steps"] = steps[:at] + [made] + [s for s in steps[at:] if s["id"] not in parts]
+    _write_checked(workflow_path, raw)
+
+    _drop_draft(workflow_path, layout, draft)
+    links = []
+    for link in layout["links"]:
+        if link["source"] in parts:
+            if link["target"] == draft:
+                continue
+            link = {**link, "source": draft}
+        if link not in links:
+            links.append(link)
+    layout["links"] = links
+    write(workflow_path, layout)
+    forget(workflow_path, parts)
+    apply_pending(workflow_path)
+    return draft
+
+
+def _entries(link: dict):
+    """What arrow ``link`` writes under its key: a list key's entry in a list, else the source."""
+    if link["key"] in LIST_KEYS:
+        return [_entry(link["source"], link["key"], link.get("options"))]
+    return link["source"]
+
+
+def _cost_type(parsed, step_id: str) -> str | None:
+    """The cost function step ``step_id`` is fitted by (None: CA's default)."""
+    from ca_imports import ca_from  # noqa: PLC0415
+
+    return ca_from("calibration_workflow.spec", "cost_type")(
+        parsed.step_settings(parsed.step(step_id)))
 
 
 #: Where a figure script beside the workflow lives, and where the standard figures are copied.
@@ -879,36 +1042,52 @@ def reduction_kept(workflow_path: str, step_id: str) -> dict:
 def calibrate_value(workflow_path: str, name: str, minimum: float, maximum: float,
                     step_id: str | None = None, obs_data: str | None = None) -> str:
     """Calibrate the target's value ``name`` between ``minimum`` and ``maximum`` (from its
-    origin box, #517): added to the params_for_id of the calibration step ``step_id``, or,
-    with no step, a new calibration step on the target with ``obs_data`` and that one
-    parameter, on the target's model, its settings those of the workflow's last calibration. The step's
-    params_for_id is written to ``data/<step>_params_for_id.json``, so a file other steps
-    share is left as it is. Returns the step's id. Checked by CA."""
-    name = str(name or "").strip()
-    if not name:
+    origin box, #517): :func:`calibrate_values` for one value. Returns the step's id."""
+    return calibrate_values(workflow_path, [{"name": name, "min": minimum, "max": maximum}],
+                            step_id, obs_data)
+
+
+def calibrate_values(workflow_path: str, values: list, step_id: str | None = None,
+                     obs_data: str | None = None) -> str:
+    """Calibrate each of the target's ``values`` (``{name, min, max}``) between its bounds, as
+    one edit with one CA check (#554): added to the params_for_id of the calibration step
+    ``step_id``, or, with no step, a new calibration step on the target with ``obs_data`` and
+    those parameters, on the target's model, its settings those of the workflow's last
+    calibration. The step's params_for_id is written to ``data/<step>_params_for_id.json``, so
+    a file other steps share is left as it is. Returns the step's id. Checked by CA: if CA
+    refuses, the files written are removed, or put back as they were. An error names its
+    value."""
+    entries = []
+    for value in values:
+        name = str(value.get("name") or "").strip()
+        if not name:
+            raise StudyWorkflowError("name the value to calibrate")
+        try:
+            low, high = float(value.get("min")), float(value.get("max"))
+        except (TypeError, ValueError) as exc:
+            raise StudyWorkflowError(
+                f"{name}: give the bounds to calibrate it between as numbers") from exc
+        if not low < high:
+            raise StudyWorkflowError(f"{name}: the lower bound must be below the upper one")
+        entries.append({"targets": [name], "min": low, "max": high})
+    if not entries:
         raise StudyWorkflowError("name the value to calibrate")
-    try:
-        low, high = float(minimum), float(maximum)
-    except (TypeError, ValueError) as exc:
-        raise StudyWorkflowError("give the bounds to calibrate it between as numbers") from exc
-    if not low < high:
-        raise StudyWorkflowError(f"{name}: the lower bound must be below the upper one")
-    entry = {"targets": [name], "min": low, "max": high}
     base = os.path.dirname(os.path.abspath(workflow_path))
     raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
     steps = raw.setdefault("steps", [])
     calibrations = [x for x in steps if (x.get("kind") or "calibration") == "calibration"]
+    before = {}
     if step_id:
         step = _existing(raw, step_id, ("calibration",), "Calibrate it")
         source = os.path.normpath(os.path.join(base, step.get("params_for_id") or ""))
         doc = _params_doc(source) if step.get("params_for_id") else {"version": 1, "params": []}
-        if any(name in (p.get("targets") or [p.get("name")]) for p in doc["params"]):
-            raise StudyWorkflowError(f"{step_id} already calibrates {name}")
-        doc["params"].append(entry)
+        _one_entry_each(step_id, doc["params"], entries)
+        doc["params"].extend(entries)
     else:
         if not obs_data or not os.path.isfile(obs_data):
             raise StudyWorkflowError(
                 "a new calibration step needs data to fit: load an obs_data in the study first")
+        _one_entry_each("the new step", [], entries)
         taken = {x.get("id") for x in steps} | {d.get("id") for d in read(workflow_path)["drafts"]}
         n = 1
         while f"calibration-{n}" in taken:
@@ -918,21 +1097,57 @@ def calibrate_value(workflow_path: str, name: str, minimum: float, maximum: floa
         step = {"id": f"calibration-{n}", "model": copy.deepcopy(raw.get("target"))}
         obs_copy = os.path.join(base, "data", f"{step['id']}_obs_data.json")
         os.makedirs(os.path.dirname(obs_copy), exist_ok=True)
+        before[obs_copy] = _contents(obs_copy)
         shutil.copyfile(obs_data, obs_copy)
         step["obs_data"] = _relative(obs_copy, base)
         if calibrations and calibrations[-1].get("settings"):
             step["settings"] = copy.deepcopy(calibrations[-1]["settings"])
         steps.append(step)
-        doc = {"version": 1, "params": [entry]}
+        doc = {"version": 1, "params": entries}
     kept = os.path.join(base, "data", f"{step['id']}_params_for_id.json")
     os.makedirs(os.path.dirname(kept), exist_ok=True)
+    before[kept] = _contents(kept)
     tmp = f"{kept}.tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write(json.dumps(doc, indent=1) + "\n")
     os.replace(tmp, kept)
     step["params_for_id"] = _relative(kept, base)
-    _write_checked(workflow_path, raw)
+    try:
+        _write_checked(workflow_path, raw)
+    except Exception:
+        _put_back(before)
+        raise
     return step["id"]
+
+
+def _one_entry_each(step: str, params: list, entries: list) -> None:
+    """Refuse a value ``entries`` names twice, or one ``params`` already calibrates."""
+    seen = {n for p in params for n in p.get("targets") or [p.get("name")]}
+    for entry in entries:
+        name = entry["targets"][0]
+        if name in seen:
+            raise StudyWorkflowError(f"{step} already calibrates {name}")
+        seen.add(name)
+
+
+def _contents(path: str) -> bytes | None:
+    """``path``'s bytes, or None when there is no such file."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+
+
+def _put_back(before: dict) -> None:
+    """Return each file to ``before[path]``: its old bytes, or no file for None."""
+    for path, data in before.items():
+        if data is None:
+            if os.path.exists(path):
+                os.remove(path)
+        else:
+            with open(path, "wb") as handle:
+                handle.write(data)
 
 
 def step_kinds() -> list:
@@ -963,6 +1178,20 @@ def fixed_parameters_supported() -> bool:
         return False
     shapes = items.get("oneOf") or items.get("anyOf") or [items]
     return any(s.get("type") == "object" or "$ref" in s for s in shapes)
+
+
+def fixed_all_supported() -> bool:
+    """Whether this CA takes ``"fixed_from": "all"`` (every earlier step whose values reach
+    the target), read from its workflow schema."""
+    try:
+        spec = ca_import("calibration_workflow.spec")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(spec.__file__)))
+        with open(os.path.join(root, "schemas", "calibration_workflow.schema.json")) as fh:
+            schema = json.load(fh)
+        shapes = schema["$defs"]["step"]["properties"]["fixed_from"].get("anyOf") or []
+    except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return any(s.get("const") == study_workflow.FIXED_FROM_ALL for s in shapes)
 
 
 def _entry(source: str, key: str, options: dict | None):
@@ -1005,6 +1234,17 @@ def _with_link(raw: dict, source: str, target: str, key: str, options: dict | No
             # the log posterior (or samples one), CA's rule
             settings = step.setdefault("settings", {})
             settings.setdefault("optimiser_options", {})["objective_function"] = "likelihood"
+        if key == "fixed_from":
+            every = (options or {}).get("all")
+            options = {k: v for k, v in (options or {}).items() if k != "all"}
+            if every:  # every earlier step's values, those added later too
+                step[key] = study_workflow.FIXED_FROM_ALL
+                return raw
+            if step.get(key) == study_workflow.FIXED_FROM_ALL:
+                if every is None and not options \
+                        and source in study_workflow.fixed_from_all(raw["steps"], target):
+                    return raw  # "all" already fixes every value of it
+                step[key] = study_workflow.fixed_from_all(raw["steps"], target)
         entries = [e for e in step.get(key) or [] if study_workflow._list_ref(e) != source]
         entries.append(_entry(source, key, options))
         step[key] = entries
@@ -1045,7 +1285,12 @@ def set_link(workflow_path: str, source: str, target: str, key: str,
             raise StudyWorkflowError(f"the workflow has no step {end!r}")
     if source == target:
         raise StudyWorkflowError("a step cannot take from itself")
-    if key not in LINK_KEYS:
+    if key == PART_KEY:
+        box = next((d for d in layout["drafts"] if d.get("id") == target), {})
+        if box.get("action") != "shared_fit" or _is_draft(layout, source):
+            raise StudyWorkflowError("only a calibration can be drawn as a part, and only into "
+                                     "a new Fit calibrations together box")
+    elif key not in LINK_KEYS:
         raise StudyWorkflowError(f"an arrow cannot be {key!r}: it is one of {LINK_KEYS}")
     if _is_draft(layout, source) or _is_draft(layout, target):
         _entry(source, key, options)  # refuses options this CA cannot write, now
@@ -1074,8 +1319,11 @@ def remove_link(workflow_path: str, source: str, target: str, key: str) -> None:
         return
     raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
     step = next((s for s in raw.get("steps") or [] if s["id"] == target), None)
-    if step is None or (key, source) not in study_workflow.references(step):
+    if step is None or (key, source) not in study_workflow.references(step, steps=raw["steps"]):
         raise StudyWorkflowError(f"{target!r} does not take {key} from {source!r}")
+    if key == "fixed_from" and step[key] == study_workflow.FIXED_FROM_ALL:
+        # the other steps "all" names stay fixed, as a list
+        step[key] = study_workflow.fixed_from_all(raw["steps"], target)
     study_workflow._replace_ref(step, key, source, None)
     if step.get(key) == []:
         step.pop(key)
@@ -1095,4 +1343,6 @@ def link_kinds() -> dict:
         if key in sources:
             out[key] = {"sources": list(sources[key]),
                         "users": list(users.get(key) or ACTION_KEYS.get(key) or [])}
+    if "shared_fit" in step_kinds():
+        out[PART_KEY] = {"sources": ["calibration"], "users": ["shared_fit"]}
     return out

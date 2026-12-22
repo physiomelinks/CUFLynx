@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { nextTick } from 'vue'
-import { shallowMount, flushPromises } from '@vue/test-utils'
+import { nextTick, watchEffect } from 'vue'
+import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 
 // Mock the API so the onMounted bootstrap doesn't hit the network. shallowMount
 // stubs every child component, so this test exercises App's own <script setup>
@@ -20,7 +20,9 @@ vi.mock('./lib/api', () => ({
   loadWorkflow: vi.fn().mockResolvedValue(null),
   uploadWorkflow: vi.fn().mockResolvedValue(null),
   closeWorkflow: vi.fn().mockResolvedValue(null),
-  followWorkingDir: vi.fn().mockResolvedValue({ loaded: false }),
+  // null leaves the open workflow alone: mounting follows the working dir 400 ms later, which on a
+  // slow machine lands after a test has opened its workflow. Tests of the follow set an answer.
+  followWorkingDir: vi.fn().mockResolvedValue(null),
   openWorkflowView: vi.fn().mockResolvedValue(null),
   runWorkflow: vi.fn().mockResolvedValue({ job_id: 'w1' }),
   getWorkflowStatus: vi.fn().mockResolvedValue({ state: 'done', lines: [], next_offset: 0 }),
@@ -35,6 +37,10 @@ vi.mock('./lib/api', () => ({
   getUnitOptions: vi.fn().mockResolvedValue({ options: {} }),
   simulate: vi.fn().mockResolvedValue({ time: [], outputs: {} }),
   runProtocol: vi.fn().mockResolvedValue({ experiments: [] }),
+  // As the real one: every failed live run asks it why, so a mock without it turns
+  // any run that fails during a test into an unhandled rejection.
+  liveRunStopped: (e) =>
+    e?.response?.status === 409 ? (e.response.data?.detail?.stopped ?? null) : null,
   costSensitivity: vi.fn().mockResolvedValue({
     cost: 3,
     rel_step: 0.001,
@@ -155,6 +161,9 @@ import TourOverlay from './components/TourOverlay.vue'
 import { TOUR_STEPS } from './lib/tourSteps'
 import { NO_WORKING_DIR_MESSAGE } from './lib/workingDir'
 
+// Every App is unmounted after its test, so a run it scheduled cannot land in a later test.
+enableAutoUnmount(afterEach)
+
 // Auto-run is the only way a run starts, and it is debounced by 300ms. A test
 // that seeds its own displayed run has to let the run its study triggers happen
 // first, or that run lands mid-test and replaces what was seeded.
@@ -182,6 +191,21 @@ describe('App.vue', () => {
     setup.vm.$emit('select', '/data/outputs')
     await flushPromises()
     expect(localStorage.getItem('cuflynx-working-dir')).toBe('/data/outputs')
+  })
+
+  it('closes that prompt when a study sets the working dir (a cuflynx:// link, Load study)', async () => {
+    localStorage.removeItem('cuflynx-working-dir')
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    const setup = () => wrapper
+      .findAllComponents({ name: 'FileBrowserDialog' })
+      .find((d) => d.props('title') === "Choose a working dir: the folder that keeps this study's inputs and outputs")
+    expect(setup().props('visible')).toBe(true)
+    // the study's Load study answers with its directory, which FileImport sets
+    wrapper.findComponent({ name: 'FileImport' }).vm.$emit('update:workingDir', '/data/3C_ANS')
+    await flushPromises()
+    expect(wrapper.vm.workingDir).toBe('/data/3C_ANS')
+    expect(setup().props('visible')).toBe(false)
   })
 
   it('shows that prompt without waiting for any startup request', async () => {
@@ -772,6 +796,39 @@ describe('App.vue', () => {
       expect(setConfig).toHaveBeenCalledWith(expect.objectContaining({ seed: '' }))
     })
   })
+
+  // Cores every run uses unless a panel overrides them (T-1048): top bar, left of the solver.
+  describe('global cores', () => {
+    const BASE_CONFIG = {
+      ca_dir: '', ca_exists: true, generated_model_format: 'cellml', solver: 'CVODE_myokit',
+      solver_info: {}, differentiable_operations: {},
+    }
+
+    it('sits left of the Solver chip, hydrates without echoing, and persists a change', async () => {
+      getConfig.mockResolvedValueOnce({ ...BASE_CONFIG, num_cores: 4 })
+      setConfig.mockClear()
+      const wrapper = shallowMount(App)
+      await flushPromises()
+
+      const bar = wrapper.find('header.topbar').element
+      const order = [...bar.querySelectorAll('[data-testid="cores-bar"], [data-testid="solver-chip"]')]
+        .map((el) => el.dataset.testid)
+      expect(order).toEqual(['cores-bar', 'solver-chip'])
+      expect(wrapper.vm.numCores).toBe(4)
+      expect(setConfig).not.toHaveBeenCalledWith(expect.objectContaining({ numCores: expect.anything() }))
+
+      wrapper.vm.numCores = 2
+      await flushPromises()
+      expect(setConfig).toHaveBeenCalledWith({ numCores: 2 })
+    })
+
+    it('is invalid above 1 when the interpreter has no MPI launcher', async () => {
+      getConfig.mockResolvedValueOnce({ ...BASE_CONFIG, num_cores: 4, mpiexec_available: false })
+      const wrapper = shallowMount(App)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="cores-input"]').attributes('invalid')).toBe('true')
+    })
+  })
 })
 
 // Regression for #84: switching the backend solver must update the LOCAL-SA
@@ -1190,19 +1247,11 @@ describe('App.vue several variables on one plot (#196)', () => {
     })
   })
 
-  it('offers the affordance on every output plot, controlled inputs aside', async () => {
+  it('offers the affordance on every output plot', async () => {
     const wrapper = await mountWithResult()
     await addPlot(wrapper, 'heart/V_lv')
     // Both the combined manual cell and the added one can take an overlay.
     for (const cell of wrapper.vm.plotGroups[0].cells) expect(cell.addable).toBe(true)
-
-    // A controlled (params_to_change) cell draws its input on a synthesised
-    // time base, not the run's, so a model variable would land on the wrong x.
-    const controlled = wrapper.vm.withUserVars(
-      { key: 'exp0:ctrl:heart/HR', controlled: true, simResult: { outputs: {} } },
-      OUTPUTS,
-    )
-    expect(controlled.addable).toBeUndefined()
   })
 
   // A new model has different variables, so overlays naming the old one's are
@@ -1268,6 +1317,27 @@ describe('App.vue interpreter MPI marker', () => {
   }
   const labelFor = (wrapper, path) =>
     wrapper.vm.pythonOptions.find((o) => o.value === path).label
+
+  // #603: a libCellML older than CA needs passed the import check and failed deep in a
+  // BE_batched_c build.
+  const OLD_CELLML_PY = { ...PLAIN_PY, libcellml_version: '0.6.3', libcellml_min: '0.7.2', libcellml_too_old: true }
+
+  it('names an old libCellML and the minimum in the picker (#603)', async () => {
+    const wrapper = await mountWith([OLD_CELLML_PY], '')
+    expect(labelFor(wrapper, OLD_CELLML_PY.path)).toContain('libCellML 0.6.3 (BE_batched_c needs ≥ 0.7.2)')
+  })
+
+  it('warns on the bar when BE_batched_c runs on an old libCellML (#603)', async () => {
+    const wrapper = await mountWith([OLD_CELLML_PY], OLD_CELLML_PY.path, { solver: 'BE_batched_c' })
+    wrapper.vm.solver = 'BE_batched_c'
+    await flushPromises()
+    const chip = wrapper.find('[data-testid="python-libcellml-warning"]')
+    expect(chip.exists()).toBe(true)
+    expect(chip.attributes('title')).toContain('≥ 0.7.2')
+    wrapper.vm.solver = 'CVODE_myokit'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="python-libcellml-warning"]').exists()).toBe(false)
+  })
 
   it('marks only the MPI-capable interpreter in the picker', async () => {
     const wrapper = await mountWith([MPI_PY, PLAIN_PY], '')
@@ -1717,6 +1787,65 @@ describe('App.vue best-fit overlay (#126)', () => {
   })
 })
 
+// T-1065: a trace carries its experiment's controlled inputs and phases; no
+// separate controlled cells; the heading names the data.
+describe('App.vue trace plots, slide 35', () => {
+  const REST = { data_item_name: 'x_rest', data_type: 'constant', operands: ['m/x'], operation: 'mean',
+    value: 5, std: 1, experiment_idx: 0, subexperiment_idx: 0, data_reference: 'rabbit ileum; p. 3' }
+  const TERM = { ...REST, data_item_name: 'x_term', value: 0, std: 1e15, weight: 0, data_reference: undefined }
+
+  it('attaches the inputs and phases to each trace and titles the data', async () => {
+    listSavedRuns.mockResolvedValue({ runs: [] })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.obs.setObsData({
+      reference_key: 'rose1971',
+      // where CA's schema puts the labels
+      protocol_info: {
+        pre_times: [0], sim_times: [[1, 2]], params_to_change: { 'm/u': [[0, 5]] }, experiment_labels: ['whole cell'],
+      },
+      data_items: [REST, TERM],
+    })
+    await drainAutoRun()
+    wrapper.vm.sim.setExperiments([{ time: [-1, 0, 1, 2], outputs: { 'm/x': [5, 5, 6, 7] } }], [], 1, null)
+    await nextTick()
+    const group = wrapper.vm.plotGroups.find((g) => g.key === 'exp0')
+    // the not-fitted term names no source
+    expect(group.label).toBe('Experiment 0: whole cell against rabbit ileum')
+    expect(group.cells.some((c) => c.key.includes(':ctrl:'))).toBe(false)
+    const trace = group.cells.find((c) => c.key === '0:m/x')
+    // on the trace's own time axis, which starts at -1
+    expect(trace.controls).toEqual([{ qname: 'm/u', label: 'm/u', time: [-1, 0, 0, 2], values: [0, 0, 5, 5] }])
+    expect(trace.controlSummary).toBe('u 0 → 5 at t = 0')
+    expect(trace.phases).toEqual([
+      { lo: -1, hi: 0, label: 'rest', shaded: true },
+      { lo: 0, hi: 2, label: 'u 5', shaded: false },
+    ])
+    // the file's reference_key is not a target's source
+    expect(trace.defaultSource).toBeUndefined()
+  })
+})
+
+// #8: a scalar observable no trace draws (a spike frequency, plot_type "None") gets a figure like the pooled ones, per
+// experiment, with the model value the backend scored.
+describe('App.vue observables without a trace', () => {
+  it("adds a figure to the item's experiment, carrying the backend's model value", async () => {
+    const FREQ = { data_type: 'constant', operation: 'calc_spike_frequency_windowed', operands: ['time', 'm/V'], value: 4, std: 0.4, unit: 'per_s', plot_type: 'None' }
+    const PEAK = { data_type: 'constant', operation: 'max', operands: ['m/V'], value: 1, std: 0.1 }
+    listSavedRuns.mockResolvedValue({ runs: [] })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.obs.setObsData({ protocol_info: { pre_times: [0], sim_times: [[1]] }, data_items: [FREQ, PEAK] })
+    await drainAutoRun()
+    wrapper.vm.sim.setExperiments([{ time: [0, 1], outputs: { 'm/V': [1, 2] } }], [], 1, { cost: 1, items: [{ model: 3.5 }, { model: 2 }] })
+    await nextTick()
+    const cells = wrapper.vm.plotGroups.find((g) => g.key === 'exp0').cells
+    const metric = cells.at(-1)
+    expect(metric.key).toMatch(/^0:metric:/)
+    expect(metric.featureItems).toMatchObject([{ operation: 'calc_spike_frequency_windowed', value: 4, std: 0.4, model_value: 3.5 }])
+  })
+})
+
 // A feature scored in other units than its operand's trace (a ratio of a current)
 // gets its own chart, carrying the model value the backend scored.
 describe('App.vue off-scale feature cells', () => {
@@ -1743,65 +1872,74 @@ describe('App.vue off-scale feature cells', () => {
     return wrapper
   }
 
-  it('moves the ratio off the trace onto a cell of its own, after the variables', async () => {
+  const names = (items) => items.map((d) => d.data_item_name)
+  const groupOf = (wrapper, key) => wrapper.vm.plotGroups.find((g) => g.key === key)
+  const traceOf = (wrapper, e = 0) => groupOf(wrapper, `exp${e}`).cells.find((c) => c.key === `${e}:m/I`)
+
+  it('moves the ratio off the trace onto a pooled figure, before the experiments', async () => {
     const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }, { model: 0.85 }] })
-    const cells = wrapper.vm.plotGroups[0].cells
-    const trace = cells.find((c) => c.key === '0:m/I')
-    expect(trace.dataItems.map((d) => d.data_item_name)).toEqual(['I_max'])
+    const trace = traceOf(wrapper)
+    expect(names(trace.dataItems)).toEqual(['I_max'])
     expect(trace.dataItems[0].model_value).toBe(2)
-    const feature = cells[cells.indexOf(trace) + 1]
-    expect(feature).toMatchObject({ title: 'I (calculate_two_observable_division_series)', yUnit: 'dimensionless' })
-    expect(feature.featureItems).toEqual([{ ...RATIO, model_value: 0.85 }])
-    // Against the sub-experiment index, not the run's time.
-    expect(feature).toMatchObject({ xLabel: 'sub-experiment', xUnit: '' })
+    expect(wrapper.vm.plotGroups[0]).toMatchObject({ key: 'data-items', label: 'Data items', noAdd: true })
+    const [feature] = wrapper.vm.plotGroups[0].cells
+    expect(feature).toMatchObject({ title: 'I (calculate_two_observable_division_series)', yUnit: 'dimensionless', xLabel: 'experiment', xUnit: '' })
+    expect(feature.featureItems).toEqual([{ ...RATIO, plot_type: ['pooled'], model_value: 0.85 }])
     expect(feature.simResult.time).toEqual([])
   })
 
-  it('draws a feature against the params_to_change entry its sub-experiments vary', async () => {
-    const wrapper = await mountWith({ cost: 1, items: [{ model: 0.85 }, { model: 0.7 }, { model: 0.6 }] })
+  it("draws a figure against the input that varies, a null one at the slider's value, else the model's", async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 0.85 }, { model: 0.7 }] })
     wrapper.vm.model.variables.value = {
-      params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA', 'm/I_stim': 'pA' },
+      params: ['m/I_stim'], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I_stim': 'pA' }, initial_values: { 'm/I_stim': 7 },
     }
-    const ratios = [0, 1].map((s) => ({ ...RATIO, data_item_name: `r${s}`, experiment_idx: 0, subexperiment_idx: s }))
     wrapper.vm.obs.setObsData({
-      protocol_info: {
-        pre_times: [0], sim_times: [[1, 1]], params_to_change: { 'm/label': [['a', 'b']], 'm/I_stim': [[5, 10]] },
-      },
-      // The same ratio as separate_vs_subexp stays on the index.
-      data_items: [...ratios, { ...ratios[0], data_item_name: 'r_idx', item_name_for_plotting: 'idx', plot_type: 'separate_vs_subexp' }],
+      protocol_info: { pre_times: [0], sim_times: [[1, 1]], params_to_change: { 'm/label': [['a', 'b']], 'm/I_stim': [[5, null]] } },
+      data_items: [0, 1].map((s) => ({ ...RATIO, data_item_name: `r${s}`, experiment_idx: 0, subexperiment_idx: s })),
     })
     await nextTick()
-    const cells = wrapper.vm.plotGroups[0].cells.filter((c) => c.featureItems)
-    expect(cells.map((c) => [c.xLabel, c.xUnit])).toEqual([['m/I_stim', 'pA'], ['sub-experiment', '']])
-    expect(cells[0].featureInput).toEqual({ name: 'm/I_stim', values: [5, 10] })
-    expect(cells[1].featureInput).toBe(null)
+    const figure = () => groupOf(wrapper, 'data-items').cells[0]
+    expect(figure()).toMatchObject({ xLabel: 'm/I_stim', xUnit: 'pA', featureLayout: { xs: [5, 7], fromModel: [false, true] } })
+    wrapper.vm.sliders.addSlider('m/I_stim', { min: 0, max: 20, value: 9 })
+    await nextTick()
+    expect(figure().featureLayout.xs).toEqual([5, wrapper.vm.sliders.paramDict.value['m/I_stim']])
   })
 
-  it("moves a constant off the trace by its unit once the model's units are known", async () => {
-    const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }, { model: 0.85 }] })
-    wrapper.vm.model.variables.value = { params: [], odes: ['m/I'], algebraic: [], all_names: [], units: { 'm/I': 'fA' } }
-    // A max in fA stays on the trace; the same max in pA, or plot_type separate_vs_subexp, moves.
-    wrapper.vm.obs.setObsData({
-      protocol_info: { pre_times: [0], sim_times: [[1]] },
-      data_items: [
-        { ...PEAK, unit: 'fA' },
-        { ...PEAK, data_item_name: 'I_max_pA', unit: 'pA' },
-        { ...PEAK, data_item_name: 'I_max_sep', unit: 'fA', plot_type: 'separate_vs_subexp', item_name_for_plotting: 'sep' },
-        { ...RATIO, unit: 'fA' },
-      ],
-    })
+  it("decides by the unit of the recorded trace, and drops a trace whose items are all pooled, as libcuflynx does", async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }] })
+    const trace = { data_item_name: 'I_trace', data_type: 'series', unit: 'fA', operands: ['m/I'], value: [1, 2], obs_dt: 0.5 }
+    const items = [
+      { ...PEAK, unit: 'fA' },
+      { ...PEAK, data_item_name: 'I_max_pA', unit: 'pA', item_name_for_plotting: 'pA' },
+      { ...PEAK, data_item_name: 'I_both', unit: 'pA', plot_type: ['pooled', 'horizontal'], item_name_for_plotting: 'both' },
+      { ...RATIO, unit: 'fA' },
+    ]
+    wrapper.vm.obs.setObsData({ protocol_info: { pre_times: [0], sim_times: [[1]] }, data_items: [...items, trace] })
     await nextTick()
-    const cells = wrapper.vm.plotGroups[0].cells
-    const onTrace = cells.find((c) => c.key === '0:m/I').dataItems.map((d) => d.data_item_name)
-    expect(onTrace).toEqual(['I_max', 'I_ratio'])
-    const moved = cells.filter((c) => c.featureItems).map((c) => c.featureItems.map((d) => d.data_item_name))
-    expect(moved).toEqual([['I_max_pA'], ['I_max_sep']])
+    expect(names(traceOf(wrapper).dataItems)).toEqual(['I_max', 'I_both', 'I_ratio', 'I_trace'])
+    expect(groupOf(wrapper, 'data-items').cells.map((c) => names(c.featureItems))).toEqual([['I_max_pA'], ['I_both']])
+    wrapper.vm.obs.setObsData({ protocol_info: { pre_times: [0], sim_times: [[1]] }, data_items: [RATIO] })
+    await nextTick()
+    expect(traceOf(wrapper)).toBeUndefined()
+  })
+
+  it('pools a feature measured across experiments, and keeps each on its trace in the trace\'s unit', async () => {
+    const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }] })
+    wrapper.vm.obs.setObsData({
+      protocol_info: { pre_times: [0, 0], sim_times: [[1], [1]], experiment_labels: ['WT', 'KO'] },
+      data_items: [0, 1].map((e) => ({ ...PEAK, data_item_name: `p${e}`, experiment_idx: e })),
+    })
+    wrapper.vm.sim.setExperiments([0, 1].map(() => ({ time: [0, 1], outputs: { 'm/I': [1, 2] } })), [], 1, null)
+    await nextTick()
+    const [figure] = groupOf(wrapper, 'data-items').cells
+    expect(names(figure.featureItems)).toEqual(['p0', 'p1'])
+    expect(figure.featureLayout.ticks.map((t) => t.label)).toEqual(['WT', 'KO'])
+    expect([0, 1].map((e) => names(traceOf(wrapper, e).dataItems))).toEqual([['p0'], ['p1']])
   })
 
   it('still draws the feature, without a model value, when the cost is of other items', async () => {
     const wrapper = await mountWith({ cost: 1, items: [{ model: 2 }] })
-    const feature = wrapper.vm.plotGroups[0].cells.find((c) => c.featureItems)
-    expect(feature.featureItems[0].model_value).toBeUndefined()
+    expect(groupOf(wrapper, 'data-items').cells[0].featureItems[0].model_value).toBeUndefined()
   })
 })
 
@@ -2160,6 +2298,33 @@ describe('App.vue blocks running without a protocol', () => {
   })
 })
 
+describe('App.vue a live run that answers without a result', () => {
+  const runFailing = async (error) => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.model.modelId.value = 'stopped-run-model'
+    wrapper.vm.obs.setObsData({ has_protocol: true, data_items: [] })
+    runProtocol.mockRejectedValueOnce(error)
+    await wrapper.vm.runSimulation()
+    return wrapper.vm.sim
+  }
+  const stopped = (why) => ({ response: { status: 409, data: { detail: { stopped: why } } } })
+
+  it('shows why a failed run failed', async () => {
+    const sim = await runFailing(new Error('solver failed'))
+    expect(sim.status.value).toBe('error')
+    expect(sim.message.value).toBe('solver failed')
+  })
+
+  it('says a cancelled run was cancelled', async () => {
+    expect((await runFailing(stopped('cancelled'))).status.value).toBe('cancelled')
+  })
+
+  it('leaves the status to the newer run that superseded it', async () => {
+    expect((await runFailing(stopped('superseded'))).status.value).toBe('running')
+  })
+})
+
 // Issue #159: the cost belongs at the top of the panel where the parameters are
 // being changed, not only in the Analysis tab.
 describe('App.vue cost line (#159)', () => {
@@ -2217,6 +2382,20 @@ describe('App.vue cost line (#159)', () => {
       items: [{ label: 'a', cost: 4 }, { label: 'b', cost: null }],
     })
     expect(wrapper.find('[data-testid="cost-line"]').text()).toContain('not comparable')
+  })
+
+  // #628: CA could not score the run (an operation func missing from User funcs), so the
+  // items whose kwargs name another item have no model value; the note says why.
+  it('says why circulatory_autogen did not compute the cost', async () => {
+    const wrapper = await withCost({
+      cost: 2,
+      n_weighted: 2,
+      incomplete: true,
+      computed_by: 'cuflynx',
+      ca_why: "circulatory_autogen has no operation 'ratio_to'",
+      items: [{ label: 'a', cost: 4 }, { label: 'b', cost: null }],
+    })
+    expect(wrapper.find('[data-testid="cost-ca-why"]').text()).toContain("no operation 'ratio_to'")
   })
 
   it('shows nothing at all when there is no cost to show', async () => {
@@ -2836,6 +3015,39 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.needsObsData).toBe(false)
   })
 
+  it("a box on a library module no step uses opens it alone, without the study's obs_data and params_for_id", async () => {
+    const { openWorkflowView } = await import('./lib/api')
+    const wrapper = await mountApp()
+    const katp = { module_type: 'Katp_SS', version: 'Katp', parameterisation: 'Katp_SS' }
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: '/p/enterocyte_calibration_workflow.json',
+      workflow: { workflow_name: 'enterocyte', target: { module_array: 'a.json' }, steps: [] },
+      layout: { positions: {}, links: [], drafts: [{ id: 'new-1', model: katp }] },
+    }
+    wrapper.vm.loadedObsFilename = 'enterocyte_obs_data.json'
+    wrapper.vm.loadedParamsFilename = 'enterocyte_params_for_id.json'
+    openWorkflowView.mockClear()
+    await wrapper.vm.onWorkflowDraftAction({ draft: 'new-1', model: katp, panel: 'calibration' })
+    // the module's own model, alone (#649)
+    expect(openWorkflowView).toHaveBeenCalledWith('module', expect.anything(), { inputs: false, module: katp })
+    expect(wrapper.vm.loadedObsFilename).toBe(null)
+    expect(wrapper.vm.loadedParamsFilename).toBe(null)
+    expect(wrapper.vm.needsObsData).toBe(true)
+  })
+
+  it("a box on the target keeps the study's obs_data and params_for_id for its Configure dialog", async () => {
+    const wrapper = await mountApp()
+    const target = { module_array: 'a.json' }
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: '/p/enterocyte_calibration_workflow.json',
+      workflow: { workflow_name: 'enterocyte', target, steps: [] },
+      layout: { positions: {}, links: [], drafts: [{ id: 'new-1', model: target }] },
+    }
+    wrapper.vm.loadedParamsFilename = 'enterocyte_params_for_id.json'
+    await wrapper.vm.onWorkflowDraftAction({ draft: 'new-1', model: target, panel: 'calibration', configure: true })
+    expect(wrapper.vm.loadedParamsFilename).toBe('enterocyte_params_for_id.json')
+  })
+
   it("a model box's Simulation opens its model alone and waits for the obs_data to vary", async () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await mountApp()
@@ -2988,7 +3200,7 @@ describe('Emulator tab when emulation is unavailable', () => {
     getEmulatorDefaults.mockResolvedValueOnce(UNAVAILABLE)
     const wrapper = shallowMount(App)
     await flushPromises()
-    const tab = wrapper.find('[data-testid="tab-emulator"]')
+    const tab = wrapper.find('[data-testid="kind-emulator"]')
     expect(tab.classes()).not.toContain('warn')
     expect(wrapper.find('[data-testid="tab-emulator-warn"]').exists()).toBe(false)
     expect(tab.attributes('title')).toContain('autoemulate')
@@ -2998,7 +3210,7 @@ describe('Emulator tab when emulation is unavailable', () => {
     getEmulatorDefaults.mockResolvedValueOnce({ ...UNAVAILABLE, available: true })
     const wrapper = shallowMount(App)
     await flushPromises()
-    const tab = wrapper.find('[data-testid="tab-emulator"]')
+    const tab = wrapper.find('[data-testid="kind-emulator"]')
     expect(tab.classes()).not.toContain('warn')
     expect(wrapper.find('[data-testid="tab-emulator-warn"]').exists()).toBe(false)
     expect(tab.attributes('title')).toBeUndefined()
@@ -3008,7 +3220,7 @@ describe('Emulator tab when emulation is unavailable', () => {
     getEmulatorDefaults.mockResolvedValueOnce({ ...UNAVAILABLE, available: true })
     const wrapper = shallowMount(App)
     await flushPromises()
-    expect(wrapper.find('[data-testid="tab-emulator"]').text()).toBe('Surrogate')
+    expect(wrapper.find('[data-testid="kind-emulator"]').text()).toBe('Surrogate')
   })
 
   // A circulatory_autogen with no emulators at all is the same story from the
@@ -3019,7 +3231,7 @@ describe('Emulator tab when emulation is unavailable', () => {
     getEmulatorDefaults.mockResolvedValueOnce({ supported: false, options: [] })
     const wrapper = shallowMount(App)
     await flushPromises()
-    expect(wrapper.find('[data-testid="tab-emulator"]').classes()).not.toContain('warn')
+    expect(wrapper.find('[data-testid="kind-emulator"]').classes()).not.toContain('warn')
   })
 
   // The tick box is gone while unavailable, so leaving the flag on would be a
@@ -3053,7 +3265,7 @@ describe('Emulator tab when emulation is unavailable', () => {
     await flushPromises()
     expect(getEmulatorDefaults).toHaveBeenCalled()
     // The re-probe is the point; the tooltip is where its answer surfaces.
-    expect(wrapper.find('[data-testid="tab-emulator"]').attributes('title')).toContain(
+    expect(wrapper.find('[data-testid="kind-emulator"]').attributes('title')).toContain(
       'autoemulate',
     )
   })
@@ -3315,6 +3527,90 @@ describe('em cost says why it is missing', () => {
 
 // The guided tour anchors on data-testid, so the anchors are asserted the same
 // way tested elements are -- a rename that breaks the tour breaks a test first.
+// Emulator only (#361): with a trained emulator, the sliders can drive the emulator alone and leave the
+// (slow) model to a button.
+describe('App.vue Emulator only (#361)', () => {
+  const setup = async ({ trained = true } = {}) => {
+    getEmulatorInfo.mockResolvedValue({
+      emulator_dir: '/out/emulators/m_obs',
+      metadata: trained ? { feature_labels: ['u'] } : null,
+    })
+    predictEmulator.mockResolvedValue({ labels: ['u'], values: [7], cost: null })
+    runProtocol.mockResolvedValue({ experiments: [{ time: [0, 1], outputs: {} }], cost: null })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.model.modelId.value = 'abc'
+    wrapper.vm.obs.setObsData({ protocol_info: { pre_times: [0], sim_times: [[1]] }, data_items: [] })
+    wrapper.vm.sliders.addSlider('a/alpha', { min: 0, max: 2, value: 1 })
+    await flushPromises()
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+    return wrapper
+  }
+  const panel = (wrapper) => wrapper.findComponent({ name: 'ControlPanel' })
+  const moveSlider = async (wrapper, value) => {
+    wrapper.vm.sliders.setValue('a/alpha', value)
+    await nextTick()
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+  }
+
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('offers the switch only when a trained emulator is loaded', async () => {
+    expect(panel(await setup({ trained: false })).props('emulatorAvailable')).toBe(false)
+    expect(panel(await setup()).props('emulatorAvailable')).toBe(true)
+  })
+
+  it('with it on, a slider move runs no model and redraws the emulator features', async () => {
+    const wrapper = await setup()
+    panel(wrapper).vm.$emit('update:emulatorOnly', true)
+    await flushPromises()
+    runProtocol.mockClear()
+    predictEmulator.mockClear()
+    await moveSlider(wrapper, 1.5)
+    expect(runProtocol).not.toHaveBeenCalled()
+    expect(predictEmulator).toHaveBeenCalledWith('abc', expect.objectContaining({ 'a/alpha': 1.5 }), expect.anything())
+    expect(wrapper.vm.emulatorFeatureMap).toEqual({ u: 7 })
+  })
+
+  it('runs the model from Run full model, and again when the switch is turned off', async () => {
+    const wrapper = await setup()
+    wrapper.vm.emu.emulatorOnly.value = true
+    await flushPromises()
+    await moveSlider(wrapper, 1.5)
+    runProtocol.mockClear()
+    panel(wrapper).vm.$emit('run-full')
+    await flushPromises()
+    expect(runProtocol).toHaveBeenCalledTimes(1)
+    runProtocol.mockClear()
+    wrapper.vm.emu.emulatorOnly.value = false
+    await nextTick()
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+    expect(runProtocol).toHaveBeenCalledTimes(1)
+  })
+
+  it('a run scheduled before App unmounts never starts', async () => {
+    const wrapper = await setup({ trained: false })
+    runProtocol.mockClear()
+    wrapper.vm.sliders.setValue('a/alpha', 1.5)
+    await nextTick()
+    wrapper.unmount()
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+    expect(runProtocol).not.toHaveBeenCalled()
+  })
+
+  it('without it, a slider move runs the model as before', async () => {
+    const wrapper = await setup()
+    runProtocol.mockClear()
+    await moveSlider(wrapper, 1.5)
+    expect(runProtocol).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('tour anchors', () => {
   it('marks the Output plots pane', () => {
     const wrapper = shallowMount(App)
@@ -3534,6 +3830,51 @@ describe('App.vue reopening a working dir', () => {
     expect(wrapper.vm.calib.paramHistory.value.paramNames).toEqual(['a/alpha'])
   })
 
+  it("shows CA's best cost as the best fit's, not the last one in the history", async () => {
+    const base = FOUND()
+    const wrapper = await load({
+      ...base, calibration: { best: { params: { 'a/alpha': 2 }, cost: 0.4 }, modifiers: [] } })
+    wrapper.vm.calib.percentError.value = [1]
+    wrapper.vm.calib.errorLabels.value = ['x (max)']
+    expect(wrapper.vm.bestFitBaseline.cost).toBe(0.4)
+    wrapper.vm.calib.cost.value = null
+    expect(wrapper.vm.bestFitBaseline.cost).toBe(0.5)
+  })
+
+  it('drops the answer when a model was loaded while the folder was read', async () => {
+    let answer
+    loadWorkingDir.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.workingDir = '/out'
+    await nextTick()
+    const reading = wrapper.vm.loadOutputsFromDirectory()
+    await wrapper.vm.onModelLoaded({ model_id: 'dropped', name: 'mine' })
+    answer(FOUND())
+    await reading
+    await flushPromises()
+    expect(openStudyFromOutputs).not.toHaveBeenCalled()
+    expect(wrapper.vm.model.modelId.value).toBe('dropped')
+    expect(wrapper.vm.loadedOutputsSummary).toBe('')
+  })
+
+  it('shows the workflow the server opened, though its answer came after another model', async () => {
+    let answer
+    loadWorkingDir.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.workingDir = '/out'
+    await nextTick()
+    const reading = wrapper.vm.loadOutputsFromDirectory()
+    await wrapper.vm.onModelLoaded({ model_id: 'dropped', name: 'mine' })
+    getWorkflow.mockResolvedValueOnce({ loaded: true, path: '/out/b.json', status: { steps: {} } })
+    answer({ ...FOUND(), study_workflow: { path: '/out/b.json', opened: true } })
+    await reading
+    await flushPromises()
+    expect(wrapper.vm.wf.described.value.path).toBe('/out/b.json')
+    expect(wrapper.vm.model.modelId.value).toBe('dropped')
+  })
+
   it('fills the Progress tab from a run that recorded parameters and no costs (CMA-ES)', async () => {
     const base = FOUND()
     const wrapper = await load({ ...base, progress: { ...base.progress, cost_history: [] } })
@@ -3640,6 +3981,50 @@ describe('App.vue reopening a working dir', () => {
     const wrapper = await load()
     expect(wrapper.vm.loadedOutputsSummary).toContain('Opened Model')
     expect(wrapper.vm.loadedOutputsSummary).toContain('calibrated model')
+  })
+
+  it('says the solver settings a study brought as a note, not as a failure to open it', async () => {
+    loadWorkingDir.mockResolvedValue(FOUND())
+    openStudyFromOutputs.mockResolvedValue({
+      ...OPENED,
+      warnings: ['Solver options taken from this study: MaximumStep=0.0005.'],
+    })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.workingDir = '/out'
+    await wrapper.vm.loadOutputsFromDirectory()
+    await flushPromises()
+    const summary = wrapper.vm.loadedOutputsSummary
+    expect(summary).toContain('Opened Model')
+    expect(summary).toContain('. Solver options taken from this study: MaximumStep=0.0005')
+    expect(summary).not.toContain('Could not open')
+  })
+
+  it('opens no study, and reports no failure, from a folder with inputs but no run (#641)', async () => {
+    loadWorkingDir.mockResolvedValue(FOUND({ study: { ...STUDY, model: null, model_is_calibrated: false } }))
+    openStudyFromOutputs.mockClear()
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.workingDir = '/out'
+    await wrapper.vm.loadOutputsFromDirectory()
+    await flushPromises()
+    expect(openStudyFromOutputs).not.toHaveBeenCalled()
+    expect(wrapper.vm.loadedOutputsSummary).not.toContain('Could not open')
+  })
+
+  it('says which part of an opened study could not be read', async () => {
+    loadWorkingDir.mockResolvedValue(FOUND())
+    openStudyFromOutputs.mockResolvedValue({
+      ...OPENED,
+      params_for_id: { filename: 'p.csv', error: 'no rows' },
+    })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.workingDir = '/out'
+    await wrapper.vm.loadOutputsFromDirectory()
+    await flushPromises()
+    expect(wrapper.vm.loadedOutputsSummary).toContain(
+      'Opened Model (calibrated model). Could not open part of the study: p.csv: no rows')
   })
 
   it('shows what the reload loaded in the status bar, until another model is loaded', async () => {
@@ -3787,6 +4172,28 @@ describe('App.vue: calibrating PhLynx selections (PhLynx #492)', () => {
     expect(loadWorkflow).toHaveBeenCalledWith(expect.objectContaining({ path: SELECTION_WORKFLOW.path }))
     expect(wrapper.findComponent({ name: 'WorkflowBar' }).props('level')).toBe('chart')
     expect(wrapper.findComponent({ name: 'WorkflowView' }).exists()).toBe(true)
+  })
+
+  it('re-reads the open workflow after an editor saves a params_for_id or obs_data', async () => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    getWorkflow.mockResolvedValueOnce({ loaded: true, workflow: { workflow_name: 'w' } })
+    await wrapper.vm.wf.refresh()
+    const fileImport = wrapper.findComponent({ name: 'FileImport' })
+    const before = getWorkflow.mock.calls.length
+    // a params file loaded from disk is not a save: nothing it names changed
+    fileImport.vm.$emit('params-loaded', { params: [], filename: 'p.json' })
+    await flushPromises()
+    expect(getWorkflow.mock.calls.length).toBe(before)
+    getWorkflow.mockResolvedValue({ loaded: true, workflow: { workflow_name: 'w' } })
+    fileImport.vm.$emit('params-loaded', { params: [], filename: 'p.json', saved_path: '/w/p.json' })
+    await flushPromises()
+    expect(getWorkflow.mock.calls.length).toBe(before + 1)
+    fileImport.vm.$emit('obs-data-loaded', { filename: 'o.json', saved_path: '/w/o.json' })
+    await flushPromises()
+    expect(getWorkflow.mock.calls.length).toBe(before + 2)
+    getWorkflow.mockResolvedValue(null)
+    wrapper.unmount()
   })
 
   it('re-reads the study workflow when the Workflow view is opened', async () => {
@@ -3938,14 +4345,14 @@ describe('the pipeline export', () => {
 })
 
 describe('App.vue Identifiability tab', () => {
-  it('sits before the Sensitivity tab', () => {
+  it('sits before Sensitivity in the analysis menu', () => {
     const wrapper = shallowMount(App)
     const ids = wrapper
-      .findAll('.left-tabs button')
+      .findAll('.left-tabs option')
       .map((b) => b.attributes('data-testid'))
-    expect(ids).toContain('tab-ia')
-    expect(ids.indexOf('tab-ia')).toBe(ids.indexOf('tab-sensitivity') - 1)
-    expect(ids.indexOf('tab-ia')).toBeGreaterThan(ids.indexOf('tab-emulator'))
+    expect(ids).toContain('kind-ia')
+    expect(ids.indexOf('kind-ia')).toBe(ids.indexOf('kind-sensitivity') - 1)
+    expect(ids.indexOf('kind-ia')).toBeGreaterThan(ids.indexOf('kind-emulator'))
   })
 
   it('a reduction run says which workflow step it is, and the chart is read again after it', async () => {
@@ -3957,7 +4364,7 @@ describe('App.vue Identifiability tab', () => {
       await flushPromises()
       startParamReduction.mockClear()
       const before = getWorkflow.mock.calls.length
-      await wrapper.find('[data-testid="tab-ia"]').trigger('click')
+      await wrapper.find('[data-testid="tab-kind-select"]').setValue('ia')
       wrapper.findComponent({ name: 'IAPanel' }).vm.$emit('run-reduction', { source: 'existing',
         param_reduction_options: { method: 'pca', sensitivity_dir: '/sa' } })
       await flushPromises()
@@ -3981,7 +4388,7 @@ describe('App.vue Identifiability tab', () => {
         reduction: { selected: [{ parameter: 'm/alpha' }], report_dir: '/r' } })
       const wrapper = shallowMount(App)
       await flushPromises()
-      await wrapper.find('[data-testid="tab-ia"]').trigger('click')
+      await wrapper.find('[data-testid="tab-kind-select"]').setValue('ia')
       wrapper.findComponent({ name: 'IAPanel' }).vm.$emit('run-reduction', { source: 'existing',
         param_reduction_options: { method: 'pca', sensitivity_dir: '/sa' } })
       for (let i = 0; i < 10; i += 1) {
@@ -4004,7 +4411,8 @@ describe('App.vue Identifiability tab', () => {
     await flushPromises()
 
     expect(adoptReducedParams).toHaveBeenCalledWith(null, '/out/sa/param_reduction')
-    expect(wrapper.find('[data-testid="tab-calibration"]').classes()).toContain('active')
+    expect(wrapper.vm.leftTab).toBe('calibration')
+    expect(wrapper.find('[data-testid="tab-kind"]').classes()).toContain('active')
     expect(wrapper.findComponent({ name: 'FileImport' }).props('loadedFilename')).toBe(
       'reduced_params_for_id.json',
     )
@@ -4053,8 +4461,14 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
 
   // a workflow loaded, which shows its chart
   async function atChart() {
+    // mounting follows the working dir after 400 ms, and its answer (no workflow) would
+    // replace the one set here on a slow machine: let it answer first
+    vi.useFakeTimers()
     const wrapper = shallowMount(App)
+    vi.runOnlyPendingTimers()
+    vi.useRealTimers()
     await flushPromises()
+    expect(followWorkingDir).toHaveBeenCalled()
     wrapper.vm.wf.described.value = DESCRIBED
     await flushPromises()
     // a workflow loaded opens nothing by itself: the user goes in, as with the bar's entry
@@ -4082,7 +4496,7 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await atChart()
     await intoStep(wrapper)
-    // the step loads as the study, as a click in the chart loads it
+    // the step loads as the study, as a click in the workflow loads it
     expect(openWorkflowView).toHaveBeenCalledWith('calib-1', expect.anything(), {})
     expect(bar(wrapper).props('step')).toBe('calib-1')
     expect(bar(wrapper).props('level')).toBe('step')
@@ -4115,11 +4529,10 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     expect(bar(wrapper).props('level')).toBe('chart')
   })
 
-  it('a loaded workflow is always shown: nothing but Close workflow leaves it', async () => {
+  it('a loaded workflow is always shown: only the chart or a step', async () => {
     const wrapper = await atChart()
     expect(bar(wrapper).props('loaded')).toBe(true)
-    // the root crumb at the chart is plain text; the entry's and leave's events do nothing
-    bar(wrapper).vm.$emit('leave')
+    // the root crumb at the chart is plain text; the entry's event does nothing
     bar(wrapper).vm.$emit('enter')
     await flushPromises()
     expect(bar(wrapper).props('level')).toBe('chart')
@@ -4135,19 +4548,56 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     }
   })
 
-  it('Close workflow closes it and goes back to the plain study', async () => {
-    const { closeWorkflow } = await import('./lib/api')
-    closeWorkflow.mockResolvedValueOnce({ loaded: false })
-    const wrapper = await atChart()
-    await intoStep(wrapper)
-    bar(wrapper).vm.$emit('close')
-    await flushPromises()
-    expect(closeWorkflow).toHaveBeenCalledTimes(1)
-    expect(wrapper.vm.wf.loaded.value).toBe(false)
-    expect(bar(wrapper).props('level')).toBe(null)
-    expect(view(wrapper).exists()).toBe(false)
-    expect(miniMap(wrapper).exists()).toBe(false)
-    expect(centre(wrapper).classes()).not.toContain('wf-open')
+  describe("the bar's Step view, at the chart", () => {
+    const stepView = async (wrapper) => {
+      bar(wrapper).vm.$emit('step-view')
+      await flushPromises()
+    }
+
+    it('with no step picked or open, goes into the first step: its mini map and tabs', async () => {
+      const { openWorkflowView } = await import('./lib/api')
+      const wrapper = await atChart()
+      await stepView(wrapper)
+      expect(openWorkflowView).toHaveBeenCalledWith('calib-1', expect.anything(), {})
+      expect(bar(wrapper).props('level')).toBe('step')
+      expect(bar(wrapper).props('step')).toBe('calib-1')
+      expect(miniMap(wrapper).exists()).toBe(true)
+      expect(view(wrapper).exists()).toBe(false)
+      // the workflow stays loaded: Step view closes nothing
+      expect(wrapper.vm.wf.loaded.value).toBe(true)
+    })
+
+    it('goes back into the step last open', async () => {
+      const wrapper = await atChart()
+      await intoStep(wrapper, 'sobol-1')
+      bar(wrapper).vm.$emit('back')
+      await flushPromises()
+      await stepView(wrapper)
+      expect(bar(wrapper).props('step')).toBe('sobol-1')
+    })
+
+    it('goes into the box last clicked on the chart', async () => {
+      const wrapper = await atChart()
+      await intoStep(wrapper, 'calib-1')
+      bar(wrapper).vm.$emit('back')
+      await flushPromises()
+      view(wrapper).vm.$emit('pick', 'sobol-1')
+      await flushPromises()
+      await stepView(wrapper)
+      expect(bar(wrapper).props('step')).toBe('sobol-1')
+    })
+
+    it('with a workflow of no steps, goes back to the study, the workflow still loaded', async () => {
+      const wrapper = shallowMount(App)
+      await flushPromises()
+      wrapper.vm.wf.described.value = { ...DESCRIBED, workflow: { ...DESCRIBED.workflow, steps: [] } }
+      await flushPromises()
+      wrapper.vm.workflowOpen = true
+      await flushPromises()
+      await stepView(wrapper)
+      expect(bar(wrapper).props('level')).toBe(null)
+      expect(wrapper.vm.wf.loaded.value).toBe(true)
+    })
   })
 
   it("a workflow a tab's run loads leaves the study in front; the bar's entry opens it", async () => {
@@ -4165,7 +4615,7 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     expect(view(wrapper).exists()).toBe(true)
   })
 
-  it('with none loaded, the entry opens the chart, and Back to the study leaves it', async () => {
+  it('with none loaded, the entry opens the chart, and Step view leaves it for the study', async () => {
     const wrapper = shallowMount(App)
     await flushPromises()
     bar(wrapper).vm.$emit('enter')
@@ -4173,7 +4623,7 @@ describe('App.vue: the workflow, the level above each step (#467)', () => {
     expect(bar(wrapper).props('level')).toBe('chart')
     expect(bar(wrapper).props('loaded')).toBe(false)
     expect(view(wrapper).exists()).toBe(true)
-    bar(wrapper).vm.$emit('leave')
+    bar(wrapper).vm.$emit('step-view')
     await flushPromises()
     expect(bar(wrapper).props('level')).toBe(null)
     expect(view(wrapper).exists()).toBe(false)
@@ -4215,7 +4665,8 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
   const DESCRIBED = {
     loaded: true, path: '/p/w.json',
     workflow: { workflow_name: 'w', target: { cellml_model_path: 'm.cellml' },
-                steps: [{ id: 'calib-1' }, { id: 'calib-2' }] },
+                steps: [{ id: 'calib-1', settings: { optimiser_options: { num_calls_to_function: 112 } } },
+                        { id: 'calib-2' }] },
     // calib-1 has run; calib-2 has not
     status: { steps: { 'calib-1': { status: 'done', best_cost: 0.1 } } },
   }
@@ -4232,8 +4683,8 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
   const view = (wrapper) => wrapper.findComponent({ name: 'WorkflowView' })
   const miniMap = (wrapper) => wrapper.findComponent({ name: 'WorkflowMiniMap' })
 
-  async function atChart() {
-    const wrapper = shallowMount(App)
+  async function atChart(options = {}) {
+    const wrapper = shallowMount(App, options)
     await flushPromises()
     wrapper.vm.wf.described.value = DESCRIBED
     await flushPromises()
@@ -4247,12 +4698,187 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     vi.clearAllMocks()
     openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
     runProtocol.mockResolvedValue({ experiments: [] })
-    // the working dir followed (debounced) while a test waits: the same workflow
-    followWorkingDir.mockResolvedValue(DESCRIBED)
   })
   afterEach(() => {
     openWorkflowView.mockReset().mockResolvedValue(null)
-    followWorkingDir.mockResolvedValue({ loaded: false })
+  })
+
+  // #598: what the open tab is waiting for is read again once a run has finished steps
+  describe('a workflow run that finishes steps', () => {
+    afterEach(settle) // the live run each study schedules, which would land in the next test
+    const waiting = (id, names) => ({
+      ...study(id), workflow_view: { view: id, waiting_for: names } })
+    /** The chart on the target's tab, opened before its step ran; `run()` then runs it. */
+    async function waitingTarget() {
+      const { getWorkflowStatus } = await import('./lib/api')
+      const wrapper = await atChart()
+      openWorkflowView.mockResolvedValueOnce(waiting('target', ['calib-1']))
+      await wrapper.vm.onSelectWorkflowTab('target')
+      await flushPromises()
+      expect(wrapper.vm.wf.view.value.waiting_for).toEqual(['calib-1'])
+      openWorkflowView.mockClear()
+      openWorkflowView.mockResolvedValue(waiting('target', []))
+      const run = async (step = 'done') => {
+        getWorkflowStatus.mockResolvedValueOnce({ state: step === 'done' ? 'done' : 'error',
+          lines: [], next_offset: 0, step_states: { 'calib-1': step } })
+        await wrapper.vm.wf.run()
+        await flushPromises()
+      }
+      return { wrapper, run }
+    }
+
+    it('opens the open tab again, so it no longer says a step is not yet calibrated', async () => {
+      const { wrapper, run } = await waitingTarget()
+      await run()
+      expect(openWorkflowView).toHaveBeenCalledTimes(1)
+      expect(openWorkflowView).toHaveBeenCalledWith('target', expect.anything(), {})
+      expect(wrapper.vm.wf.view.value.waiting_for).toEqual([])
+    })
+
+    it('leaves the tab when no step finished', async () => {
+      const { run } = await waitingTarget()
+      await run('error')
+      expect(openWorkflowView).not.toHaveBeenCalled()
+    })
+
+    it('leaves a study whose sliders the user has moved', async () => {
+      const { wrapper, run } = await waitingTarget()
+      wrapper.vm.sliders.setValue('m/a', 1.5)
+      await run()
+      expect(openWorkflowView).not.toHaveBeenCalled()
+    })
+
+    it('leaves a study whose sliders were moved while the tab was still opening', async () => {
+      const { wrapper, run } = await waitingTarget()
+      let resultsRead
+      loadWorkingDir.mockReturnValueOnce(new Promise((resolve) => { resultsRead = resolve }))
+      openWorkflowView.mockResolvedValueOnce({
+        ...study('target'), workflow_view: { view: 'target', param_id_output_dir: '/run' } })
+      const opening = wrapper.vm.onSelectWorkflowTab('target')
+      await flushPromises()
+      wrapper.vm.sliders.setValue('m/a', 1.5)
+      resultsRead({ found: [], missing: [] })
+      await opening
+      openWorkflowView.mockClear()
+      await run()
+      expect(openWorkflowView).not.toHaveBeenCalled()
+      expect(wrapper.vm.sliders.paramDict.value['m/a']).toBe(1.5)
+    })
+
+    it('inside a step, waits for the return to the chart', async () => {
+      const { wrapper, run } = await waitingTarget()
+      wrapper.vm.workflowLevel = 'step'
+      await run()
+      expect(openWorkflowView).not.toHaveBeenCalled()
+      wrapper.vm.workflowLevel = 'chart'
+      await flushPromises()
+      expect(openWorkflowView).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  // T-1052: the left column is Parameters and the Step tab
+  const paneShown = (wrapper, name) =>
+    wrapper.findComponent({ name }).element.parentElement.style.display !== 'none'
+
+  it('outside the Workflow view, the Step tab is a menu of the analyses', async () => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    const tabs = [...wrapper.find('[data-testid="tab-params"]').element.parentElement.children]
+      .map((t) => t.dataset.testid)
+    expect(tabs).toEqual(['tab-params', 'tab-kind'])
+    const menu = wrapper.find('[data-testid="tab-kind-select"]')
+    expect(menu.attributes('aria-label')).toBe('Step')
+    expect(menu.findAll('option').map((o) => o.text())).toEqual(
+      ['Surrogate', 'Identifiability', 'Sensitivity', 'Calibration', 'UQ'])
+    await menu.setValue('sensitivity')
+    expect(wrapper.vm.leftTab).toBe('sensitivity')
+    expect(paneShown(wrapper, 'SensitivityPanel')).toBe(true)
+    expect(paneShown(wrapper, 'CalibrationPanel')).toBe(false)
+    // Parameters, then the tab again: the analysis last chosen
+    await wrapper.find('[data-testid="tab-params"]').trigger('click')
+    expect(paneShown(wrapper, 'SensitivityPanel')).toBe(false)
+    await wrapper.find('[data-testid="tab-kind"]').trigger('click')
+    expect(wrapper.vm.leftTab).toBe('sensitivity')
+    expect(wrapper.find('[data-testid="tab-kind"]').classes()).toContain('active')
+  })
+
+  it("in the Workflow view the tab is the selected step's kind, with no menu", async () => {
+    const wrapper = await atChart()
+    await wrapper.find('[data-testid="tab-kind"]').trigger('click')
+    expect(wrapper.find('[data-testid="tab-kind-select"]').exists()).toBe(false)
+    // no step selected: no panel, and what to do
+    expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Step')
+    expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
+      'Select a step in the workflow to see its settings.')
+    expect(paneShown(wrapper, 'CalibrationPanel')).toBe(false)
+    // a calibration step selected: its panel
+    wrapper.vm.leftTab = 'uq'
+    view(wrapper).vm.$emit('select-step', 'calib-1')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Calibration')
+    expect(wrapper.find('[data-testid="tab-kind-empty"]').exists()).toBe(false)
+    expect(paneShown(wrapper, 'CalibrationPanel')).toBe(true)
+    // out of the view: the menu again, on the analysis that was open
+    wrapper.vm.workflowLevel = null
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tab-kind-select"]').element.value).toBe('calibration')
+    expect(paneShown(wrapper, 'CalibrationPanel')).toBe(true)
+  })
+
+  it('opening a step while its tab is open shows its panel; a kind with no panel says so', async () => {
+    const wrapper = await atChart()
+    wrapper.vm.leftTab = 'sensitivity'
+    view(wrapper).vm.$emit('open-step', 'calib-1')
+    await flushPromises()
+    expect(wrapper.vm.leftTab).toBe('calibration')
+    wrapper.vm.wf.described.value = { ...DESCRIBED, workflow: { ...DESCRIBED.workflow,
+      steps: [...DESCRIBED.workflow.steps, { id: 'sw', kind: 'sweep', result_from: 'calib-1' }] } }
+    wrapper.vm.wf.editStep('sw')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Sweep')
+    expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
+      'A sweep step is set up in the workflow, not here.')    // a kind of two words is named in words
+    wrapper.vm.wf.described.value = { ...DESCRIBED, workflow: { ...DESCRIBED.workflow,
+      steps: [...DESCRIBED.workflow.steps, { id: 'both', kind: 'shared_fit', parts: [] }] } }
+    wrapper.vm.wf.editStep('both')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Shared fit')
+    expect(wrapper.find('[data-testid="tab-kind-empty"]').text()).toBe(
+      'A shared fit step is set up in the workflow, not here.')
+  })
+
+  it("a box clicked in the workflow is the tab's step: its panel, with its settings", async () => {
+    const filled = []
+    const CalibrationPanel = {
+      name: 'CalibrationPanel',
+      template: '<div />',
+      setup(_, { expose }) { expose({ applySettings: (v) => filled.push(v) }) },
+    }
+    const wrapper = await atChart({ global: { stubs: { CalibrationPanel } } })
+    await wrapper.find('[data-testid="tab-kind"]').trigger('click')
+    view(wrapper).vm.$emit('pick', 'calib-1')
+    await flushPromises()
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'calib-1' })
+    expect(filled.at(-1)).toMatchObject({ num_calls_to_function: 112 })
+    expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Calibration')
+    expect(paneShown(wrapper, 'CalibrationPanel')).toBe(true)
+    // a figure box: no panel makes it, so the tab says where it is set up
+    wrapper.vm.wf.described.value = { ...DESCRIBED, workflow: { ...DESCRIBED.workflow,
+      steps: [...DESCRIBED.workflow.steps, { id: 'fig', kind: 'figure' }] } }
+    view(wrapper).vm.$emit('pick', 'fig')
+    await flushPromises()
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'calib-1' })
+    expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('Figure')
+    expect(paneShown(wrapper, 'CalibrationPanel')).toBe(false)
+  })
+
+  it("a draft box's choice is the tab's kind while it is the step a run makes", async () => {
+    const wrapper = await atChart()
+    await wrapper.vm.onWorkflowDraftAction({ draft: 'new-1', panel: 'uq' })
+    await flushPromises()
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'new_step', draft: 'new-1' })
+    expect(wrapper.find('[data-testid="tab-kind-name"]').text()).toBe('UQ')
+    expect(paneShown(wrapper, 'UQPanel')).toBe(true)
   })
 
   it('a step that has run shows its saved results and starts no live run', async () => {
@@ -4275,26 +4901,93 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     view(wrapper).vm.$emit('open-step', 'calib-1')
     await flushPromises()
     await settle()
+    const simulated = [{ time: [0, 1], outputs: {} }]
+    runProtocol.mockResolvedValueOnce({ experiments: simulated })
     await wrapper.find('[data-testid="workflow-step-simulate"]').trigger('click')
     await flushPromises()
     expect(runsOfStep()).toHaveLength(1)
     expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+    expect(wrapper.vm.sim.experiments.value).toBe(simulated)
 
-    // opened again (another step, then back): held again, until a value is changed
+    // opened again (another step, then back): its Simulate run is shown again, with no new
+    // run, until a value is changed
     miniMap(wrapper).vm.$emit('open', 'calib-2')
     await flushPromises()
     await settle()
+    expect(wrapper.vm.sim.experiments.value).not.toBe(simulated)
     runProtocol.mockClear()
     miniMap(wrapper).vm.$emit('open', 'calib-1')
     await flushPromises()
     await settle()
     expect(runsOfStep()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+    expect(wrapper.vm.sim.experiments.value).toBe(simulated)
     wrapper.vm.sliders.setValue('m/a', 1.5)
     await flushPromises()
     await settle()
     await flushPromises()
     expect(runsOfStep()).toHaveLength(1)
     expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+  })
+
+  it('a step that has run says so while it loads, not showing the plots of the step left', async () => {
+    const wrapper = await atChart()
+    view(wrapper).vm.$emit('open-step', 'calib-2')
+    await flushPromises()
+    await settle()
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
+    miniMap(wrapper).vm.$emit('open', 'calib-1')
+    for (let i = 0; i < 20 && !wrapper.vm.loadingStudy; i++) await nextTick()
+    expect(wrapper.vm.loadingStudy).toBe('calib-1')
+    await nextTick()
+    expect(wrapper.find('[data-testid="workflow-step-saved"]').text()).toContain('calib-1')
+    expect(wrapper.find('[data-testid="workflow-step-simulate"]').attributes('disabled')).toBe('true')
+    await flushPromises()
+    await settle()
+    expect(wrapper.vm.loadingStudy).toBe('')
+    expect(wrapper.find('[data-testid="workflow-step-simulate"]').attributes('disabled')).not.toBe('true')
+  })
+
+  it('a step with a kept run keeps the plots on screen until its own replace them', async () => {
+    const wrapper = await atChart()
+    const saved = () => wrapper.find('[data-testid="workflow-step-saved"]').exists()
+    const cost = () => {
+      const el = wrapper.find('[data-testid="cost-value"]')
+      return el.exists() ? el.text() : null
+    }
+    const run = (total) => ({ experiments: [{ time: [0, 1], outputs: {} }],
+      cost: { cost: total, n_scored: 1, n_total: 1 } })
+    view(wrapper).vm.$emit('open-step', 'calib-1')
+    await flushPromises()
+    await settle()
+    runProtocol.mockResolvedValueOnce(run(1))
+    await wrapper.find('[data-testid="workflow-step-simulate"]').trigger('click')
+    await flushPromises()
+    runProtocol.mockResolvedValueOnce(run(2))
+    miniMap(wrapper).vm.$emit('open', 'calib-2')
+    await flushPromises()
+    await settle()
+    await flushPromises()
+    const left = cost()
+    // every render of the load: the step left's plots, never the note, nor the top bar's
+    // "Load an obs_data" for the obs_data on its way
+    const seen = []
+    const stop = watchEffect(() => {
+      void wrapper.vm.loadingStudy
+      void wrapper.vm.obs.obsData.value
+      void wrapper.vm.model.modelId.value
+      if (wrapper.vm.loadingStudy) {
+        seen.push([saved(), cost(), wrapper.find('[data-testid="no-protocol"]').exists()])
+      }
+    }, { flush: 'post' })
+    miniMap(wrapper).vm.$emit('open', 'calib-1')
+    await flushPromises()
+    await settle()
+    stop()
+    expect(seen.length).toBeGreaterThan(1)
+    for (const s of seen) expect(s).toEqual([false, left, false])
+    expect(saved()).toBe(false)
+    expect(cost()).not.toBe(left)
   })
 
   it('a step that has not run loads and runs live, as before', async () => {
@@ -4307,23 +5000,33 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     expect(wrapper.find('[data-testid="workflow-step-saved"]').exists()).toBe(false)
   })
 
-  it('opening a step does not mark it for editing', async () => {
-    const wrapper = await atChart()
-    const before = wrapper.vm.wf.target.value
+  it('opening a step marks it for editing and fills its panel, leaving the left tab', async () => {
+    // the Calibration panel, kept mounted behind another tab: what it is filled with
+    const filled = []
+    const CalibrationPanel = {
+      name: 'CalibrationPanel',
+      template: '<div />',
+      setup(_, { expose }) { expose({ applySettings: (v) => filled.push(v) }) },
+    }
+    const wrapper = await atChart({ global: { stubs: { CalibrationPanel } } })
     const leftTab = wrapper.vm.leftTab
     view(wrapper).vm.$emit('open-step', 'calib-1')
     await flushPromises()
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'calib-1' })
+    expect(filled.at(-1)).toMatchObject({ num_calls_to_function: 112 })
+    expect(wrapper.vm.leftTab).toBe(leftTab)
+    // the mini map into another step: that step is the one a panel Run changes
     miniMap(wrapper).vm.$emit('open', 'calib-2')
     await flushPromises()
-    expect(wrapper.vm.wf.target.value).toEqual(before)
-    expect(wrapper.vm.wf.target.value.mode).toBe('default')
-    expect(wrapper.vm.leftTab).toBe(leftTab)
-    // only the explicit edit path ("Change its settings") marks it
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'calib-2' })
+    expect(filled.at(-1)).not.toHaveProperty('num_calls_to_function')
+    // a click to select it ("Change its settings") also brings its panel to the front
     bar(wrapper).vm.$emit('back')
     await flushPromises()
     view(wrapper).vm.$emit('select-step', 'calib-1')
     await flushPromises()
     expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'calib-1' })
+    expect(wrapper.vm.leftTab).toBe('calibration')
   })
 
   it('one open is one /api/workflow/view, and the open step again is none', async () => {
@@ -4341,4 +5044,107 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
   })
 
   const bar = (wrapper) => wrapper.findComponent({ name: 'WorkflowBar' })
+})
+
+// A step open for editing runs what its panel shows: the panel's own Run (a split button
+// then) and the Workflow view's Run both write the panel's changed settings to the step
+// first (T-1051, T-1053).
+describe('App.vue runs of the step open for editing', () => {
+  const PATH = '/w/workflow/study/calibration_workflow.json'
+  let panelNow
+  const CalibrationPanelStub = {
+    props: ['step', 'writeCalibratedDefault'],
+    setup(_, { expose }) {
+      expose({ applySettings: (v) => { panelNow = { ...v?.settings ?? v } },
+               currentSettings: () => ({ ...panelNow }) })
+      return () => null
+    },
+  }
+
+  const openStep = async () => {
+    const wrapper = shallowMount(App, { global: { stubs: { CalibrationPanel: CalibrationPanelStub } } })
+    await flushPromises()
+    wrapper.vm.model.modelId.value = 'abc'
+    wrapper.vm.workingDir = '/w'
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: PATH,
+      workflow: { workflow_name: 'study', steps: [
+        { id: 'calibration-1', settings: { param_id_method: 'CMA-ES', num_calls_to_function: 100 } },
+        { id: 'calibration-2', settings: {} },
+      ] },
+    }
+    await wrapper.vm.onSelectWorkflowStep('calibration-1')
+    await flushPromises()
+    const api = await import('./lib/api')
+    api.startCalibration.mockClear()
+    api.runWorkflow.mockClear()
+    return { wrapper, api }
+  }
+  const writes = (api) => api.startCalibration.mock.calls
+    .filter(([, p]) => p.workflow_target?.configure_only)
+
+  it('tells the panel which step it is set to', async () => {
+    const { wrapper } = await openStep()
+    expect(wrapper.findComponent(CalibrationPanelStub).props('step')).toBe('calibration-1')
+  })
+
+  it("the panel's split Run writes its settings to the step, then runs it", async () => {
+    const { wrapper, api } = await openStep()
+    wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_calls_to_function: 5, num_cores: 2 },
+      { only: 'calibration-1', writeCalibrated: false })
+    await flushPromises()
+    expect(writes(api)).toHaveLength(1)
+    const [, payload] = writes(api)[0]
+    expect(payload.num_calls_to_function).toBe(5)
+    expect(payload.workflow_target).toEqual(
+      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true })
+    expect(api.runWorkflow).toHaveBeenCalledWith(expect.objectContaining(
+      { only: 'calibration-1', numCores: 2, writeCalibrated: false }))
+    expect(api.startCalibration.mock.invocationCallOrder[0])
+      .toBeLessThan(api.runWorkflow.mock.invocationCallOrder[0])
+  })
+
+  it("the panel's split Run with its Cores cleared names no cores", async () => {
+    const { wrapper, api } = await openStep()
+    wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_cores: null },
+      { only: 'calibration-1', writeCalibrated: false })
+    await flushPromises()
+    // the store's default: 1, or null (the top bar's Cores) once #634 is in; never a blank
+    expect([1, null]).toContain(api.runWorkflow.mock.calls[0][0].numCores)
+  })
+
+  it("the Workflow view's Run writes the open step's changed settings first", async () => {
+    const { wrapper, api } = await openStep()
+    panelNow.num_calls_to_function = 5
+    await wrapper.vm.onRunWorkflow({ only: 'calibration-1' })
+    await flushPromises()
+    expect(writes(api)).toHaveLength(1)
+    expect(writes(api)[0][1].num_calls_to_function).toBe(5)
+    expect(api.runWorkflow).toHaveBeenCalledWith(expect.objectContaining({ only: 'calibration-1' }))
+    // written once: a second run with nothing changed since writes nothing
+    api.startCalibration.mockClear()
+    await wrapper.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(writes(api)).toHaveLength(0)
+  })
+
+  it('writes nothing when the panel is as the step left it', async () => {
+    const { wrapper, api } = await openStep()
+    await wrapper.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(api.startCalibration).not.toHaveBeenCalled()
+    expect(api.runWorkflow).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs nothing when the write is refused, and says which step and tab', async () => {
+    const { wrapper, api } = await openStep()
+    panelNow.num_calls_to_function = 5
+    api.startCalibration.mockRejectedValueOnce(new Error('bad option'))
+    await wrapper.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(api.runWorkflow).not.toHaveBeenCalled()
+    expect(wrapper.vm.wf.jobState.value).toBe('error')
+    expect(wrapper.vm.wf.jobError.value).toBe('Not run: the settings changed in the calibration '
+      + 'tab were not written to calibration-1: bad option')
+  })
 })

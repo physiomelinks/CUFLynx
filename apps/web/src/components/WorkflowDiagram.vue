@@ -11,20 +11,22 @@
  * changed from its details);
  * drag it to move it (to another row, or further right: never left of what it takes from,
  * so every arrow still points right); drag from the handle on its right edge onto another
- * box to draw an arrow (`connect`), and double-click an arrow to change what it passes
- * (`edit-edge`); the bin deletes it. New steps not yet run (`drafts`) are dashed boxes,
+ * box to draw an arrow (`connect`); click an arrow to select it, double-click it to change
+ * what it passes (`edit-edge`), and right-click it or press Delete on it selected to remove it
+ * (`remove-edge`: everything it passes, after a confirmation); the bin deletes a box. New steps not yet run (`drafts`) are dashed boxes,
  * and arrows to or from them dashed until a run makes them steps. The step the next run
  * changes or makes is outlined, and the steps a delete would take with it (`doomed`) are
  * marked until it is confirmed or cancelled. A right-click opens a menu: on a step, its
  * settings, a run of it alone or from it (`run-only`, `run-from`), inspect, copy, rename,
  * delete;
- * on a new step, configure or delete; on empty space, a new step there, as a drop makes.
+ * on a new step, configure or delete; on an arrow drawn between steps, edit or remove it; on
+ * empty space, a new step there, as a drop makes.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { SOURCE_WORDS, cellmlFile, externalFile, modelLabel } from '../stores/useWorkflow'
 import { figureFunction } from '../lib/workflowFigures'
 
-import { figureInputs, figureReads, layoutSteps, modelShort, referencesOf, stepsAfterTarget } from '../lib/workflowTarget'
+import { figureInputs, figureReads, fixedFromEntries, layoutSteps, modelShort, referencesOf, stepsAfterTarget } from '../lib/workflowTarget'
 import { routeEdges } from '../lib/workflowRoutes'
 import { STATE_ICONS } from '../lib/workflowRunState'
 import { planDrop, stageName } from '../lib/workflowDrop'
@@ -71,10 +73,12 @@ const props = defineProps({
   // Whether a step can be renamed (the right-click menu's Rename).
   canRename: { type: Boolean, default: false },
 })
-const emit = defineEmits(['select', 'open', 'pick', 'key', 'new-step-instead', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft',
+const emit = defineEmits(['select', 'open', 'pick', 'key', 'new-step-instead', 'inspect', 'delete', 'copy', 'place', 'place-many', 'add-draft', 'choose-step',
   'name-column', 'shift-columns',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
-  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction'])
+  'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction',
+  // an arrow's Remove (its menu, or Delete on it selected): {source, target, keys}
+  'remove-edge'])
 
 const W = 250
 const H = 78
@@ -91,13 +95,13 @@ const HEAD_H = 24
 const KEY_WORDS = { result_from: 'at fit', start_from: 'start', fixed_from: 'fixed',
   priors_from: 'prior', scale_from: 'scale', emulator_from: 'emulator', emulator_dir: 'emulator',
   sensitivity_from: 'ranks', params_for_id_from: 'params', on_target: 'merged', reads: 'reads',
-  given: 'given', combine_from: 'combined' }
+  given: 'given', combine_from: 'combined', parts: 'part' }
 // the keys an arrow drawn on the chart can be, so the ones that can be changed there
 const DRAWN = ['fixed_from', 'priors_from', 'start_from', 'result_from', 'emulator_from',
-  'sensitivity_from', 'params_for_id_from', 'combine_from']
+  'sensitivity_from', 'params_for_id_from', 'combine_from', 'parts']
 const LONG_WORDS = { ...SOURCE_WORDS, start_from: 'starts at', fixed_from: 'fixed from',
   priors_from: 'priors from', scale_from: 'scales', emulator_dir: 'on the emulator of',
-  combine_from: 'combined into' }
+  combine_from: 'combined into', parts: 'becomes a part of' }
 
 /** A reduction chosen by hand (CA's manual method): its parameters are named, not ranked. */
 function byHand(step) {
@@ -113,7 +117,7 @@ function kindOf(step) {
 /** What set a box's values, for its colour and tag: as CA's provenance names them. */
 function classOf(step) {
   const kind = kindOf(step)
-  if (kind === 'calibration' || kind === 'combine') return 'cal'
+  if (['calibration', 'combine', 'shared_fit'].includes(kind)) return 'cal'
   if (kind === 'set') return 'hand'
   if (byHand(step)) return 'chosen'
   if (kind === 'emulation') return 'surrogate'
@@ -125,7 +129,7 @@ function classOf(step) {
 function method(step) {
   const s = step.settings ?? {}
   const kind = kindOf(step)
-  if (kind === 'calibration') return s.param_id_method ?? ''
+  if (kind === 'calibration' || kind === 'shared_fit') return s.param_id_method ?? ''
   if (kind === 'sensitivity') return s.sa_options?.method ?? ''
   if (kind === 'uq') return s.UQ_options?.method ?? ''
   if (kind === 'identifiability') return s.ia_options?.method ?? ''
@@ -144,7 +148,14 @@ const COMBINE_WORDS = { best_fit: 'lowest cost', mean: 'mean' }
 
 const TAGS = { calibration: 'calibrated', set: 'set by hand', sensitivity: 'sensitivity',
   uq: 'uq', identifiability: 'identifiability', emulation: 'surrogate', reduction: 'reduction',
-  sweep: 'sweep', simulate: 'simulation', figure: 'figures', combine: 'chosen by cost' }
+  sweep: 'sweep', simulate: 'simulation', figure: 'figures', combine: 'chosen by cost',
+  shared_fit: 'calibrated · shared fit' }
+
+/** A shared fit part in words, for its chip's tooltip: its model and files. */
+function partWords(part) {
+  const model = part.model ? modelLabel(part.model, true) : 'the target'
+  return `${part.id}: ${model}; ${part.obs_data ?? '—'}, ${part.params_for_id ?? '—'}`
+}
 
 /** How many points CA's sweep_range gives (`[min, max]` and `{min, max}` default to 5). */
 function rangePoints(r) {
@@ -211,6 +222,11 @@ function line2(step) {
   }
   if (kind === 'figure') {
     return Object.entries(figureInputs(step)).map(([name, s]) => `${name} ← ${s.step}`).join(', ')
+  }
+  if (kind === 'shared_fit') {
+    // its parts are drawn as chips before these words
+    const n = (step.tie ?? []).length
+    return [n ? `${n} tied` : '', method(step)].filter(Boolean).join(' · ')
   }
   if (kind === 'combine') {
     const chosen = props.results[step.id]?.chosen_from
@@ -292,6 +308,7 @@ function draftWords(step) {
   if (step.draftModel) return [modelShort(step.draftModel), 'model box · click: choose what it does']
   if (step.action === 'set') return ['Set values by hand: click to give them', 'not set up · set by hand']
   if (step.action === 'combine') return ['Choose a parameter set by cost', 'not set up · draw calibrations to it']
+  if (step.action === 'shared_fit') return ['Fit calibrations together', 'not set up · draw calibrations to it']
   return ['New step: run a panel to make it', 'not run · its kind is what you run']
 }
 // the steps right of the target: run on it, or run after a fit and not merged (stepsAfterTarget)
@@ -308,7 +325,7 @@ const colOffset = computed(() => (hasModel.value ? (originsToModel.value ? 2 : 1
 const stepCols = computed(() => Math.max(0, ...Object.values(placed.value).map((p) => p.col + 1)))
 // the calibrated, combined and hand-set values that are merged into the target
 const merged = computed(() =>
-  mainSteps.value.filter((s) => ['calibration', 'combine'].includes(kindOf(s))
+  mainSteps.value.filter((s) => ['calibration', 'combine', 'shared_fit'].includes(kindOf(s))
     || (kindOf(s) === 'set' && !s.point)),
 )
 /**
@@ -325,7 +342,7 @@ function carriedOn(s) {
     if (d.id === s.id) continue
     // a combine step's values replace its inputs' in the target
     if ((d.combine_from ?? []).includes(s.id)) return true
-    for (const e of [...(d.fixed_from ?? []), ...(d.priors_from ?? [])]) {
+    for (const e of [...fixedFromEntries(d, props.steps), ...(d.priors_from ?? [])]) {
       const from = typeof e === 'string' ? e : (e?.step ?? e?.from_step)
       if (from !== s.id) continue
       if (typeof e === 'string' || !Array.isArray(e.parameters)) all = true
@@ -514,7 +531,7 @@ const heads = computed(() => {
     if (hasTarget.value && col > targetCol.value) return { col, text: 'Outputs', tip: HEAD_TIPS.outputs }
     const words = [...new Set(byCol[col].map((c) => {
       const k = kindOf(stepById[c.id])
-      return k === 'draft' ? 'new step' : k
+      return k === 'draft' ? 'new step' : k.replaceAll('_', ' ')
     }))]
     const own = `Stage ${col - colOffset.value + 1} · ${words.join(', ')}`
     // a stage's name, by its column in the layout's numbering (every box of a drawn column has
@@ -608,11 +625,15 @@ const ORIGIN_CLASS = { set_by_hand: 'hand', measured: 'measured', derived: 'deri
 const ORIGIN_WORDS = { set_by_hand: 'set by hand', measured: 'cited', derived: 'from data',
   calibrated: 'calibrated before', to_calibrate: 'a step fits them', inherited: 'from the model',
   unclassified: 'not recorded' }
-/** A box's tag: its origin, how many values, and how many of them a step calibrates. */
+/** A box's tag: its origin, how many values, and how many of them a step calibrates or a uq
+ * step estimates. */
 function originTag(origin) {
   const n = origin.values.length
-  const fitted = origin.mark === 'to_calibrate' ? 0 : origin.values.filter((v) => v.calibrated_by?.length).length
-  return `${ORIGIN_WORDS[origin.mark] ?? origin.mark} · ${n} value${n === 1 ? '' : 's'}${fitted ? ` · ${fitted} calibrated` : ''}`
+  const count = (key) => (origin.mark === 'to_calibrate' ? 0 : origin.values.filter((v) => v[key]?.length).length)
+  const fitted = count('calibrated_by')
+  const estimated = count('estimated_by')
+  return `${ORIGIN_WORDS[origin.mark] ?? origin.mark} · ${n} value${n === 1 ? '' : 's'}${
+    fitted ? ` · ${fitted} calibrated` : ''}${estimated ? ` · ${estimated} estimated` : ''}`
 }
 const modelCounts = computed(() =>
   Object.entries(props.origins?.model_counts ?? {}).map(([mark, n]) => `${n} ${mark.replace(/_/g, ' ')}`).join(' · '),
@@ -716,9 +737,11 @@ const edges = computed(() =>
   }),
 )
 
-// The arrow lit: the one under the pointer, else the one whose detail is open (`active`).
+// The arrow lit: the one under the pointer, else the one whose detail is open (`active`);
+// the arrow selected (a click on one drawn between steps) stays lit.
 const hovered = ref(null)
 function isLit(e) {
+  if (isSelected(e)) return true
   if (hovered.value) return hovered.value === e.id
   const a = props.active
   return !!a && a.source === e.from && a.target === e.to && a.key === e.key
@@ -729,6 +752,7 @@ const drawOrder = computed(() => [...edges.value].sort((a, b) => Number(isLit(a)
 const draftHelp = 'A new step: click it, then run a panel (a calibration, an analysis, a ' +
   'surrogate) to make it a step of that kind, with the arrows drawn to it. Drag it to move ' +
   'it; drag from its handle to draw an arrow from it.'
+const placeholderHelp = computed(() => `Click to choose a step to add. ${nextRunWords.value}`)
 
 const modelName = computed(() =>
   cellmlFile(props.target) || externalFile(props.target) || modelLabel(props.target) || 'the model',
@@ -741,17 +765,63 @@ function editable(e) {
   return DRAWN.includes(e.key) && (e.kind === 'step' || e.kind === 'pending')
 }
 
+// The arrow drawn between steps last clicked ({from, to}), lit: Delete removes it. Picking
+// a box or the chart's empty space lets it go.
+const selectedArrow = ref(null)
+function isSelected(e) {
+  const a = selectedArrow.value
+  return !!a && !e.folded && editable(e) && a.from === e.from && a.to === e.to
+}
+/** What the arrow from -> to passes that was drawn on the chart: its keys, pending or not. */
+function arrowKeys(from, to) {
+  const keys = links.value.filter((e) => e.from === from && e.to === to && !e.folded && editable(e))
+    .map((e) => e.key)
+  return [...new Set(keys)]
+}
+// an arrow taken away (removed, or a step at an end deleted) is no longer selected
+watch(links, () => {
+  const a = selectedArrow.value
+  if (a && !arrowKeys(a.from, a.to).length) selectedArrow.value = null
+})
+
+function editEdge(e) {
+  emit('edit-edge', { source: e.from, target: e.to, key: e.key, pending: e.kind === 'pending' })
+}
+/** Remove the arrow from -> to: everything drawn along it, once confirmed (the host asks). */
+function removeArrow(from, to) {
+  const keys = arrowKeys(from, to)
+  if (!keys.length || props.busy) return
+  emit('remove-edge', { source: from, target: to, keys })
+}
+
 function onEdgeClick(e) {
   // an arrow to or from a folded column stands for several: show the steps to choose one
   if (e.folded) return
-  if (editable(e)) emit('edit-edge', { source: e.from, target: e.to, key: e.key, pending: e.kind === 'pending' })
-  else if (e.kind === 'origin') emit('origin', e.from.replace(/^origin:/, ''))
+  if (editable(e)) {
+    selectedArrow.value = { from: e.from, to: e.to }
+    return
+  }
+  selectedArrow.value = null
+  if (e.kind === 'origin') emit('origin', e.from.replace(/^origin:/, ''))
   else emit('edge', { source: e.from, target: e.to, key: e.key, files: e.files ?? null })
 }
 
 function onEdgeDblclick(e) {
-  onEdgeClick(e)
+  if (!e.folded && editable(e)) editEdge(e)
+  else onEdgeClick(e)
 }
+
+/** Delete or Backspace on the selected arrow removes it (not while typing, nor in a dialog). */
+function onArrowKey(event) {
+  if (!selectedArrow.value || menu.value || (event.key !== 'Delete' && event.key !== 'Backspace')) return
+  const el = event.target
+  if (el?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el?.tagName)
+      || el?.closest?.('[role="dialog"]')) return
+  event.preventDefault()
+  removeArrow(selectedArrow.value.from, selectedArrow.value.to)
+}
+onMounted(() => window.addEventListener('keydown', onArrowKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onArrowKey))
 
 // -- moving a box: drag it; it goes to the column and row it is dropped in ---------------
 const chart = ref(null)
@@ -956,7 +1026,11 @@ function onBoxClick(step) {
     justMoved = false
     return
   }
-  if (step.placeholder) return
+  if (step.placeholder) {
+    emit('choose-step')
+    return
+  }
+  selectedArrow.value = null
   if (step.draft) {
     openBox(step)
   } else {
@@ -1058,6 +1132,7 @@ const panning = ref(null) // {x, y, left, top, id} while the chart is held
 
 function onPanStart(event) {
   if (event.button !== 0 || event.target.closest('.wf-node, .wf-hit, .wf-figure, .wf-origin, .wf-port, .wf-summary, .wf-fold')) return
+  selectedArrow.value = null
   const el = pan.value
   panning.value = { x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop,
                     id: event.pointerId }
@@ -1108,6 +1183,12 @@ const far = computed(() => scale.value < FAR_SCALE)
 function clampScale(s) {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s))
 }
+/** Where the chart drawn at `s` starts in the pane: centred (by .wf-sizer's auto margins)
+    along an axis it is shorter than the pane on, else at 0. */
+function inset(el, s) {
+  return { x: Math.max(0, (el.clientWidth - width.value * s) / 2),
+           y: Math.max(0, (el.clientHeight - height.value * s) / 2) }
+}
 /** Zoom to `next`, keeping the chart point under (cx, cy) -- pan-relative pixels -- in place. */
 function zoomTo(next, cx, cy) {
   const el = pan.value
@@ -1118,29 +1199,49 @@ function zoomTo(next, cx, cy) {
   }
   const x = cx ?? el.clientWidth / 2
   const y = cy ?? el.clientHeight / 2
-  const px = (el.scrollLeft + x) / scale.value
-  const py = (el.scrollTop + y) / scale.value
+  const from = inset(el, scale.value)
+  const px = (el.scrollLeft + x - from.x) / scale.value
+  const py = (el.scrollTop + y - from.y) / scale.value
   scale.value = s
-  el.scrollLeft = px * s - x
-  el.scrollTop = py * s - y
+  const to = inset(el, s)
+  const scroll = () => {
+    el.scrollLeft = px * s + to.x - x
+    el.scrollTop = py * s + to.y - y
+  }
+  scroll()
+  // once the sizer has its new size: zooming in, the old one would clamp the scroll
+  nextTick(scroll)
 }
-/** Fit: the whole chart in view, never drawn larger than life. */
+/** Fit: the whole chart in view and centred, as large as the pane allows (within the zoom's
+    limits), so a small chart is zoomed in to fill the pane. */
 function fit() {
   const el = pan.value
   if (!el?.clientWidth || !el?.clientHeight) return // not laid out (hidden, or jsdom)
-  scale.value = clampScale(Math.min(1, el.clientWidth / width.value, el.clientHeight / height.value))
-  el.scrollLeft = 0
-  el.scrollTop = 0
+  scale.value = clampScale(Math.min(el.clientWidth / width.value, el.clientHeight / height.value))
+  const home = () => {
+    el.scrollLeft = 0
+    el.scrollTop = 0
+  }
+  home()
+  nextTick(home)
 }
 function zoomBy(factor) {
   zoomTo(scale.value * factor)
 }
-/** Ctrl/⌘ + wheel (and a trackpad pinch, which arrives as one) zooms about the pointer. */
+/** Ctrl/⌘ + wheel (and a trackpad pinch, which arrives as one) zooms about the pointer; a
+    plain wheel or two-finger scroll pans the chart, both ways (Shift turns a wheel sideways). */
 function onWheel(event) {
-  if (!event.ctrlKey && !event.metaKey) return
   event.preventDefault()
-  const r = pan.value.getBoundingClientRect()
-  zoomTo(scale.value * Math.exp(-event.deltaY * 0.002), event.clientX - r.left, event.clientY - r.top)
+  const el = pan.value
+  if (event.ctrlKey || event.metaKey) {
+    const r = el.getBoundingClientRect()
+    zoomTo(scale.value * Math.exp(-event.deltaY * 0.002), event.clientX - r.left, event.clientY - r.top)
+    return
+  }
+  const k = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientHeight : 1
+  const [dx, dy] = event.shiftKey && !event.deltaX ? [event.deltaY, 0] : [event.deltaX, event.deltaY]
+  el.scrollLeft += dx * k
+  el.scrollTop += dy * k
 }
 onMounted(() => nextTick(fit))
 watch(
@@ -1204,7 +1305,19 @@ function menuItems(event) {
         act: () => emit('delete', step.id) },
     ]
   }
-  // another box or an arrow has its own clicks; empty space adds a step where a drop would
+  // an arrow drawn between steps: change it, or remove it (it is selected, so it is lit)
+  const hit = event.target.closest?.('.wf-hit')
+  const edge = hit ? edges.value.find((e) => e.id === hit.getAttribute('data-edge')) : null
+  if (edge) {
+    if (edge.folded || !editable(edge)) return []
+    selectedArrow.value = { from: edge.from, to: edge.to }
+    return [
+      { id: 'edit-arrow', label: 'Edit…', icon: 'pi pi-pencil', act: () => editEdge(edge) },
+      { id: 'remove-arrow', label: 'Remove', icon: 'pi pi-trash', danger: true, disabled: props.busy,
+        title: 'Stop passing everything along this arrow', act: () => removeArrow(edge.from, edge.to) },
+    ]
+  }
+  // another box has its own clicks; empty space adds a step where a drop would
   if (event.target.closest?.('.wf-box, .wf-hit, .wf-port')) return []
   const p = chartPoint(event)
   const zone = zoneAt(p.x, p.y)
@@ -1291,8 +1404,8 @@ onBeforeUnmount(closeMenu)
           ref="helpButton"
           type="button"
           class="wf-help-toggle"
-          title="How to use the chart"
-          aria-label="How to use the chart"
+          title="How to use the workflow"
+          aria-label="How to use the workflow"
           :aria-expanded="helpOpen"
           data-testid="workflow-help-toggle"
           @click="helpOpen = !helpOpen"
@@ -1300,20 +1413,23 @@ onBeforeUnmount(closeMenu)
       </div>
       <div v-if="helpOpen" ref="helpPanel" class="wf-help-pop" role="note" data-testid="workflow-help">
         <ul>
-          <li>Drag the chart to move along it; Ctrl/⌘ + scroll or the buttons zoom.</li>
+          <li>Drag or scroll the workflow to move along it; Ctrl/⌘ + scroll, a pinch or the buttons zoom.</li>
           <li>Click a step to select it; double-click to open it and see its results (Details there changes its settings).</li>
           <li>Drag a step to move it; drag from its right-hand handle onto another to draw an arrow.</li>
-          <li>Double-click an arrow to change what it passes; the bin deletes it.</li>
+          <li>Click an arrow to select it, double-click it to change what it passes; right-click it, or press Delete on it selected, to remove it.</li>
           <li>Right-click a step to run, copy, rename or delete it, or empty space in a column to add a step.</li>
           <li>Double-click a stage's name to rename it.</li>
         </ul>
       </div>
     </div>
+    <!-- the chart's canvas: it fills the room left, and the host's overlay (the colour key)
+         sits in its corner rather than over a strip of the chart -->
+    <div class="wf-stage">
     <div
       ref="pan"
       class="wf-pan"
       :class="{ panning: !!panning }"
-      title="Drag to move along the chart"
+      title="Drag to move along the workflow"
       data-testid="workflow-pan"
       @pointerdown="onPanStart"
       @pointermove="onPanMove"
@@ -1409,13 +1525,14 @@ onBeforeUnmount(closeMenu)
             :d="e.d"
             class="wf-hit"
             :data-testid="`workflow-edge-${e.from}-${e.to}`"
+            :data-edge="e.id"
             @mouseenter="hovered = e.id"
             @mouseleave="hovered = null"
             @click.stop="onEdgeClick(e)"
             @dblclick.stop="onEdgeDblclick(e)"
           >
             <title v-if="e.folded">{{ e.from }} → {{ e.to }}: arrows to or from a folded stage. Click its box to show them.</title>
-            <title v-else>{{ e.from }} → {{ e.to }}: {{ LONG_WORDS[e.key] ?? e.key }}.{{ e.kind === 'pending' ? ' Waiting for the new step to run.' : ' Click to see what passes.' }}{{ DRAWN.includes(e.key) && (e.kind === 'step' || e.kind === 'pending') ? ' Double-click to change it.' : '' }}</title>
+            <title v-else>{{ e.from }} → {{ e.to }}: {{ LONG_WORDS[e.key] ?? e.key }}.{{ e.kind === 'pending' ? ' Waiting for the new step to run.' : '' }}{{ editable(e) ? ' Click to select it, double-click to change it; right-click or Delete removes it.' : (e.kind === 'pending' ? '' : ' Click to see what passes.') }}</title>
           </path>
         </g>
       </svg>
@@ -1439,7 +1556,9 @@ onBeforeUnmount(closeMenu)
         :class="ORIGIN_CLASS[ob.origin.mark] ?? 'analysis'"
         :style="{ left: `${ob.x}px`, top: `${ob.y}px`, width: `${W}px`, height: `${H}px` }"
         :title="ob.origin.values.map((v) => `${v.name} = ${v.value}${v.note ? `: ${v.note}` : ''}${
-          v.calibrated_by?.length ? ` (calibrated in ${v.calibrated_by.join(', ')})` : ''}`).join('\n')"
+          v.use ? ` (${v.use})` : `${
+            v.calibrated_by?.length ? ` (calibrated in ${v.calibrated_by.join(', ')})` : ''}${
+            v.estimated_by?.length ? ` (estimated in ${v.estimated_by.join(', ')})` : ''}`}`).join('\n')"
         :data-testid="`workflow-origin-${ob.origin.mark}`"
         @click="emit('origin', ob.origin.id)"
       >
@@ -1488,7 +1607,7 @@ onBeforeUnmount(closeMenu)
           failed: isFailed(b.step),
         }]"
         :style="boxStyle(b)"
-        :title="b.step.draft ? draftHelp : data(b.step)"
+        :title="b.step.placeholder ? placeholderHelp : b.step.draft ? draftHelp : data(b.step)"
         :data-node="b.step.id"
         :data-testid="`workflow-node-${b.step.id}`"
         @pointerdown="onBoxDown($event, b.step.id)"
@@ -1504,7 +1623,7 @@ onBeforeUnmount(closeMenu)
             <button
               class="wf-delete pi pi-trash"
               type="button"
-              title="Take this new step off the chart"
+              title="Take this new step off the workflow"
               :disabled="busy"
               :data-testid="`workflow-delete-${b.step.id}`"
               @click.stop="emit('delete-draft', b.step.id)"
@@ -1531,6 +1650,15 @@ onBeforeUnmount(closeMenu)
           <span class="wf-num">{{ cost(b.step) }}</span>
         </div>
         <div class="wf-row2">
+          <span v-if="kindOf(b.step) === 'shared_fit'" class="wf-parts" :data-testid="`workflow-parts-${b.step.id}`">
+            <span
+              v-for="p in b.step.parts ?? []"
+              :key="p.id"
+              class="wf-part"
+              :title="partWords(p)"
+              :data-testid="`workflow-part-${b.step.id}-${p.id}`"
+            >{{ p.id }}</span>
+          </span>
           <span class="wf-detail">{{ line2(b.step) }}</span>
           <span class="wf-num">{{ time(b.step) }}</span>
         </div>
@@ -1706,6 +1834,9 @@ onBeforeUnmount(closeMenu)
     </div>
     </div>
     </div>
+    <div v-if="$slots.overlay" class="wf-overlay"><slot name="overlay" /></div>
+    <div v-if="$slots.corner" class="wf-corner"><slot name="corner" /></div>
+    </div>
     <ul
       v-if="menu"
       ref="menuEl"
@@ -1783,18 +1914,54 @@ onBeforeUnmount(closeMenu)
 .wf-menu button.danger {
   color: var(--p-red-600, #c8372d);
 }
-/* the chart moves by dragging it (and by a trackpad or wheel), with thin scroll bars to say
-   there is more; its height is capped so the key, help and run controls stay in view */
+/* a canvas: the chart takes the room left below the controls (a host in a flex column gives
+   the wrap its height), moves by dragging it or by a wheel or trackpad, and has no scroll
+   bars (still scrollable, so panning, zoom and scrollIntoView keep working) */
+.wf-chart-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.wf-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 16rem;
+}
 .wf-pan {
+  position: absolute;
+  inset: 0;
+  /* a flex box, so the chart's auto margins centre it while it is smaller than the pane */
+  display: flex;
   overflow: auto;
-  max-height: 65vh;
-  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
+.wf-pan::-webkit-scrollbar {
+  display: none;
+}
 .wf-sizer {
   position: relative;
+  flex: none;
+  margin: auto;
+}
+/* the host's overlay (the colour key): a card in the canvas's bottom-left corner */
+.wf-overlay {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 6;
+  max-width: min(34rem, calc(100% - 16px));
+}
+/* the bottom-right corner, opposite the overlay */
+.wf-corner {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 6;
 }
 .wf-chart {
   transform-origin: 0 0;
@@ -1979,6 +2146,15 @@ onBeforeUnmount(closeMenu)
   letter-spacing: 0.06em;
   text-transform: uppercase;
   fill: var(--p-text-muted-color, #888);
+}
+.wf-parts { display: inline-flex; gap: 3px; min-width: 0; overflow: hidden; flex-shrink: 1; }
+.wf-part {
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  white-space: nowrap;
+  opacity: 0.85;
 }
 .wf-box {
   position: absolute;

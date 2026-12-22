@@ -6,7 +6,9 @@ import Message from 'primevue/message'
 import FileBrowserDialog from './FileBrowserDialog.vue'
 import SearchableSelect from './SearchableSelect.vue'
 import { useObsExtract } from '../stores/useObsExtract'
-import { getObsDataOptions, saveObsExtractConfig, loadObsExtractConfig } from '../lib/api'
+import {
+  getObsDataOptions, saveObsExtractConfig, loadObsExtractConfig, previewObsExtract,
+} from '../lib/api'
 
 /**
  * Build obs_data from a directory of raw recordings (.wcp / .abf / .csv / .npy).
@@ -38,6 +40,8 @@ const expanded = ref({})
 const opts = ref({ operations: [], operation_kwargs_schema: {} })
 const savedPath = ref('')
 const localError = ref('')
+// Preview per case_name: { loading, png, window, ranges, notes, error }.
+const previews = ref({})
 
 // The five roles the extraction has to bind before it can write anything. Named
 // here rather than in the template so the labels and the config keys cannot
@@ -50,8 +54,15 @@ const BINDING_ROLES = [
   ['measured_current_variable', 'Measured current', 'variables'],
 ]
 
-const allNames = computed(() => props.modelVariables?.all_names ?? [])
-const paramNames = computed(() => props.modelVariables?.params ?? [])
+// A binding may use any name of a variable, so the connected names CA reads
+// (`SN_soma_membrane/set_V` for `parameters/set_V_SN_soma_membrane`) are offered too.
+function withAliases(names) {
+  const aliases = props.modelVariables?.aliases ?? {}
+  const own = new Set(names)
+  return [...names, ...Object.keys(aliases).filter((a) => own.has(aliases[a]))]
+}
+const allNames = computed(() => withAliases(props.modelVariables?.all_names ?? []))
+const paramNames = computed(() => withAliases(props.modelVariables?.params ?? []))
 
 const groups = computed(() => Object.entries(config.value?.subprotocols ?? {}))
 const datasets = computed(() => config.value?.datasets ?? [])
@@ -61,6 +72,102 @@ function datasetsIn(key) {
 }
 function scanRowFor(caseName) {
   return (extract.scan.value?.datasets ?? []).find((d) => d.case_name === caseName)
+}
+
+/** Every channel name the group's scanned recordings have, in first-seen order. */
+function groupChannels(key) {
+  const names = []
+  for (const d of datasetsIn(key)) {
+    for (const c of scanRowFor(d.case_name)?.channels ?? []) {
+      if (!names.includes(c.name)) names.push(c.name)
+    }
+  }
+  return names
+}
+
+/**
+ * Whether a group can be read as patch clamp: some recording in it has both a
+ * voltage and a current channel. A group whose recordings report no channels
+ * (not scanned, or unreadable) is given the benefit of the doubt.
+ */
+function isClampCapable(rows) {
+  const withChannels = rows.filter((r) => r?.channels?.length)
+  if (!withChannels.length) return true
+  return withChannels.some((r) => {
+    const roles = new Set(r.channels.map((c) => c.role))
+    return roles.has('voltage') && roles.has('current')
+  })
+}
+function groupIsClamp(key) {
+  return isClampCapable(datasetsIn(key).map((d) => scanRowFor(d.case_name)))
+}
+
+/** The channels a command group measures: all but its command channel. */
+function measuredChannels(key, group) {
+  return groupChannels(key).filter((c) => c !== group.command_channel)
+}
+
+const anyClampGroup = computed(() => groups.value.some(([, g]) => g.input !== 'command'))
+
+/** One binding row per channel of the command groups: `{channel, kind}`. */
+const channelRows = computed(() => {
+  const rows = new Map()
+  for (const [key, group] of groups.value) {
+    if (group.input !== 'command') continue
+    for (const ch of groupChannels(key)) {
+      if (ch === group.command_channel) rows.set(ch, 'command')
+      else if (!rows.has(ch)) rows.set(ch, 'measured')
+    }
+  }
+  return [...rows].map(([channel, kind]) => ({ channel, kind }))
+})
+
+function channelBinding(kind, channel) {
+  const table = kind === 'command' ? 'commands' : 'measured'
+  return config.value?.model_binding?.[table]?.[channel] ?? ''
+}
+
+function setChannelBinding(kind, channel, value) {
+  const table = kind === 'command' ? 'commands' : 'measured'
+  const binding = config.value.model_binding
+  binding[table] = { ...(binding[table] ?? {}), [channel]: value || null }
+}
+
+/**
+ * Make `channel` the group's command. A channel is a command or a measurement,
+ * never both, so its binding moves to the command table (and the old command,
+ * unless another group still drives it, becomes measurable again).
+ */
+function setCommandChannel(key, group, channel) {
+  const old = group.command_channel
+  group.command_channel = channel || null
+  const binding = config.value.model_binding
+  const commands = { ...(binding.commands ?? {}) }
+  const measured = { ...(binding.measured ?? {}) }
+  if (channel) delete measured[channel]
+  const stillCommand = groups.value.some(([k, g]) => k !== key && g.input === 'command'
+    && g.command_channel === old)
+  if (old && old !== channel && !stillCommand) delete commands[old]
+  binding.commands = commands
+  binding.measured = measured
+}
+
+/** "name (role, by position)" for a dataset row. */
+function channelLabel(c) {
+  const bits = [c.role, c.role_source === 'position' ? 'by position' : ''].filter(Boolean)
+  return bits.length ? `${c.name} (${bits.join(', ')})` : c.name
+}
+
+function readPositionally(caseName) {
+  return (scanRowFor(caseName)?.channels ?? []).some((c) => c.role_source === 'position')
+}
+
+/** Read a positional file's signal columns the other way round, and rescan. */
+async function swapChannels(d) {
+  const names = (scanRowFor(d.case_name)?.channels ?? []).map((c) => c.name)
+  d.reader = { ...(d.reader ?? {}), channels: [...names].reverse() }
+  delete previews.value[d.case_name]
+  await onScan()
 }
 
 const usedCount = computed(() => datasets.value.filter((d) => d.used).length)
@@ -97,6 +204,10 @@ const canExtract = computed(
  * whole `mean_in_range_*` family -- all of which take the fractions and
  * therefore silently receive the defaults.
  */
+// `series` is the recorded sweep itself (the build's SERIES_FEATURE), not an
+// operation function, so it is offered ahead of them.
+const featureOperations = computed(() => ['series', ...(opts.value.operations ?? [])])
+
 function takesRange(operation) {
   const schema = opts.value.operation_kwargs_schema?.[operation] ?? []
   const names = schema.map((k) => k.name ?? k)
@@ -176,13 +287,29 @@ function mergeScan(existing, found) {
       condition: null, pair_id: null, notes: '',
     })
   }
+  const suggested = found.suggested_channels ?? {}
   for (const group of found.groups ?? []) {
-    if (!next.subprotocols[group.group]) {
-      next.subprotocols[group.group] = newGroup()
+    if (next.subprotocols[group.group]) continue
+    const g = newGroup()
+    const rows = (found.datasets ?? []).filter(
+      (d) => `${d.protocol}|${d.subprotocol}` === group.group)
+    if (!isClampCapable(rows)) {
+      // Not patch clamp: a general recording whose command is one named channel.
+      const names = [...new Set(rows.flatMap((r) => (r.channels ?? []).map((c) => c.name)))]
+      g.input = 'command'
+      g.command_channel = names.find((n) => suggested.commands?.[n]) ?? names[0] ?? null
     }
+    next.subprotocols[group.group] = g
   }
   if (found.suggested_binding && !existing) {
     next.model_binding = { ...next.model_binding, ...found.suggested_binding }
+  }
+  // Suggested channel bindings fill only the channels not already bound.
+  for (const table of ['commands', 'measured']) {
+    next.model_binding[table] = { ...(suggested[table] ?? {}), ...(next.model_binding[table] ?? {}) }
+  }
+  for (const g of Object.values(next.subprotocols)) {
+    if (g.input === 'command' && g.command_channel) delete next.model_binding.measured[g.command_channel]
   }
   return next
 }
@@ -198,6 +325,7 @@ function newConfig(rootPath) {
       clamp_mode_param: { qname: null, voltage_value: 1.0, current_value: 0.0 },
       voltage_command_param: null, current_command_param: null,
       measured_voltage_variable: null, measured_current_variable: null,
+      commands: {}, measured: {},
     },
     channel_map: {},
     subprotocols: {},
@@ -211,6 +339,7 @@ function newConfig(rootPath) {
 function newGroup() {
   return {
     used: false, study_role: 'calibration', input: 'current', sweep_limit: null,
+    command_channel: null,
     modulated_parameter: null, param_pre_value: 'auto', param_stim_value: 'auto',
     include_pre_stim_zerofrequency: false, emit_ground_truth_series: true,
     plot_time_window: { time_start: null, time_end: null },
@@ -259,6 +388,51 @@ function addFeature(key) {
     std: { mode: 'fraction', value: 0.1 }, weight: 1.0,
     cost_type: '', cost_kwargs: {}, plot_type: 'horizontal', name_suffix: '',
   })
+}
+
+// A recorded sweep is there to be plotted against the simulation: weight 0, as
+// the build documents, so one trace does not swamp a cost made of scalars.
+function setOperation(feature, operation) {
+  feature.operation = operation
+  feature.weight = operation === 'series' ? 0 : 1
+}
+
+function addModifier() {
+  config.value.data_modifiers = [
+    ...(config.value.data_modifiers ?? []),
+    { name: '', target: 'voltage', modifier: 'X' },
+  ]
+}
+
+function removeModifier(index) {
+  config.value.data_modifiers.splice(index, 1)
+}
+
+function setTimeWindow(group, end, value) {
+  group.plot_time_window = {
+    ...(group.plot_time_window ?? { time_start: null, time_end: null }),
+    [end]: value === '' ? null : Number(value),
+  }
+}
+
+/** Draw one recording as the current (unsaved) config would extract it. */
+async function onPreview(caseName) {
+  const shown = previews.value[caseName]
+  if (shown && !shown.loading && (shown.png || shown.error)) {
+    // A second click hides it; Refresh redraws after an edit.
+    delete previews.value[caseName]
+    return
+  }
+  await refreshPreview(caseName)
+}
+
+async function refreshPreview(caseName) {
+  previews.value[caseName] = { loading: true }
+  try {
+    previews.value[caseName] = await previewObsExtract(config.value, caseName)
+  } catch (e) {
+    previews.value[caseName] = { error: e?.response?.data?.detail || String(e) }
+  }
 }
 
 function removeFeature(key, index) {
@@ -381,6 +555,7 @@ function onBrowsed(path) {
           all a protocol can change.
         </p>
         <div class="obsx-binding">
+          <template v-if="anyClampGroup">
           <label v-for="[role, label, kind] in BINDING_ROLES" :key="role">
             <span>{{ label }}</span>
             <SearchableSelect
@@ -390,7 +565,42 @@ function onBrowsed(path) {
               @update:model-value="setBinding(role, $event)"
             />
           </label>
+          </template>
+          <label v-for="row in channelRows" :key="row.channel">
+            <span>{{ row.kind === 'command' ? 'Command' : 'Measured' }} {{ row.channel }}</span>
+            <SearchableSelect
+              :model-value="channelBinding(row.kind, row.channel)"
+              :options="row.kind === 'command' ? paramNames : allNames"
+              :data-testid="`obsx-${row.kind === 'command' ? 'cmd' : 'meas'}-${row.channel}`"
+              @update:model-value="setChannelBinding(row.kind, row.channel, $event)"
+            />
+          </label>
         </div>
+
+        <!-- Data modifiers -->
+        <h3 class="obsx-section">Data modifiers</h3>
+        <p class="obsx-hint">
+          Corrections applied to every recording before anything is measured, in
+          order. <code>target</code> is a role (voltage/current) or a channel name;
+          <code>X</code> is that channel. A 16.9 mV liquid junction potential is
+          target <code>voltage</code>, <code>X - 16.9</code>.
+        </p>
+        <div v-for="(mod, i) in config.data_modifiers ?? []" :key="i"
+             class="obsx-modifier" data-testid="obsx-modifier">
+          <input type="text" placeholder="name" class="obsx-mod-name"
+                 data-testid="obsx-modifier-name" :value="mod.name"
+                 @input="mod.name = $event.target.value" />
+          <input type="text" placeholder="target" class="obsx-mod-target"
+                 data-testid="obsx-modifier-target" :value="mod.target"
+                 @input="mod.target = $event.target.value" />
+          <input type="text" placeholder="X - 16.9" class="obsx-mod-expr"
+                 data-testid="obsx-modifier-expr" :value="mod.modifier"
+                 @input="mod.modifier = $event.target.value" />
+          <Button icon="pi pi-times" text rounded size="small" severity="danger"
+                  aria-label="remove modifier" @click="removeModifier(i)" />
+        </div>
+        <Button label="Add modifier" icon="pi pi-plus" size="small" text
+                data-testid="obsx-modifier-add" @click="addModifier" />
 
         <!-- Groups -->
         <h3 class="obsx-section">
@@ -414,9 +624,23 @@ function onBrowsed(path) {
               data-testid="obsx-group-input"
               @change="group.input = $event.target.value"
             >
-              <option value="current">current clamp</option>
-              <option value="voltage">voltage clamp</option>
+              <template v-if="groupIsClamp(key)">
+                <option value="current">current clamp</option>
+                <option value="voltage">voltage clamp</option>
+              </template>
+              <option value="command">general channels</option>
             </select>
+            <label v-if="group.input === 'command'" class="obsx-inline"
+                   title="The recorded channel the model's parameter follows">
+              command
+              <select
+                :value="group.command_channel ?? ''"
+                data-testid="obsx-group-command"
+                @change="setCommandChannel(key, group, $event.target.value)"
+              >
+                <option v-for="ch in groupChannels(key)" :key="ch" :value="ch">{{ ch }}</option>
+              </select>
+            </label>
             <select
               :value="group.study_role"
               data-testid="obsx-group-role"
@@ -434,15 +658,45 @@ function onBrowsed(path) {
           </div>
 
           <div v-show="expanded[key]" class="obsx-group-body">
+            <div class="obsx-group-settings">
+              <label title="x-axis of the previews and the report's thumbnails (absolute seconds)">
+                plot from
+                <input type="number" step="any" class="obsx-range" placeholder="start (s)"
+                       data-testid="obsx-time-start"
+                       :value="group.plot_time_window?.time_start ?? ''"
+                       @input="setTimeWindow(group, 'time_start', $event.target.value)" />
+                to
+                <input type="number" step="any" class="obsx-range" placeholder="end (s)"
+                       data-testid="obsx-time-end"
+                       :value="group.plot_time_window?.time_end ?? ''"
+                       @input="setTimeWindow(group, 'time_end', $event.target.value)" />
+              </label>
+              <label title="Also write the pre-stimulus segment as a zero-frequency point">
+                <input type="checkbox" :checked="group.include_pre_stim_zerofrequency"
+                       data-testid="obsx-group-prestim"
+                       @change="group.include_pre_stim_zerofrequency = $event.target.checked" />
+                include pre-stim zero frequency
+              </label>
+            </div>
             <!-- Features -->
             <div v-for="(feature, i) in group.features" :key="i" class="obsx-feature"
                  data-testid="obsx-feature">
               <SearchableSelect
                 :model-value="feature.operation"
-                :options="opts.operations ?? []"
+                :options="featureOperations"
                 :data-testid="'obsx-feature-op'"
-                @update:model-value="feature.operation = $event"
+                @update:model-value="setOperation(feature, $event)"
               />
+              <select
+                v-if="group.input === 'command'"
+                :value="feature.channel ?? ''"
+                title="The recorded channel this feature measures"
+                data-testid="obsx-feature-channel"
+                @change="feature.channel = $event.target.value || null"
+              >
+                <option value="">(only measured channel)</option>
+                <option v-for="ch in measuredChannels(key, group)" :key="ch" :value="ch">{{ ch }}</option>
+              </select>
               <template v-if="takesRange(feature.operation)">
                 <input
                   type="number" step="any" placeholder="start (s)"
@@ -487,8 +741,8 @@ function onBrowsed(path) {
                     data-testid="obsx-feature-add" @click="addFeature(key)" />
 
             <!-- Datasets in this group -->
-            <div v-for="d in datasetsIn(key)" :key="d.case_name" class="obsx-row"
-                 data-testid="obsx-dataset-row">
+            <template v-for="d in datasetsIn(key)" :key="d.case_name">
+            <div class="obsx-row" data-testid="obsx-dataset-row">
               <input
                 type="checkbox" :checked="d.used"
                 data-testid="obsx-dataset-used"
@@ -499,13 +753,54 @@ function onBrowsed(path) {
               <span class="obsx-meta">
                 {{ scanRowFor(d.case_name)?.sweep_count ?? '?' }} sweeps
               </span>
+              <span v-if="scanRowFor(d.case_name)?.channels?.length" class="obsx-meta"
+                    data-testid="obsx-dataset-channels">
+                {{ scanRowFor(d.case_name).channels.map(channelLabel).join(', ') }}
+              </span>
+              <template v-if="readPositionally(d.case_name)">
+                <span class="obsx-warn" data-testid="obsx-dataset-positional"
+                      title="The file has no column names; the channels were read by position">
+                  by position
+                </span>
+                <Button label="Swap" size="small" text data-testid="obsx-dataset-swap"
+                        @click="swapChannels(d)" />
+              </template>
               <span
                 v-if="scanRowFor(d.case_name) && !scanRowFor(d.case_name).readable"
                 class="obsx-bad"
                 data-testid="obsx-dataset-error"
                 :title="scanRowFor(d.case_name).error"
               >unreadable</span>
+              <Button label="Preview" size="small" text data-testid="obsx-preview"
+                      :disabled="!scanRowFor(d.case_name)?.readable"
+                      @click="onPreview(d.case_name)" />
             </div>
+              <div v-if="previews[d.case_name]" class="obsx-preview"
+                   data-testid="obsx-preview-panel">
+                <span v-if="previews[d.case_name].loading" class="late-loader">Drawing…</span>
+                <Message v-else-if="previews[d.case_name].error" severity="error"
+                         :closable="false">{{ previews[d.case_name].error }}</Message>
+                <template v-else>
+                  <img v-if="previews[d.case_name].png" data-testid="obsx-preview-img"
+                       :src="`data:image/png;base64,${previews[d.case_name].png}`"
+                       :alt="`preview of ${d.case_name}`" />
+                  <div class="obsx-preview-info">
+                    <span v-if="previews[d.case_name].window">
+                      stimulus window
+                      {{ previews[d.case_name].window.detected
+                        ? `${previews[d.case_name].window.t_start.toFixed(4)}–${previews[d.case_name].window.t_stop.toFixed(4)} s`
+                        : 'not detected: ranges are fractions of the whole sweep' }}
+                    </span>
+                    <span v-for="r in previews[d.case_name].ranges" :key="`${r.operation}${r.start_s}`">
+                      {{ r.operation }} {{ r.start_s.toFixed(4) }}–{{ r.end_s.toFixed(4) }} s
+                    </span>
+                    <span v-for="n in previews[d.case_name].notes" :key="n">{{ n }}</span>
+                    <Button label="Refresh" size="small" text data-testid="obsx-preview-refresh"
+                            @click="refreshPreview(d.case_name)" />
+                  </div>
+                </template>
+              </div>
+            </template>
           </div>
         </div>
       </template>
@@ -620,11 +915,38 @@ function onBrowsed(path) {
   gap: 0.3rem;
 }
 .obsx-feature,
+.obsx-modifier,
+.obsx-group-settings,
 .obsx-row {
   display: flex;
   gap: 0.35rem;
   align-items: center;
   font-size: 0.85rem;
+}
+.obsx-group-settings {
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+.obsx-mod-expr {
+  flex: 1;
+}
+.obsx-preview {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  padding: 0.3rem 0 0.6rem 1.5rem;
+}
+.obsx-preview img {
+  width: 480px;
+  max-width: 60%;
+  background: #fff;
+  border-radius: 3px;
+}
+.obsx-preview-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.75rem;
 }
 .obsx-name {
   flex: 1;
@@ -645,6 +967,16 @@ function onBrowsed(path) {
 .obsx-bad {
   color: var(--p-red-400, #f87171);
   font-size: 0.75rem;
+}
+.obsx-warn {
+  color: var(--p-amber-400, #fbbf24);
+  font-size: 0.75rem;
+}
+.obsx-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.8rem;
 }
 .obsx-range,
 .obsx-kwarg,

@@ -106,6 +106,12 @@ describe('EmulatorPanel', () => {
     expect(wrapper.find('[data-testid="emu-none"]').exists()).toBe(true)
   })
 
+  it('shows a small RMSE in scientific notation, not as 0.000', () => {
+    const wrapper = mountPanel({
+      metadata: METADATA, features: [{ label: 'x', r2: 1, rmse: 2.1e-7 }] })
+    expect(wrapper.find('[data-testid="emu-summary"]').text()).toContain('2.1e-7')
+  })
+
   it('shows the held-out R2 per feature once one is trained', () => {
     const wrapper = mountPanel({
       metadata: METADATA,
@@ -144,7 +150,8 @@ describe('EmulatorPanel', () => {
     const settings = wrapper.emitted('run')?.[0]?.[0]
     expect(settings.num_train_samples).toBe(128)
     expect(settings.sample_type).toBe('sobol')
-    expect(settings.num_cores).toBe(1)
+    // blank: the top bar's cores
+    expect(settings.num_cores).toBe(null)
   })
 
   it('says so plainly when circulatory_autogen has no emulator support', () => {

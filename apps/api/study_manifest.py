@@ -288,27 +288,46 @@ def is_manifest_name(name: str) -> bool:
     return base == MANIFEST_NAME or base.endswith(MANIFEST_SUFFIX)
 
 
+def _folder_holding(raw: dict, working_dir: str | None) -> str | None:
+    """``working_dir`` when it holds the manifest ``raw``: the same contents, or the same
+    ``study_name``, in a manifest directly in it or in its study workflows' run folders."""
+    if not working_dir:
+        return None
+    for file in {*candidates(working_dir), find_study(working_dir)} - {None}:
+        try:
+            with open(file, encoding="utf-8-sig") as handle:
+                held = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if held == raw or (isinstance(held, dict) and raw.get("study_name")
+                           and held.get("study_name") == raw["study_name"]):
+            return os.path.abspath(working_dir)
+    return None
+
+
 def study_location(raw, location: str | None = None,
-                   where: str = "the study manifest") -> dict:
+                   where: str = "the study manifest",
+                   working_dir: str | None = None) -> dict:
     """Which working dir a manifest opens: ``{"dir", "study_name", "file_prefix"}``.
 
     ``location`` is where the manifest is on disk, when that is known (a desktop drop, a
     picked file, a ``cuflynx://open?study=`` link); the study is then the directory
     holding it, or the working dir whose study workflow run that directory is
     (:func:`study_root`). A manifest with no location (a browser drop carries only its contents)
-    opens the ``study_dir`` it records. Raises :class:`ManifestError` when the manifest
+    opens the ``study_dir`` it records, or with none the current ``working_dir`` when that
+    holds it (:func:`_folder_holding`). Raises :class:`ManifestError` when the manifest
     cannot be believed or names no directory on this machine.
     """
     check(raw, where)
     if location and os.path.isfile(location):
         directory = study_root(os.path.dirname(os.path.abspath(location)))
     else:
-        directory = raw.get("study_dir")
+        directory = raw.get("study_dir") or _folder_holding(raw, working_dir)
         if not directory:
             raise ManifestError(
                 "This study manifest records only paths relative to its own folder, and a "
                 "file dropped from the browser does not say where that folder is. Set the "
-                "working dir to the folder holding it instead, or drop the folder.")
+                "working dir to the folder holding it and drop it again, or drop the folder.")
         if not os.path.isdir(directory):
             raise ManifestError(
                 f"The study this manifest describes is not on this machine: "

@@ -125,6 +125,55 @@ def test_an_omex_lands_in_inputs_with_its_parts(client, tmp_path):
     assert _stored(work, "params_for_id", "lv_params_for_id.json").is_file()
 
 
+def _phlynx_omex():
+    """An LV study as PhLynx exports it: the model and PhLynx's ``flow.json``."""
+    import io
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("lv.cellml", LV_MODEL_PATH.read_bytes())
+        zf.writestr("lv_obs_data.json", LV_OBS_DATA_PATH.read_bytes())
+        zf.writestr("flow.json", '{"nodes": [], "edges": []}')
+    return buf.getvalue()
+
+
+def _sent_members(client, model_id):
+    """The members of the archive a send to PhLynx builds for ``model_id``."""
+    import base64
+    import io
+
+    resp = client.post("/api/phlynx/send", json={"model_id": model_id, "source": "as_imported"})
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(resp.json()["base64"]))) as zf:
+        return {name: zf.read(name) for name in zf.namelist()}
+
+
+def test_a_study_reopened_from_its_working_dir_sends_phlynx_state_back(client, tmp_path):
+    work = tmp_path / "W"
+    resp = client.post("/api/omex/upload", params={"working_dir": str(work)},
+                       files={"file": ("study.omex", _phlynx_omex(), "application/zip")})
+    assert resp.status_code == 200, resp.text
+
+    study = client.post("/api/working-dir/study", json={"dir": str(work), "file_prefix": "lv"})
+    assert study.status_code == 200, study.text
+    sent = _sent_members(client, study.json()["model_id"])
+    assert sent["flow.json"] == b'{"nodes": [], "edges": []}'
+
+
+def test_a_model_stored_after_the_omex_reopens_without_its_stale_state(client, tmp_path):
+    work = tmp_path / "W"
+    client.post("/api/omex/upload", params={"working_dir": str(work)},
+                files={"file": ("study.omex", _phlynx_omex(), "application/zip")})
+    edited = LV_MODEL_PATH.read_bytes().replace(b"</model>", b"<!-- edited --></model>")
+    resp = client.post("/api/models/upload", params={"working_dir": str(work)},
+                       files={"file": ("lv.cellml", edited, "application/xml")})
+    assert resp.status_code == 200, resp.text
+
+    study = client.post("/api/working-dir/study", json={"dir": str(work), "file_prefix": "lv"})
+    assert study.status_code == 200, study.text
+    assert "flow.json" not in _sent_members(client, study.json()["model_id"])
+
+
 def test_a_user_inputs_yaml_is_kept_not_only_its_solver_settings(client, tmp_path):
     work = tmp_path / "W"
     resp = client.post("/api/user_inputs/upload", params={"working_dir": str(work)},
@@ -670,3 +719,37 @@ def test_outputs_the_manifest_records_outside_the_working_dir_are_warned_about(
     assert resp.status_code == 200, resp.text
     [warning] = resp.json()["warnings"]
     assert "/data/elsewhere/sobol" in warning and "outside its working dir" in warning
+
+
+def test_undated_name_drops_every_date_suffix():
+    assert working_dir.undated_name("katp_obs_data_261217_261221.json") == "katp_obs_data.json"
+    assert working_dir.undated_name("katp_obs_data.json") == "katp_obs_data.json"
+    assert working_dir.undated_name("run_2026.json") == "run_2026.json"
+    assert working_dir.undated_name("261217.json") == "261217.json"
+
+
+def test_a_save_in_a_one_copy_working_dir_overwrites_one_undated_file(client, tmp_path):
+    """#605: keeping one copy per input, the editors' date suffixes are dropped, so saving
+    again (another day's suffix stacked on) overwrites the same file."""
+    try:
+        working_dir._ca("keep_one_copy")
+    except working_dir.WorkingDirUnavailable:
+        pytest.skip("this libcuflynx has no keep_one_copy (physiomelinks/circulatory_autogen#896)")
+    work = tmp_path / "W"
+    work.mkdir()
+    assert client.post("/api/working-dir/one-copy",
+                       json={"dir": str(work), "on": True}).json()["on"]
+    model_id = _study(client, work)
+    obs = json.loads(LV_OBS_DATA_PATH.read_text())
+
+    first = Path(_save_obs(client, model_id, work, obs))
+    assert first.name == "LV_obs.json" and not STAMP.match(first.parent.name)
+    obs["data_items"][0]["value"] = 123.0
+    resp = client.post("/api/obs_data/upload",
+                       params={"working_dir": str(work), "filename": "LV_obs_261031_261221.json"},
+                       json={"model_id": model_id, "obs_data": obs})
+    assert resp.status_code == 200, resp.text
+    assert Path(resp.json()["saved_path"]) == first
+    assert json.loads(first.read_text())["data_items"][0]["value"] == 123.0
+    names = [p.name for p in (work / "inputs" / "obs_data").rglob("*")]
+    assert not [n for n in names if STAMP.match(n) or re.search(r"_\d{6}\.json$", n)], names

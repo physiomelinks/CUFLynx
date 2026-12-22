@@ -70,6 +70,34 @@ def test_flattened_metadata_matches_the_reference_flat_model(requires_simulation
     assert sorted(flat_meta.params) == sorted(ref_meta.params)
 
 
+def test_flatten_clears_the_ids_two_imported_files_share(requires_simulation, tmp_path):
+    """#635: modules annotated alike (PhLynx gives each file's variables b4da55, b4da56, …)
+    flatten to one model that Myokit can read, with no duplicated id."""
+    module = """<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.cellml.org/cellml/2.0#" name="{name}_modules">
+  <component name="{name}">
+    <variable name="x" units="dimensionless" initial_value="1" interface="public" id="b4da55"/>
+  </component>
+</model>
+"""
+    main = """<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.cellml.org/cellml/2.0#" xmlns:xlink="http://www.w3.org/1999/xlink" name="main">
+  <import xlink:href="a.cellml"><component component_ref="a" name="a"/></import>
+  <import xlink:href="b.cellml"><component component_ref="b" name="b"/></import>
+</model>
+"""
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.cellml").write_text(module.format(name=name))
+    (tmp_path / "main.cellml").write_text(main)
+    flat = cf.flatten_cellml(str(tmp_path / "main.cellml"))
+    assert 'id="' not in flat
+    from myokit.formats.cellml import CellMLImporter
+
+    flat_path = tmp_path / "flat.cellml"
+    flat_path.write_text(flat)
+    assert CellMLImporter().model(str(flat_path)).has_variable("a.x")
+
+
 def test_flatten_reports_missing_sister_files(requires_simulation):
     """Uploading the main model without its sisters is a clear error, not a crash
     or a silently-broken model."""
@@ -102,10 +130,17 @@ def test_upload_unflattened_bundle_flattens_and_registers(client, requires_simul
     assert "cellml/2.0" in saved and "xlink:href" not in saved
 
 
-def test_upload_bundle_missing_sisters_returns_422(client, requires_simulation):
+def test_upload_lone_importing_file_names_its_missing_sisters(client):
+    """A main model picked without its sisters is refused with the files it imports
+    named, so the user knows what else to pick (#214)."""
     resp = upload_bundle(client, [MAIN])  # main only, no sisters
     assert resp.status_code == 422
-    assert "import" in resp.json()["detail"].lower()
+    detail = resp.json()["detail"]
+    sisters = ["3compartment_modules.cellml", "3compartment_parameters.cellml",
+               "3compartment_units.cellml"]
+    assert detail["missing_imports"] == sisters
+    assert all(s in detail["message"] for s in sisters)
+    assert "folder" in detail["message"]
 
 
 def test_upload_single_flat_file_still_saved_as_is(client):

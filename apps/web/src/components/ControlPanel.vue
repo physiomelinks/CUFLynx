@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import Slider from 'primevue/slider'
 import Button from 'primevue/button'
+import Checkbox from 'primevue/checkbox'
 import { SLIDER_STEPS, valueToSlider, sliderToValue, positionFor } from '../stores/useSliders'
 import { renderMath } from '../lib/math'
 
@@ -15,6 +16,13 @@ const props = defineProps({
   hasUqMedian: { type: Boolean, default: false },
   // Saved runs available to overlay (#126): [{prefix, shown, color, params}].
   savedRuns: { type: Array, default: () => [] },
+  // Whether a trained emulator is loaded: only then is the Emulator only switch shown (#361).
+  emulatorAvailable: { type: Boolean, default: false },
+  // Emulator only (#361): slider moves redraw the emulator's features and skip the full model.
+  emulatorOnly: { type: Boolean, default: false },
+  // A workflow step's study on its way: the sliders cleared for it keep their place (shown
+  // dimmed, not live) until its own arrive, so the panel does not jump.
+  holding: { type: Boolean, default: false },
 })
 const emit = defineEmits([
   'update',
@@ -25,9 +33,17 @@ const emit = defineEmits([
   'save-current',
   'reset-saved',
   'toggle-saved',
+  'update:emulatorOnly',
+  'run-full',
 ])
 
-const entries = computed(() => Object.values(props.sliders))
+let kept = []
+const entries = computed(() => {
+  const live = Object.values(props.sliders)
+  if (props.holding && !live.length) return kept
+  kept = live
+  return live
+})
 
 // Only the ticked runs mark the sliders — an untickable list of every saved run
 // would bury the handle.
@@ -80,10 +96,13 @@ function groupTitle(s) {
   const members = s.qnames?.length ? s.qnames : [s.qname]
   if (s.kind === 'modifier') {
     const lines = members.map((q) => {
-      const b = s.baselines?.[q]
-      return b == null ? `${q} (no model default)` : `${q} = θ × ${b}`
+      const ab = s.affine?.[q]
+      if (!ab) return `${q} (not set by this slider)`
+      return ab[1] ? `${q} = θ × ${ab[0]} ${ab[1] < 0 ? '−' : '+'} ${Math.abs(ab[1])}` : `${q} = θ × ${ab[0]}`
     })
-    return `θ multiplies each target's model default:\n${lines.join('\n')}`
+    return (s.operation ?? 'scale') === 'scale'
+      ? `θ multiplies each target's model default:\n${lines.join('\n')}`
+      : `${s.operation} sets each target from θ:\n${lines.join('\n')}`
   }
   if (members.length === 1) return members[0]
   return `One parameter in ${members.length} components:\n${members.join('\n')}`
@@ -91,7 +110,7 @@ function groupTitle(s) {
 </script>
 
 <template>
-  <section class="control-panel" data-testid="control-panel">
+  <section class="control-panel" :class="{ holding }" data-testid="control-panel">
     <header class="panel-header">
       <h2>Parameters</h2>
     </header>
@@ -198,6 +217,34 @@ function groupTitle(s) {
       <div class="range-hint">[{{ s.min }}, {{ s.max }}]</div>
     </div>
 
+    <!-- Emulator only (#361): between the parameters and their commands, while an emulator is trained. -->
+    <div v-if="emulatorAvailable" class="emulator-only" data-testid="emulator-only-row">
+      <label class="emulator-only-switch">
+        <Checkbox
+          :model-value="emulatorOnly"
+          :binary="true"
+          input-id="emulator-only"
+          data-testid="emulator-only"
+          @update:model-value="(v) => emit('update:emulatorOnly', v)"
+        />
+        <span title="Moving a slider redraws the trained emulator's features and does not run the model">Emulator only</span>
+      </label>
+      <template v-if="emulatorOnly">
+        <Button
+          label="Run full model"
+          icon="pi pi-play"
+          size="small"
+          outlined
+          data-testid="run-full-model"
+          title="Run the model once at the current parameter values"
+          @click="emit('run-full')"
+        />
+        <p class="emulator-only-hint" data-testid="emulator-only-hint">
+          The sliders move the emulator's features; the traces are from the last full run.
+        </p>
+      </template>
+    </div>
+
     <!-- Commands below the parameters, two per row (issue #106). -->
     <div class="param-commands" data-testid="param-commands">
       <Button
@@ -302,12 +349,38 @@ function groupTitle(s) {
   justify-content: space-between;
   gap: 0.5rem;
 }
+.emulator-only {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  margin-top: 0.25rem;
+}
+.emulator-only-switch {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.emulator-only-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.72rem;
+  opacity: 0.75;
+}
 /* Two commands per row, below the parameter list (issue #106). */
 .param-commands {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0.4rem;
   margin-top: 0.25rem;
+}
+.holding .slider-row {
+  opacity: 0.45;
+  transition: opacity 0s 0.2s;
+  pointer-events: none;
 }
 .slider-row {
   border: 1px solid var(--p-content-border-color, #333);
@@ -360,7 +433,7 @@ function groupTitle(s) {
 .slider-track {
   position: relative;
   flex: 1 1 auto;
-  min-width: 8rem;
+  min-width: 4rem;
 }
 /* The PrimeVue Slider has no intrinsic width; let it fill the row so it sits
    beside the value input instead of collapsing into a single point. */
@@ -424,9 +497,11 @@ function groupTitle(s) {
   letter-spacing: 0.04em;
   opacity: 0.55;
 }
+/* Shrinks in a narrow panel (#582), down to what still shows a value. */
 .value-input {
-  flex: 0 0 5.5rem;
+  flex: 0 1 5.5rem;
   width: 5.5rem;
+  min-width: 4rem;
 }
 .range-hint {
   font-size: 0.75rem;

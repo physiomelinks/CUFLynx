@@ -36,11 +36,13 @@ import uuid
 import zipfile
 from collections import OrderedDict
 from pathlib import Path
+from typing import Literal
 
 import yaml
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -55,6 +57,7 @@ from cellml_flatten import (
     CellMLFlattenError,
     flatten_bundle,
     has_imports,
+    imported_hrefs,
     pick_main_cellml,
 )
 from cellml_meta import CellMLModel, CellMLParseError, parse_cellml
@@ -137,6 +140,7 @@ from user_funcs import (
 from sensitivity import param_reduction as param_reduction_jobs
 from sensitivity import sensitivity
 import workflow_manager
+import workflow_origin
 import symbol_mapping
 import working_dir
 import unit_options
@@ -148,19 +152,21 @@ from uq import uq
 
 app = FastAPI(title="CUFLynx API", version=__version__)
 
-#: Origins allowed to reach the API from a *page* rather than from the app's own
-#: frontend. The first two are the Vite dev server; the rest are PhLynx, which
-#: hands a study to a running CUFLynx by posting it to the inbox (#287).
-#:
-#: An explicit list, never ``*``: this is the only door into an API that is
-#: otherwise trusted because nothing off-machine can reach it, and widening it is
-#: meant to be one reviewable line.
-ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "https://www.phlynx.com",
-    "https://phlynx.com",
-]
+#: The Vite dev server's page, which is CUFLynx's own.
+DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+#: Origins whose pages may read the API's answers: the dev server, and PhLynx, which finds a
+#: running CUFLynx and hands it a study through the inbox (#287). An explicit list, never ``*``.
+ALLOWED_ORIGINS = [*DEV_ORIGINS, "https://www.phlynx.com", "https://phlynx.com"]
+
+#: All that a page other than CUFLynx's own may ask for, whatever its origin: whether CUFLynx
+#: is running, and a delivery, which then waits for the user's answer in CUFLynx's dialog.
+#: A new route for PhLynx is added here, one reviewed line each.
+OTHER_PAGES_MAY = {("GET", "/api/health"), ("POST", "/api/inbox")}
+
+#: The names CUFLynx answers to. A site whose own name points at 127.0.0.1 (DNS rebinding)
+#: looks like CUFLynx's own page in every other way.
+HOSTS = ["localhost", "127.0.0.1"]
 
 # ``working_dir`` on the wire, ``/api/working-dir/*`` routes, and the names they replace.
 app.add_middleware(WorkingDirAliases)
@@ -205,6 +211,33 @@ async def _allow_private_network(request: Request, call_next):
     ):
         response.headers["Access-Control-Allow-Private-Network"] = "true"
     return response
+
+
+def _from_other_page(request: Request) -> bool:
+    """Whether a web page other than CUFLynx's own sent this request. A request with neither
+    header is not from a page (a script, curl, the desktop shell)."""
+    origin = request.headers.get("origin")
+    if origin is not None:
+        return origin not in (*DEV_ORIGINS, f"{request.url.scheme}://{request.headers.get('host')}")
+    # a page's plain GET (an image, a script tag, a no-cors fetch) carries no Origin
+    return request.headers.get("sec-fetch-site", "none") not in ("same-origin", "none")
+
+
+@app.middleware("http")
+async def _refuse_other_pages(request: Request, call_next):
+    """Refuse other pages every API route but ``OTHER_PAGES_MAY``. CORS only stops them reading
+    an answer: the request itself would still be carried out."""
+    path, method = request.scope["path"], request.method
+    if method == "OPTIONS":  # a preflight is answered as the request it asks about
+        method = request.headers.get("access-control-request-method", method)
+    if (path.startswith("/api/") and (method, path) not in OTHER_PAGES_MAY
+            and _from_other_page(request)):
+        return JSONResponse(status_code=403, content={
+            "detail": "only CUFLynx's own page may use this route"})
+    return await call_next(request)
+
+
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
 
 UPLOAD_DIR = Path(tempfile.gettempdir()) / "cuflynx_uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -288,8 +321,10 @@ class _ModelRecord:
         #: Its best fit is the previous best fit until this session calibrates.
         self.opened_calibration: dict | None = None
         # the study workflow's own target, when the study is one of its steps opened as the
-        # study (/api/workflow/view): what runs from it name as their model
+        # study (/api/workflow/view): what runs from it name as their model -- its CellML or
+        # external model file, or (study_model) a module array target, paths made absolute
         self.study_target: str | None = None
+        self.study_model: dict | None = None
         #: A workflow tab's user func files, the ones its workflow names
         #: (:meth:`WorkflowManager.func_paths`); None for a study, whose funcs are its
         #: working dir's. Read through :func:`_funcs_source`.
@@ -641,6 +676,9 @@ class ConfigRequest(BaseModel):
     # sampling, MCMC) reproducible. Default is no seed (non-deterministic).
     #   omitted (None) -> leave unchanged   |   "" -> clear (no seed)   |   int -> use it
     seed: int | str | None = None
+    # Cores (MPI ranks) analysis runs and workflow runs use unless a panel overrides it.
+    #   omitted (None) -> leave unchanged   |   int >= 1 -> use it
+    num_cores: int | None = None
     # Module libraries a calibration workflow's library modules are looked up in
     # (physiome-modules and the like).
     #   omitted (None) -> leave unchanged   |   [] -> none
@@ -652,6 +690,9 @@ class ConfigRequest(BaseModel):
 # every calibration / sensitivity / UQ run config so CA's random processes repeat.
 _analysis_seed: int | None = None
 
+#: Cores (MPI ranks) runs use unless a panel overrides it (the top bar's Cores).
+_num_cores: int = 1
+
 #: Where the "Edit" button sends a study. Blank means the production PhLynx that
 #: `lib/examples.js` defaults to. A developer setting: the two halves of this
 #: exchange live in separate repos, phlynx.com serves PhLynx's `main`, and a
@@ -662,6 +703,11 @@ _phlynx_url: str = ""
 
 # Module libraries a calibration workflow finds its library modules in (Settings).
 _module_library_dirs: list[str] = []
+
+
+def _run_cores(settings: dict) -> int:
+    """The cores (mpiexec -n N) a run uses: its panel's override, else the global Cores."""
+    return int(settings.get("num_cores") or _num_cores)
 
 
 def _parse_seed(value) -> int | None:
@@ -758,6 +804,11 @@ def _restore_persisted_settings() -> None:
         global _analysis_seed
         _analysis_seed = seed
 
+    num_cores = saved.get("num_cores")
+    if isinstance(num_cores, int) and not isinstance(num_cores, bool) and num_cores >= 1:
+        global _num_cores
+        _num_cores = num_cores
+
     phlynx_url = (saved.get("phlynx_url") or "").strip().rstrip("/")
     if phlynx_url.startswith(("http://", "https://")):
         global _phlynx_url
@@ -804,6 +855,8 @@ def _config_payload(output_dir: str = "") -> dict:
         "python_default": default_python() or "",
         # Global random seed for analysis runs (null = none / non-deterministic).
         "seed": _analysis_seed,
+        # Cores runs use unless a panel overrides it.
+        "num_cores": _num_cores,
         # Where "Edit" sends a study; blank = the production PhLynx.
         "phlynx_url": _phlynx_url,
         # Where calibration workflows find their library modules.
@@ -882,6 +935,51 @@ def get_config(output_dir: str = "") -> dict:
     return _config_payload(output_dir)
 
 
+def _check_config_request(req: ConfigRequest) -> None:
+    """Raise the 422 ``set_config`` would, for everything it can check without CA.
+
+    The solver checks depend on the CA and interpreter the request may be choosing,
+    so they stay where they are; these do not, and are checked before anything is set.
+    """
+    if req.ca_dir is not None:
+        d = req.ca_dir.strip()
+        if d and not os.path.isdir(d):
+            raise HTTPException(status_code=422, detail=f"not a directory: {d}")
+    if req.python_path is not None:
+        python_path = req.python_path.strip()
+        if python_path and not (os.path.isfile(python_path) and os.access(python_path, os.X_OK)):
+            raise HTTPException(
+                status_code=422,
+                detail=f"python interpreter not found or not executable: {python_path}",
+            )
+    if req.seed is not None:
+        try:
+            _parse_seed(req.seed)
+        except ValueError:
+            raise HTTPException(
+                status_code=422, detail=f"seed must be an integer, got {req.seed!r}"
+            ) from None
+    if req.num_cores is not None and req.num_cores < 1:
+        raise HTTPException(status_code=422, detail=f"num_cores must be 1 or more, got {req.num_cores}")
+    # Where "Edit" sends a study: only http(s). The value becomes the `href` of an
+    # anchor the app renders in its own page (#340), and `href="javascript:..."`
+    # executes on click, so accepting one would turn a settings field into script
+    # execution. Keep this check.
+    if req.phlynx_url is not None:
+        candidate = req.phlynx_url.strip().rstrip("/")
+        if candidate and not candidate.startswith(("http://", "https://")):
+            raise HTTPException(
+                status_code=422,
+                detail=f"phlynx_url must start with http:// or https://, got {req.phlynx_url!r}",
+            )
+    if req.module_library_dirs is not None:
+        missing = [d.strip() for d in req.module_library_dirs
+                   if d and d.strip() and not os.path.isdir(d.strip())]
+        if missing:
+            raise HTTPException(status_code=422,
+                                detail=f"module library is not a directory: {missing[0]}")
+
+
 @app.post("/api/config")
 def set_config(req: ConfigRequest) -> dict:
     """Point the backend at a circulatory_autogen directory at runtime.
@@ -891,37 +989,36 @@ def set_config(req: ConfigRequest) -> dict:
     CA modules after the first simulation, switching mid-session fully re-points
     the live-plot engine only after a restart.
     """
+    # Refuse a bad request before anything changes (#583): a refused request that
+    # had already swapped the CA dir left the server running a mix of two CAs.
+    _check_config_request(req)
+
     # None => not mentioned in this request, so leave the CA dir alone (see
     # ConfigRequest). Only an explicit "" resets it to the default.
+    ca_changed = False
     if req.ca_dir is not None:
         d = req.ca_dir.strip()
-        if d:
-            if not os.path.isdir(d):
-                raise HTTPException(status_code=422, detail=f"not a directory: {d}")
-            os.environ["CIRCULATORY_AUTOGEN_SRC"] = _ca_src_from_dir(d)
+        new_src = _ca_src_from_dir(d) if d else ""
+        # The same directory again changes nothing: forgetting CA under requests
+        # that are importing it is what mixes two checkouts, so only a real switch does.
+        ca_changed = new_src != os.environ.get("CIRCULATORY_AUTOGEN_SRC", "")
+        if new_src:
+            os.environ["CIRCULATORY_AUTOGEN_SRC"] = new_src
         else:
             os.environ.pop("CIRCULATORY_AUTOGEN_SRC", None)
-        # The new directory may use the other module layout (flat vs libcuflynx.,
-        # CA #437), and reset_solver_options() below re-introspects CA before
-        # engine.reset() gets to it.
-        ca_imports.reset_cache()
+        if ca_changed:
+            # The new directory may use the other module layout (flat vs libcuflynx.,
+            # CA #437), and reset_solver_options() below re-introspects CA before
+            # engine.reset() gets to it. Its path goes in before the old modules go.
+            ca_imports.reset_cache(repoint=True)
 
 
     # Interpreter for analysis runs. Shared by all three job managers.
     #   None  -> not in this request, leave unchanged
     #   ""    -> reset to the default (bundled when packaged, serving when source)
-    #   path  -> validate + use that external interpreter
+    #   path  -> use that external interpreter (checked by _check_config_request)
     if req.python_path is not None:
-        python_path = req.python_path.strip()
-        if python_path:
-            if not (os.path.isfile(python_path) and os.access(python_path, os.X_OK)):
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"python interpreter not found or not executable: {python_path}",
-                )
-            _set_analysis_python(python_path)
-        else:
-            _set_analysis_python(default_python())
+        _set_analysis_python(req.python_path.strip() or default_python())
 
     # Solver selection is validated *after* the interpreter, because which model
     # formats exist depends on it: aadc_python is only offered when AADC can be
@@ -971,45 +1068,29 @@ def set_config(req: ConfigRequest) -> dict:
     #   ""    -> clear (no seed, non-deterministic)
     #   int   -> use that seed
     if req.seed is not None:
-        try:
-            seed = _parse_seed(req.seed)
-        except ValueError:
-            raise HTTPException(
-                status_code=422, detail=f"seed must be an integer, got {req.seed!r}"
-            ) from None
         global _analysis_seed
-        _analysis_seed = seed
+        _analysis_seed = _parse_seed(req.seed)
 
-    # Where "Edit" sends a study. Only http(s), and only a bare origin-ish URL.
-    # This value becomes the `href` of an anchor the app renders in its own page
-    # (#340 moved it there from `window.open`), and `href="javascript:..."`
-    # executes on click -- so accepting one here would turn a settings field into
-    # script execution. The reason is if anything stronger than it was; keep the
-    # check exactly as it stands.
+    if req.num_cores is not None:
+        global _num_cores
+        _num_cores = req.num_cores
+
+    # Where "Edit" sends a study (http(s) only, checked by _check_config_request).
     if req.phlynx_url is not None:
-        candidate = req.phlynx_url.strip().rstrip("/")
-        if candidate and not candidate.startswith(("http://", "https://")):
-            raise HTTPException(
-                status_code=422,
-                detail=f"phlynx_url must start with http:// or https://, got {req.phlynx_url!r}",
-            )
         global _phlynx_url
-        _phlynx_url = candidate
+        _phlynx_url = req.phlynx_url.strip().rstrip("/")
 
     if req.module_library_dirs is not None:
-        dirs = [d.strip() for d in req.module_library_dirs if d and d.strip()]
-        missing = [d for d in dirs if not os.path.isdir(d)]
-        if missing:
-            raise HTTPException(status_code=422,
-                                detail=f"module library is not a directory: {missing[0]}")
         global _module_library_dirs
-        _module_library_dirs = dirs
+        _module_library_dirs = [d.strip() for d in req.module_library_dirs if d and d.strip()]
 
     os.environ["CUFLYNX_MODEL_TYPE"] = engine.model_type
     os.environ["CUFLYNX_SOLVER"] = engine.solver
     os.environ["CUFLYNX_SOLVER_INFO"] = json.dumps(engine.solver_info)
 
-    engine.reset()  # drop cached compiled helpers so the next sim uses the new CA
+    # drop cached compiled helpers so the next sim uses the new settings; CA itself
+    # was forgotten above, and only when it changed
+    engine.reset(forget_ca=False)
     reset_codegen()  # regenerate python/casadi models against the new CA / format
     reset_obs_options()  # obs_data operation/cost options come from the new CA too
 
@@ -1271,6 +1352,58 @@ def fs_list(
         "parent": None if parent == str(base) else parent,
         "entries": entries,
     }
+
+
+#: What ``GET /api/fs/model`` serves: the CellML box's own formats and a study manifest.
+_MODEL_PICK_SUFFIXES = (
+    ".cellml", ".xml", ".mmt", ".model", ".py", ".omex", ".zip", "cuflynx_study.json",
+)
+
+
+@app.get("/api/fs/model")
+def fs_model(path: str = Query(...)) -> Response:
+    """The bytes of a model file picked in the in-app browser, or a folder as a zip.
+
+    The client loads them as it loads a dropped file, so a picked model and a dropped
+    one cannot differ. A folder's hidden files are left out, and one over the archive
+    limit is refused before anything is read. Localhost tool, as ``fs_list`` is.
+    """
+    target = Path(path).expanduser()
+    if not target.is_absolute():
+        raise HTTPException(status_code=422, detail="path must be absolute")
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"no such file or folder: {target}")
+    try:
+        if not target.is_dir():
+            if not target.name.lower().endswith(_MODEL_PICK_SUFFIXES):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f'Expected a .cellml, .mmt, .model, .py, .omex or .zip file, got "{target.name}"',
+                )
+            return Response(target.read_bytes(), media_type="application/octet-stream")
+        found: list[Path] = []
+        size = 0
+        for root, dirs, names in os.walk(target):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in names:
+                file = Path(root) / name
+                if name.startswith(".") or not file.is_file():
+                    continue
+                size += file.stat().st_size
+                if size > omex_import.MAX_UNCOMPRESSED_BYTES:
+                    limit = omex_import.MAX_UNCOMPRESSED_BYTES // (1024 * 1024)
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"{target} holds more than {limit} MB. Pick the model file, "
+                               "or a folder with only the model's files.",
+                    )
+                found.append(file)
+        if not found:
+            raise HTTPException(status_code=422, detail=f"{target} has no files in it")
+        files = {f.relative_to(target).as_posix(): f.read_bytes() for f in found}
+    except OSError as exc:
+        raise _fs_error(exc, "read", target, user_dir=True) from exc
+    return Response(omex_import.bundle_zip(files), media_type="application/zip")
 
 
 class MkdirRequest(BaseModel):
@@ -1580,16 +1713,18 @@ async def upload_model(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return import_omex_bytes(bundle, output_dir)
 
-    if not has_imports(only_bytes):
-        # Self-contained single file: save as-is (unchanged behaviour).
-        raw = only_bytes
-    else:
-        # A single file that imports: flattened, which reports the missing imports.
-        try:
-            name = Path(only_name).name
-            raw = flatten_bundle({name: only_bytes}, name).encode("utf-8")
-        except CellMLFlattenError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if has_imports(only_bytes):
+        # A file that imports others cannot load without them, and a browser picks
+        # only the files it is given: name them, so the user picks them too (#214).
+        name = Path(only_name).name
+        missing = sorted(imported_hrefs(only_bytes, name))
+        raise HTTPException(status_code=422, detail={
+            "message": f"{name} imports {', '.join(missing)}, which were not picked with it. "
+                       "Pick them together with it, or choose the folder that holds them.",
+            "missing_imports": missing,
+        })
+    # A self-contained single file is saved as it is.
+    raw = only_bytes
 
     try:
         meta = parse_cellml(raw)
@@ -1830,7 +1965,8 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
                     f"{'it was' if len(dropped) == 1 else 'they were'} removed from the "
                     "parameters to calibrate.")
         try:
-            entries = parse_params_for_id(blob, record.meta.initial_values, record.meta.component_ids)
+            entries = parse_params_for_id(blob, record.meta.initial_values, record.meta.component_ids,
+                                          record.working_dir)
             record.params_path = _save_params_file(record, blob)
             result["params_for_id"] = {
                 "filename": name,
@@ -2043,12 +2179,22 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
     if parts.get("workflow_pack"):
         wf_dir = _workflow_input_dir(model_id)
         unpacked = _unpack_workflow(parts["workflow_pack"], wf_dir)
+        # the workflow it was sent from, kept beside it, to update in its place (#640)
+        sent_from = workflow_origin.valid(
+            ((parts.get("study") or {}).get("manifest") or {}).get("workflow_origin"))
+        if sent_from:
+            workflow_origin.keep(unpacked.parent, sent_from)
         result["calibration_workflow"] = {
             "filename": omex_import.PACKED_WORKFLOW_NAME,
             "path": str(_keep_workflow(out_dir, _record_prefix(_models[model_id]), unpacked)),
             "packed": True,
             "files": len(parts["workflow_pack"]),
         }
+        origin = workflow_origin.offer(
+            result["calibration_workflow"]["path"], out_dir or "",
+            settings_store.load().get("module_library_dirs") or [])
+        if origin is not None:
+            result["calibration_workflow"]["origin"] = origin
         result["calibration_workflow"]["select_steps"] = _select_steps(
             result["calibration_workflow"]["path"])
     elif parts.get("calibration_workflow"):
@@ -2173,6 +2319,23 @@ _PHLYNX_ARCHIVES: "OrderedDict[str, tuple[str, bytes]]" = OrderedDict()
 _PHLYNX_ARCHIVE_KEEP = 2
 
 
+def _best_fit_to_send(record: "_ModelRecord", output_dir: str) -> dict[str, float]:
+    """The last calibration's best fit as the model's own values: the previous calibration
+    (:func:`_previous_calibration`), else a run directly in the working dir; {} for none."""
+    found = _previous_calibration(record, {"config_outputs_dir": output_dir})
+    directory = _working_dir_arg(output_dir)
+    if not found and directory:
+        found = {"best": ca_run_history.best_param_values(directory)["params"],
+                 "modifiers": ca_run_history.modifiers(directory)}
+    return ca_run_history.physical_params(found["best"], found["modifiers"]) if found else {}
+
+
+@app.get("/api/phlynx/best-fit")
+def phlynx_best_fit(model_id: str, output_dir: str = "") -> dict:
+    """Whether ``source="best_fit"`` of :func:`phlynx_send` has a best fit to send."""
+    return {"available": bool(_best_fit_to_send(_get_model(model_id), output_dir))}
+
+
 @app.post("/api/phlynx/send")
 def phlynx_send(req: PhlynxSendRequest):
     """Build the study as a COMBINE archive for PhLynx (#290).
@@ -2203,14 +2366,13 @@ def phlynx_send(req: PhlynxSendRequest):
     if req.source == "current":
         values = dict(req.values)
     elif req.source == "best_fit":
-        out_dir = _working_dir_arg(req.output_dir)
-        best = ca_run_history.best_param_values(out_dir or "")["params"] if out_dir else {}
-        if not best:
+        values = _best_fit_to_send(record, req.output_dir)
+        if not values:
             raise HTTPException(
                 status_code=422,
-                detail="no calibration best fit was found in the working dir",
+                detail="no calibration best fit was found for this model, in this session "
+                "or in the working dir",
             )
-        values = best
     elif req.source == "as_imported":
         values = {}
     else:
@@ -2229,6 +2391,8 @@ def phlynx_send(req: PhlynxSendRequest):
     workflow_values = None
     if workflow.loaded and _workflow_view_models.get(req.model_id) == workflow.path:
         workflow_files = _packed_workflow()
+        # where it came from, so the study returning from PhLynx can update it (#640)
+        study["workflow_origin"] = workflow_origin.record(workflow.path, workflow_files)
         # A completed workflow also sends back its target with the merged values and the
         # chosen ones over them, for PhLynx to open (Q-0263); otherwise the response says why not.
         returned, workflow_values = _calibrated_target(values)
@@ -2353,16 +2517,15 @@ def _offer_archive(filename: str, blob: bytes) -> str:
     return f"/api/phlynx/archive/{token}/{filename}"
 
 
-class WorkflowExportRequest(BaseModel):
-    #: Where the study's user funcs are (the working dir), as for a send.
-    output_dir: str = ""
+@app.get("/api/workflow/export.omex")
+def workflow_export(output_dir: str = "") -> Response:
+    """The open workflow as a COMBINE archive that reruns it, served as a download: the
+    target model (as the workflow names it, no calibrated values), the workflow packed by
+    CA under ``workflow/`` and a study manifest pointing at it. No results.
 
-
-@app.post("/api/workflow/export")
-def workflow_export(req: WorkflowExportRequest) -> dict:
-    """The open workflow as a COMBINE archive that reruns it: the target model (as the
-    workflow names it, no calibrated values), the workflow packed by CA under
-    ``workflow/`` and a study manifest pointing at it. No results."""
+    A GET, so the Export .omex button is a plain link and one click saves the file in
+    the browser and the desktop app alike (#340). ``output_dir`` is where the study's
+    user funcs are (the working dir), as for a send."""
     if not workflow.loaded:
         raise HTTPException(status_code=422, detail="no workflow is open")
     work_dir = UPLOAD_DIR / "workflow_exports" / uuid.uuid4().hex
@@ -2378,18 +2541,19 @@ def workflow_export(req: WorkflowExportRequest) -> dict:
             encoding="utf-8")
         name = _workflow_http(workflow.describe).get("workflow", {}).get("workflow_name") \
             or "workflow"
-        funcs, study = _study_for_archive(name, req.output_dir)
-        blob, report = omex_export.build_archive(
+        funcs, study = _study_for_archive(name, output_dir)
+        workflow_files = _packed_workflow()
+        study["workflow_origin"] = workflow_origin.record(workflow.path, workflow_files)
+        blob, _report = omex_export.build_archive(
             cellml_text=cellml, values={}, model_name=f"{name}.cellml", study=study,
-            funcs=funcs, workflow_files=_packed_workflow())
+            funcs=funcs, workflow_files=workflow_files)
     except omex_export.OmexExportError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
-    filename = f"{name}.omex"
-    return {"filename": filename, "bytes": len(blob),
-            "download_url": _offer_archive(filename, blob),
-            "members": report["members"], "member_count": len(report["members"])}
+    filename = f"{_display_stem(name, 'workflow')}.omex"
+    return Response(content=blob, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @app.get("/api/phlynx/archive/{token}/{filename}")
@@ -2941,7 +3105,7 @@ class CostSensitivityRequest(BaseModel):
     protocol_info: dict | None = None
     config_outputs_dir: str = ""
     # Modifier sliders, differenced in θ: [{name, anchor, targets, operation,
-    # baselines: {qname: baseline}, value: θ, bounds: [θmin, θmax]}]. Their
+    # baselines: {qname: baseline}, affine: {qname: [a, b]}, value: θ, bounds: [θmin, θmax]}]. Their
     # targets are excluded from param_names by the client (and re-excluded by
     # cost_sensitivity.evaluate) -- they are the modifier's to move.
     modifiers: list[dict] | None = None
@@ -3287,7 +3451,7 @@ def obs_data_options(refresh: bool = False, output_dir: str = "") -> dict:
 
 
 # --- Add from dataset: build obs_data from raw recordings -------------------
-# Six thin routes over `obs_extract`, which is a package rather than a module so
+# Seven thin routes over `obs_extract`, which is a package rather than a module so
 # it can be lifted into its own repository. Each body parses, delegates and maps
 # ObsExtractError to a 422; keeping them this thin is what keeps the directory
 # movable. There is no APIRouter in this codebase and six endpoints is not the
@@ -3310,6 +3474,11 @@ class ObsExtractConfigRequest(BaseModel):
     config: dict
     output_dir: str = ""
     filename: str = "obs_extraction_config.json"
+
+
+class ObsExtractPreviewRequest(BaseModel):
+    config: dict
+    case_name: str
 
 
 class ObsExtractRunRequest(BaseModel):
@@ -3353,10 +3522,13 @@ def obs_extract_scan(req: ObsExtractScanRequest) -> dict:
     if req.model_id:
         record = _get_model(req.model_id)
         meta = record.meta
-        found["suggested_binding"] = obs_extract.suggested_binding({
+        variables = {
             "params": meta.params, "odes": meta.odes, "algebraic": meta.algebraic,
             "all_names": meta.all_names, "aliases": meta.aliases, "units": meta.units,
-        }).to_dict()
+        }
+        found["suggested_binding"] = obs_extract.suggested_binding(variables).to_config()
+        channels = sorted({c["name"] for d in found["datasets"] for c in d.get("channels") or ()})
+        found["suggested_channels"] = obs_extract.suggest_channels(variables, channels)
     return found
 
 
@@ -3393,6 +3565,15 @@ def obs_extract_save_config(req: ObsExtractConfigRequest) -> dict:
             path = os.path.join(scratch, name)
             obs_extract.config.save(req.config, path)
             return {"path": str(working_dir.store(directory, "obs_extraction", path))}
+    except obs_extract.ObsExtractError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/obs_extract/preview")
+def obs_extract_preview(req: ObsExtractPreviewRequest) -> dict:
+    """One recording as the config would extract it: a PNG, the window, the ranges."""
+    try:
+        return obs_extract.preview(req.config, req.case_name)
     except obs_extract.ObsExtractError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -3528,7 +3709,9 @@ def _save_edited_copy(output_dir: str | None, filename: str | None, data: bytes,
 
     Only the *basename* is taken from the client: the editors name the file
     (``<stem>_<yymmdd>.json``) but they do not choose where it goes, and a
-    filename carrying ``..`` must not be able to walk out of the directory.
+    filename carrying ``..`` must not be able to walk out of the directory. A working dir
+    keeping one copy per input (#676) drops the date suffixes, so a save overwrites the
+    input's one copy rather than adding another (#605).
     """
     if not filename:
         return None
@@ -3536,7 +3719,10 @@ def _save_edited_copy(output_dir: str | None, filename: str | None, data: bytes,
     target = Path(directory or settings_store.config_dir())
     try:
         if directory:
-            target = working_dir.store(directory, kind, data, Path(filename).name)
+            name = Path(filename).name
+            if working_dir.one_copy(directory):
+                name = working_dir.undated_name(name)
+            target = working_dir.store(directory, kind, data, name)
         else:
             target = target / Path(filename).name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -3732,6 +3918,9 @@ class StudyManifestRequest(BaseModel):
     #: browser drop carries only the contents, and the manifest's own ``study_dir`` is
     #: what says where the study is then.
     path: str | None = None
+    #: The current working dir, opened when the manifest records no ``study_dir`` and this
+    #: folder holds it.
+    working_dir: str | None = None
 
 
 @app.post("/api/working-dir/manifest")
@@ -3751,7 +3940,8 @@ def open_study_manifest(req: StudyManifestRequest) -> dict:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=f"not JSON: {exc}") from exc
     try:
-        return study_manifest.study_location(raw, req.path, "the dropped study manifest")
+        return study_manifest.study_location(raw, req.path, "the dropped study manifest",
+                                             _working_dir_arg(req.working_dir))
     except study_manifest.ManifestError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -3922,10 +4112,11 @@ def _adopt_solver_settings(solver_info, source: str = "this study") -> tuple[lis
         except (TypeError, ValueError):
             new_dt = None
         if new_dt and new_dt > 0 and new_dt != engine.dt:
+            effect = ("At the finer step simulations will be slower." if new_dt < engine.dt
+                      else "At the coarser step the output grid misses the fast parts of a trace.")
             notes.append(
                 f"Solver dt set to {new_dt:g} s (was {engine.dt:g} s), as {source} "
-                f"specifies. At the coarser step the output grid misses the fast parts of a "
-                f"trace; simulations will be slower."
+                f"specifies. {effect}"
             )
             engine.dt = new_dt
             changed = True
@@ -3983,7 +4174,7 @@ def _persist_solver_settings() -> None:
     os.environ["CUFLYNX_MODEL_TYPE"] = engine.model_type
     os.environ["CUFLYNX_SOLVER"] = engine.solver
     os.environ["CUFLYNX_SOLVER_INFO"] = json.dumps(engine.solver_info)
-    engine.reset()
+    engine.reset(forget_ca=False)  # new helpers, same CA (#583)
     try:
         payload = _config_payload()
         settings_store.save(
@@ -4074,6 +4265,173 @@ def _finest_scored_obs_dt(obs_data_path) -> float | None:
     return finest
 
 
+def _prepared_working_dir(directory: str) -> str:
+    """The working dir an export prepares: an existing absolute folder, else a 422."""
+    path = os.path.abspath(os.path.expanduser((directory or "").strip()))
+    if not directory or not os.path.isdir(path):
+        raise HTTPException(status_code=422, detail=f"{directory!r} is not a folder.")
+    return path
+
+
+def _runs_in_use(directory: str) -> dict[str, str]:
+    """``{folder: reason}``: the run folder each of the working dir's workflows uses, and
+    the open workflow's, which an export never deletes."""
+    used = {}
+    for found in study_workflow.list_workflows(directory):
+        folder = study_workflow.run_dir(found["path"], found["name"], directory)
+        used[folder] = f"workflow {found['name']} keeps its results here"
+    if workflow.output_dir:
+        used.setdefault(os.path.abspath(workflow.output_dir), "the open workflow's results")
+    return used
+
+
+def _busy_runs() -> list[str]:
+    """The kinds of run going now, which an export must not delete under."""
+    managers = {"workflow": workflow, "calibration": calibration, "sensitivity": sensitivity,
+                "UQ": uq, "emulator": emulator, "parameter reduction": param_reduction_jobs}
+    return [name for name, manager in managers.items() if getattr(manager, "busy", False)]
+
+
+def _zip_path(directory: str) -> str:
+    """``<study>_<yyyy-mm-dd>.zip`` beside the working dir, numbered if that name is taken."""
+    stem = f"{os.path.basename(directory.rstrip(os.sep))}_{time.strftime('%Y-%m-%d')}"
+    parent = os.path.dirname(directory.rstrip(os.sep))
+    path, n = os.path.join(parent, f"{stem}.zip"), 2
+    while os.path.exists(path):
+        path, n = os.path.join(parent, f"{stem}_{n}.zip"), n + 1
+    return path
+
+
+@app.get("/api/working-dir/export-plan")
+def working_dir_export_plan(dir: str = Query(...)) -> dict:
+    """The runs a working dir holds, for "Prepare working dir for export" (#399).
+
+    ``keep`` ticks the newest run that no workflow run holds, the runs inside it and every
+    locked run. ``zip_path`` is where the zip goes unless the user names another place.
+    """
+    directory = _prepared_working_dir(dir)
+    runs = working_dir.runs(directory, _runs_in_use(directory))
+    newest = next((run["id"] for run in runs if run["within"] is None), None)
+    keep = [run["id"] for run in runs
+            if run["locked"] or run["id"] == newest or (newest and run["within"] == newest)]
+    return {"dir": directory, "runs": runs, "keep": keep, "zip_path": _zip_path(directory),
+            "busy": _busy_runs()}
+
+
+#: What an export can leave out of its zip (libcuflynx's ``cuflynx_study.LEAVE_OUT``).
+LEAVE_OUT = ("nothing", "traces", "results")
+
+
+class OneCopyRequest(BaseModel):
+    dir: str
+    #: Keep one copy of each input (True) or a dated copy of each content (False).
+    on: bool
+
+
+@app.get("/api/working-dir/one-copy")
+def working_dir_one_copy(dir: str = Query(...)) -> dict:
+    """Whether the working dir keeps one copy of each input (#676): ``on``, and ``root``, the
+    working dir that set it (``dir`` or a folder holding it), or None."""
+    root = working_dir.one_copy(_prepared_working_dir(dir))
+    return {"on": root is not None, "root": root}
+
+
+@app.post("/api/working-dir/one-copy")
+def set_working_dir_one_copy(req: OneCopyRequest) -> dict:
+    """Make the working dir keep one copy of each input, overwritten when it changes, for a
+    working dir whose history git keeps (#676); or dated copies again. Answers as the GET."""
+    directory = _prepared_working_dir(req.dir)
+    working_dir.set_one_copy(directory, req.on)
+    root = working_dir.one_copy(directory)
+    return {"on": root is not None, "root": root}
+
+
+class PrepareExportRequest(BaseModel):
+    dir: str
+    #: The ids of the runs to keep; the rest that are not locked are deleted.
+    keep: list[str] = Field(default_factory=list)
+    #: Say what would be deleted and change nothing.
+    dry_run: bool = False
+    #: Where the zip goes; default ``<study>_<yyyy-mm-dd>.zip`` beside the working dir.
+    zip_path: str | None = None
+    #: What the zip leaves out: ``nothing``, ``traces`` (sweep and simulate steps' time
+    #: traces, which a rerun makes again) or ``results`` (every run: the inputs only).
+    leave_out: str = "traces"
+
+
+@app.post("/api/working-dir/prepare-export")
+def prepare_working_dir_export(req: PrepareExportRequest) -> dict:
+    """Delete the runs not kept, with the input versions only they used, then zip the
+    working dir (#399). A dry run says what would go and the bytes it frees.
+
+    Refused (409) while any run is going, since a run writes into the working dir.
+    """
+    directory = _prepared_working_dir(req.dir)
+    if req.leave_out not in LEAVE_OUT:
+        raise HTTPException(status_code=422,
+                            detail=f"leave_out is one of {', '.join(LEAVE_OUT)}.")
+    in_use = _runs_in_use(directory)
+    try:
+        if req.dry_run:
+            return {"deleted": working_dir.prune(directory, req.keep, in_use, dry_run=True)}
+        busy = _busy_runs()
+        if busy:
+            raise HTTPException(status_code=409, detail=(
+                f"A {busy[0]} run is going: prepare the export once it has finished."))
+        zip_path = os.path.abspath(os.path.expanduser(req.zip_path or _zip_path(directory)))
+        if not zip_path.endswith(".zip"):
+            zip_path += ".zip"
+        if os.path.normpath(zip_path).startswith(directory.rstrip(os.sep) + os.sep):
+            raise HTTPException(status_code=422,
+                                detail="Save the zip outside the working dir it holds.")
+        if not os.path.isdir(os.path.dirname(zip_path)):
+            raise HTTPException(status_code=422,
+                                detail=f"{os.path.dirname(zip_path)} is not a folder.")
+        deleted = working_dir.prune(directory, req.keep, in_use)
+        left_behind = working_dir.export(directory, zip_path, req.leave_out)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"deleted": deleted, "zip": zip_path, "left_behind": left_behind}
+
+
+class RevealRequest(BaseModel):
+    path: str
+
+
+@app.post("/api/reveal")
+def reveal_file(req: RevealRequest) -> dict:
+    """Show a file the app wrote (an export's zip) in the platform's file manager."""
+    if not os.path.isfile(req.path):
+        raise HTTPException(status_code=404, detail=f"{req.path} is not a file.")
+    return editor_launch.reveal(req.path)
+
+
+def _stored_study_archive(directory: str, record: "_ModelRecord",
+                          model_path: str | None) -> Path | None:
+    """The ``<prefix>.omex`` the study was imported as, kept in ``directory``, or None.
+
+    The three repacked files carry none of PhLynx's editor state; the stored archive does
+    (#692). It is taken only when it was stored after the model, as an import stores them,
+    so a model stored since never travels with an earlier canvas.
+
+    :param directory: the working dir the study is reopened from.
+    :param record: the reopened study's model record.
+    :param model_path: the model file the study was reopened with.
+    :returns: the stored archive's path, or None.
+    """
+    try:
+        archive = working_dir.latest(directory, "model", f"{_record_prefix(record)}.omex")
+        if archive is None or not model_path:
+            return None
+        model_stored = working_dir.stored_at(model_path)
+        archive_stored = working_dir.stored_at(archive)
+    except (working_dir.WorkingDirUnavailable, OSError):
+        return None
+    return archive if model_stored and archive_stored >= model_stored else None
+
+
 @app.post("/api/working-dir/study")
 def open_study_from_outputs(req: OpenStudyRequest) -> dict:
     """Load the model, obs_data and params_for_id a finished run was made from.
@@ -4135,6 +4493,9 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
         record.working_model = Path(model_path)
     else:
         _bind_working_dir(record, _working_dir_arg(req.dir))
+    stored_archive = _stored_study_archive(req.dir, record, model_path)
+    if stored_archive is not None:
+        record.archive_path = _save_model_archive(record.model_id, stored_archive.read_bytes())
     # Where each part came from, so the UI can say which run it reopened rather
     # than implying the user dropped these files.
     result["study_paths"] = {
@@ -4254,12 +4615,14 @@ async def upload_params_for_id(
 
     initial_values: dict[str, float] = {}
     component_ids = None
+    funcs_dir = _working_dir_arg(output_dir)
     if model_id and model_id in _models:
         initial_values = _models[model_id].meta.initial_values
         component_ids = _models[model_id].meta.component_ids
+        funcs_dir = funcs_dir or _models[model_id].working_dir
 
     try:
-        entries = parse_params_for_id(data, initial_values, component_ids)
+        entries = parse_params_for_id(data, initial_values, component_ids, funcs_dir)
     except ParamsForIdError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -4298,7 +4661,6 @@ CALIBRATION_DEFAULTS = {
     "dt": 0.01,
     "solver": "CVODE_myokit",
     "DEBUG": False,
-    "num_cores": 1,  # >1 -> mpiexec -n N (parallel GA population evaluation)
     # Note: pre_time / sim_time are taken from the obs_data protocol_info (#13).
 }
 
@@ -4385,7 +4747,8 @@ def _study_running_step() -> str | None:
 
 def _study_entries(record: "_ModelRecord") -> list:
     try:
-        return parse_params_for_id(Path(record.params_path).read_bytes())
+        return parse_params_for_id(Path(record.params_path).read_bytes(),
+                                   funcs_dir=record.working_dir)
     except (OSError, ParamsForIdError):
         return []
 
@@ -4444,6 +4807,25 @@ def _external_draft_plan(configured: str, config: dict):
         f"{plan.run_dir}.")]
 
 
+def _library_draft_model(path: str | None, wanted: dict) -> dict | None:
+    """The library module (``{module_type, version, parameterisation}``) of the new step a
+    run makes (``workflow_target`` ``wanted``) in the workflow ``path``, when its box is on
+    one; else None. Its study is that module's model alone (#649), not the workflow's target,
+    so the step goes into this workflow on the module rather than a workflow of the study."""
+    if wanted.get("mode") != "new_step" or not wanted.get("draft") or not path:
+        return None
+    import workflow_layout  # noqa: PLC0415
+
+    try:
+        drafts = workflow_layout.read(path)["drafts"]
+    except (OSError, ValueError):
+        return None
+    model = next((d.get("model") for d in drafts if d.get("id") == wanted["draft"]), None)
+    if not isinstance(model, dict) or not model.get("module_type"):
+        return None
+    return {key: model[key] for key in workflow_manager.MODULE_KEYS if key in model}
+
+
 def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavour: str,
                 held_out: bool = False, needs_point: bool = False, profile: bool = False):
     """``(plan, notes)``: the study workflow to add this run's steps to, or ``(None,
@@ -4488,13 +4870,39 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
     config.setdefault("cellml_model_path", study_target or _model_file(record))
     if study_target:
         config["study_target_path"] = study_target
+    # a step of a module-array workflow opened as the study: its runs are on that target
+    study_model = getattr(record, "study_model", None)
+    if study_model:
+        config.setdefault("study_model", study_model)
     try:
-        target = _study_target(config)
+        target = study_model or _study_target(config)
         wanted = config.get("workflow_target") or {}
         open_path = wanted.get("workflow") or (
             workflow.path if study_workflow.working_dir_of(workflow.path) else None)
+        editing = wanted.get("step") if wanted.get("mode") == "edit" else None
+        module = _library_draft_model(open_path, wanted)
         builder, note = study_workflow.open_workflow(
-            configured, target, path=open_path, new=wanted.get("mode") == "new_workflow")
+            configured, target, path=open_path, new=wanted.get("mode") == "new_workflow",
+            step=editing, keep=module is not None)
+        if module is not None:
+            # the step is on the box's library module, not the study (its model, generated),
+            # and names its constants as CA's step on the module does
+            config["study_model"] = module
+            config["obs_path"], config["params_path"] = workflow_manager.module_step_inputs(
+                config.get("obs_path"), config.get("params_path"),
+                str(UPLOAD_DIR / "module_step_inputs" / uuid.uuid4().hex))
+        if editing:
+            # the step keeps its own model, not the study's (a packed copy of it): none when
+            # it runs on the target
+            found = next((s for s in study_workflow.file_steps(builder) if s["id"] == editing),
+                         None)
+            if found is not None:
+                own_model = found.get("model")
+                config["study_model"] = study_workflow.resolved_model(
+                    own_model, os.path.dirname(os.fspath(builder.path))) if own_model else None
+                # and its own funcs files, not the working dir's latest (#616)
+                config["step_funcs"] = study_workflow.step_funcs(
+                    found, os.path.dirname(os.fspath(builder.path)))
         # a CellML target given its own parameters file (#517): CA needs every step on that
         # model to name the same file, so this run's step takes the target's model
         own = builder.target
@@ -4533,7 +4941,8 @@ def _study_settings(config: dict, settings: dict, extra: dict) -> dict:
     out = study_workflow.step_settings(
         model_type=config["model_type"], solver=config["solver"],
         solver_info=_solver_info_from_config(config, settings), dt=settings.get("dt"),
-        funcs=user_func_paths(config["output_dir"], include_modules=False),
+        funcs={**user_func_paths(config["output_dir"], include_modules=False),
+               **config.get("step_funcs", {})},
         debug=bool(settings.get("DEBUG")), extra=extra)
     for key in ("pre_time", "sim_time"):
         if settings.get(key) not in (None, ""):
@@ -4546,6 +4955,23 @@ def _study_settings(config: dict, settings: dict, extra: dict) -> dict:
     if config.get("use_emulator"):
         out["emulator_settings"] = dict(config.get("emulator_settings") or {})
     return out
+
+
+def _own_target(path: str) -> tuple[str | None, dict | None]:
+    """``(study_target, study_model)`` of a study opened from a step of the workflow at
+    ``path`` (:class:`_ModelRecord`): its target's CellML or external model file, or a
+    module array target with its paths made absolute; ``(None, None)`` for any other."""
+    try:
+        target = study_workflow.read_raw(path).get("target") or {}
+    except (OSError, ValueError):
+        return None, None
+    directory = os.path.dirname(path)
+    rel = target.get("cellml_model_path") or target.get("external_model_path")
+    if isinstance(rel, str):
+        return os.path.normpath(os.path.join(directory, rel)), None
+    if isinstance(target.get("module_array"), str):
+        return None, study_workflow.resolved_model(target, directory)
+    return None, None
 
 
 def _study_target(config: dict) -> dict | None:
@@ -4568,44 +4994,50 @@ def _study_inputs(config: dict, obs_path: str | None = None) -> dict:
     return out
 
 
+def _calibration_in(record: "_ModelRecord", results_dir: str) -> dict | None:
+    """``{"best", "modifiers"}``: the best fit of the calibration in ``results_dir``, when
+    it calibrated this study's parameters; else None."""
+    best = (ca_run_history.best_param_values(results_dir) or {}).get("params")
+    qnames = {q for e in _study_entries(record) for q in e.qnames}
+    if not best or not qnames or not qnames <= set(best):
+        return None
+    return {"best": best, "modifiers": ca_run_history.modifiers(results_dir)}
+
+
 def _reopened_calibration(record: "_ModelRecord", settings: dict) -> dict | None:
-    """``{"step", "best"}``: the latest done calibration step of the study workflow in the
-    run's working dir, and its best fit, when it calibrated this study's parameters; else
-    None. What "the previous best fit" is in a working dir reopened in a new session, where
-    no calibration has run yet."""
+    """:func:`_calibration_in` and its ``step``, for the latest done calibration step of the
+    study workflow in the run's working dir. What "the previous best fit" is in a working
+    dir reopened in a new session, where no calibration has run yet."""
     directory = _working_dir_arg(settings.get("config_outputs_dir"))
     if not directory:
         return None
     step = load_outputs.latest_study_steps(directory).get("calibration")
     case = (step or {}).get("param_id_output_dir")
-    if not case:
-        return None
-    best = (ca_run_history.best_param_values(os.path.dirname(case)) or {}).get("params")
-    qnames = {q for e in _study_entries(record) for q in e.qnames}
-    if not best or not qnames or not qnames <= set(best):
-        return None
-    return {"step": step.get("step"), "best": best}
+    found = _calibration_in(record, os.path.dirname(case)) if case else None
+    return found and {"step": step.get("step"), **found}
 
 
 def _opened_calibration(record: "_ModelRecord") -> dict | None:
-    """``{"step", "workflow", "best"}``: the best fit of the calibration this study was
-    opened with (a calibration step's tab), when it calibrated this study's parameters."""
+    """:func:`_calibration_in`, its ``step`` and ``workflow``, for the calibration this
+    study was opened with (a calibration step's tab)."""
     opened = getattr(record, "opened_calibration", None)
-    if not opened:
-        return None
-    best = (ca_run_history.best_param_values(opened["results_dir"]) or {}).get("params")
-    qnames = {q for e in _study_entries(record) for q in e.qnames}
-    if not best or not qnames or not qnames <= set(best):
-        return None
-    return {"step": opened.get("step"), "workflow": opened.get("workflow"), "best": best}
+    found = _calibration_in(record, opened["results_dir"]) if opened else None
+    return found and {"step": opened.get("step"), "workflow": opened.get("workflow"), **found}
+
+
+def _previous_calibration(record: "_ModelRecord", settings: dict) -> dict | None:
+    """``{"best", "modifiers"}`` of the previous calibration: this session's, else that of
+    the calibration step this study was opened from, else a reopened study's."""
+    best = calibration.last_completed_best_params(record.model_id)
+    if best:
+        return {"best": best,
+                "modifiers": calibration.last_completed_modifiers(record.model_id)}
+    return _opened_calibration(record) or _reopened_calibration(record, settings)
 
 
 def _previous_best_fit(record: "_ModelRecord", settings: dict) -> dict | None:
-    """The previous calibration's best fit: this session's, else that of the calibration
-    step this study was opened from, else a reopened study's."""
-    return (calibration.last_completed_best_params(record.model_id)
-            or (_opened_calibration(record) or {}).get("best")
-            or (_reopened_calibration(record, settings) or {}).get("best"))
+    """The best fit of :func:`_previous_calibration`, as raw slot values."""
+    return (_previous_calibration(record, settings) or {}).get("best")
 
 
 def _study_point(plan, model_id: str, qnames: list, key: str = "result_from") -> str | None:
@@ -5126,7 +5558,7 @@ def calibration_run(req: CalibrationRequest) -> dict:
         "cost_funcs_external_path": user_func_path("cost", configured or None),
         "output_dir": output_dir,
         "file_prefix": _record_prefix(record),
-        "num_cores": int(req.settings.get("num_cores", 1) or 1),
+        "num_cores": _run_cores(req.settings),
         "python": python_path,
         "settings": _with_engine_dt(req.settings),
         "workflow_target": req.settings.get("workflow_target"),
@@ -5241,6 +5673,9 @@ class WorkflowViewRequest(BaseModel):
     # A step whose obs_data and params_for_id the view is opened with instead of its own:
     # a step run on the target (`view` "target"), which has no model of its own.
     inputs_from: str = ""
+    # A library module no step uses yet ({module_type, version, parameterisation}): its model
+    # alone, as a new step on it would run it (#649); ``view`` is then ignored.
+    module: dict | None = None
 
 
 class WorkflowRunRequest(BaseModel):
@@ -5250,7 +5685,8 @@ class WorkflowRunRequest(BaseModel):
     to_step: str = ""
     # only the steps that have not run, or whose inputs changed since (Run what's left)
     stale_only: bool = False
-    num_cores: int = 1
+    # None: the global Cores (top bar)
+    num_cores: int | None = None
     # Write the merged values beside the target (CA's <prefix>_calibrated_parameters.json)
     # when the run completes.
     write_calibrated: bool = False
@@ -5350,6 +5786,7 @@ def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False) -> 
     output_dir = workflow_manager.default_output_dir(
         path, outputs_dir, loaded["name"], str(UPLOAD_DIR))
     workflow.output_dir = output_dir
+    workflow.opened_in = os.path.abspath(outputs_dir) if outputs_dir else None
     if uploaded:
         workflow.upload_missing = workflow_manager.missing_relative_files(
             path, list(_module_library_dirs))
@@ -5382,6 +5819,7 @@ def workflow_load(req: WorkflowLoadRequest) -> dict:
     outputs_dir = _working_dir_arg(req.config_outputs_dir) or ""
     if req.run_dir.strip():
         _workflow_http(workflow.load_run, req.run_dir.strip(), list(_module_library_dirs))
+        workflow.opened_in = os.path.abspath(outputs_dir) if outputs_dir else None
         described = _workflow_http(workflow.describe)
     else:
         described = _open_workflow_file(req.path.strip(), outputs_dir)
@@ -5457,6 +5895,8 @@ async def workflow_upload(file: UploadFile = File(...), config_outputs_dir: str 
 
 @app.post("/api/workflow/close")
 def workflow_close() -> dict:
+    """Close the open workflow; a run just cancelled is given a few seconds to stop."""
+    workflow.wait_stopped(10)
     if workflow.busy:
         raise HTTPException(status_code=409, detail="a workflow is running; cancel it first")
     workflow.reset()
@@ -5466,6 +5906,9 @@ def workflow_close() -> dict:
 class WorkflowWorkingDirRequest(BaseModel):
     #: The working dir the user has just chosen; "" when it was cleared.
     config_outputs_dir: str = ""
+    #: What to do with a workflow the user opened that would close: "" asks (``would_close``),
+    #: "bring" copies it into the new working dir and reopens it there, "close" closes it.
+    action: Literal["", "bring", "close"] = ""
 
 
 def _workflow_runs_in(directory: str | None) -> bool:
@@ -5481,16 +5924,19 @@ def _stays_open_in(directory: str | None) -> bool:
     """Whether the open workflow stays open when ``directory`` is the working dir.
 
     A study workflow stays only if it is this folder's. A workflow the user opened stays
-    unless it runs in another folder (a run directory elsewhere) and this folder has a
-    study workflow of its own to show instead.
+    where it runs, and in the working dir it was opened in (a reload) unless that folder has
+    a study workflow of its own to show instead; another working dir closes it.
     """
     if not workflow.loaded:
         return False
     folder = study_workflow.working_dir_of(workflow.path)
     if folder:
         return bool(directory) and os.path.abspath(folder) == os.path.abspath(directory)
+    if _workflow_runs_in(directory):
+        return True
     own = study_workflow.workflow_path(directory) if directory else None
-    return _workflow_runs_in(directory) or not (own and os.path.isfile(own))
+    opened_here = bool(directory) and workflow.opened_in == os.path.abspath(directory)
+    return opened_here and not (own and os.path.isfile(own))
 
 
 @app.post("/api/workflow/working-dir")
@@ -5498,19 +5944,102 @@ def workflow_working_dir(req: WorkflowWorkingDirRequest) -> dict:
     """Follow a change of working dir: the workflow open is that folder's.
 
     An open workflow that does not stay (``_stays_open_in``) is closed, and this folder's
-    study workflow opened when it has one. A running workflow stays open.
+    study workflow opened when it has one. A running workflow stays open. A workflow the
+    user opened is not closed without asking: with no ``action`` it stays open and the
+    answer carries ``would_close`` for the app to ask "bring" or "close".
     """
     directory = _working_dir_arg(req.config_outputs_dir)
     own = study_workflow.workflow_path(directory) if directory else None
-    if not workflow.busy:
-        if workflow.loaded and not _stays_open_in(directory):
-            workflow.reset()
-        if own and os.path.isfile(own) and not workflow.loaded:
-            try:
-                _open_workflow_file(own, directory)
-            except HTTPException:
-                pass
+    own = own if own and os.path.isfile(own) else None
+    if workflow.busy:
+        return _workflow_http(workflow.describe)
+    if workflow.loaded and not _stays_open_in(directory):
+        user_opened = not study_workflow.working_dir_of(workflow.path)
+        if user_opened and directory and req.action == "":
+            return {**_workflow_http(workflow.describe), "would_close": {
+                "to": os.path.abspath(directory), "opened_in": workflow.opened_in,
+                "name": workflow.name or Path(workflow.path).stem,
+                "results": workflow.output_dir if workflow.output_dir
+                and os.path.isdir(workflow.output_dir) else None,
+                "study_workflow": own}}
+        if user_opened and directory and req.action == "bring":
+            return _bring_workflow(directory)
+        workflow.reset()
+    if own and not workflow.loaded:
+        try:
+            _open_workflow_file(own, directory)
+        except HTTPException:
+            pass
     return _workflow_http(workflow.describe)
+
+
+def _named_from(value, home: Path, copy: Path):
+    """``value`` (a workflow's JSON) for its copy in ``copy``: a path relative to ``home``
+    whose file was not copied with it (``../model.cellml``) made absolute."""
+    if isinstance(value, dict):
+        return {k: _named_from(v, home, copy) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_named_from(v, home, copy) for v in value]
+    if not isinstance(value, str) or not value or os.path.isabs(value):
+        return value
+    source = home / value
+    # a bare word that is also a folder's name (a step's id) is not a path
+    is_path = os.path.isfile(source) or (os.path.isdir(source) and ("/" in value or value == ".."))
+    # "../x" from the copy could meet another file: only what is inside it counts as copied
+    copied = os.path.normpath(copy / value).startswith(f"{copy}{os.sep}") and (copy / value).exists()
+    return os.path.normpath(source) if is_path and not copied else value
+
+
+def _bring_workflow(directory: str) -> dict:
+    """Copy the open workflow into ``directory`` (``inputs/workflows/<name>/<stamp>/``)
+    with the files beside it, except its results, and reopen it there, so its runs go to
+    that working dir. Earlier results stay where they are."""
+    path = Path(workflow.path).absolute()
+    home = path.parent
+    left = {os.path.abspath(d) for d in (workflow.output_dir, directory) if d}
+    name = _display_stem(workflow.name or path.stem, "workflow")
+    stage = _workflow_input_dir(uuid.uuid4().hex).absolute()
+    try:
+        if str(home) in left:  # a run's own folder: all of it is results
+            stage.mkdir(parents=True)
+        else:
+            shutil.copytree(home, stage, ignore=lambda folder, names: [
+                n for n in names if os.path.join(folder, n) in left])
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        named = _named_from(raw, home, stage)
+        if named != raw or not (stage / path.name).exists():
+            (stage / path.name).write_text(json.dumps(named, indent=2), encoding="utf-8")
+        kept = _keep_workflow(directory, name, stage / path.name)
+    except (OSError, ValueError, working_dir.WorkingDirUnavailable) as exc:
+        raise HTTPException(status_code=422, detail=f"could not copy the workflow: {exc}") from exc
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    workflow.reset()
+    return _with_warm_up(_open_workflow_file(str(kept), directory))
+
+
+class WorkflowUpdateRequest(BaseModel):
+    #: The archive's workflow, as the import offered it (``calibration_workflow.path``).
+    archive_workflow: str
+    #: The working dir: the workflow updated must be in it, and its backup goes there.
+    working_dir: str
+
+
+@app.post("/api/workflow/update_from_archive")
+def workflow_update_from_archive(req: WorkflowUpdateRequest) -> dict:
+    """Bring the workflow a returning archive was sent from up to date with it (#640):
+    the files the archive changed since the send, where that workflow keeps them, the
+    ones replaced backed up (``workflow_origin.update``). The workflow is then opened."""
+    if workflow.busy:
+        raise HTTPException(status_code=409, detail="a workflow is running; wait for it to finish")
+    directory = _working_dir_arg(req.working_dir)
+    try:
+        report = workflow_origin.update(
+            req.archive_workflow, working_dir=directory or "",
+            fallback_libraries=settings_store.load().get("module_library_dirs") or [])
+    except workflow_origin.WorkflowOriginError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return report
 
 
 @app.get("/api/workflow/list")
@@ -5557,6 +6086,18 @@ def workflow_edge(source: str, target: str, key: str = "") -> dict:
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"cannot read {workflow.path}: {exc}") from exc
     return workflow_edges.edge_detail(workflow.output_dir or "", raw, source, target, key)
+
+
+@app.get("/api/workflow/target_modules")
+def workflow_target_modules() -> dict:
+    """The module versions the open workflow's target uses, each a model a new step can
+    analyse alone (``WorkflowManager.target_modules``)."""
+    if not workflow.loaded:
+        raise HTTPException(status_code=422, detail="no workflow is open")
+    try:
+        return {"modules": workflow.target_modules()}
+    except (workflow_manager.WorkflowError, workflow_manager.WorkflowUnavailable) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/workflow/step/delete")
@@ -5680,6 +6221,24 @@ def workflow_step_settings(req: WorkflowStepSettingsRequest) -> dict:
     return _reopen_edited(path)
 
 
+class WorkflowDescriptionRequest(BaseModel):
+    #: The workflow's description; empty removes it.
+    description: str = ""
+
+
+@app.post("/api/workflow/description")
+def workflow_description(req: WorkflowDescriptionRequest) -> dict:
+    """Set the open workflow's description (its file's ``description``; empty removes it),
+    checked by CA (``study_workflow.set_description``)."""
+    path = _editable_workflow()
+    with study_workflow.lock():
+        try:
+            study_workflow.set_description(path, req.description)
+        except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _reopen_edited(path)
+
+
 class WorkflowLinkRequest(BaseModel):
     #: The step (or draft) the arrow leaves, and the one it points at.
     source: str
@@ -5755,10 +6314,23 @@ class WorkflowSetValuesRequest(BaseModel):
     point: bool = False
 
 
+class WorkflowSharedFitRequest(BaseModel):
+    step_id: str
+    #: groups of target values ("vessel/param") the step fits as one value each
+    tie: list[list[str]] = []
+    #: CA's param_id_method, and the optimiser options set over the step's own
+    param_id_method: str | None = None
+    optimiser_options: dict = {}
+
+
 class WorkflowCombineRequest(BaseModel):
     draft: str
     #: CA's combine.method: best_fit or mean
     method: str = "best_fit"
+
+
+class WorkflowSharedFitMakeRequest(BaseModel):
+    draft: str
 
 
 class WorkflowFigureRequest(BaseModel):
@@ -5974,7 +6546,8 @@ def workflow_reduction_adopt(req: WorkflowReductionAdoptRequest) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     data = (json.dumps(doc, indent=1) + "\n").encode()
     try:
-        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids)
+        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids,
+                                      record.working_dir)
     except ParamsForIdError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     record.params_path = _save_params_file(record, data)
@@ -5987,6 +6560,49 @@ def workflow_combine(req: WorkflowCombineRequest) -> dict:
     """Make a Choose a parameter set by cost action box a combine step of the steps drawn
     into it (CA's ``kind: combine``), checked by CA. The workflow's Run runs it."""
     return _layout_edit("make_combine", req.draft, req.method)
+
+
+@app.post("/api/workflow/shared_fit/make")
+def workflow_shared_fit_make(req: WorkflowSharedFitMakeRequest) -> dict:
+    """Make a Fit calibrations together action box one shared fit step, the calibrations drawn
+    into it its parts (``workflow_layout.make_shared_fit``); its ties and optimiser are then set
+    with ``/api/workflow/shared_fit``."""
+    return _layout_edit("make_shared_fit", req.draft)
+
+
+@app.post("/api/workflow/shared_fit")
+def workflow_shared_fit(req: WorkflowSharedFitRequest) -> dict:
+    """Set a shared fit step's ties and its optimiser (its method, and options set over the
+    step's own), checked by CA (``study_workflow.set_shared_fit``)."""
+    path = _editable_workflow()
+    with study_workflow.lock():
+        try:
+            raw = study_workflow.read_raw(path)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"cannot read {path}: {exc}") from exc
+        step = next((s for s in raw.get("steps") or [] if s.get("id") == req.step_id), None)
+        if step is None:
+            raise HTTPException(status_code=404,
+                                detail=f"the workflow has no step {req.step_id!r}")
+        old = (step.get("settings") or {}).get("optimiser_options") or {}
+        options = {**old, **{k: v for k, v in req.optimiser_options.items() if v is not None}}
+        changes = {"optimiser_options": options or None}
+        if req.param_id_method:
+            changes["param_id_method"] = req.param_id_method
+        try:
+            study_workflow.set_shared_fit(path, req.step_id, req.tie, changes)
+        except study_workflow.UnknownStepError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        described = _reopen_edited(path)
+        # CA checks a tie's names when it plans, not when it parses: a plan that fails puts
+        # the file back
+        if described.get("plan_error"):
+            study_workflow._write_raw(path, raw)
+            _reopen_edited(path)
+            raise HTTPException(status_code=422, detail=described["plan_error"])
+    return described
 
 
 @app.get("/api/workflow/figure_functions")
@@ -6085,8 +6701,10 @@ def workflow_step_move(req: WorkflowStepMoveRequest) -> dict:
 
 @app.post("/api/workflow/view")
 def workflow_view(req: WorkflowViewRequest) -> dict:
-    """Load one tab of the workflow -- a step, or the target -- as the current study (see
-    :func:`_workflow_view`)."""
+    """Load one tab of the workflow -- a step, the target, or a library module no step uses
+    yet -- as the current study (see :func:`_workflow_view`)."""
+    if req.module is not None:
+        req.view = _workflow_http(workflow.module_view, req.module)
     result = _workflow_view(req)
     _drop_superseded(result["model_id"])
     return result
@@ -6190,11 +6808,13 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
         view = {**view, **_workflow_http(workflow.step_input_paths, req.inputs_from)}
     if not req.inputs:
         view = {**view, "obs_data_path": None, "params_for_id_path": None}
+    # a shared fit step's part ("step/part") is packed under a name of its own
+    prefix = req.view.replace("/", "__")
     try:
         if (view.get("model") or {}).get("external_model_path"):
-            result = _load_external_view(view, req.view, req.config_outputs_dir)
+            result = _load_external_view(view, prefix, req.config_outputs_dir)
         else:
-            result = _load_cellml_view(view, req.view)
+            result = _load_cellml_view(view, prefix)
     finally:
         if work_dir is not None:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -6202,29 +6822,24 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     workflow.view_models[result["model_id"]] = req.view
     _adopt_step_settings(result["model_id"], req.inputs_from or req.view)
     result["name"] = _view_model_name(view, req.view)
-    # A step of a study workflow opened as the study (a block clicked in the chart): its
+    # A step of a study workflow opened as the study (a block clicked in the workflow): its
     # model is a packed copy, so runs from it name the workflow's own target, or the next
     # run would see another model and start a new workflow instead of changing the step.
     if study_workflow.working_dir_of(workflow.path):
-        try:
-            target = study_workflow.read_raw(workflow.path).get("target") or {}
-        except (OSError, ValueError):
-            target = {}
-        rel = target.get("cellml_model_path") or target.get("external_model_path")
-        if isinstance(rel, str):
-            _models[result["model_id"]].study_target = os.path.normpath(
-                os.path.join(os.path.dirname(workflow.path), rel))
+        record = _models[result["model_id"]]
+        record.study_target, record.study_model = _own_target(workflow.path)
     result["workflow_view"] = {
         key: view.get(key) for key in (
             "view", "kind", "model", "step_id", "place", "fixed", "calibrated",
             "waiting_for", "stale", "param_id_output_dir", "obs_data_path",
-            "params_for_id_path")
+            "params_for_id_path", "shared_fit")
     }
     # The calibration's run directory sits beside its MCMC run's (CA's param_id dir):
     # results are loaded from there, with the calibration's run chosen.
     case_dir = view.get("param_id_output_dir")
     result["workflow_view"]["results_dir"] = os.path.dirname(case_dir) if case_dir else None
-    if case_dir and (view.get("result") or {}).get("kind") == "calibration":
+    # a shared fit step's part: its outputs at the shared fit, read as a calibration's
+    if case_dir and (view.get("result") or {}).get("kind") in ("calibration", "shared_fit"):
         _models[result["model_id"]].opened_calibration = {
             "results_dir": os.path.dirname(case_dir), "step": view.get("step_id"),
             "workflow": workflow.path}
@@ -6256,9 +6871,20 @@ _warm: dict = {}
 def _tab_views(path: str) -> list[str]:
     """The tabs of a workflow that have a model to build: its steps', then the target."""
     steps = study_workflow.read_raw(path).get("steps") or []
-    views = [s["id"] for s in steps if isinstance(s, dict) and s.get("id")
-             and not s.get("on_target")
-             and (s.get("kind") or "calibration") not in _NO_TAB_KINDS]
+    views = []
+    for s in steps:
+        if not isinstance(s, dict) or not s.get("id") or s.get("on_target"):
+            continue
+        kind = s.get("kind") or "calibration"
+        if kind == "shared_fit":
+            # a shared fit step's tabs are its parts (CA's "step/part" views)
+            views += [f"{s['id']}/{part['id']}" for part in s.get("parts") or []
+                      if isinstance(part, dict) and part.get("id")]
+        elif kind == "uq" and not s.get("obs_data"):
+            # a uq step on a shared fit samples its parts together: no model of its own
+            continue
+        elif kind not in _NO_TAB_KINDS:
+            views.append(s["id"])
     return [*views, "target"]
 
 
@@ -6388,7 +7014,8 @@ def _view_inputs(view: dict, prefix: str) -> tuple:
 
 def _view_model_name(view: dict, step: str) -> str:
     """The study's name for a workflow view: the step and its model, ``kir: i_K1 ·
-    krapivinsky1998`` (a generated model's own name is the same for every step)."""
+    krapivinsky1998`` (a generated model's own name is the same for every step); a library
+    module's tab, which has no step, by its model alone."""
     model = view.get("model") or {}
     if model.get("module_type"):
         label = f"{model['module_type']} · {model.get('parameterisation') or ''}".strip(" ·")
@@ -6398,6 +7025,9 @@ def _view_model_name(view: dict, step: str) -> str:
         label = Path(str(model["module_array"])).stem
     else:
         label = ""
+    if view.get("kind") == "module":
+        # a library module no step uses yet: no step to name, only the module
+        return label or step
     return f"{step}: {label}" if label else step
 
 
@@ -6592,6 +7222,42 @@ def workflow_calibrate_value(req: WorkflowCalibrateValueRequest) -> dict:
                         obs_data=obs)
 
 
+class WorkflowValueEntry(BaseModel):
+    #: The target's value, as its origin box names it (``component/variable``).
+    name: str
+    #: Its bounds, to calibrate it.
+    min: float | None = None
+    max: float | None = None
+
+
+class WorkflowValuesRequest(BaseModel):
+    values: list[WorkflowValueEntry]
+    #: Calibrate them (each between its bounds) instead of recording an origin.
+    calibrate: bool = False
+    origin: str | None = None  # as WorkflowValueOriginRequest
+    data_reference: str = ""
+    reason: str = ""
+    step: str | None = None  # as WorkflowCalibrateValueRequest
+    model_id: str | None = None
+
+
+@app.post("/api/workflow/values")
+def workflow_values(req: WorkflowValuesRequest) -> dict:
+    """Record one origin for several values of the target, or calibrate them, as one edit
+    with one CA check (#554; one value at a time took a check each). An error names its
+    value. Returns the workflow described again."""
+    if req.calibrate:
+        obs = None
+        if not req.step and req.model_id:
+            record = _get_model(req.model_id)
+            obs = str(record.obs_path) if record.obs_path else None
+        return _layout_edit("calibrate_values", [v.model_dump() for v in req.values],
+                            step_id=req.step, obs_data=obs)
+    _workflow_http(workflow.set_value_origins, [v.name for v in req.values], req.origin,
+                   req.data_reference, req.reason)
+    return _workflow_http(workflow.describe)
+
+
 @app.post("/api/workflow/run")
 def workflow_run(req: WorkflowRunRequest) -> dict:
     """Run the open workflow with CA: all of it, from a step, one step, or up to a step."""
@@ -6602,7 +7268,7 @@ def workflow_run(req: WorkflowRunRequest) -> dict:
                             + " Then open the workflow again.")
     job_id = _workflow_http(workflow.start, from_step=req.from_step or None,
                             only=req.only or None, to_step=req.to_step or None,
-                            stale_only=req.stale_only, num_cores=req.num_cores,
+                            stale_only=req.stale_only, num_cores=req.num_cores or _num_cores,
                             python=calibration.python,
                             write_calibrated=req.write_calibrated)
     return {"job_id": job_id}
@@ -6747,7 +7413,6 @@ SENSITIVITY_DEFAULTS = {
     "dt": 0.01,
     "solver": "CVODE_myokit",
     "DEBUG": False,
-    "num_cores": 1,  # >1 -> mpiexec -n N (parallel sample evaluation; Sobol only)
     # Note: pre_time / sim_time are taken from the obs_data protocol_info (#13).
 }
 
@@ -6844,7 +7509,7 @@ def _sensitivity_config(req: SensitivityRequest, study: bool = False) -> dict:
     output_dir = configured
     # Local (finite-difference) SA is single-process; only Sobol parallelises
     # sample evaluation across MPI ranks.
-    num_cores = int(req.settings.get("num_cores", 1) or 1)
+    num_cores = _run_cores(req.settings)
     if req.settings.get("method") == "local":
         num_cores = 1
     config = {
@@ -7071,7 +7736,7 @@ def _emulator_dir_for(model_id: str, settings: dict) -> str:
     found = ca_run_history.default_emulator_dir(output_dir, prefix, obs, choices, declared,
                                                 settings.get("emulator_dir"))
     # A missing emulator still reports where training would put it, which is
-    # what makes "train one in the Emulator tab" actionable.
+    # what makes "train one in the Surrogate tab" actionable.
     return found or ca_run_history.emulator_dir(output_dir, prefix, obs)
 
 
@@ -7093,7 +7758,7 @@ def _emulator_run_config(model_id: str, settings: dict) -> dict:
         raise HTTPException(
             status_code=422,
             detail="'use the emulator' is on but no emulator has been trained for "
-            "this study; train one in the Emulator tab first",
+            "this study; train one in the Surrogate tab first",
         )
     return {
         "use_emulator": True,
@@ -7222,7 +7887,7 @@ def emulator_train(req: EmulatorTrainRequest) -> dict:
         "cost_funcs_external_path": user_func_path("cost", configured or None),
         "output_dir": output_dir,
         "file_prefix": _record_prefix(record),
-        "num_cores": int(req.settings.get("num_cores", 1) or 1),
+        "num_cores": _run_cores(req.settings),
         "python": python_path,
         "settings": _with_engine_dt(req.settings),
         "workflow_target": req.settings.get("workflow_target"),
@@ -7281,7 +7946,7 @@ def emulator_predict(req: EmulatorPredictRequest) -> dict:
     if metadata is None:
         raise HTTPException(
             status_code=404,
-            detail="no trained emulator for this study; train one in the Emulator tab",
+            detail="no trained emulator for this study; train one in the Surrogate tab",
         )
     theta = _emulator_theta(req.model_id, req.params, metadata)
     try:
@@ -7340,7 +8005,8 @@ def _emulator_theta(model_id: str, params: dict, metadata: dict) -> list:
     anchor CUFLynx uses everywhere else for a grouped row.
     """
     record = _get_model(model_id)
-    entries = parse_params_for_id(Path(record.params_path).read_bytes())
+    entries = parse_params_for_id(Path(record.params_path).read_bytes(),
+                                   funcs_dir=record.working_dir)
     theta = []
     for entry in entries:
         value = None
@@ -7571,7 +8237,8 @@ def param_reduction_adopt(req: AdoptReductionRequest) -> dict:
                             detail="this reduction wrote no reduced_params_for_id.json")
     data = Path(path).read_bytes()
     try:
-        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids)
+        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids,
+                                      record.working_dir)
     except ParamsForIdError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     record.params_path = _save_params_file(record, data)
@@ -7597,7 +8264,6 @@ UQ_DEFAULTS = {
     "dt": 0.01,
     "solver": "CVODE_myokit",
     "DEBUG": False,
-    "num_cores": 1,  # >1 -> mpiexec -n N
     # False (default) reuses the latest completed calibration's best fit;
     # True runs a fresh GA calibration first (self-contained).
     "run_calibration_first": False,
@@ -7680,7 +8346,7 @@ def uq_run(req: UQRequest) -> dict:
         "cost_funcs_external_path": user_func_path("cost", configured or None),
         "output_dir": output_dir,
         "file_prefix": _record_prefix(record),
-        "num_cores": int(req.settings.get("num_cores", 1) or 1),
+        "num_cores": _run_cores(req.settings),
         "python": python_path,
         "settings": _with_engine_dt(req.settings),
         "workflow_target": req.settings.get("workflow_target"),

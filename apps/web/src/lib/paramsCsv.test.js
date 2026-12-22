@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   defaultRange,
   mergedRows,
+  writtenNames,
   splitQname,
   buildParamsCsv,
   versionedFilename,
@@ -42,6 +43,38 @@ describe('splitQname (split on last slash)', () => {
   })
   it('handles a bare name with no slash', () => {
     expect(splitQname('lonely')).toEqual({ vessel_name: '', param_name: 'lonely' })
+  })
+})
+
+describe('writtenNames', () => {
+  it('names hoisted constants <vessel>/<var> by the connection, globals global/<var>', () => {
+    const names = writtenNames({
+      params: ['parameters/g_leak_Na', 'parameters_global/F', 'parameters/orphan_x', 'v/a'],
+      aliases: { 'leak_Na/g': 'parameters/g_leak_Na', 'leak_Na_module/g': 'parameters/g_leak_Na' },
+    })
+    expect(Object.fromEntries(names)).toEqual({
+      'parameters/g_leak_Na': 'leak_Na/g',
+      'parameters_global/F': 'global/F',
+    })
+  })
+})
+
+describe('mergedRows with a generated model', () => {
+  const modelVars = {
+    params: ['parameters/C_aortic_root'],
+    aliases: { 'aortic_root/C': 'parameters/C_aortic_root' },
+    initial_values: { 'parameters/C_aortic_root': 3 },
+  }
+
+  it('offers the vessel name with its initial value', () => {
+    const [row] = mergedRows([], modelVars)
+    expect(row).toMatchObject({ qname: 'aortic_root/C', initial_value: 3, included: false })
+  })
+
+  it('does not repeat a constant the loaded file already names by vessel', () => {
+    const rows = mergedRows([{ qname: 'aortic_root/C', min: 1, max: 5 }], modelVars)
+    expect(rows.map((r) => r.qname)).toEqual(['aortic_root/C'])
+    expect(rows[0].initial_value).toBe(3)
   })
 })
 
