@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, watchEffect } from 'vue'
 import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 
 // Mock the API so the onMounted bootstrap doesn't hit the network. shallowMount
@@ -4946,6 +4946,48 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     await settle()
     expect(wrapper.vm.loadingStudy).toBe('')
     expect(wrapper.find('[data-testid="workflow-step-simulate"]').attributes('disabled')).not.toBe('true')
+  })
+
+  it('a step with a kept run keeps the plots on screen until its own replace them', async () => {
+    const wrapper = await atChart()
+    const saved = () => wrapper.find('[data-testid="workflow-step-saved"]').exists()
+    const cost = () => {
+      const el = wrapper.find('[data-testid="cost-value"]')
+      return el.exists() ? el.text() : null
+    }
+    const run = (total) => ({ experiments: [{ time: [0, 1], outputs: {} }],
+      cost: { cost: total, n_scored: 1, n_total: 1 } })
+    view(wrapper).vm.$emit('open-step', 'calib-1')
+    await flushPromises()
+    await settle()
+    runProtocol.mockResolvedValueOnce(run(1))
+    await wrapper.find('[data-testid="workflow-step-simulate"]').trigger('click')
+    await flushPromises()
+    runProtocol.mockResolvedValueOnce(run(2))
+    miniMap(wrapper).vm.$emit('open', 'calib-2')
+    await flushPromises()
+    await settle()
+    await flushPromises()
+    const left = cost()
+    // every render of the load: the step left's plots, never the note, nor the top bar's
+    // "Load an obs_data" for the obs_data on its way
+    const seen = []
+    const stop = watchEffect(() => {
+      void wrapper.vm.loadingStudy
+      void wrapper.vm.obs.obsData.value
+      void wrapper.vm.model.modelId.value
+      if (wrapper.vm.loadingStudy) {
+        seen.push([saved(), cost(), wrapper.find('[data-testid="no-protocol"]').exists()])
+      }
+    }, { flush: 'post' })
+    miniMap(wrapper).vm.$emit('open', 'calib-1')
+    await flushPromises()
+    await settle()
+    stop()
+    expect(seen.length).toBeGreaterThan(1)
+    for (const s of seen) expect(s).toEqual([false, left, false])
+    expect(saved()).toBe(false)
+    expect(cost()).not.toBe(left)
   })
 
   it('a step that has not run loads and runs live, as before', async () => {

@@ -101,7 +101,8 @@ const actions = computed(() => ACTIONS.map((a) => {
 const GROUPS = [
   { id: 'models', label: 'Analyse a model', empty: 'choose a model',
     about: 'Calibrate, run sensitivity or UQ, train a surrogate, or check identifiability '
-      + "on one of the workflow's models." },
+      + "on one of the workflow's models.",
+    none: 'None yet: open a workflow, or import a model. Its models and library modules are listed here.' },
   { id: 'actions', label: 'Act on results', empty: 'choose an action',
     about: 'Fix values, combine results, simulate, sweep or draw figures from steps that '
       + 'have already run.' },
@@ -194,7 +195,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <strong class="sp-title">{{ picker.empty }}</strong>
-            <span class="sp-line">{{ picker.boxes.length }} to choose from</span>
+            <span class="sp-line">{{ picker.boxes.length ? `${picker.boxes.length} to choose from` : picker.none }}</span>
           </template>
           <i class="pi pi-chevron-down sp-caret" />
         </div>

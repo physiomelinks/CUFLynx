@@ -867,6 +867,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @name-column="({ col, name }) => onEdit('nameColumn', col, name)"
           @shift-columns="(from) => onEdit('shiftColumnNames', from)"
           @add-draft="onAddDraft"
+          @choose-step="prepOpen = true"
           @calibrate-reduction="calibrateReduction"
           @setup-sweep="(id) => simulate({ id })"
           @open-target="emit('open-step-view', 'target')"
@@ -1115,7 +1116,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .wv-dimmed {
   opacity: 0.4;
   pointer-events: none;
-  transition: opacity 0.2s;
+  transition: opacity 0.2s 0.2s;
 }
 .wv-open-menu {
   position: absolute;

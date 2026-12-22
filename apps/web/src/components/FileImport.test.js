@@ -4,6 +4,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 vi.mock('../lib/api', () => ({
   uploadOmex: vi.fn(),
   uploadCellML: vi.fn(),
+  fetchModelFile: vi.fn(),
   uploadObsData: vi.fn(),
   uploadParamsForId: vi.fn(),
   getObsDataOptions: vi.fn(),
@@ -22,6 +23,7 @@ import FileImport from './FileImport.vue'
 import { PHLYNX_URL, phlynxOpenUrl } from '../lib/examples'
 import {
   uploadCellML,
+  fetchModelFile,
   uploadObsData,
   uploadParamsForId,
   fetchExampleModel,
@@ -87,6 +89,9 @@ const stubs = {
   EditObsDataDialog: EditObsStub,
   StartDialog: StartDialogStub,
 }
+
+const modelBrowser = (wrapper) =>
+  wrapper.findAllComponents({ name: 'FileBrowserDialog' }).find((b) => b.props('mode') === 'any')
 
 // jsdom's File has no .text(); browsers do. Stub it for obs_data JSON reads.
 function jsonFile(name, text) {
@@ -341,10 +346,9 @@ describe('FileImport', () => {
     expect(shown.text()).toBe(message)
     // long file names break inside the message rather than running past it
     expect(shown.classes()).toContain('import-error')
-    const folderClick = vi.spyOn(wrapper.find('[data-testid="cellml-folder-input"]').element, 'click')
     const fileClick = vi.spyOn(wrapper.find('[data-testid="cellml-drop"] input').element, 'click')
     await wrapper.find('[data-testid="missing-sisters-folder"]').trigger('click')
-    expect(folderClick).toHaveBeenCalledOnce()
+    expect(modelBrowser(wrapper).props('visible')).toBe(true)
     await wrapper.find('[data-testid="missing-sisters-files"]').trigger('click')
     expect(fileClick).toHaveBeenCalledOnce()
   })
@@ -397,12 +401,44 @@ describe('FileImport', () => {
     expect(wrapper.find('[data-testid="import-notice"]').text()).toContain('Loaded decay_study')
   })
 
-  it('has a folder picker beside the CellML box', () => {
+  it('opens the model browser at the working dir from the button beside the CellML box', async () => {
+    const wrapper = mount(FileImport, { props: { workingDir: '/study' }, global: { stubs } })
+    expect(modelBrowser(wrapper).props('visible')).toBe(false)
+    await wrapper.find('[data-testid="cellml-folder-pick"]').trigger('click')
+    expect(modelBrowser(wrapper).props()).toMatchObject({ visible: true, startDir: '/study' })
+  })
+
+  it('loads a file picked in the model browser as a dropped one', async () => {
+    const file = new File(['<model/>'], 'm.cellml')
+    fetchModelFile.mockResolvedValue(file)
+    uploadCellML.mockResolvedValue({ model_id: 'abc', name: 'm' })
+    const wrapper = mount(FileImport, { props: { workingDir: '/study' }, global: { stubs } })
+    modelBrowser(wrapper).vm.$emit('select', '/study/m.cellml')
+    await flushPromises()
+    expect(fetchModelFile).toHaveBeenCalledWith('/study/m.cellml', false)
+    expect(uploadCellML).toHaveBeenCalledWith([file], '/study')
+    expect(wrapper.emitted('model-loaded')[0][0].filename).toBe('m.cellml')
+  })
+
+  it('loads a folder picked in the model browser as an archive', async () => {
+    const zip = new File(['zip'], 'decay_study.zip')
+    fetchModelFile.mockResolvedValue(zip)
+    uploadOmex.mockResolvedValue({ model_id: 'abc', name: 'decay', model_filename: 'model.cellml' })
+    const wrapper = mount(FileImport, { props: { workingDir: '/study' }, global: { stubs } })
+    modelBrowser(wrapper).vm.$emit('select-dir', '/study/decay_study')
+    await flushPromises()
+    expect(fetchModelFile).toHaveBeenCalledWith('/study/decay_study', true)
+    expect(uploadOmex).toHaveBeenCalledWith(zip, '/study')
+    expect(wrapper.emitted('model-loaded')[0][0].filename).toBe('model.cellml')
+    expect(wrapper.find('[data-testid="import-notice"]').text()).toContain('Loaded decay_study')
+  })
+
+  it('shows why a picked file or folder could not be read', async () => {
+    fetchModelFile.mockRejectedValue({ response: { data: { detail: '/big holds more than 512 MB.' } } })
     const wrapper = mount(FileImport, { global: { stubs } })
-    expect(wrapper.find('[data-testid="cellml-folder-pick"]').exists()).toBe(true)
-    expect(
-      wrapper.find('[data-testid="cellml-folder-input"]').attributes('webkitdirectory'),
-    ).toBeDefined()
+    modelBrowser(wrapper).vm.$emit('select-dir', '/big')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="import-error"]').text()).toContain('more than 512 MB')
   })
 
   it('accepts an EasyML .model and shows what the reader had to decide', async () => {

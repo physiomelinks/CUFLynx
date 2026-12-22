@@ -12,6 +12,7 @@ import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import Select from 'primevue/select'
 import { computed, ref, watch } from 'vue'
+import { useLate } from '../lib/late'
 import CalibrationSettingsForm from './CalibrationSettingsForm.vue'
 import EmulatorSettingsForm from './EmulatorSettingsForm.vue'
 import IASettingsForm from './IASettingsForm.vue'
@@ -96,6 +97,7 @@ function fmt(v) {
 }
 const why = ref('')
 const saving = ref(false)
+const showSaving = useLate(saving)
 
 const formName = computed(() => {
   const f = props.box?.form
@@ -248,9 +250,9 @@ async function onSave(run) {
       <span class="wc-gap" />
       <Button label="Cancel" text @click="emit('close')" />
       <Button label="Save" icon="pi pi-check" outlined data-testid="workflow-configure-save"
-              :disabled="saving || busy" :loading="saving" @click="onSave(false)" />
+              :disabled="saving || busy" :loading="showSaving" @click="onSave(false)" />
       <Button label="Save and run now" icon="pi pi-play" data-testid="workflow-configure-run"
-              :disabled="saving || busy" :loading="saving" @click="onSave(true)" />
+              :disabled="saving || busy" :loading="showSaving" @click="onSave(true)" />
     </template>
   </Dialog>
 </template>

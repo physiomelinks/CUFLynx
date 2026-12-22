@@ -19,6 +19,7 @@ import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
 import { PANEL_KINDS, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
+import { useLate } from './lib/late'
 import { createStepRuns } from './lib/stepRuns'
 import { workflowFigures } from './lib/workflowFigures'
 import EditObsDataDialog from './components/EditObsDataDialog.vue'
@@ -826,11 +827,15 @@ async function noteFilled(step) {
 // is in ('loading'), then while the parameters and obs_data are still the ones it loaded
 // (`{params, obs}`): a slider moved, a value changed or Simulate runs it as always.
 const savedView = ref(null)
+// The plots area kept as it is on screen (v-memo) while a step whose last run is kept loads: that
+// run's plots replace it in one go.
+const plotsHeld = ref(false)
 let liveHold = null
 let holdSeq = 0
 function releaseLiveHold() {
   liveHold = null
   savedView.value = null
+  plotsHeld.value = false
 }
 function liveRunHeld() {
   if (!liveHold) return false
@@ -872,10 +877,12 @@ async function loadWorkflowStep(step) {
   if (!view) return false
   const mine = ++holdSeq
   const hold = ['done', 'stale'].includes(wf.stateOf(stepId))
-  // a step that has run says so at once, so the plots of the step left do not flash up meanwhile
+  // a step that has run says so at once, so the plots of the step left do not flash up meanwhile;
+  // one with a kept run is about to show its own plots, so what is on screen stays until then
   if (hold) {
     liveHold = 'loading'
-    savedView.value = stepId
+    plotsHeld.value = stepRuns.has(view)
+    if (!plotsHeld.value) savedView.value = stepId
   } else releaseLiveHold()
   let loaded = false
   try {
@@ -896,6 +903,7 @@ async function loadWorkflowStep(step) {
           } else {
             liveHold = { params: JSON.stringify(sliders.paramDict.value), obs: obs.obsData.value }
             savedView.value = stepId
+            plotsHeld.value = false
           }
         }
       } else releaseLiveHold()
@@ -1414,8 +1422,9 @@ watch(
   },
 )
 onBeforeUnmount(() => clearInterval(activityTick))
+const showActivity = useLate(workflowActivity)
 const workflowActivityLabel = computed(() => {
-  if (!workflowActivity.value) return ''
+  if (!showActivity.value) return ''
   const ms = activityNow.value - activityStartedAt.value
   return ms >= ACTIVITY_SLOW_MS ? `${workflowActivity.value} ${Math.floor(ms / 1000)} s` : workflowActivity.value
 })
@@ -2871,7 +2880,7 @@ onMounted(() => {
   settle(getCalibrationPythons(), (v) => (calibPythons.value = v.pythons ?? []))
   settle(getConfig(), applyConfigPayload)
   // A workflow the server still has open (the page was reloaded).
-  wf.refresh()
+  wf.refresh({ onLoad: true })
   refreshEmulatorDefaults()
 })
 
@@ -4318,7 +4327,7 @@ watch(() => obs.obsData.value, scheduleRun)
         run over, which is said here.
       -->
       <div
-        v-if="!obs.hasProtocol.value && model.hasModel.value"
+        v-if="!obs.hasProtocol.value && model.hasModel.value && !loadingStudy"
         class="protocol-summary no-protocol"
         data-testid="no-protocol"
       >
@@ -4781,6 +4790,8 @@ watch(() => obs.obsData.value, scheduleRun)
           {{ loadedOutputsWarnings.join(' ') }}
         </Message>
 
+        <!-- `plotsHeld`: v-memo leaves all of this as drawn until the step loading shows its own -->
+        <div v-memo="plotsHeld ? ['held', centerTab] : [{}]" class="plots-area" :class="{ held: plotsHeld }">
         <Message
           v-if="centerTab === 'plots' && !savedView && sim.warnings.value.length"
           severity="warn"
@@ -4975,6 +4986,7 @@ watch(() => obs.obsData.value, scheduleRun)
             Upload a CellML model and run a simulation.
           </p>
           </template>
+        </div>
         </div>
         <div v-show="centerTab === 'progress'" class="plot-groups">
           <ProgressPanel
@@ -6066,6 +6078,15 @@ watch(() => obs.obsData.value, scheduleRun)
   font-size: 0.8rem;
   white-space: pre-wrap;
   font-family: monospace;
+}
+.plots-area {
+  display: contents;
+}
+/* a load slow enough to notice dims the plots it is about to replace */
+.plots-area.held > .plot-groups {
+  opacity: 0.45;
+  transition: opacity 0s 0.2s;
+  pointer-events: none;
 }
 .plot-groups {
   flex: 1;
