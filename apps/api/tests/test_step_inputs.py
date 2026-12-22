@@ -1,0 +1,187 @@
+"""A workflow step's tab reads and writes the step's own files (#695)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+import step_inputs
+from test_study_workflow import _calibrate, _run, _setup, _steps, fake_runs  # noqa: F401
+from test_workflow_view import described  # noqa: F401
+
+
+def test_an_edited_copy_is_put_back_as_the_target_names_it():
+    edited = {"data_items": [{"operands": ["mod/V", "mod__gate/m", "time", "globals/T"]}],
+              "protocol_info": {"params_to_change": {"mod/I": [[1.0]]}}}
+    assert step_inputs.to_step(edited, edited, {}, "cell__kir") == {
+        "data_items": [{"operands": ["cell__kir/V", "cell__kir__gate/m", "time", "globals/T"]}],
+        "protocol_info": {"params_to_change": {"cell__kir/I": [[1.0]]}}}
+
+
+def test_a_factor_stays_a_factor_unless_its_values_were_edited():
+    own = {"protocol_info": {"params_to_change": {"a/I": [[1.0]]},
+                             "params_to_change_factors": {"a/g": [[2.0]], "a/h": [[3.0]]}}}
+    shown = {"protocol_info": {"params_to_change": {"a/I": [[1.0]], "a/g": [[20.0]], "a/h": [[6.0]]}}}
+    edited = {"protocol_info": {"params_to_change": {"a/I": [[5.0]], "a/g": [[20.0]], "a/h": [[7.0]]}}}
+    assert step_inputs.to_step(edited, shown, own, None) == {
+        "protocol_info": {"params_to_change": {"a/I": [[5.0]], "a/h": [[7.0]]},
+                          "params_to_change_factors": {"a/g": [[2.0]]}}}
+
+
+@pytest.fixture
+def tab(client, fake_runs, described, tmp_path):  # noqa: F811
+    """A step of the study workflow, naming files of its own, opened as the study."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    step_dir = work / "workflow" / "study" / "output" / "calibration-1"
+    (step_dir / "step_result.json").write_text(json.dumps({
+        "step": "calibration-1", "kind": "calibration", "status": "done",
+        "calibrated": [], "fixed": [], "finished": "2026-11-18T12:00:00",
+        "param_id_output_dir": str(step_dir / "param_id" / "CMA-ES_case")}))
+    file = work / "workflow" / "study" / "calibration_workflow.json"
+    raw = json.loads(file.read_text())
+    step = raw["steps"][0]
+    for role in step_inputs.ATTRS:
+        own = file.parent / f"mine_{role}.json"
+        own.write_bytes((file.parent / step[role]).read_bytes())
+        step[role] = own.name
+    file.write_text(json.dumps(raw))
+    return Tab(client, work, file)
+
+
+class Tab:
+    def __init__(self, client, work, file):
+        self.client, self.work, self.file = client, work, file
+        self.before = self.stored()
+        self.open()
+
+    def open(self):
+        r = self.client.post("/api/workflow/view", json={
+            "view": "calibration-1", "config_outputs_dir": str(self.work)})
+        assert r.status_code == 200, r.text
+        self.reply, self.id = r.json(), r.json()["model_id"]
+        return self.reply
+
+    def stored(self):
+        return sorted(p for p in (self.work / "inputs").rglob("*") if p.is_file())
+
+    def own(self, role):
+        return json.loads((self.file.parent / f"mine_{role}.json").read_text())
+
+    def obs(self):
+        return self.client.get("/api/obs_data/document", params={"model_id": self.id}).json()["document"]
+
+    def save_obs(self, doc, **params):
+        r = self.client.post("/api/obs_data/upload", json={"model_id": self.id, "obs_data": doc},
+                             params={"filename": "x_261223.json", "working_dir": str(self.work),
+                                     "for_step": True, **params})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def save_params(self, doc, **params):
+        r = self.client.post(
+            "/api/params_for_id/upload", data={"model_id": self.id},
+            files={"file": ("p.json", json.dumps(doc), "application/json")},
+            params={"filename": "p_261223.json", "working_dir": str(self.work), **params})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def run(self, **settings):
+        status = _run(self.client, "calibration", {"model_id": self.id, "settings": {
+            "config_outputs_dir": str(self.work), "param_id_method": "CMA-ES",
+            "num_calls_to_function": 33, **settings}})
+        assert status["state"] == "done", status
+
+
+def test_an_edit_in_the_tab_is_the_steps_file(tab):
+    doc = tab.obs()
+    assert doc == tab.own("obs_data")
+    doc["data_items"][0]["value"] = 12.5
+    saved = tab.save_obs(doc)
+    assert saved["saved_path"] == str(tab.file.parent / "mine_obs_data.json")
+    assert saved["filename"] == "mine_obs_data.json"
+    assert tab.own("obs_data")["data_items"][0]["value"] == 12.5
+    params = tab.own("params_for_id")
+    params["params"][0]["max"] = 77.0
+    assert tab.save_params(params, for_step=True)["filename"] == "mine_params_for_id.json"
+    assert tab.own("params_for_id")["params"][0]["max"] == 77.0
+    assert tab.stored() == tab.before
+
+
+def test_a_run_from_the_tab_names_the_steps_files_and_stores_no_copy(tab):
+    tab.run()
+    step = _steps(tab.work)["calibration-1"]
+    for role in step_inputs.ATTRS:
+        assert (tab.file.parent / step[role]).resolve() == tab.file.parent / f"mine_{role}.json"
+    assert tab.stored() == tab.before       # nor the generated model
+
+
+def test_the_tab_opened_again_shows_the_edit(tab):
+    doc = tab.obs()
+    doc["data_items"][0]["value"] = 12.5
+    tab.save_obs(doc)
+    assert tab.open()["obs_data"]["data_items"][0]["value"] == 12.5
+
+
+def test_an_edit_of_a_file_another_step_reads_is_the_steps_alone(tab):
+    raw = json.loads(tab.file.read_text())
+    raw["steps"].append({**raw["steps"][0], "id": "calibration-2"})
+    tab.file.write_text(json.dumps(raw))
+    tab.open()
+    doc = tab.obs()
+    doc["data_items"][0]["value"] = 12.5
+    assert tab.save_obs(doc)["filename"] == "calibration-1_obs_data.json"
+    assert tab.own("obs_data")["data_items"][0]["value"] != 12.5
+    steps = json.loads(tab.file.read_text())["steps"]
+    assert [s["obs_data"] for s in steps] == ["calibration-1_obs_data.json", "mine_obs_data.json"]
+    assert tab.obs() == doc
+
+
+def test_a_subset_uploaded_for_another_box_leaves_the_steps_file(tab):
+    import main
+
+    full = tab.own("params_for_id")
+    tab.save_params({**full, "params": full["params"][:1]})
+    record = main._models[tab.id]
+    assert record.params_path != tab.file.parent / "mine_params_for_id.json"
+    assert tab.own("params_for_id") == full
+    tab.save_params(full)                   # the full one loaded back
+    assert record.params_path == tab.file.parent / "mine_params_for_id.json"
+
+
+def test_a_direct_run_keeps_the_generated_model_with_its_results(tab, monkeypatch):
+    import study_workflow
+
+    monkeypatch.setattr(study_workflow, "enabled", lambda: False)
+    tab.run()
+    new = [p for p in tab.stored() if p not in tab.before and p.name != "index.json"]
+    assert [p.suffix for p in new] == [".cellml"]
+
+
+@pytest.mark.parametrize("role", list(step_inputs.ATTRS))
+def test_a_step_shown_a_renamed_copy_is_written_with_the_targets_names(tab, role):
+    """A single instance's tab names its vessel `mod`; its file and its runs name the target's."""
+    import main
+
+    record = main._models[tab.id]
+    vessel = "Lotka_Volterra_module"
+    copies = {}
+    for r in step_inputs.ATTRS:
+        path = tab.work.parent / f"copy_{r}.json"
+        path.write_text(json.dumps(tab.own(r)).replace(f"{vessel}/", "mod/"))
+        setattr(record, step_inputs.ATTRS[r], path)
+        copies[f"{r}_path"] = str(path)
+    main._open_on_step_files(record, {**copies, "place": vessel}, "calibration-1")
+    entry = record.step_files["inputs"][role]
+    edited = step_inputs.read(entry["path"])
+    items = edited["params" if role == "params_for_id" else "data_items"]
+    items[0]["edited"] = "mod/alpha"
+    main._save_to_step(record, role, json.dumps(edited))
+    assert "mod/" not in json.dumps(tab.own(role))
+    assert tab.own(role)["params" if role == "params_for_id" else "data_items"][0]["edited"] == f"{vessel}/alpha"
+    assert step_inputs.read(getattr(record, step_inputs.ATTRS[role])) == edited
+    attr = step_inputs.ATTRS[role]
+    config = {attr: str(getattr(record, attr))}
+    main._give_step_files(record, config)
+    assert config[attr] == str(tab.file.parent / f"mine_{role}.json")

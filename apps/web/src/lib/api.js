@@ -399,11 +399,22 @@ export async function phlynxBestFitAvailable(modelId, workingDir = '') {
   return data.available
 }
 
+// How an editor's Save asks the server to write the file: under `filename` in `workingDir`, or,
+// with `forStep` in a workflow step's tab, to the file the step names (the reply's `filename`).
+function saveParamsOf(save) {
+  if (!save?.filename) return {}
+  return {
+    filename: save.filename,
+    working_dir: save.workingDir || '',
+    ...(save.forStep ? { for_step: true } : {}),
+  }
+}
+
 export async function uploadObsData(modelId, obsData, save = null) {
   const { data } = await axios.post(
     url('/api/obs_data/upload'),
     { model_id: modelId, obs_data: obsData },
-    { params: save?.filename ? { filename: save.filename, working_dir: save.workingDir || '' } : {} },
+    { params: saveParamsOf(save) },
   )
   return data
 }
@@ -474,7 +485,7 @@ export async function uploadParamsForId(file, modelId, save = null) {
   form.append('file', file)
   if (modelId) form.append('model_id', modelId)
   const { data } = await axios.post(url('/api/params_for_id/upload'), form, {
-    params: save?.filename ? { filename: save.filename, working_dir: save.workingDir || '' } : {},
+    params: saveParamsOf(save),
   })
   return data
 }

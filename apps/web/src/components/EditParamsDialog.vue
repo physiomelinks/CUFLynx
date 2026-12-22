@@ -374,11 +374,12 @@ async function onSave() {
     const data = await uploadParamsForId(file, props.modelId, {
       filename,
       workingDir: props.workingDir,
+      forStep: true,
     })
     // The baselines travel beside the file rather than in it: CA rejects a
     // params_for_id entry carrying a key it does not know, and a parameter that
     // is not calibrated has no entry there at all. See baselineValues.
-    emit('saved', { ...data, filename, baselines: baselineValues() })
+    emit('saved', { filename, ...data, baselines: baselineValues() })
     emit('update:visible', false)
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)

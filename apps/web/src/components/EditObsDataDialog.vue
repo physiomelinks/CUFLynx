@@ -225,8 +225,9 @@ async function onSave() {
       const summary = await uploadObsData(props.modelId, doc.value, {
         filename,
         workingDir: props.workingDir,
+        forStep: true,
       })
-      emit('saved', { ...summary, filename })
+      emit('saved', { filename, ...summary })
     }
     emit('update:visible', false)
   } catch (e) {
