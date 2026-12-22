@@ -10,6 +10,7 @@ import EditParamsDialog from './EditParamsDialog.vue'
 import EditObsDataDialog from './EditObsDataDialog.vue'
 import StartDialog from './StartDialog.vue'
 import PrepareExportDialog from './PrepareExportDialog.vue'
+import OneCopyToggle from './OneCopyToggle.vue'
 import {
   uploadCellML,
   fetchModelFile,
@@ -1177,6 +1178,7 @@ async function onParamsDrop(event) {
         </label>
       </span>
     </label>
+    <OneCopyToggle :working-dir="workingDir" />
     <div class="export-buttons">
       <Button
         label="Export pipeline to python"

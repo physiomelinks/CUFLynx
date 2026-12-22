@@ -89,6 +89,21 @@ version you saved last (`inputs/index.json` records when).
 
 A file opened with **Edit source** is edited where it is, in its dated folder.
 
+### A working dir tracked by git
+
+If you keep the working dir in git, tick **Keep one copy of each input (git keeps
+the history)** under Working dir. Then git keeps the history instead of dated folders:
+
+- an input already in the working dir (your `modules/`, `system_models/`...) is used
+  where it is, and never copied;
+- an input from outside it has one folder, `inputs/<kind>/<its name>/`, overwritten
+  when it changes;
+- a calibration workflow in the working dir is not packed into `inputs/workflows/`.
+
+Commit after a run to keep that run's inputs. The setting is kept in
+`inputs/index.json`, so it applies to every study inside the working dir. Folders
+already dated stay as they are: delete them, or use **Prepare working dir for export**.
+
 Nothing the study needs is outside `<W>`. The app still keeps a working copy of
 each upload in a temporary folder, which it clears after 7 days; the copies in
 `inputs/` are the ones that last.
