@@ -178,7 +178,7 @@ describe('WorkflowPanel', () => {
     const text = mountPanel({ described, tabs, updated }).find('[data-testid="workflow-updated"]').text()
     expect(text).toContain('2 files replaced, 1 file added.')
     expect(text).toContain('/w/inputs/workflows/wf_before_update/x')
-    expect(text).toContain('Also changed here since it was sent, and replaced: b.json')
+    expect(text).toContain('Also changed here since it was sent, and updated: b.json')
   })
 
   it('has no header of its own: the Workflow bar names the workflow and is the way out', () => {

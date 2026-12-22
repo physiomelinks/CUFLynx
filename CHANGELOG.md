@@ -44,6 +44,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - A calibration step's Configure dialog (the parameters it calibrates), Choose parameters and a value-origin box (e.g. "Origin not recorded") have a **Search parameters…** box, as the params_for_id window has: it shows only the parameters whose names match, and a ticked one it hides stays ticked; **Tick every value** ticks only those shown.
 
 ### PhLynx exchange
+- **Update it** on a study back from PhLynx writes only the parameter values changed in PhLynx into the workflow's parameters file. It wrote every value, those the workflow's steps set or calibrated too, so a step scaling the inherited value scaled it again on the next run (5 became 25). Values changed in the workflow since the send are kept. (#708)
 - Send to PhLynx with "Last calibration best fit" sends a calibration workflow step's fit, in the same session or reopened; it found only a calibration run directly in the working dir. Modifiers of every type are sent as the values they give the model, and the choice is offered only when there is a fit.
 - Send to PhLynx carries the study's observations and protocol, edits included, replacing the archive's copy under its own name. (#371)
 - A study sent back as imported keeps its model's line endings, so the archive is unchanged on Windows too. (#455)
