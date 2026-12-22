@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0 (unreleased)
+## 0.8.0 (2026-12-23)
 
 Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 
