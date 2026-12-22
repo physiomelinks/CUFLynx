@@ -758,6 +758,14 @@ class CalibrationManager:
             return None
         return job.best_params or None
 
+    def last_completed_modifiers(self, model_id: str) -> list:
+        """The modifiers of the calibration :meth:`last_completed_best_params` reads; one
+        stopped early has them only in its run directory."""
+        job = self._job
+        if job is None or job.model_id != model_id:
+            return []
+        return job.modifiers or ca_run_history.modifiers(job.output_dir)
+
     def last_completed_step(self, model_id: str, finished_only: bool = True) -> dict | None:
         """The study-workflow step of the most recent calibration of ``model_id`` that
         finished, or None. A step stopped early has no step result, so it counts only with

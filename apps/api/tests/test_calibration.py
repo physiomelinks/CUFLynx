@@ -1477,7 +1477,8 @@ def test_fd_still_leaves_the_analytic_gradient_off(tmp_path, monkeypatch):
 # Modifier parameters in the calibration result (#208)
 # ---------------------------------------------------------------------------
 _MOD_INFO = {"modifiers": [{"index": 1, "name": "C_scale", "operation": "scale",
-                            "targets": ["a/C", "b/C"], "baselines": [2.0, 4.0]}]}
+                            "targets": ["a/C", "b/C"], "baselines": [2.0, 4.0],
+                            "affine": {"a": [2.0, 4.0], "b": [0.0, 0.0]}}]}
 
 
 def test_result_modifiers_carry_theta_at_the_anchor():
@@ -1486,7 +1487,8 @@ def test_result_modifiers_carry_theta_at_the_anchor():
     out = cr._result_modifiers(_MOD_INFO, [7.0, 1.5])
     assert out == [{
         "name": "C_scale", "anchor": "a/C", "targets": ["a/C", "b/C"],
-        "operation": "scale", "baselines": [2.0, 4.0], "theta": 1.5,
+        "operation": "scale", "baselines": [2.0, 4.0],
+        "affine": {"a": [2.0, 4.0], "b": [0.0, 0.0]}, "theta": 1.5,
     }]
 
 

@@ -3781,7 +3781,7 @@ async function loadBestFitRun() {
   if (!best || !canRun.value) return null
   // The fit only names the calibrated parameters; everything else stays where
   // the sliders are, so the comparison isolates what calibration changed. A
-  // modifier's slots carry θ and must be expanded to θ·baseline before they
+  // modifier's slots carry θ and must be expanded to physical values before they
   // are handed to a simulation (#208).
   const params = {
     ...sliders.paramDict.value,

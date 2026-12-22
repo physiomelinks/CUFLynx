@@ -39,6 +39,15 @@ describe('expandBestFitParams (#208)', () => {
     expect(expandBestFitParams(best, modifiers)).toEqual({})
   })
 
+  it('expands any other modifier by its affine coefficients, and drops one without them', () => {
+    const best = { 'a/C': 0.5, 'b/C': 0.5 }
+    const offset = { name: 'o', anchor: 'a/C', targets: ['a/C', 'b/C'],
+      operation: 'my_offset', baselines: [4, 6], theta: 0.5 }
+    expect(expandBestFitParams(best, [{ ...offset, affine: { a: [1, 1], b: [4, 6] } }]))
+      .toEqual({ 'a/C': 4.5, 'b/C': 6.5 })
+    expect(expandBestFitParams(best, [offset])).toEqual({})
+  })
+
   it('modifier θ still lands on the anchor slider through applyBestParams', () => {
     // The write-back path needs no expansion: the anchor slider *holds* θ.
     const s = useSliders()

@@ -11,6 +11,7 @@ vi.mock('../lib/api', () => ({
   fetchExampleModel: vi.fn(),
   editModelSource: vi.fn(),
   sendToPhlynx: vi.fn(),
+  phlynxBestFitAvailable: vi.fn(async () => true),
   peekInbox: vi.fn(),
   acceptInbox: vi.fn(),
   rejectInbox: vi.fn(),
@@ -38,6 +39,7 @@ import {
   openStudyManifest,
   inspectWorkingDirZip,
   extractWorkingDirZip,
+  phlynxBestFitAvailable,
 } from '../lib/api'
 
 // Real <button> stub so the Edit button's disabled state + click are observable;
@@ -846,6 +848,7 @@ describe('FileImport', () => {
       global: { stubs },
     })
     await wrapper.find('[data-testid="start-edit"]').trigger('click')
+    await flushPromises()
     return wrapper
   }
 
@@ -927,16 +930,17 @@ describe('FileImport', () => {
     openSpy.mockRestore()
   })
 
-  it('the best-fit option needs a working dir to read it from', async () => {
-    const withDir = await openSend({ workingDir: '/studies/heart' })
-    expect(
-      withDir.find('[data-testid="phlynx-source-best_fit"]').attributes('disabled'),
-    ).toBeUndefined()
+  it('offers the best fit only when the server has one', async () => {
+    const bestFit = (w) => w.find('[data-testid="phlynx-source-best_fit"]').attributes('disabled')
+    const withFit = await openSend({ workingDir: '/studies/heart' })
+    expect(phlynxBestFitAvailable).toHaveBeenLastCalledWith('abc', '/studies/heart')
+    expect(bestFit(withFit)).toBeUndefined()
+    expect(withFit.find('.send-hint').exists()).toBe(false)
 
-    const without = await openSend({ workingDir: '' })
-    expect(
-      without.find('[data-testid="phlynx-source-best_fit"]').attributes('disabled'),
-    ).toBeDefined()
+    phlynxBestFitAvailable.mockResolvedValueOnce(false)
+    const without = await openSend({ workingDir: '/studies/heart' })
+    expect(bestFit(without)).toBeDefined()
+    expect(without.find('.send-hint').text()).toContain('No calibration best fit')
   })
 
   it('names parameters the model could not take, and ones PhLynx will ignore', async () => {

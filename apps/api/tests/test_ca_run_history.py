@@ -161,7 +161,8 @@ def test_modifiers_come_back_with_their_resolved_baselines(tmp_path):
     _ca_run(tmp_path, values=(1.2, 2.0), names=(["heart/C"], ["a/y"]))
     (tmp_path / "param_modifiers.json").write_text(json.dumps([
         {"index": 0, "name": "C_scale", "modifier": "scale",
-         "targets": ["heart/C", "aorta/C"], "baselines": [1e-8, 2e-8]},
+         "targets": ["heart/C", "aorta/C"], "baselines": [1e-8, 2e-8],
+         "affine": {"a": [1e-8, 2e-8], "b": [0.0, 0.0]}},
     ]))
     mods = crh.modifiers(str(tmp_path))
     assert len(mods) == 1
@@ -171,8 +172,20 @@ def test_modifiers_come_back_with_their_resolved_baselines(tmp_path):
         "targets": ["heart/C", "aorta/C"],
         "operation": "scale",
         "baselines": [1e-8, 2e-8],
+        "affine": {"a": [1e-8, 2e-8], "b": [0.0, 0.0]},
         "theta": 1.2,
     }
+
+
+def test_a_modifier_without_coefficients_is_expanded_only_as_a_scale():
+    def physical(**record):
+        return crh.physical_params({"a/C": 0.5, "a/k": 7.0}, [
+            {"anchor": "a/C", "targets": ["a/C"], "baselines": [4.0], **record}])
+
+    assert physical(operation="scale") == {"a/C": 2.0, "a/k": 7.0}
+    assert physical(operation=None) == {"a/C": 2.0, "a/k": 7.0}
+    assert physical(operation="my_offset") == {"a/k": 7.0}
+    assert physical(operation="scale", baselines=None) == {"a/k": 7.0}
 
 
 def test_the_pre_rename_operation_key_is_still_read(tmp_path):

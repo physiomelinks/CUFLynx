@@ -9,9 +9,12 @@ The real runs are in ``test_study_workflow_integration.py``.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -560,6 +563,55 @@ def test_a_reopened_working_dirs_calibration_step_is_the_previous_best_fit(
     record = main._get_model(model_id)
     assert main._previous_best_fit(record, {"config_outputs_dir": str(work)}) == dict(
         zip(QNAMES, [1.0, 0.5, 0.25, 2.0]))
+
+
+def _sent_initial_values(client, model_id, work) -> dict:
+    """The parameter values in the model a best-fit send hands to PhLynx."""
+    from cellml_meta import parse_cellml
+
+    r = client.post("/api/phlynx/send", json={
+        "model_id": model_id, "source": "best_fit", "working_dir": str(work)})
+    assert r.status_code == 200, r.text
+    blob = base64.b64decode(r.json()["base64"])
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        name = next(n for n in archive.namelist() if n.endswith(".cellml"))
+        return parse_cellml(archive.read(name).decode("utf-8")).initial_values
+
+
+@pytest.mark.parametrize("reopened", [False, True])
+@pytest.mark.parametrize("modifier, affine, beta", [
+    (None, None, 0.5),
+    ("scale", None, 0.5 * 4.0),
+    ("scale", {"a": [4.0], "b": [0.0]}, 0.5 * 4.0),
+    ("my_offset", {"a": [1.0], "b": [4.0]}, 0.5 + 4.0),
+])
+def test_a_workflow_calibrations_best_fit_is_sent_to_phlynx(
+        client, fake_runs, tmp_path, reopened, modifier, affine, beta):
+    """The working dir's only calibration is a workflow step's, below
+    workflow/<name>/output/<step>, and "Last calibration best fit" sends it; a modifier's
+    targets get the values the calibration gave them."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    offered = lambda: client.get("/api/phlynx/best-fit", params={  # noqa: E731
+        "model_id": model_id, "working_dir": str(work)}).json()["available"]
+    assert not offered()
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    step_dir = work / "workflow" / "study" / "output" / "calibration-1"
+    case = step_dir / "param_id" / "CMA-ES_case"
+    (step_dir / "step_result.json").write_text(json.dumps({
+        "step": "calibration-1", "kind": "calibration", "status": "done",
+        "finished": "2026-11-17T10:00:00", "param_id_output_dir": str(case)}))
+    if modifier:
+        mods = [{"name": "k", "index": 1, "targets": [QNAMES[1]], "modifier": modifier,
+                 "baselines": [4.0], "affine": affine}]
+        (case / "param_modifiers.json").write_text(json.dumps(mods))
+        calibration_mod.calibration._job.modifiers = main.ca_run_history.modifiers(str(step_dir))
+    if reopened:
+        calibration_mod.calibration.reset()
+
+    assert offered()
+    sent = _sent_initial_values(client, model_id, work)
+    assert [sent[q] for q in QNAMES] == pytest.approx([1.0, beta, 0.25, 2.0])
 
 
 def test_a_new_working_dir_closes_another_folders_study_workflow(

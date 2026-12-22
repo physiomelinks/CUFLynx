@@ -2319,6 +2319,23 @@ _PHLYNX_ARCHIVES: "OrderedDict[str, tuple[str, bytes]]" = OrderedDict()
 _PHLYNX_ARCHIVE_KEEP = 2
 
 
+def _best_fit_to_send(record: "_ModelRecord", output_dir: str) -> dict[str, float]:
+    """The last calibration's best fit as the model's own values: the previous calibration
+    (:func:`_previous_calibration`), else a run directly in the working dir; {} for none."""
+    found = _previous_calibration(record, {"config_outputs_dir": output_dir})
+    directory = _working_dir_arg(output_dir)
+    if not found and directory:
+        found = {"best": ca_run_history.best_param_values(directory)["params"],
+                 "modifiers": ca_run_history.modifiers(directory)}
+    return ca_run_history.physical_params(found["best"], found["modifiers"]) if found else {}
+
+
+@app.get("/api/phlynx/best-fit")
+def phlynx_best_fit(model_id: str, output_dir: str = "") -> dict:
+    """Whether ``source="best_fit"`` of :func:`phlynx_send` has a best fit to send."""
+    return {"available": bool(_best_fit_to_send(_get_model(model_id), output_dir))}
+
+
 @app.post("/api/phlynx/send")
 def phlynx_send(req: PhlynxSendRequest):
     """Build the study as a COMBINE archive for PhLynx (#290).
@@ -2349,14 +2366,13 @@ def phlynx_send(req: PhlynxSendRequest):
     if req.source == "current":
         values = dict(req.values)
     elif req.source == "best_fit":
-        out_dir = _working_dir_arg(req.output_dir)
-        best = ca_run_history.best_param_values(out_dir or "")["params"] if out_dir else {}
-        if not best:
+        values = _best_fit_to_send(record, req.output_dir)
+        if not values:
             raise HTTPException(
                 status_code=422,
-                detail="no calibration best fit was found in the working dir",
+                detail="no calibration best fit was found for this model, in this session "
+                "or in the working dir",
             )
-        values = best
     elif req.source == "as_imported":
         values = {}
     else:
@@ -4978,44 +4994,50 @@ def _study_inputs(config: dict, obs_path: str | None = None) -> dict:
     return out
 
 
+def _calibration_in(record: "_ModelRecord", results_dir: str) -> dict | None:
+    """``{"best", "modifiers"}``: the best fit of the calibration in ``results_dir``, when
+    it calibrated this study's parameters; else None."""
+    best = (ca_run_history.best_param_values(results_dir) or {}).get("params")
+    qnames = {q for e in _study_entries(record) for q in e.qnames}
+    if not best or not qnames or not qnames <= set(best):
+        return None
+    return {"best": best, "modifiers": ca_run_history.modifiers(results_dir)}
+
+
 def _reopened_calibration(record: "_ModelRecord", settings: dict) -> dict | None:
-    """``{"step", "best"}``: the latest done calibration step of the study workflow in the
-    run's working dir, and its best fit, when it calibrated this study's parameters; else
-    None. What "the previous best fit" is in a working dir reopened in a new session, where
-    no calibration has run yet."""
+    """:func:`_calibration_in` and its ``step``, for the latest done calibration step of the
+    study workflow in the run's working dir. What "the previous best fit" is in a working
+    dir reopened in a new session, where no calibration has run yet."""
     directory = _working_dir_arg(settings.get("config_outputs_dir"))
     if not directory:
         return None
     step = load_outputs.latest_study_steps(directory).get("calibration")
     case = (step or {}).get("param_id_output_dir")
-    if not case:
-        return None
-    best = (ca_run_history.best_param_values(os.path.dirname(case)) or {}).get("params")
-    qnames = {q for e in _study_entries(record) for q in e.qnames}
-    if not best or not qnames or not qnames <= set(best):
-        return None
-    return {"step": step.get("step"), "best": best}
+    found = _calibration_in(record, os.path.dirname(case)) if case else None
+    return found and {"step": step.get("step"), **found}
 
 
 def _opened_calibration(record: "_ModelRecord") -> dict | None:
-    """``{"step", "workflow", "best"}``: the best fit of the calibration this study was
-    opened with (a calibration step's tab), when it calibrated this study's parameters."""
+    """:func:`_calibration_in`, its ``step`` and ``workflow``, for the calibration this
+    study was opened with (a calibration step's tab)."""
     opened = getattr(record, "opened_calibration", None)
-    if not opened:
-        return None
-    best = (ca_run_history.best_param_values(opened["results_dir"]) or {}).get("params")
-    qnames = {q for e in _study_entries(record) for q in e.qnames}
-    if not best or not qnames or not qnames <= set(best):
-        return None
-    return {"step": opened.get("step"), "workflow": opened.get("workflow"), "best": best}
+    found = _calibration_in(record, opened["results_dir"]) if opened else None
+    return found and {"step": opened.get("step"), "workflow": opened.get("workflow"), **found}
+
+
+def _previous_calibration(record: "_ModelRecord", settings: dict) -> dict | None:
+    """``{"best", "modifiers"}`` of the previous calibration: this session's, else that of
+    the calibration step this study was opened from, else a reopened study's."""
+    best = calibration.last_completed_best_params(record.model_id)
+    if best:
+        return {"best": best,
+                "modifiers": calibration.last_completed_modifiers(record.model_id)}
+    return _opened_calibration(record) or _reopened_calibration(record, settings)
 
 
 def _previous_best_fit(record: "_ModelRecord", settings: dict) -> dict | None:
-    """The previous calibration's best fit: this session's, else that of the calibration
-    step this study was opened from, else a reopened study's."""
-    return (calibration.last_completed_best_params(record.model_id)
-            or (_opened_calibration(record) or {}).get("best")
-            or (_reopened_calibration(record, settings) or {}).get("best"))
+    """The best fit of :func:`_previous_calibration`, as raw slot values."""
+    return (_previous_calibration(record, settings) or {}).get("best")
 
 
 def _study_point(plan, model_id: str, qnames: list, key: str = "result_from") -> str | None:

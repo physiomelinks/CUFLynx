@@ -323,7 +323,7 @@ def run(config: dict) -> dict:
 def _result_modifiers(param_id_info: dict, best_vals) -> list:
     """The modifier metadata a run carries back to the app.
 
-    ``{name, anchor, targets, operation, baselines, theta}`` per modifier --
+    ``{name, anchor, targets, operation, baselines, affine, theta}`` per modifier --
     the anchor is ``targets[0]`` (the same name every anchor-keyed consumer
     collapses to), theta the best-fit slot value, baselines as CA resolved them
     before the run. The frontend applies theta to the modifier slider and skips
@@ -341,8 +341,9 @@ def _result_modifiers(param_id_info: dict, best_vals) -> list:
             "name": mod.get("name"),
             "anchor": targets[0] if targets else None,
             "targets": targets,
-            "operation": mod.get("operation"),
+            "operation": mod.get("modifier") or mod.get("operation"),
             "baselines": None if baselines is None else [float(b) for b in baselines],
+            "affine": mod.get("affine"),
             "theta": theta,
         })
     return out
