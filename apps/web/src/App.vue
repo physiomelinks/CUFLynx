@@ -120,6 +120,7 @@ import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
 import SaveParamsDialog from './components/SaveParamsDialog.vue'
 import WorkflowChoiceDialog from './components/WorkflowChoiceDialog.vue'
+import ReviewRequestDialog from './components/ReviewRequestDialog.vue'
 import WorkingDirSwitchDialog from './components/WorkingDirSwitchDialog.vue'
 import WorkflowBringDialog from './components/WorkflowBringDialog.vue'
 import { useWorkingDirSwitch } from './stores/useWorkingDirSwitch'
@@ -210,6 +211,15 @@ const loadedOutputsSummary = ref('')
 // (the load's `warnings`): named in a banner so a missing panel is explained.
 const loadedOutputsWarnings = ref([])
 
+/** Open the study a review page sent (ReviewRequestDialog): `{error, note}`. */
+async function openReview({ workingDir: dir, workflow }) {
+  if (wf.running.value) return { error: 'a workflow is running in CUFLynx' }
+  workingDir.value = dir
+  await nextTick()
+  const error = await loadOutputsFromDirectory(undefined, workflow || undefined)
+  return { error, note: loadedOutputsSummary.value }
+}
+
 /** Show the workflow the server opened; returns what to tell the user about it. */
 async function showOpenedWorkflow() {
   const d = await wf.refresh()
@@ -231,9 +241,14 @@ function onChooseWorkflow(path) {
   loadOutputsFromDirectory(runDir, path)
 }
 
+/**
+ * Open what the working dir holds. Returns what kept it from opening, '' when it opened: the
+ * page shows the same text, and a review page is told it.
+ */
 async function loadOutputsFromDirectory(runDir, workflowPath) {
   const dir = workingDir.value.trim()
-  if (!dir || loadingOutputs.value) return
+  if (!dir) return 'no working dir is set'
+  if (loadingOutputs.value) return 'CUFLynx was still reading another folder'
   loadingOutputs.value = true
   const modelBefore = model.modelId.value
   try {
@@ -243,7 +258,7 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
     // but the server may have opened the folder's workflow, which the page then shows
     if (model.modelId.value !== modelBefore) {
       if (found.study_workflow?.opened) await wf.refresh()
-      return
+      return 'another model was loaded meanwhile'
     }
     loadedOutputs.value = found
     loadedOutputsWarnings.value = found.warnings ?? []
@@ -257,16 +272,19 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
       } else {
         sim.setError(wf.error.value)
       }
-      return
+      return opened ? '' : wf.error.value
     }
     if (found.error) {
       sim.setError(found.error)
-      return
+      return found.error
     }
     if (found.study_workflow?.choices) {
       workflowChoice.value = { ...found.study_workflow, dir, runDir }
-      return
+      loadedOutputsSummary.value = 'Which of its workflows to open is asked in CUFLynx'
+      return ''
     }
+    const notOpened = workflowPath && !found.study_workflow?.opened
+      ? found.warnings?.at(-1) || `${workflowPath} was not opened` : ''
     // The working dir's workflow, which the server has opened: shown in the Workflow view,
     // whose step tabs load each finished step's results.
     const workflowNote = found.study_workflow?.opened ? await showOpenedWorkflow() : ''
@@ -278,7 +296,7 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
       if (found.found.length) applyLoadedOutputs(found)
       loadedOutputsSummary.value = found.found.length
         ? `Loaded ${found.found.join(', ')}. ${workflowNote}` : workflowNote
-      return
+      return wf.described.value?.plan_error || wf.error.value || ''
     }
     // The study first: installing a model clears the obs_data, the params and
     // every derived store, so results applied before it would be wiped by it.
@@ -313,8 +331,12 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
       + studyFailed
       + workflowPart
     if (!found.found.length) sim.setError(loadedOutputsSummary.value)
+    if (notOpened || study?.error) return notOpened || study.error
+    return found.found.length || study?.opened || workflowNote ? '' : loadedOutputsSummary.value
   } catch (e) {
-    sim.setError(`Could not read ${dir}: ${errorMessage(e)}`)
+    const failed = `Could not read ${dir}: ${errorMessage(e)}`
+    sim.setError(failed)
+    return failed
   } finally {
     loadingOutputs.value = false
   }
@@ -5565,6 +5587,10 @@ watch(() => obs.obsData.value, scheduleRun)
       @cancel-and-switch="dirSwitch.cancelAndSwitch()"
       @new-window="dirSwitch.newWindow()"
       @close="dirSwitch.close()"
+    />
+    <ReviewRequestDialog
+      :open="openReview"
+      :running="wf.running.value ? ['a workflow', ...runningAnalyses] : runningAnalyses"
     />
     <WorkflowChoiceDialog
       :ask="workflowChoice"

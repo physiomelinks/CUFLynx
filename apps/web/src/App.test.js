@@ -508,6 +508,36 @@ describe('App.vue', () => {
       wrapper.unmount()
     })
 
+    describe('sent by a review page', () => {
+      const review = { workingDir: '/repo', workflow: opened.path }
+      const send = async (found) => {
+        localStorage.setItem('cuflynx-working-dir', '/other')
+        const wrapper = shallowMount(App)
+        await flushPromises()
+        loadWorkingDir.mockResolvedValueOnce({ found: [], missing: [], warnings: [], ...found })
+        const answer = await wrapper.findComponent({ name: 'ReviewRequestDialog' })
+          .props('open')(review)
+        wrapper.unmount()
+        return answer
+      }
+
+      it('opens its folder on its workflow', async () => {
+        getWorkflow.mockResolvedValueOnce(null).mockResolvedValueOnce(described(null))
+        expect(await send({ study_workflow: opened })).toEqual({
+          error: '', note: 'Opened calibration workflow enterocyte (not run yet)' })
+        expect(loadWorkingDir).toHaveBeenLastCalledWith('/repo', undefined, undefined, opened.path)
+      })
+
+      it.each([
+        ['a workflow the server did not open',
+          { found: ['calibration'], study_workflow: { path: opened.path }, warnings: ['bad step'] },
+          'bad step'],
+        ['a folder that could not be read', { error: 'unreadable' }, 'unreadable'],
+      ])('says what kept it from opening: %s', async (_what, found, said) => {
+        expect((await send(found)).error).toBe(said)
+      })
+    })
+
     it('says how many steps a finished run has done', async () => {
       localStorage.setItem('cuflynx-working-dir', '/repo')
       loadWorkingDir.mockResolvedValueOnce({

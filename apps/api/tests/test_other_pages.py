@@ -34,7 +34,8 @@ def test_another_page_finds_cuflynx_and_reads_nothing_else(client, headers, tmp_
 def test_every_other_api_route_refuses_another_page(client):
     routes = [(method, route.path) for route in main.app.routes
               for method in getattr(route, "methods", None) or ()
-              if route.path.startswith("/api/") and (method, route.path) not in main.OTHER_PAGES_MAY]
+              if route.path.startswith("/api/") and (method, route.path) not in main.OTHER_PAGES_MAY
+              and PHLYNX["origin"] not in main.ORIGIN_MAY.get((method, route.path), ())]
     assert len(routes) > 100
     allowed = [r for r in routes if client.request(*r, headers=PHLYNX).status_code != 403]
     assert allowed == []
