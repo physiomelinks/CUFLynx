@@ -731,6 +731,10 @@ def test_undated_name_drops_every_date_suffix():
 def test_a_save_in_a_one_copy_working_dir_overwrites_one_undated_file(client, tmp_path):
     """#605: keeping one copy per input, the editors' date suffixes are dropped, so saving
     again (another day's suffix stacked on) overwrites the same file."""
+    try:
+        working_dir._ca("keep_one_copy")
+    except working_dir.WorkingDirUnavailable:
+        pytest.skip("this libcuflynx has no keep_one_copy (physiomelinks/circulatory_autogen#896)")
     work = tmp_path / "W"
     work.mkdir()
     assert client.post("/api/working-dir/one-copy",
