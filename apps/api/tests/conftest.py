@@ -505,7 +505,7 @@ def requires_myokit():
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(main.app)
+    return TestClient(main.app, base_url="http://localhost")
 
 
 # ---------------------------------------------------------------------------
