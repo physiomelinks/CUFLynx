@@ -192,3 +192,85 @@ def test_an_archive_returned_unchanged_is_offered_as_unchanged(tmp_path):
     wo.keep(archive.parent, wo.record(str(origin), pack))
     assert wo.offer(str(archive), str(work)) == {
         "path": str(origin), "name": "wf.json", "changed": False}
+
+
+# -- the target's parameters, value by value (#708) --------------------------
+
+def _params(**values) -> str:
+    """A parameters file of ``C``'s variables, each ``value`` or ``(value, units, reference)``."""
+    leaves = {}
+    for name, value in values.items():
+        value, units, reference = value if isinstance(value, tuple) else (value, "m", "smith")
+        leaves[name] = {"value": value, "units": units, "data_reference": reference}
+    return json.dumps({"schema_version": 1, "C": leaves})
+
+
+def _round_trip(tmp_path, own: str, sent: str, returned: str):
+    """``(working dir, archive workflow)``: a workflow whose parameters file is ``own``, sent
+    with the values ``sent`` and returned with ``returned``."""
+    work = tmp_path / "work"
+    origin = _origin(work)
+    (work / "sys" / "params.json").write_text(own)
+    pack = _packed(work)
+    values = tmp_path / "sent.json"
+    values.write_text(sent)
+    record = json.loads(json.dumps(
+        wo.record(str(origin), pack, wo.parameter_values(str(values)))))
+    archive = _unpack({**pack, "inputs/_target/params.json": returned.encode()},
+                      tmp_path / "archive")
+    wo.keep(archive.parent, wo.valid(record))
+    return work, archive
+
+
+def test_values_returned_as_sent_are_not_written(tmp_path):
+    """The archive carries every value a run set or fitted, which are not the workflow's
+    starting values: returned unedited, however PhLynx writes the numbers, nothing changes."""
+    work, archive = _round_trip(
+        tmp_path, own=_params(x=1), sent=_params(x=5, y=1.2e-8, z=(3, "m", "")),
+        returned=_params(x="5.0", y="0.000000012", z=(3, "m", "phlynx")))
+    before = (work / "sys" / "params.json").read_bytes()
+    assert wo.offer(str(archive), str(work))["changed"] is False
+    assert wo.update(str(archive), working_dir=str(work))["written"] == []
+    assert (work / "sys" / "params.json").read_bytes() == before
+
+
+def test_only_what_phlynx_changed_reaches_the_parameters(tmp_path):
+    work, archive = _round_trip(
+        tmp_path, own=_params(x=1, k=2, cited=7, u=4, own_only=9),
+        sent=_params(x=5, k=2, cited=7, u=4, d=6),
+        returned=_params(x=5, k=3, cited=(7, "m", "jones"), u=(4, "mm", "smith"), d=8,
+                         new=10, unset="EMPTY_MUST_BE_FILLED"))
+    assert wo.offer(str(archive), str(work))["changed"] is True
+    report = wo.update(str(archive), working_dir=str(work))
+    params = work / "sys" / "params.json"
+    assert report["written"] == [str(params)]
+    hand = {"origin": "set_by_hand", "reason": "changed in PhLynx"}
+    assert json.loads(params.read_text())["C"] == {
+        "x": {"value": 1, "units": "m", "data_reference": "smith"},   # set by a step: not an edit
+        "k": {"value": 3, "units": "m", "data_reference": "smith", **hand},
+        "cited": {"value": 7, "units": "m", "data_reference": "jones"},
+        "u": {"value": 4, "units": "mm", "data_reference": "smith", **hand},
+        "own_only": {"value": 9, "units": "m", "data_reference": "smith"},
+        # the file had no such value: the reference of the one sent is not the new one's
+        "d": {"value": 8, "units": "m", "data_reference": "", **hand},
+        "new": {"value": 10, "units": "m", "data_reference": "smith"}}
+    # once updated, the archive has nothing more to give
+    assert wo.offer(str(archive), str(work))["changed"] is False
+
+
+def test_a_parameters_file_changed_here_too_keeps_its_other_values(tmp_path):
+    work, archive = _round_trip(tmp_path, own=_params(x=1, k=2), sent=_params(x=1, k=2),
+                                returned=_params(x=1, k=3))
+    params = work / "sys" / "params.json"
+    params.write_text(_params(x=11, k=2))
+    report = wo.update(str(archive), working_dir=str(work))
+    assert report["conflicts"] == [str(params)]
+    values = json.loads(params.read_text())["C"]
+    assert (values["x"]["value"], values["k"]["value"]) == (11, 3)
+
+
+def test_unreadable_returned_parameters_are_refused(tmp_path):
+    work, archive = _round_trip(tmp_path, own=_params(x=1), sent=_params(x=1), returned="{no")
+    assert wo.offer(str(archive), str(work)) is None
+    with pytest.raises(wo.WorkflowOriginError, match="cannot read the parameters"):
+        wo.update(str(archive), working_dir=str(work))

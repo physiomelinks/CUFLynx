@@ -526,7 +526,7 @@ const progressText = computed(() => {
       Updated from PhLynx's archive: {{ updatedLine }}
       <template v-if="updated.backup">The files it replaced are kept in <code>{{ updated.backup }}</code>.</template>
       <template v-if="updated.conflicts.length">
-        Also changed here since it was sent, and replaced:
+        Also changed here since it was sent, and updated:
         <code>{{ updated.conflicts.map(baseName).join(', ') }}</code>.
       </template>
     </Message>
