@@ -57,6 +57,13 @@ def _ca_run_history():
         return None
 
 
+def preload() -> None:
+    """Import CA's result reader now. The first import takes seconds (it loads Matplotlib,
+    which builds its font cache on a fresh install), so a job calls this before it takes
+    the lock its status requests wait on."""
+    _ca_run_history()
+
+
 #: CA's ``paramID.UQ_CASE_METHOD`` and ``MCMC_CHAIN_FILE``, for a CA that predates them.
 _UQ_CASE_METHOD = "mcmc"
 MCMC_CHAIN_FILE = "mcmc_chain.npy"
