@@ -579,12 +579,17 @@ def _sent_initial_values(client, model_id, work) -> dict:
 
 
 @pytest.mark.parametrize("reopened", [False, True])
-@pytest.mark.parametrize("modifier", [False, True])
+@pytest.mark.parametrize("modifier, affine, beta", [
+    (None, None, 0.5),
+    ("scale", None, 0.5 * 4.0),
+    ("scale", {"a": [4.0], "b": [0.0]}, 0.5 * 4.0),
+    ("my_offset", {"a": [1.0], "b": [4.0]}, 0.5 + 4.0),
+])
 def test_a_workflow_calibrations_best_fit_is_sent_to_phlynx(
-        client, fake_runs, tmp_path, reopened, modifier):
+        client, fake_runs, tmp_path, reopened, modifier, affine, beta):
     """The working dir's only calibration is a workflow step's, below
     workflow/<name>/output/<step>, and "Last calibration best fit" sends it; a modifier's
-    targets get theta times their baseline."""
+    targets get the values the calibration gave them."""
     work = tmp_path / "w"
     model_id = _setup(client)
     offered = lambda: client.get("/api/phlynx/best-fit", params={  # noqa: E731
@@ -597,16 +602,15 @@ def test_a_workflow_calibrations_best_fit_is_sent_to_phlynx(
         "step": "calibration-1", "kind": "calibration", "status": "done",
         "finished": "2026-11-17T10:00:00", "param_id_output_dir": str(case)}))
     if modifier:
-        mods = [{"name": "k", "index": 1, "targets": [QNAMES[1]], "modifier": "scale",
-                 "baselines": [4.0]}]
+        mods = [{"name": "k", "index": 1, "targets": [QNAMES[1]], "modifier": modifier,
+                 "baselines": [4.0], "affine": affine}]
         (case / "param_modifiers.json").write_text(json.dumps(mods))
-        calibration_mod.calibration._job.modifiers = None    # read again from the run
+        calibration_mod.calibration._job.modifiers = main.ca_run_history.modifiers(str(step_dir))
     if reopened:
         calibration_mod.calibration.reset()
 
     assert offered()
     sent = _sent_initial_values(client, model_id, work)
-    beta = 0.5 * 4.0 if modifier else 0.5
     assert [sent[q] for q in QNAMES] == pytest.approx([1.0, beta, 0.25, 2.0])
 
 

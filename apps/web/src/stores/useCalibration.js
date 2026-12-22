@@ -23,17 +23,19 @@ import {
  * `bestParams` carries the raw slot value per member qname — for a modifier
  * that is θ at every member, which is right for slider write-back (the anchor
  * slider holds θ) but wrong to hand a simulation. This expands each modifier's
- * targets to θ·baselineᵢ from the run's `modifiers` metadata (baselines are a
- * list aligned with targets, resolved by CA before the run).
+ * targets to aᵢ·θ + bᵢ, CA's `affine` coefficients in the run's `modifiers`
+ * metadata. A record without them is a scale's, θ·baselineᵢ; any other target
+ * is left out. `physical_params` (ca_run_history.py) is the server's copy.
  */
 export function expandBestFitParams(bestParams, modifiers) {
   const out = { ...(bestParams || {}) }
   for (const m of modifiers || []) {
     const theta = m.theta
     if (theta == null) continue
+    const isScale = (m.operation ?? 'scale') === 'scale'
+    const slopes = m.affine?.a ?? (isScale ? m.baselines : null)
     ;(m.targets || []).forEach((target, i) => {
-      const baseline = m.baselines?.[i]
-      if (baseline != null) out[target] = theta * baseline
+      if (slopes?.[i] != null) out[target] = slopes[i] * theta + (m.affine?.b?.[i] ?? 0)
       else delete out[target]
     })
   }
@@ -69,7 +71,7 @@ export function useCalibration(options = {}) {
   const lines = ref([])
   const bestParams = ref(null)
   // Modifier metadata from the finished run ({name, anchor, targets, operation,
-  // baselines, theta}); [] for runs without modifiers (#208).
+  // baselines, affine, theta}); [] for runs without modifiers (#208).
   const bestModifiers = ref([])
   const cost = ref(null)
   const error = ref('')
