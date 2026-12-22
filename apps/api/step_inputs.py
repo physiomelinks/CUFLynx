@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import json
 
+from step_variables import at_place
+
 #: What a step's obs_data and params_for_id are called on a model record.
 ATTRS = {"obs_data": "obs_path", "params_for_id": "params_path"}
-#: The vessel a single instance is in its own model (libcuflynx ``naming.STEP_VESSEL``).
-STEP_VESSEL = "mod"
 FACTORS = "params_to_change_factors"
 
 
@@ -23,17 +23,13 @@ def read(path) -> dict | list:
 
 
 def _renamed(value, place: str):
-    """``value`` with every ``mod/x`` and ``mod__sub/x`` in it, keys too, put as the target
-    names them: ``<place>/x`` and ``<place>__sub/x``."""
+    """``value`` with every name in it of the step's own model, keys too, put as the target
+    names it (:func:`step_variables.at_place`)."""
     if isinstance(value, dict):
         return {_renamed(k, place): _renamed(v, place) for k, v in value.items()}
     if isinstance(value, list):
         return [_renamed(v, place) for v in value]
-    if isinstance(value, str) and "/" in value:
-        vessel, _, rest = value.partition("/")
-        if vessel == STEP_VESSEL or vessel.startswith(f"{STEP_VESSEL}__"):
-            return f"{place}{vessel[len(STEP_VESSEL):]}/{rest}"
-    return value
+    return at_place(value, place) if isinstance(value, str) else value
 
 
 def _protocol(doc) -> dict:

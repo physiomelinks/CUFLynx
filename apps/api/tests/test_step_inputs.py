@@ -11,10 +11,12 @@ from test_workflow_view import described  # noqa: F401
 
 
 def test_an_edited_copy_is_put_back_as_the_target_names_it():
-    edited = {"data_items": [{"operands": ["mod/V", "mod__gate/m", "time", "globals/T"]}],
+    edited = {"data_items": [{"operands": ["mod/V", "mod__gate/m", "mod_module/S_eq", "mod__gate_module/h",
+                                             "time", "globals/T", "model/x", "mod_other/x"]}],
               "protocol_info": {"params_to_change": {"mod/I": [[1.0]]}}}
     assert step_inputs.to_step(edited, edited, {}, "cell__kir") == {
-        "data_items": [{"operands": ["cell__kir/V", "cell__kir__gate/m", "time", "globals/T"]}],
+        "data_items": [{"operands": ["cell__kir/V", "cell__kir__gate/m", "cell__kir/S_eq", "cell__kir__gate/h",
+                                     "time", "globals/T", "model/x", "mod_other/x"]}],
         "protocol_info": {"params_to_change": {"cell__kir/I": [[1.0]]}}}
 
 
