@@ -4,6 +4,8 @@
 
 - A workflow step that a figure reads can be deleted: the figure goes with it, and the question before the delete names it. It was refused with "takes from unknown step". (#716)
 - Running a changed step again also draws the figures that read it again. (#716)
+- A review page can open its model in the CUFLynx and PhLynx windows already open, with one click. CUFLynx asks first, naming the page, the folder, the workflow and any Python it carries.
+- PhLynx can send a study to CUFLynx from browsers that ask for private-network access first; the request was refused.
 
 ## 0.8.0 (unreleased)
 
