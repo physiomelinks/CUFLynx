@@ -429,11 +429,23 @@ def test_renaming_a_step_renames_its_references_and_keeps_its_results(
     assert (run / "fit_lv" / "step_result.json").is_file()
     assert not (run / "calibration-1").exists()
 
+    # a figure's inputs follow too: CA refuses a figure reading a step the workflow lacks
+    with open(path) as f:
+        raw = json.load(f)
+    (_workflow_dir(work) / "fig.py").write_text("def draw(fit, out_dir):\n    pass\n")
+    raw["steps"].append({"id": "fig", "kind": "figure", "function": "fig.py:draw",
+                         "inputs": {"fit": {"values": "fit_lv"}}})
+    with open(path, "w") as f:
+        json.dump(raw, f)
+    study_workflow.rename_step(path, "fit_lv", "fit", str(run))
+    assert _steps(work)["fig"]["inputs"] == {"fit": {"values": "fit"}}
+    study_workflow.rename_step(path, "fit", "fit_lv", str(run))
+
     for bad, why in (("mcmc-1", "already called"), ("MCMC-1", "already called"),
                      ("has space", "cannot name a step"), ("", "cannot name a step")):
         with pytest.raises(study_workflow.StudyWorkflowError, match=why):
             study_workflow.rename_step(path, "fit_lv", bad, str(run))
-    assert list(_steps(work)) == ["sliders-1", "fit_lv", "mcmc-1"]
+    assert list(_steps(work)) == ["sliders-1", "fit_lv", "mcmc-1", "fig"]
 
 
 def test_the_delete_route_asks_before_values_revert_and_moves_reorder(
