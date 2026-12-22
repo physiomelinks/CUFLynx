@@ -39,3 +39,22 @@ def test_a_stopped_uq_does_not_wait_for_the_result_reader(tmp_path, monkeypatch)
     uq.UQManager()._finalize(job, code=-15)
 
     assert calls == ["salvage"]
+
+
+@pytest.mark.parametrize("manager, job_class", [
+    (calibration.CalibrationManager, calibration.CalibrationJob),
+    (sensitivity.SensitivityManager, sensitivity.SensitivityJob),
+    (uq.UQManager, uq.UQJob),
+])
+def test_a_reader_that_breaks_on_import_does_not_leave_the_job_running(
+        manager, job_class, tmp_path, monkeypatch):
+    job = job_class("j1", str(tmp_path))
+
+    def broken():
+        raise RuntimeError("broken Matplotlib config")
+
+    monkeypatch.setattr(ca_run_history, "_ca_run_history", broken)
+
+    manager()._finalize(job, code=1)
+
+    assert job.state == "error"

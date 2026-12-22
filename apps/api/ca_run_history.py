@@ -25,6 +25,7 @@ be polled mid-run, and a missing file means "not written yet", never an error.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import json
 import math
@@ -60,8 +61,10 @@ def _ca_run_history():
 def preload() -> None:
     """Import CA's result reader now. The first import takes seconds (it loads Matplotlib,
     which builds its font cache on a fresh install), so a job calls this before it takes
-    the lock its status requests wait on."""
-    _ca_run_history()
+    the lock its status requests wait on. Never raises: the read that needs the reader
+    reports what is wrong with it."""
+    with contextlib.suppress(Exception):
+        _ca_run_history()
 
 
 #: CA's ``paramID.UQ_CASE_METHOD`` and ``MCMC_CHAIN_FILE``, for a CA that predates them.
