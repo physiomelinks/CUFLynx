@@ -10,8 +10,9 @@
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import Message from 'primevue/message'
+import { useLate } from '../lib/late'
 
-defineProps({
+const props = defineProps({
   // {from, to}: the working dir now and the one chosen; null when nothing is asked.
   ask: { type: Object, default: null },
   // the new window's URL once its server answers
@@ -20,6 +21,7 @@ defineProps({
   error: { type: String, default: '' },
 })
 const emit = defineEmits(['cancel-and-switch', 'new-window', 'close'])
+const showStarting = useLate(() => props.starting)
 </script>
 
 <template>
@@ -63,7 +65,7 @@ const emit = defineEmits(['cancel-and-switch', 'new-window', 'close'])
       <Button
         label="New window"
         size="small"
-        :loading="starting"
+        :loading="showStarting"
         :disabled="starting || !!url"
         data-testid="working-dir-switch-new-window"
         @click="emit('new-window')"

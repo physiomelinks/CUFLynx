@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { useLate } from '../lib/late'
 import Message from 'primevue/message'
 import InputText from 'primevue/inputtext'
 import Button from 'primevue/button'
@@ -98,6 +99,7 @@ const startOpen = ref(false)
 const pendingZip = ref(null)
 const zipDest = ref('')
 const zipBusy = ref(false)
+const showZipBusy = useLate(zipBusy)
 // Set when the chosen folder already holds files: extracting there needs a second press.
 const zipOverwrite = ref('')
 const zipDestBrowserOpen = ref(false)
@@ -216,6 +218,7 @@ const SEND_SOURCES = [
 const sendOpen = ref(false)
 const sendSource = ref('current')
 const sending = ref(false)
+const showSending = useLate(sending)
 
 // A best fit is read from the working dir, so without one there is
 // nowhere to read it from. It can come from a *previous* session's run, which
@@ -442,6 +445,7 @@ async function adoptDerivedObs() {
 // the origin the archive came from rather than just asking "load this?".
 const pendingStudy = ref(null)
 const inboxBusy = ref(false)
+const showInboxBusy = useLate(inboxBusy)
 let inboxTimer = null
 
 // Polled because the frontend has no push channel and deliberately assumes no
@@ -951,7 +955,7 @@ async function onParamsDrop(event) {
       Imports
       <span
         v-if="loading"
-        class="import-loading"
+        class="import-loading late-loader"
         data-testid="import-loading"
         :title="`Loading ${loading}: its model, obs_data and params_for_id replace these when it arrives.`"
       ><i class="pi pi-spin pi-spinner" /> Loading {{ loading }}…</span>
@@ -1255,7 +1259,8 @@ async function onParamsDrop(event) {
           <Button label="Cancel" severity="secondary" text @click="sendOpen = false" />
           <Button
             label="Send"
-            :loading="sending"
+            :loading="showSending"
+            :disabled="sending"
             data-testid="phlynx-send-confirm"
             @click="onSendConfirm"
           />
@@ -1320,7 +1325,8 @@ async function onParamsDrop(event) {
         />
         <Button
           label="Load study"
-          :loading="inboxBusy"
+          :loading="showInboxBusy"
+          :disabled="inboxBusy"
           data-testid="inbox-accept"
           @click="onAcceptStudy"
         />
@@ -1362,8 +1368,8 @@ async function onParamsDrop(event) {
         <Button
           :label="zipOverwrite ? 'Extract anyway' : 'Extract and open'"
           :severity="zipOverwrite ? 'warn' : undefined"
-          :loading="zipBusy"
-          :disabled="!zipDest.trim()"
+          :loading="showZipBusy"
+          :disabled="zipBusy || !zipDest.trim()"
           data-testid="zip-extract"
           @click="onExtractZip"
         />
@@ -1507,6 +1513,7 @@ async function onParamsDrop(event) {
 }
 .is-loading .params-row > * {
   opacity: 0.45;
+  transition: opacity 0s 0.2s;
 }
 .dropzone {
   border: 1px dashed var(--p-content-border-color, #555);

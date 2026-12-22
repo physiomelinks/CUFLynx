@@ -51,3 +51,11 @@ h2 {
   min-width: 0;
   flex-shrink: 1;
 }
+
+/* A loader that only appears beside things: hidden for its first 0.2 s (lib/late.js) */
+@keyframes late-loader {
+  from { visibility: hidden; }
+}
+.late-loader {
+  animation: late-loader 0s 0.2s backwards;
+}

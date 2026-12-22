@@ -1115,7 +1115,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .wv-dimmed {
   opacity: 0.4;
   pointer-events: none;
-  transition: opacity 0.2s;
+  transition: opacity 0.2s 0.2s;
 }
 .wv-open-menu {
   position: absolute;

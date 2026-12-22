@@ -376,6 +376,7 @@ function groupTitle(s) {
 }
 .holding .slider-row {
   opacity: 0.45;
+  transition: opacity 0s 0.2s;
   pointer-events: none;
 }
 .slider-row {
