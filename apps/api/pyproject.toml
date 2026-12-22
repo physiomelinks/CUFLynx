@@ -56,7 +56,13 @@ dependencies = [
     #
     # 0.8.0 raises it again: 0.7.3 pins libcellml<0.7, which cannot install beside the
     # libcellml>=0.7.2 below.
-    "libcuflynx>=0.8.1",
+    #
+    # 0.9.0 raises it for the calibrated-model writer, which finds PhLynx's components by
+    # id; CUFLynx has no writer of its own.
+    #
+    # 0.9.1 raises it for Windows, where 0.9.0 stops a calibration when the system refuses
+    # to replace a result file.
+    "libcuflynx>=0.9.1",
     # Myokit JIT-compiles each model to a CPython extension at run time, inside the
     # frozen process, and that compile uses setuptools' build_ext command. Python <=3.11
     # venvs happen to ship setuptools, which is why relying on it has worked so far; 3.12
@@ -182,7 +188,7 @@ analysis = [
 full = [
     # Same floor as the base dependency above, for the same reason -- the full bundle
     # ships the same engine, so it must not be allowed to resolve an older one.
-    "libcuflynx[emulation,uq]>=0.8.1",
+    "libcuflynx[emulation,uq]>=0.9.1",
     # Surrogate models -- CA's do_emulation / use_emulator, and the Emulator tab's live
     # prediction line, which currently needs a user-supplied interpreter.
     "autoemulate>=2.1,<3",
