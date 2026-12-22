@@ -464,6 +464,26 @@ def test_a_modifier_file_edited_in_place_is_read_again(tmp_path, requires_ca_res
     assert parse_params_for_id(doc, values, funcs_dir=str(tmp_path))[0].affine == {"a/C": [2.0, 4.0]}
 
 
+def test_a_function_added_by_hand_to_a_read_modifier_file_is_accepted(
+        tmp_path, requires_ca_resolver):
+    from solver_options import get_param_modifier_operations
+
+    path, doc = _own_modifier(tmp_path, None)
+    values = {"a/C": 4.0}
+    parse_params_for_id(doc, values, funcs_dir=str(tmp_path))
+    path.write_text(path.read_text() + """
+
+@modifier_func(inputs={}, description="doubles")
+def added(theta, baseline):
+    return baseline + 2 * theta
+""")
+    offered = get_param_modifier_operations(output_dir=str(tmp_path))["operations"]
+    assert {"my_modifier", "added"} <= {o["value"] for o in offered}
+
+    doc["params"][0]["modifier"] = "added"
+    assert parse_params_for_id(doc, values, funcs_dir=str(tmp_path))[0].affine == {"a/C": [2.0, 4.0]}
+
+
 def test_modifier_baselines_keep_file_order():
     """baselines[i] pairs with modifies[i]; reordering would scale the wrong
     parameter by the wrong default."""
