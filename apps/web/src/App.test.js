@@ -3858,6 +3858,23 @@ describe('App.vue reopening a working dir', () => {
     expect(wrapper.vm.loadedOutputsSummary).toBe('')
   })
 
+  it('shows the workflow the server opened, though its answer came after another model', async () => {
+    let answer
+    loadWorkingDir.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    wrapper.vm.workingDir = '/out'
+    await nextTick()
+    const reading = wrapper.vm.loadOutputsFromDirectory()
+    await wrapper.vm.onModelLoaded({ model_id: 'dropped', name: 'mine' })
+    getWorkflow.mockResolvedValueOnce({ loaded: true, path: '/out/b.json', status: { steps: {} } })
+    answer({ ...FOUND(), study_workflow: { path: '/out/b.json', opened: true } })
+    await reading
+    await flushPromises()
+    expect(wrapper.vm.wf.described.value.path).toBe('/out/b.json')
+    expect(wrapper.vm.model.modelId.value).toBe('dropped')
+  })
+
   it('fills the Progress tab from a run that recorded parameters and no costs (CMA-ES)', async () => {
     const base = FOUND()
     const wrapper = await load({ ...base, progress: { ...base.progress, cost_history: [] } })
