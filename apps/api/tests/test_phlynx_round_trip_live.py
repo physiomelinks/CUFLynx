@@ -89,7 +89,7 @@ def exchanged(phlynx, tmp_path_factory) -> dict:
     from fastapi.testclient import TestClient
     import main
 
-    client = TestClient(main.app)
+    client = TestClient(main.app, base_url="http://localhost")
     tmp = tmp_path_factory.mktemp("phlynx_round_trip")
     out_path, back_path = tmp / "to_phlynx.omex", tmp / "back.omex"
 

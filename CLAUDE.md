@@ -40,6 +40,7 @@ packaging/         PyInstaller spec + runtime hooks (a folder build per OS)
 - **The desktop shell stays thin**: never use pywebview APIs from Vue, never open an external URL from script (render a real `<a target="_blank">`), never download from a `blob:` URL (serve the bytes from the API). Frozen-app hazards are listed in `docs/agents/desktop-packaging.md`: do not regress them.
 - **`POST /api/config` with `ca_dir` omitted leaves it unchanged**; only `""` resets it.
 - **The PhLynx inbox stages, never imports on arrival**; `inbox.RECEIVE_PORTS` and `ALLOWED_ORIGINS` (never `*`) are contracts (`docs/agents/phlynx-exchange.md`).
+- **Other web pages reach only `main.OTHER_PAGES_MAY`** (`GET /api/health`, `POST /api/inbox`), and the server answers only to `localhost` / `127.0.0.1` (Q-0564): never exempt a route from `_refuse_other_pages`; a test client needs `base_url="http://localhost"`.
 
 ## Conventions for agents
 
@@ -54,7 +55,7 @@ packaging/         PyInstaller spec + runtime hooks (a folder build per OS)
 The backend assumes a single-user, localhost deployment and exposes the host filesystem to any client that can reach the API:
 
 - **`GET /api/fs/list`** (`apps/api/main.py`) — the in-app file/folder browser (Python interpreter + working dir pickers) lists arbitrary server directories, defaulting to `$HOME`. No path confinement.
-- **`GET /api/fs/model`** — the model browser's read: any model, archive or study-manifest file by path, or a whole folder as a zip. Only CUFLynx's own page may call it (`_own_page_only`): the PhLynx origins in `ALLOWED_ORIGINS` are refused.
+- **`GET /api/fs/model`** — the model browser's read: any model, archive or study-manifest file by path, or a whole folder as a zip.
 - **`working_dir`** (every run, and uploads) — writes inputs and outputs to any absolute path the client supplies.
 
 These are acceptable for the current local use. **If the API is ever served beyond localhost, gate/confine all three** under a configured root (and authenticate).
