@@ -4677,8 +4677,9 @@ CALIBRATION_DEFAULTS = {
 }
 
 
-def _with_engine_dt(settings: dict) -> dict:
-    """A run's settings with the engine's dt filled in where the request gave none.
+def _with_engine_dt(settings: dict, model_id: str | None) -> dict:
+    """A run's settings with the dt ``model_id`` is simulated live with (a workflow tab's is
+    its step's, ``engine.dt_for``) filled in where the request gave none.
 
     The runners read ``settings["dt"]`` and fell back to a literal 0.01, so a study
     whose dt was adopted from its user_inputs (or set in Settings) was simulated live
@@ -4689,7 +4690,7 @@ def _with_engine_dt(settings: dict) -> dict:
     # which step of the study workflow the run is (the route reads it): never a CA option
     settings.pop("workflow_target", None)
     if settings.get("dt") in (None, ""):
-        settings["dt"] = engine.dt
+        settings["dt"] = engine.dt_for(model_id)
     return settings
 
 
@@ -4932,6 +4933,9 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
             f"instead)."))
     plan = study_workflow.Plan(builder, configured, edit=edit)
     plan.configure_only = _configuring(config)
+    if edit and wanted.get("mode") == "edit":
+        plan.keep_settings = True
+        plan.cleared = {k for k, v in (config.get("settings") or {}).items() if v is None}
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:
@@ -5561,7 +5565,8 @@ def calibration_run(req: CalibrationRequest) -> dict:
         ),
         "model_type": engine.model_type,
         "solver": engine.solver,
-        "solver_info": engine.with_external_parameters(engine.solver_info, req.model_id),
+        "solver_info": engine.with_external_parameters(
+            engine.solver_info_for(req.model_id), req.model_id),
         "obs_path": str(record.obs_path),
         "params_path": str(record.params_path),
         # CUFLynx-authored operation/cost funcs, saved under the output dir; CA
@@ -5572,7 +5577,7 @@ def calibration_run(req: CalibrationRequest) -> dict:
         "file_prefix": _record_prefix(record),
         "num_cores": _run_cores(req.settings),
         "python": python_path,
-        "settings": _with_engine_dt(req.settings),
+        "settings": _with_engine_dt(req.settings, req.model_id),
         "workflow_target": req.settings.get("workflow_target"),
         # The original uploaded CellML, so the runner can save a calibrated copy
         # with best-fit values baked in (issue #114), independent of model_type.
@@ -7534,7 +7539,8 @@ def _sensitivity_config(req: SensitivityRequest, study: bool = False) -> dict:
         ),
         "model_type": engine.model_type,
         "solver": engine.solver,
-        "solver_info": engine.with_external_parameters(engine.solver_info, req.model_id),
+        "solver_info": engine.with_external_parameters(
+            engine.solver_info_for(req.model_id), req.model_id),
         "obs_path": str(record.obs_path),
         "params_path": str(record.params_path),
         # CUFLynx-authored operation/cost funcs, saved under the output dir; CA
@@ -7546,7 +7552,7 @@ def _sensitivity_config(req: SensitivityRequest, study: bool = False) -> dict:
         "file_prefix": _record_prefix(record),
         "num_cores": num_cores,
         "python": python_path,
-        "settings": _with_engine_dt(req.settings),
+        "settings": _with_engine_dt(req.settings, req.model_id),
         "workflow_target": req.settings.get("workflow_target"),
         "best_params": best_params,
         "current_params": req.current_params,
@@ -7892,7 +7898,8 @@ def emulator_train(req: EmulatorTrainRequest) -> dict:
         ),
         "model_type": engine.model_type,
         "solver": engine.solver,
-        "solver_info": engine.with_external_parameters(engine.solver_info, req.model_id),
+        "solver_info": engine.with_external_parameters(
+            engine.solver_info_for(req.model_id), req.model_id),
         "obs_path": str(record.obs_path),
         "params_path": str(record.params_path),
         "operation_funcs_external_path": user_func_path("operation", configured or None),
@@ -7901,7 +7908,7 @@ def emulator_train(req: EmulatorTrainRequest) -> dict:
         "file_prefix": _record_prefix(record),
         "num_cores": _run_cores(req.settings),
         "python": python_path,
-        "settings": _with_engine_dt(req.settings),
+        "settings": _with_engine_dt(req.settings, req.model_id),
         "workflow_target": req.settings.get("workflow_target"),
         "seed": _analysis_seed,
     }
@@ -8349,7 +8356,8 @@ def uq_run(req: UQRequest) -> dict:
         ),
         "model_type": engine.model_type,
         "solver": engine.solver,
-        "solver_info": engine.with_external_parameters(engine.solver_info, req.model_id),
+        "solver_info": engine.with_external_parameters(
+            engine.solver_info_for(req.model_id), req.model_id),
         "obs_path": str(record.obs_path),
         "params_path": str(record.params_path),
         # CUFLynx-authored operation/cost funcs, saved under the output dir; CA
@@ -8360,7 +8368,7 @@ def uq_run(req: UQRequest) -> dict:
         "file_prefix": _record_prefix(record),
         "num_cores": _run_cores(req.settings),
         "python": python_path,
-        "settings": _with_engine_dt(req.settings),
+        "settings": _with_engine_dt(req.settings, req.model_id),
         "workflow_target": req.settings.get("workflow_target"),
         "best_params": best_params,
         # Global random seed (Settings popup); None => non-deterministic run.

@@ -662,6 +662,34 @@ def step_settings(*, model_type: str, solver: str | None, solver_info: dict | No
     return out
 
 
+#: The settings a run always decides itself: one it does not write is off, or the default.
+RUN_SETTINGS = ("model_type", "solver", "solver_info", "dt", "pre_time", "sim_time", "DEBUG",
+                "emulator_settings")
+
+
+def kept_settings(old: dict, new: dict, cleared=()) -> dict:
+    """``new``, a changed step's settings as the run gives them, with those of ``old`` it does
+    not give: the options of the same method (an optimiser's ``cost_type`` and ``seed``, which
+    the panel does not show) and any other key but the run's own (:data:`RUN_SETTINGS`, its
+    funcs files, the ``debug_`` copies). ``cleared``: options the user emptied."""
+    out = dict(new)
+    for key, value in old.items():
+        if key == "solver_info" or key.startswith("debug_"):
+            continue
+        given = new.get(key)
+        if isinstance(value, dict) and isinstance(given, dict):
+            if value.get("method") == given.get("method"):
+                out[key] = {**{k: copy.deepcopy(v) for k, v in value.items()
+                               if k not in cleared}, **given}
+        elif key not in new and key not in RUN_SETTINGS \
+                and not key.endswith("_funcs_external_path"):
+            out[key] = copy.deepcopy(value)
+    for key in new:
+        if key.startswith("debug_") and key[len("debug_"):] in out:
+            out[key] = copy.deepcopy(out[key[len("debug_"):]])
+    return out
+
+
 def options(settings: dict, reserved=(), keep=()) -> dict:
     """A panel's settings without the keys that are CUFLynx's own (except those in ``keep``)."""
     return {k: v for k, v in (settings or {}).items()
@@ -801,9 +829,16 @@ class Plan:
     #: point is the arrow drawn to it, since no best fit is known before the workflow runs.
     POINT_KEYS = ("start_from", "result_from")
 
+    #: Set when the run names the step it changes (``workflow_target`` mode ``edit``), whose
+    #: panel was filled from it: the step keeps the settings the run does not give, except the
+    #: options in ``cleared`` (sent empty).
+    keep_settings: bool = False
+    cleared: frozenset | set = frozenset()
+
     def _keep_drawn(self, path: str) -> None:
-        """The changed step keeps the arrows drawn to it in the Workflow view (and a prior's
-        objective) that the panel's run does not set; CA checks the result."""
+        """The changed step keeps the arrows drawn to it in the Workflow view, a prior's
+        objective and (:attr:`keep_settings`) its settings that the panel's run does not set;
+        CA checks the result."""
         old = self.before.get(self.edit) or {}
         raw = read_raw(path)
         step = next((s for s in raw["steps"] if s["id"] == self.edit), None)
@@ -825,6 +860,12 @@ class Plan:
                 elif isinstance(value, str) and value not in ids:
                     continue
                 step[key] = copy.deepcopy(value)
+                changed = True
+        if self.keep_settings:
+            settings = kept_settings(old.get("settings") or {}, step.get("settings") or {},
+                                     self.cleared)
+            if settings != (step.get("settings") or {}):
+                step["settings"] = settings
                 changed = True
         objective = (old.get("settings") or {}).get("optimiser_options", {}).get("objective_function")
         if objective and step.get("priors_from"):
