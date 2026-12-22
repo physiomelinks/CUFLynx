@@ -2873,7 +2873,7 @@ onMounted(() => {
   settle(getCalibrationPythons(), (v) => (calibPythons.value = v.pythons ?? []))
   settle(getConfig(), applyConfigPayload)
   // A workflow the server still has open (the page was reloaded).
-  wf.refresh()
+  wf.refresh({ onLoad: true })
   refreshEmulatorDefaults()
 })
 

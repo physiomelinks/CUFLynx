@@ -5820,7 +5820,7 @@ def workflow_working_dir(req: WorkflowWorkingDirRequest) -> dict:
         user_opened = not study_workflow.working_dir_of(workflow.path)
         if user_opened and directory and req.action == "":
             return {**_workflow_http(workflow.describe), "would_close": {
-                "to": os.path.abspath(directory),
+                "to": os.path.abspath(directory), "opened_in": workflow.opened_in,
                 "name": workflow.name or Path(workflow.path).stem,
                 "results": workflow.output_dir if workflow.output_dir
                 and os.path.isdir(workflow.output_dir) else None,
@@ -5836,22 +5836,47 @@ def workflow_working_dir(req: WorkflowWorkingDirRequest) -> dict:
     return _workflow_http(workflow.describe)
 
 
+def _named_from(value, home: Path, copy: Path):
+    """``value`` (a workflow's JSON) for its copy in ``copy``: a path relative to ``home``
+    whose file was not copied with it (``../model.cellml``) made absolute."""
+    if isinstance(value, dict):
+        return {k: _named_from(v, home, copy) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_named_from(v, home, copy) for v in value]
+    if not isinstance(value, str) or not value or os.path.isabs(value):
+        return value
+    source = home / value
+    # a bare word that is also a folder's name (a step's id) is not a path
+    is_path = os.path.isfile(source) or (os.path.isdir(source) and ("/" in value or value == ".."))
+    # "../x" from the copy could meet another file: only what is inside it counts as copied
+    copied = os.path.normpath(copy / value).startswith(f"{copy}{os.sep}") and (copy / value).exists()
+    return os.path.normpath(source) if is_path and not copied else value
+
+
 def _bring_workflow(directory: str) -> dict:
-    """Copy the open workflow into ``directory`` (``inputs/workflows/<name>/<stamp>/``,
-    with the files beside it, or alone when its folder holds its results) and reopen it
-    there, so its runs go to that working dir. Earlier results stay where they are."""
-    path = Path(workflow.path)
-    results = workflow.output_dir
-    holds_results = bool(results) and os.path.commonpath(
-        [str(path.parent), os.path.abspath(results)]) == str(path.parent)
+    """Copy the open workflow into ``directory`` (``inputs/workflows/<name>/<stamp>/``)
+    with the files beside it, except its results, and reopen it there, so its runs go to
+    that working dir. Earlier results stay where they are."""
+    path = Path(workflow.path).absolute()
+    home = path.parent
+    left = {os.path.abspath(d) for d in (workflow.output_dir, directory) if d}
     name = _display_stem(workflow.name or path.stem, "workflow")
+    stage = _workflow_input_dir(uuid.uuid4().hex).absolute()
     try:
-        if holds_results:
-            kept = working_dir.store(directory, f"workflows/{name}", path.read_bytes(), path.name)
+        if str(home) in left:  # a run's own folder: all of it is results
+            stage.mkdir(parents=True)
         else:
-            kept = _keep_workflow(directory, name, path)
+            shutil.copytree(home, stage, ignore=lambda folder, names: [
+                n for n in names if os.path.join(folder, n) in left])
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        named = _named_from(raw, home, stage)
+        if named != raw or not (stage / path.name).exists():
+            (stage / path.name).write_text(json.dumps(named, indent=2), encoding="utf-8")
+        kept = _keep_workflow(directory, name, stage / path.name)
     except (OSError, ValueError, working_dir.WorkingDirUnavailable) as exc:
         raise HTTPException(status_code=422, detail=f"could not copy the workflow: {exc}") from exc
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
     workflow.reset()
     return _with_warm_up(_open_workflow_file(str(kept), directory))
 
