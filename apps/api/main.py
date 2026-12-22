@@ -40,7 +40,7 @@ from typing import Literal
 
 import yaml
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -151,6 +151,9 @@ from uq import uq
 
 app = FastAPI(title="CUFLynx API", version=__version__)
 
+#: The Vite dev server: the app's own frontend on another port.
+DEV_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
+
 #: Origins allowed to reach the API from a *page* rather than from the app's own
 #: frontend. The first two are the Vite dev server; the rest are PhLynx, which
 #: hands a study to a running CUFLynx by posting it to the inbox (#287).
@@ -159,8 +162,7 @@ app = FastAPI(title="CUFLynx API", version=__version__)
 #: otherwise trusted because nothing off-machine can reach it, and widening it is
 #: meant to be one reviewable line.
 ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
+    *DEV_ORIGINS,
     "https://www.phlynx.com",
     "https://phlynx.com",
 ]
@@ -1322,6 +1324,71 @@ def fs_list(
         "parent": None if parent == str(base) else parent,
         "entries": entries,
     }
+
+
+#: What ``GET /api/fs/model`` serves: the CellML box's own formats and a study manifest.
+_MODEL_PICK_SUFFIXES = (
+    ".cellml", ".xml", ".mmt", ".model", ".py", ".omex", ".zip", "cuflynx_study.json",
+)
+
+
+def _own_page_only(request: Request) -> None:
+    """Refuse a request from any page but CUFLynx's own (403), PhLynx's included.
+
+    A browser names the page in ``Origin`` on every cross-origin read, and leaves it out
+    of a same-origin GET.
+    """
+    origin = request.headers.get("origin")
+    own = f"{request.url.scheme}://{request.headers.get('host')}"
+    if origin is not None and origin != own and origin not in DEV_ORIGINS:
+        raise HTTPException(status_code=403, detail="only CUFLynx's own page may read local files")
+
+
+@app.get("/api/fs/model", dependencies=[Depends(_own_page_only)])
+def fs_model(path: str = Query(...)) -> Response:
+    """The bytes of a model file picked in the in-app browser, or a folder as a zip.
+
+    The client loads them as it loads a dropped file, so a picked model and a dropped
+    one cannot differ. A folder's hidden files are left out, and one over the archive
+    limit is refused before anything is read. Localhost tool, as ``fs_list`` is, and for
+    CUFLynx's own page only: it returns what files hold.
+    """
+    target = Path(path).expanduser()
+    if not target.is_absolute():
+        raise HTTPException(status_code=422, detail="path must be absolute")
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"no such file or folder: {target}")
+    try:
+        if not target.is_dir():
+            if not target.name.lower().endswith(_MODEL_PICK_SUFFIXES):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f'Expected a .cellml, .mmt, .model, .py, .omex or .zip file, got "{target.name}"',
+                )
+            return Response(target.read_bytes(), media_type="application/octet-stream")
+        found: list[Path] = []
+        size = 0
+        for root, dirs, names in os.walk(target):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in names:
+                file = Path(root) / name
+                if name.startswith(".") or not file.is_file():
+                    continue
+                size += file.stat().st_size
+                if size > omex_import.MAX_UNCOMPRESSED_BYTES:
+                    limit = omex_import.MAX_UNCOMPRESSED_BYTES // (1024 * 1024)
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"{target} holds more than {limit} MB. Pick the model file, "
+                               "or a folder with only the model's files.",
+                    )
+                found.append(file)
+        if not found:
+            raise HTTPException(status_code=422, detail=f"{target} has no files in it")
+        files = {f.relative_to(target).as_posix(): f.read_bytes() for f in found}
+    except OSError as exc:
+        raise _fs_error(exc, "read", target, user_dir=True) from exc
+    return Response(omex_import.bundle_zip(files), media_type="application/zip")
 
 
 class MkdirRequest(BaseModel):
