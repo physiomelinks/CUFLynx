@@ -109,7 +109,7 @@ def _wait_terminal(client: TestClient, kind: str, job_id: str, timeout: float = 
 def test_calibration_parallel_falls_back_without_mpiexec(monkeypatch, tmp_path):
     _force_no_mpiexec(monkeypatch)
     _install_runner(monkeypatch, calibration_mod.calibration, tmp_path)
-    client = TestClient(main.app)
+    client = TestClient(main.app, base_url="http://localhost")
     model_id = _setup_model_obs_params(client)
 
     resp = client.post(
@@ -124,7 +124,7 @@ def test_calibration_parallel_falls_back_without_mpiexec(monkeypatch, tmp_path):
 def test_sensitivity_parallel_falls_back_without_mpiexec(monkeypatch, tmp_path):
     _force_no_mpiexec(monkeypatch)
     _install_runner(monkeypatch, sensitivity_mod.sensitivity, tmp_path)
-    client = TestClient(main.app)
+    client = TestClient(main.app, base_url="http://localhost")
     model_id = _setup_model_obs_params(client)
 
     resp = client.post(
@@ -139,7 +139,7 @@ def test_sensitivity_parallel_falls_back_without_mpiexec(monkeypatch, tmp_path):
 def test_uq_parallel_falls_back_without_mpiexec(monkeypatch, tmp_path):
     _force_no_mpiexec(monkeypatch)
     _install_runner(monkeypatch, uq_mod.uq, tmp_path)
-    client = TestClient(main.app)
+    client = TestClient(main.app, base_url="http://localhost")
     model_id = _setup_model_obs_params(client)
 
     # run_calibration_first skips the "reuse a completed calibration" precondition
@@ -159,7 +159,7 @@ def test_uq_parallel_falls_back_without_mpiexec(monkeypatch, tmp_path):
 def test_single_core_calibration_launches_and_completes(monkeypatch, tmp_path):
     """The non-parallel path (sys.executable, a real .exe on Windows) works."""
     _install_runner(monkeypatch, calibration_mod.calibration, tmp_path)
-    client = TestClient(main.app)
+    client = TestClient(main.app, base_url="http://localhost")
     model_id = _setup_model_obs_params(client)
     resp = client.post("/api/calibration/run", json={"model_id": model_id, "settings": {"working_dir": str(tmp_path), "working_dir": str(tmp_path)}})
     assert resp.status_code == 200, resp.text
@@ -169,7 +169,7 @@ def test_single_core_calibration_launches_and_completes(monkeypatch, tmp_path):
 def test_calibration_pythons_discovers_current_interpreter():
     """Interpreter discovery must include the running interpreter on Windows
     (a ``python.exe`` path), and every entry has the expected shape."""
-    client = TestClient(main.app)
+    client = TestClient(main.app, base_url="http://localhost")
     body = client.get("/api/calibration/pythons").json()
     assert body["default"] == sys.executable
     for p in body["pythons"]:
@@ -180,7 +180,7 @@ def test_calibration_pythons_discovers_current_interpreter():
 def test_fs_list_handles_windows_drive_path():
     """The in-app folder browser must handle a Windows path (e.g. the drive of
     the current working directory) without erroring."""
-    client = TestClient(main.app)
+    client = TestClient(main.app, base_url="http://localhost")
     drive = os.path.splitdrive(os.getcwd())[0] + os.sep  # e.g. "C:\\"
     resp = client.get("/api/fs/list", params={"path": drive})
     assert resp.status_code == 200, resp.text

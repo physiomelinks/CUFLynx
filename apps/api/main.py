@@ -42,6 +42,7 @@ import yaml
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -151,19 +152,21 @@ from uq import uq
 
 app = FastAPI(title="CUFLynx API", version=__version__)
 
-#: Origins allowed to reach the API from a *page* rather than from the app's own
-#: frontend. The first two are the Vite dev server; the rest are PhLynx, which
-#: hands a study to a running CUFLynx by posting it to the inbox (#287).
-#:
-#: An explicit list, never ``*``: this is the only door into an API that is
-#: otherwise trusted because nothing off-machine can reach it, and widening it is
-#: meant to be one reviewable line.
-ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "https://www.phlynx.com",
-    "https://phlynx.com",
-]
+#: The Vite dev server's page, which is CUFLynx's own.
+DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+#: Origins whose pages may read the API's answers: the dev server, and PhLynx, which finds a
+#: running CUFLynx and hands it a study through the inbox (#287). An explicit list, never ``*``.
+ALLOWED_ORIGINS = [*DEV_ORIGINS, "https://www.phlynx.com", "https://phlynx.com"]
+
+#: All that a page other than CUFLynx's own may ask for, whatever its origin: whether CUFLynx
+#: is running, and a delivery, which then waits for the user's answer in CUFLynx's dialog.
+#: A new route for PhLynx is added here, one reviewed line each.
+OTHER_PAGES_MAY = {("GET", "/api/health"), ("POST", "/api/inbox")}
+
+#: The names CUFLynx answers to. A site whose own name points at 127.0.0.1 (DNS rebinding)
+#: looks like CUFLynx's own page in every other way.
+HOSTS = ["localhost", "127.0.0.1"]
 
 # ``working_dir`` on the wire, ``/api/working-dir/*`` routes, and the names they replace.
 app.add_middleware(WorkingDirAliases)
@@ -208,6 +211,33 @@ async def _allow_private_network(request: Request, call_next):
     ):
         response.headers["Access-Control-Allow-Private-Network"] = "true"
     return response
+
+
+def _from_other_page(request: Request) -> bool:
+    """Whether a web page other than CUFLynx's own sent this request. A request with neither
+    header is not from a page (a script, curl, the desktop shell)."""
+    origin = request.headers.get("origin")
+    if origin is not None:
+        return origin not in (*DEV_ORIGINS, f"{request.url.scheme}://{request.headers.get('host')}")
+    # a page's plain GET (an image, a script tag, a no-cors fetch) carries no Origin
+    return request.headers.get("sec-fetch-site", "none") not in ("same-origin", "none")
+
+
+@app.middleware("http")
+async def _refuse_other_pages(request: Request, call_next):
+    """Refuse other pages every API route but ``OTHER_PAGES_MAY``. CORS only stops them reading
+    an answer: the request itself would still be carried out."""
+    path, method = request.scope["path"], request.method
+    if method == "OPTIONS":  # a preflight is answered as the request it asks about
+        method = request.headers.get("access-control-request-method", method)
+    if (path.startswith("/api/") and (method, path) not in OTHER_PAGES_MAY
+            and _from_other_page(request)):
+        return JSONResponse(status_code=403, content={
+            "detail": "only CUFLynx's own page may use this route"})
+    return await call_next(request)
+
+
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
 
 UPLOAD_DIR = Path(tempfile.gettempdir()) / "cuflynx_uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)

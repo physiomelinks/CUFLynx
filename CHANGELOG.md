@@ -47,6 +47,7 @@ Requires libcuflynx 0.8.0 (libCellML 0.7.2 or later).
 - Opening an OMEX applies a module-library calibration's values. (#389)
 - `cuflynx://open?url=` opens a COMBINE archive from a link, after a confirmation dialog. (#389)
 - `cuflynx://open?study=` opens a study directory from a link. (#393)
+- Web pages other than CUFLynx's own can only ask whether CUFLynx is running and send it a study, which waits for the user's answer; the server answers only to `localhost` and `127.0.0.1`.
 - A nightly and on-demand round trip against PhLynx checks the exchange in both directions. (#427)
 
 ### Studies and working directories

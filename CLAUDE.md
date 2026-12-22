@@ -40,6 +40,7 @@ packaging/         PyInstaller spec + runtime hooks (a folder build per OS)
 - **The desktop shell stays thin**: never use pywebview APIs from Vue, never open an external URL from script (render a real `<a target="_blank">`), never download from a `blob:` URL (serve the bytes from the API). Frozen-app hazards are listed in `docs/agents/desktop-packaging.md`: do not regress them.
 - **`POST /api/config` with `ca_dir` omitted leaves it unchanged**; only `""` resets it.
 - **The PhLynx inbox stages, never imports on arrival**; `inbox.RECEIVE_PORTS` and `ALLOWED_ORIGINS` (never `*`) are contracts (`docs/agents/phlynx-exchange.md`).
+- **Other web pages reach only `main.OTHER_PAGES_MAY`** (`GET /api/health`, `POST /api/inbox`), and the server answers only to `localhost` / `127.0.0.1` (Q-0564): never exempt a route from `_refuse_other_pages`; a test client needs `base_url="http://localhost"`.
 
 ## Conventions for agents
 
