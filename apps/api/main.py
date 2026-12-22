@@ -3692,7 +3692,9 @@ def _save_edited_copy(output_dir: str | None, filename: str | None, data: bytes,
 
     Only the *basename* is taken from the client: the editors name the file
     (``<stem>_<yymmdd>.json``) but they do not choose where it goes, and a
-    filename carrying ``..`` must not be able to walk out of the directory.
+    filename carrying ``..`` must not be able to walk out of the directory. A working dir
+    keeping one copy per input (#676) drops the date suffixes, so a save overwrites the
+    input's one copy rather than adding another (#605).
     """
     if not filename:
         return None
@@ -3700,7 +3702,10 @@ def _save_edited_copy(output_dir: str | None, filename: str | None, data: bytes,
     target = Path(directory or settings_store.config_dir())
     try:
         if directory:
-            target = working_dir.store(directory, kind, data, Path(filename).name)
+            name = Path(filename).name
+            if working_dir.one_copy(directory):
+                name = working_dir.undated_name(name)
+            target = working_dir.store(directory, kind, data, name)
         else:
             target = target / Path(filename).name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -4298,6 +4303,30 @@ def working_dir_export_plan(dir: str = Query(...)) -> dict:
 
 #: What an export can leave out of its zip (libcuflynx's ``cuflynx_study.LEAVE_OUT``).
 LEAVE_OUT = ("nothing", "traces", "results")
+
+
+class OneCopyRequest(BaseModel):
+    dir: str
+    #: Keep one copy of each input (True) or a dated copy of each content (False).
+    on: bool
+
+
+@app.get("/api/working-dir/one-copy")
+def working_dir_one_copy(dir: str = Query(...)) -> dict:
+    """Whether the working dir keeps one copy of each input (#676): ``on``, and ``root``, the
+    working dir that set it (``dir`` or a folder holding it), or None."""
+    root = working_dir.one_copy(_prepared_working_dir(dir))
+    return {"on": root is not None, "root": root}
+
+
+@app.post("/api/working-dir/one-copy")
+def set_working_dir_one_copy(req: OneCopyRequest) -> dict:
+    """Make the working dir keep one copy of each input, overwritten when it changes, for a
+    working dir whose history git keeps (#676); or dated copies again. Answers as the GET."""
+    directory = _prepared_working_dir(req.dir)
+    working_dir.set_one_copy(directory, req.on)
+    root = working_dir.one_copy(directory)
+    return {"on": root is not None, "root": root}
 
 
 class PrepareExportRequest(BaseModel):

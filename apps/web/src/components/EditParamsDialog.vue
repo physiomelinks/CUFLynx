@@ -14,6 +14,7 @@ import {
   removeModifier,
 } from '../lib/paramsCsv'
 import { rowsToDoc, versionedJsonName } from '../lib/paramsJson'
+import { useOneCopy } from '../lib/oneCopy'
 import { evalPriorDefault, formatPriorDefault } from '../lib/priorDefaults'
 import { uploadParamsForId, getConfig } from '../lib/api'
 
@@ -35,6 +36,8 @@ const props = defineProps({
   workingDir: { type: String, default: '' },
 })
 const emit = defineEmits(['update:visible', 'saved'])
+// a save overwrites the input's one copy when the working dir keeps one (#676)
+const oneCopy = useOneCopy(() => props.workingDir, () => props.visible)
 
 const rows = ref([])
 const saving = ref(false)
@@ -395,8 +398,15 @@ async function onSave() {
     @update:visible="emit('update:visible', $event)"
   >
     <p class="ep-hint">
-      Tick the parameters to include and set their ranges. Saving writes a new
-      <code>…_yymmdd.json</code> to the output directory (the original is kept) and applies it.
+      Tick the parameters to include and set their ranges.
+      <template v-if="oneCopy">
+        Saving overwrites this input's one copy in the working dir (git keeps the history)
+        and applies it.
+      </template>
+      <template v-else>
+        Saving writes a new <code>…_yymmdd.json</code> to the output directory (the
+        original is kept) and applies it.
+      </template>
       <i
         class="pi pi-info-circle ep-hint-info"
         data-testid="ep-ranges-hint"

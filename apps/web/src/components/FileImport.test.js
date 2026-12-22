@@ -17,6 +17,8 @@ vi.mock('../lib/api', () => ({
   openStudyManifest: vi.fn(),
   inspectWorkingDirZip: vi.fn(),
   extractWorkingDirZip: vi.fn(),
+  getOneCopy: vi.fn(),
+  setOneCopy: vi.fn(),
 }))
 
 import FileImport from './FileImport.vue'
