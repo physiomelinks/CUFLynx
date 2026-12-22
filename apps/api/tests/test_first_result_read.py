@@ -24,3 +24,18 @@ def test_the_result_reader_is_imported_before_the_job_is_locked(
 
     assert locked_at_import[:1] == [False]
     assert job.state == "error"
+
+
+def test_a_stopped_uq_does_not_wait_for_the_result_reader(tmp_path, monkeypatch):
+    """Its partial posterior doesn't need the reader, and the panel looks for it for only
+    3 s after a stop (useUQ.js, collectCancelledResults)."""
+    job = uq.UQJob("j1", str(tmp_path))
+    job.state = "cancelled"
+    calls = []
+    monkeypatch.setattr(ca_run_history, "preload", lambda: calls.append("preload"))
+    monkeypatch.setattr(uq.UQManager, "_salvage_partial",
+                        lambda self, job: calls.append("salvage"))
+
+    uq.UQManager()._finalize(job, code=-15)
+
+    assert calls == ["salvage"]
