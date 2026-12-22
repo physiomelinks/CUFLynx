@@ -2,7 +2,7 @@
 import { vFold } from '../lib/vFold'
 import ReductionResults from './ReductionResults.vue'
 import { ref, computed, watch } from 'vue'
-import { renderMath, renderOutputLabel } from '../lib/math'
+import { renderMath, renderLabel } from '../lib/math'
 import { fmtSci, fmtSigFigs } from '../lib/format'
 import { niceTicks, fmtTick } from '../lib/plot'
 import ScatterChart from './ScatterChart.vue'
@@ -846,7 +846,7 @@ function sectionOpen(key) {
         <span v-if="emulatorInUse" class="uq-method"> · in use for analyses</span>
       </h2>
       <p v-if="!hasEmulator" class="empty-hint">
-        Train an emulator in the Emulator tab to see how well it reproduces the
+        Train an emulator in the Surrogate tab to see how well it reproduces the
         model.
       </p>
       <template v-else>
@@ -860,7 +860,7 @@ function sectionOpen(key) {
           <tbody>
             <tr v-for="(row, i) in emulatorRows" :key="row.label">
               <td class="emu-error-label">
-                <span v-html="renderMath(row.label)" />
+                <span v-html="renderLabel(row.label)" />
                 <span
                   v-if="row.prediction"
                   class="pred-tag"
@@ -1077,7 +1077,7 @@ function sectionOpen(key) {
                   class="col-head"
                   :title="isPredictionOutput(out) ? `${out} (prediction item)` : out"
                 >
-                  <span v-html="renderOutputLabel(out)" />
+                  <span v-html="renderLabel(out)" />
                   <span
                     v-if="isPredictionOutput(out)"
                     class="pred-tag"
@@ -1246,7 +1246,7 @@ function sectionOpen(key) {
           </div>
           <div class="bar-list" data-testid="emulator-percent-chart">
             <div v-for="(b, i) in modelPercentBars" :key="`em-p${i}`" class="bar-row">
-              <span class="bar-label" v-html="renderMath(b.label)" />
+              <span class="bar-label" v-html="renderLabel(b.label)" />
               <div class="bar-track">
                 <span class="bar-zero" />
                 <span class="bar-fill" :style="{ left: b.left, width: b.width, background: b.color }" />
@@ -1268,7 +1268,7 @@ function sectionOpen(key) {
           <h3>Error in standard deviations — forward model vs emulator</h3>
           <div class="bar-list" data-testid="emulator-std-chart">
             <div v-for="(b, i) in modelStdBars" :key="`em-s${i}`" class="bar-row">
-              <span class="bar-label" v-html="renderMath(b.label)" />
+              <span class="bar-label" v-html="renderLabel(b.label)" />
               <div class="bar-track">
                 <span class="bar-zero" />
                 <span class="bar-fill" :style="{ left: b.left, width: b.width, background: b.color }" />
@@ -1303,7 +1303,7 @@ function sectionOpen(key) {
           </div>
           <div class="bar-list" data-testid="compare-percent-chart">
             <div v-for="(b, i) in currentPercentBars" :key="`c${i}`" class="bar-row">
-              <span class="bar-label" v-html="renderMath(b.label)" />
+              <span class="bar-label" v-html="renderLabel(b.label)" />
               <div class="bar-track">
                 <span class="bar-zero" />
                 <span class="bar-fill" :style="{ left: b.left, width: b.width, background: b.color }" />
@@ -1335,7 +1335,7 @@ function sectionOpen(key) {
           </div>
           <div class="bar-list" data-testid="compare-std-chart">
             <div v-for="(b, i) in currentStdBars" :key="`s${i}`" class="bar-row">
-              <span class="bar-label" v-html="renderMath(b.label)" />
+              <span class="bar-label" v-html="renderLabel(b.label)" />
               <div class="bar-track">
                 <span class="bar-zero" />
                 <span class="bar-fill" :style="{ left: b.left, width: b.width, background: b.color }" />
@@ -1364,11 +1364,11 @@ function sectionOpen(key) {
           <h3>Percentage error per observable</h3>
           <p v-if="unscoredLabels.length" class="hint" data-testid="error-unscored">
             Not shown, as the cost does not score them (weight 0):
-            <span v-html="unscoredLabels.map(renderMath).join(', ')" />
+            <span v-html="unscoredLabels.map(renderLabel).join(', ')" />
           </p>
           <div class="bar-list" data-testid="percent-error-chart">
             <div v-for="(b, i) in percentBars" :key="i" class="bar-row">
-              <span class="bar-label" v-html="renderMath(b.label)" />
+              <span class="bar-label" v-html="renderLabel(b.label)" />
               <div class="bar-track">
                 <span class="bar-zero" />
                 <span
@@ -1384,7 +1384,7 @@ function sectionOpen(key) {
           <h3>Error in standard deviations per observable</h3>
           <div class="bar-list" data-testid="std-error-chart">
             <div v-for="(b, i) in stdBars" :key="i" class="bar-row">
-              <span class="bar-label" v-html="renderMath(b.label)" />
+              <span class="bar-label" v-html="renderLabel(b.label)" />
               <div class="bar-track">
                 <span class="bar-zero" />
                 <span
@@ -1884,14 +1884,15 @@ function sectionOpen(key) {
   font-weight: 600;
   opacity: 0.7;
 }
-.col-head {
+.heatmap .col-head {
   max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-weight: 600;
 }
-/* The [operation] suffix is plain text, not math — keep it upright/unstyled. */
-.op-label {
+/* The (operation) and (Exp, Sub) of a label are plain text, not math: upright, each kept
+   on one line (`:deep`, as the label is `v-html`). */
+:deep(.op-label) {
   font-weight: 400;
   font-style: normal;
   white-space: nowrap;
@@ -1934,7 +1935,6 @@ function sectionOpen(key) {
 .bar-label {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .bar-track {
   position: relative;

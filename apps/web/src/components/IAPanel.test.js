@@ -144,6 +144,15 @@ describe('IAPanel parameter reduction results', () => {
   })
 })
 
+describe('IAPanel Laplace table', () => {
+  it('shows no relative Std for a parameter without a Std, rather than 0', () => {
+    const wrapper = mount(IAPanel, {
+      props: { iaParams: [{ qname: 'soma/g_Na', mean: 5.71, std: null }] }, global: { stubs } })
+    const cells = wrapper.findAll('[data-testid="ia-laplace"] tbody td').map((c) => c.text())
+    expect(cells.slice(2)).toEqual(['—', '—'])
+  })
+})
+
 describe('IAPanel: a step clicked in the Workflow view', () => {
   it("fills the analysis from the step's ia_options and runs with them", async () => {
     const wrapper = mountPanel()

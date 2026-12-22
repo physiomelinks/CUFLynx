@@ -52,7 +52,7 @@ group {
 
 @pytest.fixture
 def client():
-    with TestClient(main.app) as c:
+    with TestClient(main.app, base_url="http://localhost") as c:
         yield c
 
 

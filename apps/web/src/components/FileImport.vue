@@ -917,6 +917,7 @@ async function onObsDrop(event) {
     const obsData = JSON.parse(await file.text())
     if (props.modelId) {
       await attachObs(obsData, file.name)
+      notice.value = '' // it may describe the obs_data this one replaces
     } else {
       pendingObs.value = { obsData, filename: file.name }
       notice.value = 'obs_data queued — it will attach once a CellML model is loaded.'
@@ -1124,6 +1125,7 @@ async function onParamsDrop(event) {
     <Message
       v-if="notice && !error"
       severity="info"
+      class="import-notice"
       data-testid="import-notice"
       :closable="false"
     >
@@ -1435,6 +1437,10 @@ async function onParamsDrop(event) {
 </template>
 
 <style scoped>
+/* a notice may name a long path, which has no spaces to break at */
+.import-notice {
+  overflow-wrap: anywhere;
+}
 .zip-dest {
   display: flex;
   align-items: center;

@@ -235,9 +235,16 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
   const dir = workingDir.value.trim()
   if (!dir || loadingOutputs.value) return
   loadingOutputs.value = true
+  const modelBefore = model.modelId.value
   try {
     const found = await loadWorkingDir(
       dir, model.filePrefix.value || undefined, runDir, workflowPath)
+    // a model loaded while the folder was read is the study now: the answer is too late,
+    // but the server may have opened the folder's workflow, which the page then shows
+    if (model.modelId.value !== modelBefore) {
+      if (found.study_workflow?.opened) await wf.refresh()
+      return
+    }
     loadedOutputs.value = found
     loadedOutputsWarnings.value = found.warnings ?? []
     // A calibration workflow's run directory holds no one study: its steps each
@@ -2464,9 +2471,9 @@ const bestFitBaseline = computed(() => {
   const last = history[history.length - 1]
   return {
     label: 'calibration best fit',
-    // The best cost of the final generation. Left null, both figures read "—"
-    // and the comparison said nothing at all.
-    cost: Array.isArray(last) ? last[0] : null,
+    // CA's best cost. A run stopped early has none: the best of its last generation.
+    // (The history can end before the best point, so it is only the fallback.)
+    cost: calib.cost.value ?? (Array.isArray(last) ? last[0] : null),
     items: labels.map((label, i) => ({
       label,
       percent_error: percent[i] ?? null,

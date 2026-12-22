@@ -113,7 +113,7 @@ def test_fs_model_refuses_other_pages(client, tmp_path, origin, name):
     assert b"<model/>" not in resp.content
 
 
-@pytest.mark.parametrize("origin", ["http://testserver", "http://localhost:5173", "http://127.0.0.1:5173"])
+@pytest.mark.parametrize("origin", ["http://localhost", "http://localhost:5173", "http://127.0.0.1:5173"])
 def test_fs_model_serves_its_own_page(client, tmp_path, origin):
     (tmp_path / "m.cellml").write_text("<model/>")
     resp = client.get(
