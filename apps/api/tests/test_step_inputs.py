@@ -138,6 +138,19 @@ def test_an_edit_of_a_file_another_step_reads_is_the_steps_alone(tab):
     assert tab.obs() == doc
 
 
+def test_the_targets_tab_has_the_files_of_the_step_on_it(tab):
+    """CA gives the target's tab the inputs of a step on the target, and names that step."""
+    import main
+
+    r = tab.client.post("/api/workflow/view", json={
+        "view": "target", "config_outputs_dir": str(tab.work)})
+    assert r.status_code == 200, r.text
+    assert r.json()["workflow_view"]["step_id"] == "calibration-1"
+    record = main._models[r.json()["model_id"]]
+    assert record.step_files["step"] == "calibration-1"
+    assert record.obs_path == tab.file.parent / "mine_obs_data.json"
+
+
 def test_a_subset_uploaded_for_another_box_leaves_the_steps_file(tab):
     import main
 

@@ -523,9 +523,13 @@ def _open_on_step_files(record: "_ModelRecord", view: dict, step_id: str) -> Non
 
     A step shown a copy (:mod:`step_inputs`) keeps it with the session, and its runs in the
     workflow are given the step's file (:func:`_give_step_files`). A CSV, which CA does not
-    read, is left to the converted copy every upload gets.
+    read, is left to the converted copy every upload gets. A tab of no step (a library
+    module's) is a study of its own.
     """
-    own = workflow.step_input_paths(step_id)
+    try:
+        own = workflow.step_input_paths(step_id)
+    except workflow_manager.WorkflowError:
+        return
     place = view.get("place") if view.get("params_for_id_path") != own["params_for_id_path"] else None
     files = {"workflow": workflow.path, "step": step_id, "place": place, "inputs": {}}
     for role, attr in step_inputs.ATTRS.items():
@@ -7025,7 +7029,9 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
             result = _load_cellml_view(view, prefix)
         record = _models[result["model_id"]]
         record.generated_model = not external
-        step_id = req.inputs_from or view.get("step_id") and req.view
+        # the target's tab has the inputs of a step on it, which CA names
+        step_id = req.inputs_from or (
+            view.get("step_id") if view.get("kind") == "target" else req.view)
         if req.inputs and step_id:
             _open_on_step_files(record, view, step_id)
         if external:
