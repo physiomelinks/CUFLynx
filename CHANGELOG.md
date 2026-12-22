@@ -23,6 +23,7 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - A new working dir asks before closing a workflow the user opened elsewhere (or with no working dir): **Bring it into <dir>** copies it, with the files beside it, into that working dir and reopens it there, so its runs go there; **Close it** closes it and opens the folder's own workflow, if any. Earlier results stay where they are. (#689)
 - **Bring it into <dir>** brings the files beside the workflow even when it runs beside them, leaving only its results behind, and paths to files outside its folder still find them; it copied the workflow alone, so its model was "does not exist".
 - After a page refresh, a new working dir closes a workflow left open from before it without asking, unless it has been used since or was opened with no working dir.
+- A step's obs_data editor offers that step's own variables, in the names its file uses (`BullfrogAdult/S_eq`); it offered those of whichever model was open.
 - Saving a step's obs_data or params_for_id in the editor re-reads the open workflow, so the Workflow view shows the step stale straight away instead of keeping its tick. (#686)
 - A step box says when a later step replaces a value it calibrates, sets or combines (`↻ n replaced later`), and when it and a step it takes from, or that takes from it, run with different values of a parameter (`≠ n values differ`); the tooltip names each parameter. Needs libcuflynx's `overwritten_by` / `value_differences` in the plan (CA #803).
 - The Workflow tab opens, runs and steps through a calibration workflow, from submodules to the supermodule. (#369)
@@ -87,6 +88,7 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - Each experiment's observables that no trace draws (a spike frequency, say) get figures like the pooled ones: the target a point with its ± std bar, the model's value a ring beside it, against the params_to_change entry that varies across sub-experiments (else the experiment). Frequency-spectrum items are not drawn yet. (#8)
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
 - Add from dataset reads recordings that are not patch clamp: CSV columns keep their header names and units, a group of **general channels** binds its command channel to a parameter and each measured channel to a variable, and a headerless file read by position says so and can be swapped. (#691)
+- In Add from dataset, Browse also opens a saved extraction config, the current command scale (default -0.001) is shown and can be changed, and one recording can have its own study role and sweeps, apart from its group's.
 - A data modifier can read the recording's other channels, and validation recordings become held-out prediction items. (#380)
 - The Analysis tab validates the best fit against held-out data and shows the result. (#365)
 - Prediction items with an operation can be included as features in sensitivity analysis and emulator training. (#366)

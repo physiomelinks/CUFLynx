@@ -89,6 +89,7 @@ import {
   loadWorkingDir,
   openStudyFromOutputs,
   getWorkflowStepInput,
+  getWorkflowStepVariables,
   workflowReductionCandidates,
   adoptWorkflowReduction,
   workflowFigureFunctions,
@@ -1509,10 +1510,25 @@ const stepEditor = ref(null)
 async function onEditStepInput({ stepId, preselect = [] }) {
   try {
     const { content } = await getWorkflowStepInput(stepId, 'obs_data')
-    stepEditor.value = { stepId, document: content ? JSON.parse(content) : null, preselect }
+    const editor = { stepId, document: content ? JSON.parse(content) : null, preselect, variables: {} }
+    stepEditor.value = editor
     workflowOpen.value = true
+    loadStepVariables(editor)
   } catch (e) {
     sim.setError(errorMessage(e))
+  }
+}
+
+/**
+ * Offer the step's own model's variables once they are known (its model may still have to
+ * be built). A step whose model cannot be built yet offers the names its document uses.
+ */
+async function loadStepVariables(editor) {
+  try {
+    const variables = await getWorkflowStepVariables(editor.stepId)
+    if (stepEditor.value?.stepId === editor.stepId) stepEditor.value = { ...stepEditor.value, variables }
+  } catch {
+    /* the editor works without them */
   }
 }
 
@@ -4696,7 +4712,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :document="stepEditor.document"
             :preselect="stepEditor.preselect"
             :save="saveStepObsData"
-            :model-variables="model.variables.value"
+            :model-variables="stepEditor.variables"
             :header="`obs_data of step ${stepEditor.stepId}`"
             hint="This step's own obs_data, naming the target's instances. Saving writes it and
               opens the step again; it and every step after it rerun."

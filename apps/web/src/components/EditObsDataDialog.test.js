@@ -149,6 +149,17 @@ describe('EditObsDataDialog', () => {
     expect(editor(wrapper).props('getValue')('c/k')).toBe(2)
   })
 
+  it('takes variables that arrive once it is open, keeping the edits made', async () => {
+    const wrapper = mountDialog({ modelVariables: {} })
+    await flushPromises()
+    expect(editor(wrapper).props('variables')).toEqual([])
+    const edited = { ...STUDY_OBS, data_items: [] }
+    editor(wrapper).vm.$emit('update:document', edited)
+    await wrapper.setProps({ modelVariables: MODEL_VARIABLES })
+    expect(editor(wrapper).props('variables').map((v) => v.name)).toContain('m/k')
+    expect(editor(wrapper).props('document')).toEqual(edited)
+  })
+
   it('saves the edited document whole, as a dated copy, and says so', async () => {
     const wrapper = mountDialog()
     await flushPromises()
