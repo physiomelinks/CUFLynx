@@ -26,10 +26,10 @@ describe('a new working dir while a workflow runs', () => {
   it('switches at once when nothing runs, or the run is in that working dir', async () => {
     const { wf, s } = setup()
     s.follow('/b')
-    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b')
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b', '')
     await startRun(wf)
     s.follow('/a')
-    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/a')
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/a', '')
     expect(s.ask.value).toBeNull()
   })
 
@@ -42,7 +42,7 @@ describe('a new working dir while a workflow runs', () => {
     expect(wf.followWorkingDir).not.toHaveBeenCalled()
     await s.cancelAndSwitch()
     expect(wf.cancel).toHaveBeenCalled()
-    expect(wf.followWorkingDir).toHaveBeenCalledWith('/b')
+    expect(wf.followWorkingDir).toHaveBeenCalledWith('/b', '')
     expect(s.ask.value).toBeNull()
   })
 
@@ -73,5 +73,52 @@ describe('a new working dir while a workflow runs', () => {
     s.close()
     expect(workingDir.value).toBe('/a')
     expect(wf.followWorkingDir).not.toHaveBeenCalled()
+  })
+})
+
+describe('a new working dir that would close a workflow the user opened (#689)', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const WOULD = { to: '/b', name: 'study', results: '/tmp/cuflynx_uploads/run', study_workflow: null }
+
+  it('asks, then brings the workflow into the new working dir', async () => {
+    const { wf, s } = setup()
+    wf.followWorkingDir.mockResolvedValueOnce({ loaded: true, would_close: WOULD })
+    await s.follow('/b')
+    expect(s.closing.value).toEqual(WOULD)
+    wf.followWorkingDir.mockResolvedValueOnce({ loaded: true, path: '/b/inputs/workflows/study/x/w.json' })
+    await s.bring()
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b', 'bring')
+    expect(s.closing.value).toBeNull()
+  })
+
+  it('closes one only carried over a page reload without asking, if a working dir keeps it', async () => {
+    const { wf, s } = setup()
+    wf.carriedOver = () => true
+    wf.followWorkingDir.mockResolvedValueOnce({ loaded: true, would_close: { ...WOULD, opened_in: '/a' } })
+    await s.follow('/b')
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b', 'close')
+    expect(s.closing.value).toBeNull()
+    // opened with no working dir: closing would lose it, so it still asks
+    wf.followWorkingDir.mockResolvedValueOnce({ loaded: true, would_close: { ...WOULD, opened_in: null } })
+    await s.follow('/b')
+    expect(s.closing.value).toMatchObject({ opened_in: null })
+  })
+
+  it('Close it closes the workflow', async () => {
+    const { wf, s } = setup()
+    wf.followWorkingDir.mockResolvedValueOnce({ loaded: true, would_close: WOULD })
+    await s.follow('/b')
+    wf.followWorkingDir.mockResolvedValueOnce({ loaded: false })
+    await s.closeIt()
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b', 'close')
+    expect(s.closing.value).toBeNull()
+  })
+
+  it('asks nothing when the server keeps or closes the workflow itself', async () => {
+    const { wf, s } = setup()
+    wf.followWorkingDir.mockResolvedValueOnce({ loaded: true })
+    await s.follow('/b')
+    expect(s.closing.value).toBeNull()
   })
 })

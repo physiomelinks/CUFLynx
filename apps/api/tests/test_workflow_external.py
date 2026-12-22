@@ -176,16 +176,103 @@ def test_an_external_step_tab_loads_its_py_with_the_step_s_values(
     assert body["workflow_view"]["view"] == "fit-k"
 
 
-def test_a_workflow_the_user_opened_stays_when_the_working_dir_changes(
+def test_a_workflow_the_user_opened_is_asked_about_when_another_working_dir_is_chosen(
         client, opened, study, tmp_path):
-    """Only a study workflow follows the working dir; one opened from the Workflow tab is
-    the user's choice and stays open."""
+    """A workflow opened from the Workflow tab, which runs in neither, is not closed without
+    asking when another working dir is chosen (#689): it stays open with ``would_close``,
+    and "close" closes it, though that folder has no study workflow (Finbar, check 28)."""
     other = tmp_path / "elsewhere"
     other.mkdir()
     r = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(other)})
     assert r.status_code == 200, r.text
-    assert r.json()["loaded"] is True
-    assert r.json()["path"] == str(study / "workflow.json")
+    asked = r.json()["would_close"]
+    assert asked["to"] == str(other) and asked["study_workflow"] is None
+    assert asked["opened_in"] == str(opened)
+    assert main.workflow.path == str(study / "workflow.json")
+
+    r = client.post("/api/workflow/working-dir",
+                    json={"config_outputs_dir": str(other), "action": "close"})
+    assert r.status_code == 200, r.text
+    assert r.json()["loaded"] is False
+
+
+def _brought(client, to):
+    r = client.post("/api/workflow/working-dir",
+                    json={"config_outputs_dir": str(to), "action": "bring"})
+    assert r.status_code == 200, r.text
+    return Path(r.json()["path"])
+
+
+@pytest.mark.parametrize("opened_in", ["none", "another"])
+def test_bring_copies_a_workflow_into_the_new_working_dir_and_runs_it_there(
+        client, opened, study, tmp_path, opened_in):
+    """"Bring it into <dir>": a workflow dropped in with no working dir set, or opened in
+    another one, is copied with the files beside it into the new working dir's
+    inputs/workflows/ and reopened there; its runs go to that working dir."""
+    if opened_in == "none":
+        main.workflow.opened_in = None
+    new = tmp_path / "new"
+    new.mkdir()
+    asked = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(new)}).json()
+    assert asked["would_close"]["name"]
+
+    kept = _brought(client, new)
+    assert str(kept).startswith(str(new / "inputs" / "workflows"))
+    assert (kept.parent / "heat_obs_data.json").is_file()
+    assert main.workflow.opened_in == str(new)
+    assert main.workflow.output_dir.startswith(str(new))
+    # the original is left where it was
+    assert (study / "workflow.json").is_file()
+    # a reload into the same working dir keeps it, with nothing to ask
+    r = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(new)}).json()
+    assert "would_close" not in r and main.workflow.path == str(kept)
+
+
+def test_bring_takes_the_files_beside_the_workflow_but_not_its_results(
+        client, opened, study, tmp_path):
+    """Its results folder beside it (where a workflow in a working dir runs, made or not) stays
+    where it is; the files it names relative to its own folder come with it."""
+    main.workflow.output_dir = str(study / "output")
+    (study / "output").mkdir()
+    (study / "output" / "big_result.npy").write_bytes(b"0")
+    new = tmp_path / "new"
+    new.mkdir()
+    asked = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(new)}).json()
+    assert asked["would_close"]["results"] == str(study / "output")
+
+    kept = _brought(client, new)
+    assert sorted(p.name for p in kept.parent.iterdir()) == [
+        "heat_k_params_for_id.json", "heat_model.py", "heat_obs_data.json", "workflow.json"]
+
+
+@pytest.mark.parametrize("at", ["beside", "above"])
+def test_bring_keeps_finding_files_it_does_not_copy(client, opened, study, tmp_path, at):
+    """A workflow in its own results folder comes alone, and one can name files above its
+    folder ("../"): those paths are made absolute, so the copy still finds them."""
+    raw = json.loads((study / "workflow.json").read_text())
+    if at == "beside":
+        main.workflow.output_dir = str(study)
+        name = "heat_model.py"
+    else:
+        (tmp_path / "heat_model.py").write_text(MODEL_SRC)
+        name = "../heat_model.py"
+    raw["target"] = {"external_model_path": name}
+    (study / "workflow.json").write_text(json.dumps(raw))
+    new = tmp_path / "new"
+    new.mkdir()
+    kept = _brought(client, new)
+    model = json.loads(kept.read_text())["target"]["external_model_path"]
+    assert model == str((study if at == "beside" else tmp_path) / "heat_model.py")
+    if at == "beside":
+        assert [p.name for p in kept.parent.iterdir()] == ["workflow.json"]
+
+
+def test_a_running_workflow_is_not_asked_about(client, opened, tmp_path, monkeypatch):
+    monkeypatch.setattr(type(main.workflow), "busy", property(lambda self: True))
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    r = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(other)}).json()
+    assert r["loaded"] and "would_close" not in r
 
 
 @pytest.mark.parametrize("kind", ["calibration", "sensitivity"])
@@ -473,8 +560,32 @@ def test_an_external_target_is_not_exported_as_an_archive(client, opened, monkey
     monkeypatch.setattr(workflow_mod.workflow, "target_model", lambda work_dir: {
         "model": {"external_model_path": "/x/heat_model.py"}, "model_path": "/x/heat_model.py",
         "flat_model_path": None})
-    r = client.post("/api/workflow/export", json={"output_dir": str(opened)})
+    r = client.get("/api/workflow/export.omex", params={"output_dir": str(opened)})
     assert r.status_code == 422 and "external Python model" in r.json()["detail"]
+
+
+def test_export_is_one_download_carrying_the_working_dirs_funcs(
+        client, opened, monkeypatch, tmp_path):
+    cellml = tmp_path / "heat.cellml"
+    cellml.write_text("<model/>")
+    ops = tmp_path / "ops.py"
+    ops.write_text("CUFLYNX_OPERATIONS = []")
+    monkeypatch.setattr(workflow_mod.workflow, "target_model", lambda work_dir: {
+        "model": {}, "model_path": str(cellml), "flat_model_path": None})
+    monkeypatch.setattr(main, "_packed_workflow", lambda: {"workflow/w.json": b"{}"})
+    # the funcs are found only under the working dir the request names
+    monkeypatch.setattr(main, "user_func_path", lambda kind, d: str(ops)
+                        if kind == "operation" and d == str(opened) else None)
+    built = {}
+    monkeypatch.setattr(main.omex_export, "build_archive",
+                        lambda **kw: built.update(kw) or (b"PK-archive", {"members": []}))
+
+    r = client.get("/api/workflow/export.omex", params={"output_dir": str(opened)})
+    assert r.status_code == 200, r.text
+    assert r.content == b"PK-archive"
+    assert r.headers["content-type"] == "application/zip"
+    assert r.headers["content-disposition"] == 'attachment; filename="heat.omex"'
+    assert list(built["funcs"]) == ["operation"]
 
 
 # ---------------------------------------------------------------------------

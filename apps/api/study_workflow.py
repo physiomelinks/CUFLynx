@@ -1132,7 +1132,8 @@ STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}")
 
 def rename_step(path: str, old: str, new: str, run_dir: str | None = None) -> dict:
     """Rename step ``old`` to ``new`` in the workflow file, and every reference to it (the
-    ``*_from`` keys, ``fixed_from`` / ``priors_from`` entries, a set entry's ``of``). CA keeps a
+    ``*_from`` keys, ``fixed_from`` / ``priors_from`` entries, a set entry's ``of``, a figure's
+    ``inputs``). CA keeps a
     step's results in ``<run_dir>/<id>/`` and finds them by that name, so the folder is moved
     with it and the step keeps its results. Returns the new file.
 
@@ -1168,6 +1169,10 @@ def rename_step(path: str, old: str, new: str, run_dir: str | None = None) -> di
         for key, ref in references(step):
             if ref == old:
                 _replace_ref(step, key, old, new)
+        for source in (step.get("inputs") or {}).values() if step.get("kind") == "figure" else ():
+            for kind, ref in source.items():
+                if ref == old:
+                    source[kind] = new
     _checked(raw, path)
     _write_raw(path, raw)
     if folder and os.path.isdir(folder) and not os.path.exists(target):

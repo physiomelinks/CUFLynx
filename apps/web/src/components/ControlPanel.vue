@@ -20,6 +20,9 @@ const props = defineProps({
   emulatorAvailable: { type: Boolean, default: false },
   // Emulator only (#361): slider moves redraw the emulator's features and skip the full model.
   emulatorOnly: { type: Boolean, default: false },
+  // A workflow step's study on its way: the sliders cleared for it keep their place (shown
+  // dimmed, not live) until its own arrive, so the panel does not jump.
+  holding: { type: Boolean, default: false },
 })
 const emit = defineEmits([
   'update',
@@ -34,7 +37,13 @@ const emit = defineEmits([
   'run-full',
 ])
 
-const entries = computed(() => Object.values(props.sliders))
+let kept = []
+const entries = computed(() => {
+  const live = Object.values(props.sliders)
+  if (props.holding && !live.length) return kept
+  kept = live
+  return live
+})
 
 // Only the ticked runs mark the sliders — an untickable list of every saved run
 // would bury the handle.
@@ -98,7 +107,7 @@ function groupTitle(s) {
 </script>
 
 <template>
-  <section class="control-panel" data-testid="control-panel">
+  <section class="control-panel" :class="{ holding }" data-testid="control-panel">
     <header class="panel-header">
       <h2>Parameters</h2>
     </header>
@@ -364,6 +373,11 @@ function groupTitle(s) {
   grid-template-columns: 1fr 1fr;
   gap: 0.4rem;
   margin-top: 0.25rem;
+}
+.holding .slider-row {
+  opacity: 0.45;
+  transition: opacity 0s 0.2s;
+  pointer-events: none;
 }
 .slider-row {
   border: 1px solid var(--p-content-border-color, #333);

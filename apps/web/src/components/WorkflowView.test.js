@@ -253,7 +253,12 @@ describe('WorkflowView: New workflow (#479)', () => {
     })
     expect(v.find('[data-testid="workflow-new-step"]').attributes('disabled')).toBeUndefined()
     expect(v.find('[data-run-blocked]').attributes('data-run-blocked')).toBe('true')
-    await v.find('[data-testid="workflow-new-step"]').trigger('click')
+    // the dashed New step box on the chart opens the box menu, as the button does
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('choose-step')
+    await v.vm.$nextTick()
+    expect(v.findComponent({ name: 'WorkflowStepPrep' }).exists()).toBe(true)
+    v.findComponent({ name: 'WorkflowDiagram' }).vm.$emit('choose-step')
+    await v.vm.$nextTick()
     // the box menu offers the study's model, not the models of the workflow that is open
     const prep = v.findComponent({ name: 'WorkflowStepPrep' })
     expect(prep.exists()).toBe(true)
@@ -724,6 +729,28 @@ describe('WorkflowView: the colour key', () => {
     await flushPromises()
     expect(v.find('[data-testid="chart"] [data-testid="workflow-key"]').exists()).toBe(true)
     expect(v.findAll('[data-testid="workflow-key"]')).toHaveLength(1)
+  })
+})
+
+describe('WorkflowView: New workflow in the bottom-right corner', () => {
+  const corner = (props) => mount(WorkflowView, {
+    props: { target: { mode: 'default' }, steps: [{ id: 'calibration-3' }], ...props },
+    global: { stubs: { ...stubs, WorkflowDiagram: { name: 'WorkflowDiagram',
+      template: '<div data-testid="chart"><slot name="corner" /></div>' } } },
+  })
+
+  it('starts a blank chart, as the picker\'s New workflow does', async () => {
+    const v = corner({ described: { loaded: true } })
+    const btn = v.find('[data-testid="chart"] [data-testid="workflow-new-corner"]')
+    expect(btn.text()).toBe('New workflow')
+    await btn.trigger('click')
+    expect(v.emitted('new-workflow')).toEqual([[]])
+  })
+
+  it('is not shown with no workflow loaded, or on the blank chart already', async () => {
+    expect(corner({ described: { loaded: false } }).find('[data-testid="workflow-new-corner"]').exists()).toBe(false)
+    const blank = corner({ described: { loaded: true }, target: { mode: 'new_workflow' } })
+    expect(blank.find('[data-testid="workflow-new-corner"]').exists()).toBe(false)
   })
 })
 

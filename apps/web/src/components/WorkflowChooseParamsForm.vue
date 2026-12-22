@@ -8,6 +8,9 @@
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { computed, ref, watch } from 'vue'
+import { useLate } from '../lib/late'
+import ParamSearch from './ParamSearch.vue'
+import { matchesSearch } from '../lib/paramSearch'
 
 const props = defineProps({
   // The model box being set up, or null.
@@ -30,6 +33,10 @@ const kept = ref([])
 const reason = ref('')
 const why = ref('')
 const saving = ref(false)
+const showSaving = useLate(saving)
+const search = ref('')
+// the candidates the search box shows; a ticked one hidden by it stays ticked
+const shown = computed(() => candidates.value.filter((c) => matchesSearch(search.value, c.name)))
 
 // the box or step the form is on
 const on = computed(() => props.draft ?? props.step?.id ?? null)
@@ -40,6 +47,7 @@ watch(on, async (id) => {
   kept.value = props.draft ? [] : [...(options.parameters ?? [])]
   reason.value = props.draft ? '' : (options.reason ?? '')
   why.value = ''
+  search.value = ''
   if (!id) return
   try {
     const got = await props.load(props.draft ? null : props.step?.id)
@@ -82,8 +90,9 @@ async function onSave(calibrate = false) {
         calibrated; to fix a value instead, use New step → Set values by hand, or the value's
         origin box.
       </p>
+      <ParamSearch v-model="search" testid="workflow-choose-params-search" />
       <div class="cp-list" data-testid="workflow-choose-params-list">
-        <label v-for="c in candidates" :key="c.name" class="cp-row">
+        <label v-for="c in shown" :key="c.name" class="cp-row">
           <input v-model="kept" type="checkbox" :value="c.name" :data-testid="`workflow-choose-param-${c.name}`" />
           <code>{{ c.name }}</code>
           <span class="cp-bounds">{{ fmt(c.min) }} … {{ fmt(c.max) }}</span>
@@ -100,11 +109,11 @@ async function onSave(calibrate = false) {
       <Button label="Cancel" text @click="emit('close')" />
       <Button :label="draft ? 'Make the step' : 'Save'" icon="pi pi-check" outlined
               data-testid="workflow-choose-params-save"
-              :disabled="!ready || saving || busy" :loading="saving" @click="onSave()" />
+              :disabled="!ready || saving || busy" :loading="showSaving" @click="onSave()" />
       <Button :label="draft ? 'Make the step and calibrate' : 'Save and calibrate'"
               icon="pi pi-arrow-right" data-testid="workflow-choose-params-calibrate"
               title="Then a calibration box right of it, fitting only these, opened in the Calibration tab"
-              :disabled="!ready || saving || busy" :loading="saving" @click="onSave(true)" />
+              :disabled="!ready || saving || busy" :loading="showSaving" @click="onSave(true)" />
     </template>
   </Dialog>
 </template>

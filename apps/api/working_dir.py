@@ -170,6 +170,21 @@ def stored_version(path: str | os.PathLike) -> tuple[Path, str, Path] | None:
     return None
 
 
+def stored_at(path: str | os.PathLike) -> str:
+    """When the version holding ``path`` was last stored, the order :func:`latest` goes by
+    (``inputs/index.json``'s ``stored``, else ``updated``, else ``first_used``), as an ISO
+    time; "" when ``path`` is not in a stored version."""
+    found = stored_version(path)
+    if found is None:
+        return ""
+    root, _kind_, folder = found
+    for version in _ca("read_index")(str(root)):
+        if version.get("folder") and (root / str(version["folder"])).resolve() == folder:
+            return str(version.get("stored") or version.get("updated")
+                       or version.get("first_used") or "")
+    return ""
+
+
 def readable(working_dir: str | os.PathLike, kind: str, name: str) -> Path | None:
     """The file ``name`` of ``kind`` in this working dir: the :func:`latest` stored
     version, else where a folder in the older layout keeps it (see :data:`LEGACY`), else

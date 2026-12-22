@@ -29,7 +29,7 @@ added later fails a test rather than quietly welding the package to the app.
 from __future__ import annotations
 
 from . import config
-from .binding import ModelBinding, suggest, suggested_binding
+from .binding import ModelBinding, suggest, suggest_channels, suggested_binding
 from .build import build_obs_data
 from .discovery import (
     case_name,
@@ -94,6 +94,7 @@ __all__ = [
     "resolve_range",
     "resolve_roles",
     "suggest",
+    "suggest_channels",
     "suggested_binding",
     "split_group_key",
     "subprotocol_from_filename",

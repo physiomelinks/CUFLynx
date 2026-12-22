@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
+import { useLate } from '../lib/late'
 import Dialog from 'primevue/dialog'
 import Button from 'primevue/button'
 import Message from 'primevue/message'
@@ -40,6 +41,7 @@ const activeTemplate = ref(null)
 const editingName = ref(null)
 const loading = ref(false)
 const saving = ref(false)
+const showSaving = useLate(saving)
 const error = ref('')
 const notice = ref('')
 
@@ -293,7 +295,7 @@ async function onDelete(fn) {
         :label="`Save ${currentKind.noun}`"
         icon="pi pi-save"
         :disabled="!canSave"
-        :loading="saving"
+        :loading="showSaving"
         data-testid="of-save"
         @click="onSave"
       />
