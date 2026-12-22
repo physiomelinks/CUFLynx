@@ -277,6 +277,18 @@ def test_a_step_that_cannot_be_without_its_source_goes_too(study_workflow_on):
                                 "from": "calibration-2"}]
 
 
+def test_a_figure_goes_with_any_step_it_reads(study_workflow_on):
+    """Its function takes exactly its inputs, so it cannot be drawn without one of them."""
+    raw = _raw({"id": "calibration-1"}, {"id": "calibration-2"},
+               {"id": "fits", "kind": "figure", "function": "f.py:draw", "inputs": {
+                   "a": {"best_fit": "calibration-1"}, "b": {"values": "calibration-1"},
+                   "c": {"best_fit": "calibration-2"}}})
+    assert study_workflow.delete_plan(raw, "calibration-1") == {
+        "deleted": ["calibration-1", "fits"], "dropped": []}
+    assert study_workflow.delete_plan(raw, "fits") == {"deleted": ["fits"], "dropped": []}
+    assert study_workflow.descendants(raw, "calibration-2") == {"fits"}
+
+
 def test_a_combine_step_goes_only_with_its_last_input(study_workflow_on):
     raw = _raw({"id": "calibration-1"}, {"id": "calibration-2"},
                {"id": "best-1", "kind": "combine",
