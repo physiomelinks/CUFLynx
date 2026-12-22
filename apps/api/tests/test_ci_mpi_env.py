@@ -10,7 +10,8 @@ cannot open it, and takes `MPI_Init` down with it before a single test runs:
 
 Because it depends on which VM the job lands on, it presents as an intermittent
 red build unrelated to whatever was pushed -- which is the worst kind to diagnose
-twice. `release.yml` meets the same fault as "invalid bandwidth 0.00". These tests keep
+twice. UCX's `tcp` transport has its own form, "invalid bandwidth 0.00", when a network
+card reports speed 0, so the setting names shared memory only. These tests keep
 `UCX_TLS` set for the whole of both workflows, so a new MPI job cannot be added outside
 its reach.
 
@@ -20,6 +21,7 @@ everywhere, including the machines that have no MPI at all.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -27,9 +29,8 @@ import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[3] / ".github" / "workflows"
 
-#: Enough for two ranks on one VM, and short of anything UCX has to probe a device
-#: for.
-EXPECTED_UCX_TLS = "tcp,self"
+#: Shared memory: all that ranks on one VM need, and no network device is opened.
+EXPECTED_UCX_TLS = "self,sm"
 
 
 def _workflow(path: Path) -> dict:
@@ -60,3 +61,10 @@ def test_no_job_or_step_sets_its_own(workflow):
                 f"{workflow}: job {name!r} sets UCX_TLS itself; the workflow-level setting "
                 "is what covers jobs nobody has written yet"
             )
+
+
+def test_no_workflow_uses_another_value():
+    """Covers the workflows that set it on one step, such as mac-extended.yml."""
+    for path in WORKFLOWS.glob("*.yml"):
+        for value in re.findall(r"^\s*UCX_TLS:\s*(.+?)\s*$", path.read_text(), re.M):
+            assert value.strip("\"'") == EXPECTED_UCX_TLS, f"{path.name}: UCX_TLS is {value}"
