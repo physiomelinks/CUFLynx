@@ -81,7 +81,7 @@ def test_an_algebraic_model_on_an_old_libcuflynx_names_the_upgrade():
         "model's variables must be bound to \"time\"."
     )
     assert "no variable of integration" in message
-    assert "libcuflynx 0.8.1" in message
+    assert "libcuflynx 0.9.0" in message
     assert "MaximumStep" not in message and "rtol" not in message
 
 

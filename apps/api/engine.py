@@ -605,12 +605,12 @@ _HINTS = (
     (
         # A model with no variable of integration (#511). Myokit binds `time` only to
         # the CellML variable of integration, so a libcuflynx without CA #765 builds a
-        # simulation with no time and Myokit refuses it. libcuflynx 0.8.1 adds one to
+        # simulation with no time and Myokit refuses it. libcuflynx 0.9.0 adds one to
         # the solver's copy; nothing in Settings can stand in for it.
         ("no variable bound to time",),
         "The model has no variable of integration (it is algebraic), and this "
         "libcuflynx cannot run one: Myokit needs a variable bound to time. "
-        "libcuflynx 0.8.1 or later gives the solver's copy of the model a time, so "
+        "libcuflynx 0.9.0 or later gives the solver's copy of the model a time, so "
         "its outputs are constants over the protocol and calibrate like any other. "
         "Update libcuflynx, or point CA dir in Settings at a checkout that has it.",
     ),
