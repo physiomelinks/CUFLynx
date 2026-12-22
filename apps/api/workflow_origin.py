@@ -11,7 +11,8 @@ library's files, each where the origin keeps it. The steps and settings stay the
 The target's parameters are compared value by value, not as a file: PhLynx is given the
 values the workflow's steps set and calibrated, and returns every one, so the record holds
 the values sent (:func:`parameter_values`) and only an entry that differs from its own is
-written into the origin's file (#708).
+written into the origin's file (#708). One a step of the origin sets or fits is not written,
+since the next run would scale or replace it: the offer and the report name it (``held``).
 """
 
 from __future__ import annotations
@@ -201,9 +202,31 @@ def _same_value(a, b) -> bool:
     return str(a) == str(b) or (_number(a) is not None and _number(a) == _number(b))
 
 
-def _edited_parameters(returned: Path, dest: Path, sent: dict[str, list[str]]) -> bytes | None:
+def _steps_giving(origin: Path, fallback: list[str]) -> dict[str, list[str]]:
+    """``{<instance>/<variable>: [step ids]}``: the target's parameters that steps of the
+    workflow ``origin`` calibrate, estimate or set, from CA's plan. A derivation's output is
+    not one: CA keeps a value set by hand over it."""
+    from workflow_manager import (  # noqa: PLC0415
+        WorkflowError, WorkflowUnavailable, _ca_call, _ca_warnings)
+
+    name_path = _parameters_file("name_path")
+    try:
+        with _ca_warnings("ignore"):   # the view shows them once the workflow is opened
+            plan = _ca_call("plan_workflow", str(origin), fallback)
+    except (WorkflowError, WorkflowUnavailable) as exc:
+        raise WorkflowOriginError(f"cannot tell which values its steps set: {exc}") from exc
+    found = {"/".join(name_path(v["name"])): list(dict.fromkeys(
+        s for key in ("calibrated_by", "estimated_by", "set_by") for s in v.get(key) or []))
+        for v in plan.get("target_values") or []}
+    return {name: steps for name, steps in found.items() if steps}
+
+
+def _edited_parameters(returned: Path, dest: Path, sent: dict[str, list[str]],
+                       steps_giving) -> tuple[bytes | None, list[dict]]:
     """The origin's parameters file ``dest`` with what PhLynx changed in the ``returned`` one
-    since the values ``sent``; None when that changes nothing in it.
+    since the values ``sent`` (None when that changes nothing in it), and the changed values
+    not written because a step gives them, ``[{name, value, units, steps}]``;
+    ``steps_giving()`` is :func:`_steps_giving`, asked for only when a value changed.
 
     A changed value or unit is written as set by hand (nothing in the workflow fitted it), and
     a parameter the send did not have as it came. A value left to be filled is not written.
@@ -215,18 +238,28 @@ def _edited_parameters(returned: Path, dest: Path, sent: dict[str, list[str]]) -
         back = leaves(read(str(returned)))
         doc = read(str(dest)) if dest.is_file() else new()
         before = dump(doc)
+        held, given = [], None
         for place, leaf in back:
             if _number(leaf["value"]) is None:
                 continue
             own = get_leaf(doc, place)
             value, units, reference = _sent_fields(leaf)
-            was = sent.get("/".join(place))
+            name = "/".join(place)
+            was = sent.get(name)
             # PhLynx writes "phlynx" for a value with no reference
             recited = was and reference != was[2] and (was[2] or reference != "phlynx")
+            changed = (own is None or _sent_fields(own) != [value, units, reference]) \
+                if was is None else units != was[1] or not _same_value(value, was[0])
+            if changed:
+                given = steps_giving() if given is None else given
+                if name in given:
+                    held.append({"name": name, "value": value, "units": units,
+                                 "steps": given[name]})
+                    continue
             if was is None:
-                if own is None or _sent_fields(own) != [value, units, reference]:
+                if changed:
                     set_leaf(doc, place, leaf)
-            elif units != was[1] or not _same_value(value, was[0]):
+            elif changed:
                 if own and own.get("units") == units and _same_value(own["value"], value):
                     continue
                 set_leaf(doc, place, {
@@ -236,16 +269,20 @@ def _edited_parameters(returned: Path, dest: Path, sent: dict[str, list[str]]) -
                     "origin": by_hand, "reason": "changed in PhLynx"})
             elif recited and own and _same_value(own["value"], value):
                 own["data_reference"] = reference
+    except WorkflowOriginError:
+        raise
     except ValueError as exc:
         raise WorkflowOriginError(f"cannot read the parameters to update: {exc}") from exc
     after = dump(doc)
-    return after.encode("utf-8") if after != before else None
+    return after.encode("utf-8") if after != before else None, held
 
 
-def _writes(archive_workflow: str, working_dir: str, fallback: list[str]) -> tuple[Path, list]:
+def _writes(archive_workflow: str, working_dir: str, fallback: list[str],
+            ) -> tuple[Path, list, list[dict]]:
     """The origin of the archive's workflow at ``archive_workflow`` and what an update writes
     to it: ``(dest, blob, existing, conflict)`` for each file the archive changed since the
-    send that the origin does not have the same already. Raises WorkflowOriginError when the
+    send that the origin does not have the same already; and the changed values it does not
+    write (:func:`_edited_parameters`). Raises WorkflowOriginError when the
     origin cannot be updated."""
     sent = kept(archive_workflow)
     if sent is None:
@@ -257,7 +294,7 @@ def _writes(archive_workflow: str, working_dir: str, fallback: list[str]) -> tup
     archive = Path(archive_workflow).resolve()
     archive_root = archive.parent
 
-    writes = []
+    writes, held = [], []
     pairs = _pairs(archive, origin, fallback)
     parameters = pairs[TARGET_KEYS.index("parameters")][0]
     for source, dest in pairs:
@@ -269,26 +306,29 @@ def _writes(archive_workflow: str, working_dir: str, fallback: list[str]) -> tup
             continue
         existing = dest.read_bytes() if dest.is_file() else None
         if source == parameters and "parameters" in sent:
-            blob = _edited_parameters(source, dest, sent["parameters"])
+            blob, held = _edited_parameters(source, dest, sent["parameters"],
+                                            lambda: _steps_giving(origin, fallback))
         if blob is None or existing == blob:
             continue
         conflict = existing is not None and name in sent["files"] \
             and digest(existing) != sent["files"][name]
         writes.append((dest, blob, existing, conflict))
 
-    return origin, writes
+    return origin, writes, held
 
 
 def offer(archive_workflow: str, working_dir: str, fallback_libraries: list[str] = ()) -> dict | None:
     """What the import offers for the archive's workflow at ``archive_workflow``: its origin's
-    ``{path, name, changed}`` when :func:`update` could bring it up to date, ``changed`` when
-    the update would write a file (the archive changed it since the send, and the origin does
-    not have it the same already); None when the origin cannot be updated."""
+    ``{path, name, changed, held}`` when :func:`update` could bring it up to date, ``changed``
+    when the update would write a file (the archive changed it since the send, and the origin
+    does not have it the same already), ``held`` as :func:`update` reports it; None when the
+    origin cannot be updated."""
     try:
-        origin, writes = _writes(archive_workflow, working_dir, list(fallback_libraries))
+        origin, writes, held = _writes(archive_workflow, working_dir, list(fallback_libraries))
     except (WorkflowOriginError, OSError):
         return None
-    return {"path": str(origin), "name": origin.name, "changed": bool(writes)}
+    return {"path": str(origin), "name": origin.name, "changed": bool(writes),
+            "held": held}
 
 
 def update(archive_workflow: str, *, working_dir: str,
@@ -301,10 +341,11 @@ def update(archive_workflow: str, *, working_dir: str,
     send are written into the origin's file. Each file replaced is backed up first, under
     ``<W>/inputs/workflows/<name>_before_update/<stamp>/``. Only an origin in the working
     dir (:func:`origin_in`) is updated.
-    Returns ``{origin, written, added, conflicts, backup}``: ``conflicts`` are files changed
-    at the origin since the send too, updated all the same (their old content in the backup).
+    Returns ``{origin, written, added, held, conflicts, backup}``: ``held`` are the values
+    changed in PhLynx that a step gives, not written (:func:`_edited_parameters`);
+    ``conflicts`` are files changed at the origin since the send too, updated all the same (their old content in the backup).
     """
-    origin, writes = _writes(archive_workflow, working_dir, list(fallback_libraries))
+    origin, writes, held = _writes(archive_workflow, working_dir, list(fallback_libraries))
     backup = _back_up(origin, [(d, e) for d, _b, e, _c in writes if e is not None], working_dir)
     for dest, blob, _existing, _conflict in writes:
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -313,6 +354,7 @@ def update(archive_workflow: str, *, working_dir: str,
         "origin": str(origin),
         "written": [str(d) for d, _b, e, _c in writes if e is not None],
         "added": [str(d) for d, _b, e, _c in writes if e is None],
+        "held": held,
         "conflicts": [str(d) for d, _b, _e, c in writes if c],
         "backup": backup,
     }

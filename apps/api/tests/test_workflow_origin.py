@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import omex_export
+import workflow_manager
 import workflow_origin as wo
 from conftest import LV_MODEL_PATH
 
@@ -159,7 +160,7 @@ def test_an_import_offers_to_update_the_workflow_it_was_sent_from(client, tmp_pa
                     files={"file": ("w.omex", blob, "application/zip")})
     assert r.status_code == 200, r.text
     offered = r.json()["calibration_workflow"]
-    assert offered["origin"] == {"path": str(origin), "name": "wf.json", "changed": True}
+    assert offered["origin"] == {"path": str(origin), "name": "wf.json", "changed": True, "held": []}
 
     r = client.post("/api/workflow/update_from_archive",
                     json={"archive_workflow": offered["path"], "working_dir": str(work)})
@@ -191,7 +192,7 @@ def test_an_archive_returned_unchanged_is_offered_as_unchanged(tmp_path):
     archive = _unpack(pack, tmp_path / "archive")
     wo.keep(archive.parent, wo.record(str(origin), pack))
     assert wo.offer(str(archive), str(work)) == {
-        "path": str(origin), "name": "wf.json", "changed": False}
+        "path": str(origin), "name": "wf.json", "changed": False, "held": []}
 
 
 # -- the target's parameters, value by value (#708) --------------------------
@@ -203,6 +204,17 @@ def _params(**values) -> str:
         value, units, reference = value if isinstance(value, tuple) else (value, "m", "smith")
         leaves[name] = {"value": value, "units": units, "data_reference": reference}
     return json.dumps({"schema_version": 1, "C": leaves})
+
+
+@pytest.fixture(autouse=True)
+def plan(monkeypatch):
+    """CA's plan of the origin (these workflows' models are not real ones): the
+    ``target_values`` a test puts in it."""
+    values = []
+    real = workflow_manager._ca_call
+    monkeypatch.setattr(workflow_manager, "_ca_call", lambda name, *a, **k: {
+        "target_values": values} if name == "plan_workflow" else real(name, *a, **k))
+    return values
 
 
 def _round_trip(tmp_path, own: str, sent: str, returned: str):
@@ -256,6 +268,41 @@ def test_only_what_phlynx_changed_reaches_the_parameters(tmp_path):
         "new": {"value": 10, "units": "m", "data_reference": "smith"}}
     # once updated, the archive has nothing more to give
     assert wo.offer(str(archive), str(work))["changed"] is False
+
+
+def test_a_changed_value_a_step_gives_is_named_not_written(tmp_path, plan):
+    """Written, a scaled value would be scaled again and a fitted or set one replaced by the
+    next run. A derivation's output is written: CA keeps a value set by hand over it."""
+    plan += [{"name": "C/x", "set_by": ["scale-x"]},
+             {"name": "C/f", "calibrated_by": ["fit"], "estimated_by": ["uq"], "set_by": []},
+             {"name": "C/same", "set_by": ["scale-x"]},
+             {"name": "C/d", "set_by": [], "derivation": "vol"},
+             {"name": "C/k"}]
+    work, archive = _round_trip(
+        tmp_path, own=_params(x=1, f=2, same=1, d=3, k=4), sent=_params(x=5, f=2.2, same=5, d=3, k=4),
+        returned=_params(x=6, f=2.5, same=5, d=30, k=40))
+    held = [{"name": "C/x", "value": "6", "units": "m", "steps": ["scale-x"]},
+            {"name": "C/f", "value": "2.5", "units": "m", "steps": ["fit", "uq"]}]
+    offered = wo.offer(str(archive), str(work))
+    assert (offered["changed"], offered["held"]) == (True, held)
+    assert wo.update(str(archive), working_dir=str(work))["held"] == held
+    values = json.loads((work / "sys" / "params.json").read_text())["C"]
+    assert {n: v["value"] for n, v in values.items()} == {"x": 1, "f": 2, "same": 1, "d": 30, "k": 40}
+    # with only such values left there is nothing to write, and they are still named
+    offered = wo.offer(str(archive), str(work))
+    assert (offered["changed"], offered["held"]) == (False, held)
+
+
+def test_an_origin_whose_steps_cannot_be_read_is_not_updated(tmp_path, monkeypatch):
+    work, archive = _round_trip(tmp_path, own=_params(x=1), sent=_params(x=5),
+                                returned=_params(x=6))
+
+    def refuse(*_a, **_k):
+        raise workflow_manager.WorkflowError("no module library")
+
+    monkeypatch.setattr(workflow_manager, "_ca_call", refuse)
+    with pytest.raises(wo.WorkflowOriginError, match="^cannot tell which values its steps set"):
+        wo.update(str(archive), working_dir=str(work))
 
 
 def test_a_parameters_file_changed_here_too_keeps_its_other_values(tmp_path):
