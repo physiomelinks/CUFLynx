@@ -867,6 +867,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @name-column="({ col, name }) => onEdit('nameColumn', col, name)"
           @shift-columns="(from) => onEdit('shiftColumnNames', from)"
           @add-draft="onAddDraft"
+          @choose-step="prepOpen = true"
           @calibrate-reduction="calibrateReduction"
           @setup-sweep="(id) => simulate({ id })"
           @open-target="emit('open-step-view', 'target')"
