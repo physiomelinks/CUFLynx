@@ -142,6 +142,22 @@ describe('WorkflowStepConfigure: what a calibration fits', () => {
     expect(save.mock.calls[1][0].fit).toEqual(['ip/K__OC'])
   })
 
+  it('a search box shows only the matching entries; one it hides keeps its tick', async () => {
+    const save = vi.fn(async () => '')
+    const d = dialog({ box: { id: 'new-2', form: 'calibration', mode: 'draft' }, save,
+      fitChoices: CHOICES, inputs: { obsData: 'o.json', params: 'p.json' } })
+    await d.find('[data-testid="workflow-configure-ticks-search"]').setValue('KAPPA')
+    const ticks = d.find('[data-testid="workflow-configure-ticks"]').text()
+    expect(ticks).toContain('ip/kappa')
+    expect(ticks).not.toContain('ip/K__OC')
+    await d.find('[data-testid="workflow-configure-tick-ip/kappa"]').setValue(false)
+    await d.find('[data-testid="workflow-configure-save"]').trigger('click')
+    await flushPromises()
+    expect(save.mock.calls[0][0].fit).toEqual(['ip/K__OC'])
+    await d.setProps({ box: { id: 'new-3', form: 'calibration', mode: 'draft' } })
+    expect(d.find('[data-testid="workflow-configure-ticks-search"]').element.value).toBe('')
+  })
+
   it('refuses none ticked, and shows no ticks when an orange box chooses them', async () => {
     const save = vi.fn(async () => '')
     const d = dialog({ box: { id: 'new-2', form: 'calibration', mode: 'draft' }, save,
@@ -162,6 +178,19 @@ describe('WorkflowStepConfigure: what a calibration fits', () => {
     await d.find('[data-testid="workflow-configure-obs-edit"]').trigger('click')
     await d.find('[data-testid="workflow-configure-params-edit"]').trigger('click')
     expect(d.emitted('edit-input')).toEqual([['obs_data'], ['params_for_id']])
+  })
+
+  it('offers Create while a file is missing, and Edit once one is set', async () => {
+    const d = dialog({ box: { id: 'new-2', form: 'calibration', mode: 'draft' }, inputs: {} })
+    const obs = () => d.find('[data-testid="workflow-configure-obs-edit"]')
+    const params = () => d.find('[data-testid="workflow-configure-params-edit"]')
+    expect([obs().text(), params().text()]).toEqual(['Create', 'Create'])
+    expect(obs().attributes('disabled')).toBeUndefined()
+    await obs().trigger('click')
+    await params().trigger('click')
+    expect(d.emitted('edit-input')).toEqual([['obs_data'], ['params_for_id']])
+    await d.setProps({ inputs: { obsData: 'o.json', params: 'p.json' } })
+    expect([obs().text(), params().text()]).toEqual(['Edit', 'Edit'])
   })
 })
 

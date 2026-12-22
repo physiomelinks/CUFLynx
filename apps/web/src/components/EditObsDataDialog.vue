@@ -10,6 +10,7 @@
  * each gets a lane with no value yet, which the editor reports until it is filled in.
  */
 import { ref, computed, watch } from 'vue'
+import { useLate } from '../lib/late'
 import Dialog from 'primevue/dialog'
 import Button from 'primevue/button'
 import Message from 'primevue/message'
@@ -58,6 +59,7 @@ const doc = ref(null)
 const vocabulary = ref(DATA_ITEM_VOCABULARY)
 const loading = ref(false)
 const saving = ref(false)
+const showSaving = useLate(saving)
 const error = ref('')
 // "Custom funcs" authoring dialog (issue #58).
 const opFuncsOpen = ref(false)
@@ -327,7 +329,7 @@ async function onSave() {
         label="Save"
         size="small"
         :disabled="!canSave"
-        :loading="saving"
+        :loading="showSaving"
         data-testid="eo-save"
         @click="onSave"
       />

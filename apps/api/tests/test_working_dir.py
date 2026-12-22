@@ -125,6 +125,55 @@ def test_an_omex_lands_in_inputs_with_its_parts(client, tmp_path):
     assert _stored(work, "params_for_id", "lv_params_for_id.json").is_file()
 
 
+def _phlynx_omex():
+    """An LV study as PhLynx exports it: the model and PhLynx's ``flow.json``."""
+    import io
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("lv.cellml", LV_MODEL_PATH.read_bytes())
+        zf.writestr("lv_obs_data.json", LV_OBS_DATA_PATH.read_bytes())
+        zf.writestr("flow.json", '{"nodes": [], "edges": []}')
+    return buf.getvalue()
+
+
+def _sent_members(client, model_id):
+    """The members of the archive a send to PhLynx builds for ``model_id``."""
+    import base64
+    import io
+
+    resp = client.post("/api/phlynx/send", json={"model_id": model_id, "source": "as_imported"})
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(resp.json()["base64"]))) as zf:
+        return {name: zf.read(name) for name in zf.namelist()}
+
+
+def test_a_study_reopened_from_its_working_dir_sends_phlynx_state_back(client, tmp_path):
+    work = tmp_path / "W"
+    resp = client.post("/api/omex/upload", params={"working_dir": str(work)},
+                       files={"file": ("study.omex", _phlynx_omex(), "application/zip")})
+    assert resp.status_code == 200, resp.text
+
+    study = client.post("/api/working-dir/study", json={"dir": str(work), "file_prefix": "lv"})
+    assert study.status_code == 200, study.text
+    sent = _sent_members(client, study.json()["model_id"])
+    assert sent["flow.json"] == b'{"nodes": [], "edges": []}'
+
+
+def test_a_model_stored_after_the_omex_reopens_without_its_stale_state(client, tmp_path):
+    work = tmp_path / "W"
+    client.post("/api/omex/upload", params={"working_dir": str(work)},
+                files={"file": ("study.omex", _phlynx_omex(), "application/zip")})
+    edited = LV_MODEL_PATH.read_bytes().replace(b"</model>", b"<!-- edited --></model>")
+    resp = client.post("/api/models/upload", params={"working_dir": str(work)},
+                       files={"file": ("lv.cellml", edited, "application/xml")})
+    assert resp.status_code == 200, resp.text
+
+    study = client.post("/api/working-dir/study", json={"dir": str(work), "file_prefix": "lv"})
+    assert study.status_code == 200, study.text
+    assert "flow.json" not in _sent_members(client, study.json()["model_id"])
+
+
 def test_a_user_inputs_yaml_is_kept_not_only_its_solver_settings(client, tmp_path):
     work = tmp_path / "W"
     resp = client.post("/api/user_inputs/upload", params={"working_dir": str(work)},

@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { useLate } from '../lib/late'
 import Message from 'primevue/message'
 import InputText from 'primevue/inputtext'
 import Button from 'primevue/button'
@@ -12,6 +13,7 @@ import PrepareExportDialog from './PrepareExportDialog.vue'
 import OneCopyToggle from './OneCopyToggle.vue'
 import {
   uploadCellML,
+  fetchModelFile,
   uploadObsData,
   uploadParamsForId,
   fetchExampleModel,
@@ -99,6 +101,7 @@ const startOpen = ref(false)
 const pendingZip = ref(null)
 const zipDest = ref('')
 const zipBusy = ref(false)
+const showZipBusy = useLate(zipBusy)
 // Set when the chosen folder already holds files: extracting there needs a second press.
 const zipOverwrite = ref('')
 const zipDestBrowserOpen = ref(false)
@@ -117,8 +120,21 @@ function onDragLeave(zone) {
 // a single line naming what is loaded, and the Edit button beside it -- now the
 // thing the user actually wants -- takes the space (#137).
 const cellmlLoaded = computed(() => !!props.modelId)
-const obsLoaded = computed(() => !!props.loadedObsFilename)
-const paramsLoaded = computed(() => !!props.loadedFilename)
+// While a workflow box's study loads (`loading`), its inputs are cleared before its own arrive:
+// the rows keep showing the previous file until then, so they do not grow and shrink back.
+function heldWhileLoading(get) {
+  let last = null
+  return computed(() => {
+    const now = get()
+    if (props.loading && !now) return last
+    last = now
+    return now
+  })
+}
+const shownObsFilename = heldWhileLoading(() => props.loadedObsFilename)
+const shownParamsFilename = heldWhileLoading(() => props.loadedFilename)
+const obsLoaded = computed(() => !!shownObsFilename.value)
+const paramsLoaded = computed(() => !!shownParamsFilename.value)
 
 // PhLynx is a *CellML* model builder, so it is only ever the right thing to open
 // for a CellML model. An external python model's source is its .py, and a Myokit
@@ -204,6 +220,7 @@ const SEND_SOURCES = [
 const sendOpen = ref(false)
 const sendSource = ref('current')
 const sending = ref(false)
+const showSending = useLate(sending)
 
 // A best fit is read from the working dir, so without one there is
 // nowhere to read it from. It can come from a *previous* session's run, which
@@ -347,9 +364,9 @@ function onObsEditSaved(payload) {
 }
 
 // obs_data / params depend on a model_id to attach server-side (and params is
-// parsed against the model's initial_values). Remember the last dropped inputs
-// so they can be (re)attached once a CellML model is present — making the drop
-// order irrelevant. See issue #16.
+// parsed against the model's initial_values). One dropped before any model waits
+// for the next model and attaches to it once, so the drop order is irrelevant
+// (#16). It is not attached to later models: a workflow tab brings its own inputs.
 const pendingObs = ref(null) // parsed obs_data object
 const pendingParams = ref(null) // params_for_id File
 
@@ -376,20 +393,24 @@ async function attachParams(file) {
   emit('params-loaded', { ...data, filename: file.name })
 }
 
-// When a model is (re)loaded, flush any remembered obs/params onto it. The
-// parent clears its obs/params stores on model load, so this repopulates them.
+// When a model is loaded, attach the obs/params queued for it, once.
 watch(
   () => props.modelId,
   async (id, prev) => {
     if (!id || id === prev) return
     error.value = ''
+    const queuedObs = pendingObs.value
+    const queuedParams = pendingParams.value
+    pendingObs.value = null
+    pendingParams.value = null
     try {
-      if (pendingObs.value) await attachObs(pendingObs.value.obsData, pendingObs.value.filename)
-      if (pendingParams.value) await attachParams(pendingParams.value)
+      if (queuedObs) await attachObs(queuedObs.obsData, queuedObs.filename)
+      if (queuedParams) await attachParams(queuedParams)
       notice.value = ''
-      // After the pending flush, so an obs_data the user dropped always wins
+      // After the queued ones, so an obs_data the user dropped always wins
       // over one derived from the .mmt's protocol.
-      await adoptDerivedObs()
+      if (!queuedObs) await adoptDerivedObs()
+      else derivedObs.value = null
     } catch (e) {
       error.value = e?.response?.data?.detail || String(e)
     }
@@ -408,7 +429,6 @@ async function adoptDerivedObs() {
     if (derived.reason) notice.value = `No protocol taken from the .mmt: ${derived.reason}`
     return
   }
-  if (pendingObs.value) return // the user dropped their own
   await attachObs(derived.obs_data, derived.filename)
   const notes = (derived.notes || []).join(' ')
   notice.value =
@@ -427,6 +447,7 @@ async function adoptDerivedObs() {
 // the origin the archive came from rather than just asking "load this?".
 const pendingStudy = ref(null)
 const inboxBusy = ref(false)
+const showInboxBusy = useLate(inboxBusy)
 let inboxTimer = null
 
 // Polled because the frontend has no push channel and deliberately assumes no
@@ -485,8 +506,9 @@ onUnmounted(() => {
   if (inboxTimer) clearInterval(inboxTimer)
 })
 
-// The hidden folder picker (`webkitdirectory`) behind the CellML box's folder button.
-const folderInput = ref(null)
+// The in-app browser behind the CellML box's folder button, opened at the working dir
+// (a browser's own picker cannot be told where to start).
+const modelBrowserOpen = ref(false)
 // The CellML box's own file picker, opened again to pick a model with its sister files.
 const cellmlInput = ref(null)
 // A model picked without the files it imports: the server names them (#214). Shown
@@ -601,12 +623,12 @@ async function handleOmex(files) {
   return true
 }
 
-async function importOmexFile(omex) {
+async function importOmexFile(omex, label = omex.name) {
   error.value = ''
   warnings.value = []
   try {
     const data = await uploadOmex(omex, props.workingDir)
-    applyImportedStudy(data, omex.name)
+    applyImportedStudy(data, label)
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)
   }
@@ -770,6 +792,19 @@ async function onManifestPick(event) {
   await handleStudyManifest(files)
 }
 
+// A model picked in the in-app browser loads as if it were dropped; a folder as an archive.
+async function onModelPicked(path, isDir = false) {
+  error.value = ''
+  warnings.value = []
+  try {
+    const file = await fetchModelFile(path, isDir)
+    if (isDir) await importOmexFile(file, file.name.replace(/\.zip$/, ''))
+    else await onCellmlDrop({ target: { files: [file] } })
+  } catch (e) {
+    error.value = e?.response?.data?.detail || String(e)
+  }
+}
+
 async function onCellmlDrop(event) {
   event.preventDefault?.()
   // Claimed, so the page-wide handler in App.vue leaves it alone. An explicit
@@ -784,9 +819,9 @@ async function onCellmlDrop(event) {
   const files = await droppedFiles(event)
   resetPicker(event)
   if (!files.length) return
-  // A folder (dropped, or chosen with "Choose a folder") goes whole: the server reads it
-  // as an archive, so a modular model keeps its module and units files (#524), and an
-  // obs_data or params_for_id in it loads too.
+  // A dropped folder goes whole: the server reads it as an archive, so a modular model
+  // keeps its module and units files (#524), and an obs_data or params_for_id in it
+  // loads too.
   if (fromFolder(files)) {
     await uploadBundle(files, folderName(files) || relativePath(files[0]))
     return
@@ -880,10 +915,10 @@ async function onObsDrop(event) {
   }
   try {
     const obsData = JSON.parse(await file.text())
-    pendingObs.value = { obsData, filename: file.name }
     if (props.modelId) {
       await attachObs(obsData, file.name)
     } else {
+      pendingObs.value = { obsData, filename: file.name }
       notice.value = 'obs_data queued — it will attach once a CellML model is loaded.'
     }
   } catch (e) {
@@ -916,10 +951,10 @@ async function onParamsDrop(event) {
     return
   }
   try {
-    pendingParams.value = file
     if (props.modelId) {
       await attachParams(file)
     } else {
+      pendingParams.value = file
       notice.value =
         'params_for_id queued — it will attach once a CellML model is loaded.'
     }
@@ -931,11 +966,16 @@ async function onParamsDrop(event) {
 
 <template>
   <section class="file-import" :class="{ 'is-loading': loading }">
-    <h2>Imports</h2>
-    <p v-if="loading" class="import-loading" data-testid="import-loading">
-      <i class="pi pi-spin pi-spinner" /> Loading {{ loading }}: its model, obs_data and
-      params_for_id replace these when it arrives.
-    </p>
+    <!-- the note sits on the heading's line, so a box's study loading moves nothing below -->
+    <h2 class="imports-heading">
+      Imports
+      <span
+        v-if="loading"
+        class="import-loading late-loader"
+        data-testid="import-loading"
+        :title="`Loading ${loading}: its model, obs_data and params_for_id replace these when it arrives.`"
+      ><i class="pi pi-spin pi-spinner" /> Loading {{ loading }}…</span>
+    </h2>
 
     <div class="import-rows">
     <div class="params-row">
@@ -971,17 +1011,9 @@ async function onParamsDrop(event) {
         size="small"
         class="params-edit-btn"
         data-testid="cellml-folder-pick"
-        title="Choose a folder: a modular CellML model (its main model, modules and units/), loaded with its files kept"
-        aria-label="Choose a model folder"
-        @click="folderInput?.click()"
-      />
-      <input
-        ref="folderInput"
-        type="file"
-        webkitdirectory
-        hidden
-        data-testid="cellml-folder-input"
-        @change="onCellmlDrop"
+        title="Choose a model file, or a modular CellML model's folder (its main model, modules and units/, kept with it), starting in the working dir"
+        aria-label="Choose a model file or folder"
+        @click="modelBrowserOpen = true"
       />
       <Button
         :label="startEditLabel"
@@ -1008,7 +1040,7 @@ async function onParamsDrop(event) {
       >
         <template v-if="obsLoaded">
           <i class="pi pi-check" />
-          <span class="dz-loaded" data-testid="obs-loaded">{{ loadedObsFilename }}</span>
+          <span class="dz-loaded" data-testid="obs-loaded">{{ shownObsFilename }}</span>
           <small>drop another to replace</small>
         </template>
         <template v-else>
@@ -1041,7 +1073,7 @@ async function onParamsDrop(event) {
       >
         <template v-if="paramsLoaded">
           <i class="pi pi-check" />
-          <span class="dz-loaded" data-testid="params-loaded">{{ loadedFilename }}</span>
+          <span class="dz-loaded" data-testid="params-loaded">{{ shownParamsFilename }}</span>
           <small>drop another to replace</small>
         </template>
         <template v-else>
@@ -1078,7 +1110,7 @@ async function onParamsDrop(event) {
         label="Choose the folder"
         size="small"
         data-testid="missing-sisters-folder"
-        @click="folderInput?.click()"
+        @click="modelBrowserOpen = true"
       />
       <Button
         icon="pi pi-file"
@@ -1236,7 +1268,8 @@ async function onParamsDrop(event) {
           <Button label="Cancel" severity="secondary" text @click="sendOpen = false" />
           <Button
             label="Send"
-            :loading="sending"
+            :loading="showSending"
+            :disabled="sending"
             data-testid="phlynx-send-confirm"
             @click="onSendConfirm"
           />
@@ -1301,7 +1334,8 @@ async function onParamsDrop(event) {
         />
         <Button
           label="Load study"
-          :loading="inboxBusy"
+          :loading="showInboxBusy"
+          :disabled="inboxBusy"
           data-testid="inbox-accept"
           @click="onAcceptStudy"
         />
@@ -1343,8 +1377,8 @@ async function onParamsDrop(event) {
         <Button
           :label="zipOverwrite ? 'Extract anyway' : 'Extract and open'"
           :severity="zipOverwrite ? 'warn' : undefined"
-          :loading="zipBusy"
-          :disabled="!zipDest.trim()"
+          :loading="showZipBusy"
+          :disabled="zipBusy || !zipDest.trim()"
           data-testid="zip-extract"
           @click="onExtractZip"
         />
@@ -1356,6 +1390,16 @@ async function onParamsDrop(event) {
       mode="dir"
       title="Select the folder to put the study in"
       @select="onZipParentPicked"
+    />
+
+    <FileBrowserDialog
+      v-model:visible="modelBrowserOpen"
+      mode="any"
+      title="Choose a model file, or a model's folder"
+      :start-dir="workingDir"
+      data-testid="model-browser"
+      @select="onModelPicked($event)"
+      @select-dir="onModelPicked($event, true)"
     />
 
     <FileBrowserDialog
@@ -1471,13 +1515,24 @@ async function onParamsDrop(event) {
   font-size: 0.85em;
 }
 /* a workflow box's study on its way: the files shown are the previous box's */
+.imports-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
 .import-loading {
-  margin: 0;
-  font-size: 0.85em;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 0.7em;
+  font-weight: normal;
   color: var(--p-primary-color, #10b981);
+  line-height: 1;
 }
 .is-loading .params-row > * {
   opacity: 0.45;
+  transition: opacity 0s 0.2s;
 }
 .dropzone {
   border: 1px dashed var(--p-content-border-color, #555);

@@ -74,6 +74,102 @@ function scanRowFor(caseName) {
   return (extract.scan.value?.datasets ?? []).find((d) => d.case_name === caseName)
 }
 
+/** Every channel name the group's scanned recordings have, in first-seen order. */
+function groupChannels(key) {
+  const names = []
+  for (const d of datasetsIn(key)) {
+    for (const c of scanRowFor(d.case_name)?.channels ?? []) {
+      if (!names.includes(c.name)) names.push(c.name)
+    }
+  }
+  return names
+}
+
+/**
+ * Whether a group can be read as patch clamp: some recording in it has both a
+ * voltage and a current channel. A group whose recordings report no channels
+ * (not scanned, or unreadable) is given the benefit of the doubt.
+ */
+function isClampCapable(rows) {
+  const withChannels = rows.filter((r) => r?.channels?.length)
+  if (!withChannels.length) return true
+  return withChannels.some((r) => {
+    const roles = new Set(r.channels.map((c) => c.role))
+    return roles.has('voltage') && roles.has('current')
+  })
+}
+function groupIsClamp(key) {
+  return isClampCapable(datasetsIn(key).map((d) => scanRowFor(d.case_name)))
+}
+
+/** The channels a command group measures: all but its command channel. */
+function measuredChannels(key, group) {
+  return groupChannels(key).filter((c) => c !== group.command_channel)
+}
+
+const anyClampGroup = computed(() => groups.value.some(([, g]) => g.input !== 'command'))
+
+/** One binding row per channel of the command groups: `{channel, kind}`. */
+const channelRows = computed(() => {
+  const rows = new Map()
+  for (const [key, group] of groups.value) {
+    if (group.input !== 'command') continue
+    for (const ch of groupChannels(key)) {
+      if (ch === group.command_channel) rows.set(ch, 'command')
+      else if (!rows.has(ch)) rows.set(ch, 'measured')
+    }
+  }
+  return [...rows].map(([channel, kind]) => ({ channel, kind }))
+})
+
+function channelBinding(kind, channel) {
+  const table = kind === 'command' ? 'commands' : 'measured'
+  return config.value?.model_binding?.[table]?.[channel] ?? ''
+}
+
+function setChannelBinding(kind, channel, value) {
+  const table = kind === 'command' ? 'commands' : 'measured'
+  const binding = config.value.model_binding
+  binding[table] = { ...(binding[table] ?? {}), [channel]: value || null }
+}
+
+/**
+ * Make `channel` the group's command. A channel is a command or a measurement,
+ * never both, so its binding moves to the command table (and the old command,
+ * unless another group still drives it, becomes measurable again).
+ */
+function setCommandChannel(key, group, channel) {
+  const old = group.command_channel
+  group.command_channel = channel || null
+  const binding = config.value.model_binding
+  const commands = { ...(binding.commands ?? {}) }
+  const measured = { ...(binding.measured ?? {}) }
+  if (channel) delete measured[channel]
+  const stillCommand = groups.value.some(([k, g]) => k !== key && g.input === 'command'
+    && g.command_channel === old)
+  if (old && old !== channel && !stillCommand) delete commands[old]
+  binding.commands = commands
+  binding.measured = measured
+}
+
+/** "name (role, by position)" for a dataset row. */
+function channelLabel(c) {
+  const bits = [c.role, c.role_source === 'position' ? 'by position' : ''].filter(Boolean)
+  return bits.length ? `${c.name} (${bits.join(', ')})` : c.name
+}
+
+function readPositionally(caseName) {
+  return (scanRowFor(caseName)?.channels ?? []).some((c) => c.role_source === 'position')
+}
+
+/** Read a positional file's signal columns the other way round, and rescan. */
+async function swapChannels(d) {
+  const names = (scanRowFor(d.case_name)?.channels ?? []).map((c) => c.name)
+  d.reader = { ...(d.reader ?? {}), channels: [...names].reverse() }
+  delete previews.value[d.case_name]
+  await onScan()
+}
+
 const usedCount = computed(() => datasets.value.filter((d) => d.used).length)
 const usedGroups = computed(() => groups.value.filter(([, g]) => g.used).length)
 
@@ -191,13 +287,29 @@ function mergeScan(existing, found) {
       condition: null, pair_id: null, notes: '',
     })
   }
+  const suggested = found.suggested_channels ?? {}
   for (const group of found.groups ?? []) {
-    if (!next.subprotocols[group.group]) {
-      next.subprotocols[group.group] = newGroup()
+    if (next.subprotocols[group.group]) continue
+    const g = newGroup()
+    const rows = (found.datasets ?? []).filter(
+      (d) => `${d.protocol}|${d.subprotocol}` === group.group)
+    if (!isClampCapable(rows)) {
+      // Not patch clamp: a general recording whose command is one named channel.
+      const names = [...new Set(rows.flatMap((r) => (r.channels ?? []).map((c) => c.name)))]
+      g.input = 'command'
+      g.command_channel = names.find((n) => suggested.commands?.[n]) ?? names[0] ?? null
     }
+    next.subprotocols[group.group] = g
   }
   if (found.suggested_binding && !existing) {
     next.model_binding = { ...next.model_binding, ...found.suggested_binding }
+  }
+  // Suggested channel bindings fill only the channels not already bound.
+  for (const table of ['commands', 'measured']) {
+    next.model_binding[table] = { ...(suggested[table] ?? {}), ...(next.model_binding[table] ?? {}) }
+  }
+  for (const g of Object.values(next.subprotocols)) {
+    if (g.input === 'command' && g.command_channel) delete next.model_binding.measured[g.command_channel]
   }
   return next
 }
@@ -213,6 +325,7 @@ function newConfig(rootPath) {
       clamp_mode_param: { qname: null, voltage_value: 1.0, current_value: 0.0 },
       voltage_command_param: null, current_command_param: null,
       measured_voltage_variable: null, measured_current_variable: null,
+      commands: {}, measured: {},
     },
     channel_map: {},
     subprotocols: {},
@@ -226,6 +339,7 @@ function newConfig(rootPath) {
 function newGroup() {
   return {
     used: false, study_role: 'calibration', input: 'current', sweep_limit: null,
+    command_channel: null,
     modulated_parameter: null, param_pre_value: 'auto', param_stim_value: 'auto',
     include_pre_stim_zerofrequency: false, emit_ground_truth_series: true,
     plot_time_window: { time_start: null, time_end: null },
@@ -441,6 +555,7 @@ function onBrowsed(path) {
           all a protocol can change.
         </p>
         <div class="obsx-binding">
+          <template v-if="anyClampGroup">
           <label v-for="[role, label, kind] in BINDING_ROLES" :key="role">
             <span>{{ label }}</span>
             <SearchableSelect
@@ -448,6 +563,16 @@ function onBrowsed(path) {
               :options="kind === 'params' ? paramNames : allNames"
               :data-testid="`obsx-binding-${role}`"
               @update:model-value="setBinding(role, $event)"
+            />
+          </label>
+          </template>
+          <label v-for="row in channelRows" :key="row.channel">
+            <span>{{ row.kind === 'command' ? 'Command' : 'Measured' }} {{ row.channel }}</span>
+            <SearchableSelect
+              :model-value="channelBinding(row.kind, row.channel)"
+              :options="row.kind === 'command' ? paramNames : allNames"
+              :data-testid="`obsx-${row.kind === 'command' ? 'cmd' : 'meas'}-${row.channel}`"
+              @update:model-value="setChannelBinding(row.kind, row.channel, $event)"
             />
           </label>
         </div>
@@ -499,9 +624,23 @@ function onBrowsed(path) {
               data-testid="obsx-group-input"
               @change="group.input = $event.target.value"
             >
-              <option value="current">current clamp</option>
-              <option value="voltage">voltage clamp</option>
+              <template v-if="groupIsClamp(key)">
+                <option value="current">current clamp</option>
+                <option value="voltage">voltage clamp</option>
+              </template>
+              <option value="command">general channels</option>
             </select>
+            <label v-if="group.input === 'command'" class="obsx-inline"
+                   title="The recorded channel the model's parameter follows">
+              command
+              <select
+                :value="group.command_channel ?? ''"
+                data-testid="obsx-group-command"
+                @change="setCommandChannel(key, group, $event.target.value)"
+              >
+                <option v-for="ch in groupChannels(key)" :key="ch" :value="ch">{{ ch }}</option>
+              </select>
+            </label>
             <select
               :value="group.study_role"
               data-testid="obsx-group-role"
@@ -548,6 +687,16 @@ function onBrowsed(path) {
                 :data-testid="'obsx-feature-op'"
                 @update:model-value="setOperation(feature, $event)"
               />
+              <select
+                v-if="group.input === 'command'"
+                :value="feature.channel ?? ''"
+                title="The recorded channel this feature measures"
+                data-testid="obsx-feature-channel"
+                @change="feature.channel = $event.target.value || null"
+              >
+                <option value="">(only measured channel)</option>
+                <option v-for="ch in measuredChannels(key, group)" :key="ch" :value="ch">{{ ch }}</option>
+              </select>
               <template v-if="takesRange(feature.operation)">
                 <input
                   type="number" step="any" placeholder="start (s)"
@@ -604,6 +753,18 @@ function onBrowsed(path) {
               <span class="obsx-meta">
                 {{ scanRowFor(d.case_name)?.sweep_count ?? '?' }} sweeps
               </span>
+              <span v-if="scanRowFor(d.case_name)?.channels?.length" class="obsx-meta"
+                    data-testid="obsx-dataset-channels">
+                {{ scanRowFor(d.case_name).channels.map(channelLabel).join(', ') }}
+              </span>
+              <template v-if="readPositionally(d.case_name)">
+                <span class="obsx-warn" data-testid="obsx-dataset-positional"
+                      title="The file has no column names; the channels were read by position">
+                  by position
+                </span>
+                <Button label="Swap" size="small" text data-testid="obsx-dataset-swap"
+                        @click="swapChannels(d)" />
+              </template>
               <span
                 v-if="scanRowFor(d.case_name) && !scanRowFor(d.case_name).readable"
                 class="obsx-bad"
@@ -616,7 +777,7 @@ function onBrowsed(path) {
             </div>
               <div v-if="previews[d.case_name]" class="obsx-preview"
                    data-testid="obsx-preview-panel">
-                <span v-if="previews[d.case_name].loading">Drawing…</span>
+                <span v-if="previews[d.case_name].loading" class="late-loader">Drawing…</span>
                 <Message v-else-if="previews[d.case_name].error" severity="error"
                          :closable="false">{{ previews[d.case_name].error }}</Message>
                 <template v-else>
@@ -806,6 +967,16 @@ function onBrowsed(path) {
 .obsx-bad {
   color: var(--p-red-400, #f87171);
   font-size: 0.75rem;
+}
+.obsx-warn {
+  color: var(--p-amber-400, #fbbf24);
+  font-size: 0.75rem;
+}
+.obsx-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.8rem;
 }
 .obsx-range,
 .obsx-kwarg,

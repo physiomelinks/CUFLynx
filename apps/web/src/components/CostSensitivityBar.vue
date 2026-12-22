@@ -109,6 +109,7 @@ function direction(value) {
       </span>
       <ProgressSpinner
         v-if="status === 'running'"
+        class="late-loader"
         style="width: 0.9rem; height: 0.9rem"
         stroke-width="7"
         data-testid="cost-sens-running"

@@ -14,6 +14,7 @@
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { computed, ref, watch } from 'vue'
+import { useLate } from '../lib/late'
 import { isImage, previewUrl } from '../lib/workflowFigures'
 
 // the Figure menu's "Create your own" entry
@@ -55,6 +56,7 @@ const inputs = ref({})
 const description = ref('')
 const why = ref('')
 const saving = ref(false)
+const showSaving = useLate(saving)
 
 const kindOf = (step) => step?.kind ?? 'calibration'
 // the box the form is open on: the new one, or the step edited
@@ -101,6 +103,7 @@ const own = ref({ name: '', rows: [], text: '', path: '', exists: false })
 // [{name, url, image}]: what the last Plot drew
 const plotted = ref([])
 const plotting = ref(false)
+const showPlotting = useLate(plotting)
 const errorText = (e) => e?.response?.data?.detail ?? e?.message ?? String(e)
 
 function newRow() {
@@ -345,7 +348,7 @@ async function onSave() {
           <textarea v-model="own.text" class="ff-script" spellcheck="false" rows="18"
                     data-testid="workflow-figure-script" />
           <div class="ff-actions">
-            <Button label="Plot" icon="pi pi-chart-line" size="small" :loading="plotting"
+            <Button label="Plot" icon="pi pi-chart-line" size="small" :loading="showPlotting"
                     :disabled="!rowsReady || plotting || busy" data-testid="workflow-figure-plot"
                     @click="onPlot" />
             <span class="ff-hint">Saves the script and draws it from the workflow's last run.</span>
@@ -392,7 +395,7 @@ async function onSave() {
     <template #footer>
       <Button label="Cancel" text @click="emit('close')" />
       <Button :label="draft ? 'Make the step' : 'Save'" icon="pi pi-check" data-testid="workflow-figure-save"
-              :disabled="!complete || saving || busy" :loading="saving" @click="onSave" />
+              :disabled="!complete || saving || busy" :loading="showSaving" @click="onSave" />
     </template>
   </Dialog>
 </template>

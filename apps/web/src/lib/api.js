@@ -49,6 +49,32 @@ export async function listDir(path = null, dirsOnly = false) {
   return data
 }
 
+/**
+ * A model file picked in the in-app browser, as a File, or a folder as a zip File. It
+ * carries its server path, which a study manifest and a working-dir zip open by.
+ */
+export async function fetchModelFile(path, isDir = false) {
+  let data
+  try {
+    ;({ data } = await axios.get(url('/api/fs/model'), { params: { path }, responseType: 'blob' }))
+  } catch (e) {
+    // An error's JSON arrives as a blob too: read it, so its detail can be shown.
+    const text = await e?.response?.data?.text?.()
+    if (text) {
+      try {
+        e.response.data = JSON.parse(text)
+      } catch {
+        // not JSON: the axios error says enough
+      }
+    }
+    throw e
+  }
+  const name = path.split(/[/\\]/).filter(Boolean).pop() || 'folder'
+  const file = new File([data], isDir ? `${name}.zip` : name)
+  file.path = path
+  return file
+}
+
 export async function makeDir(parent, name) {
   const { data } = await axios.post(url('/api/fs/mkdir'), { parent, name })
   return data
@@ -1381,10 +1407,15 @@ export async function closeWorkflow() {
   return data
 }
 
-/** The working dir changed: the server opens its study workflow in place of another's. */
-export async function followWorkingDir(workingDir) {
+/**
+ * The working dir changed: the server opens its study workflow in place of another's. A
+ * workflow the user opened stays open with `would_close` until `action` says 'bring' (copy
+ * it into the working dir and reopen it there) or 'close'.
+ */
+export async function followWorkingDir(workingDir, action = '') {
   const { data } = await axios.post(url('/api/workflow/working-dir'), {
     config_outputs_dir: workingDir,
+    action,
   })
   return data
 }
@@ -1467,9 +1498,10 @@ export async function getWorkflowStatus(jobId, offset = 0) {
  * packed by CA (every step's files and the modules it uses, no results) and a study
  * manifest naming it. Returns `{filename, download_url, member_count}`, for a link.
  */
-export async function exportWorkflow(workingDir = '') {
-  const { data } = await axios.post(url('/api/workflow/export'), { working_dir: workingDir })
-  return data
+/** Download URL of the open workflow as a .omex that reruns it: a plain link, so one
+ * click saves it in the browser and the desktop app (#340). */
+export function workflowExportUrl(workingDir = '') {
+  return url(`/api/workflow/export.omex?output_dir=${encodeURIComponent(workingDir)}`)
 }
 
 export async function cancelWorkflow(jobId) {

@@ -36,10 +36,11 @@ import uuid
 import zipfile
 from collections import OrderedDict
 from pathlib import Path
+from typing import Literal
 
 import yaml
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -150,6 +151,9 @@ from uq import uq
 
 app = FastAPI(title="CUFLynx API", version=__version__)
 
+#: The Vite dev server: the app's own frontend on another port.
+DEV_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
+
 #: Origins allowed to reach the API from a *page* rather than from the app's own
 #: frontend. The first two are the Vite dev server; the rest are PhLynx, which
 #: hands a study to a running CUFLynx by posting it to the inbox (#287).
@@ -158,8 +162,7 @@ app = FastAPI(title="CUFLynx API", version=__version__)
 #: otherwise trusted because nothing off-machine can reach it, and widening it is
 #: meant to be one reviewable line.
 ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
+    *DEV_ORIGINS,
     "https://www.phlynx.com",
     "https://phlynx.com",
 ]
@@ -1323,6 +1326,71 @@ def fs_list(
     }
 
 
+#: What ``GET /api/fs/model`` serves: the CellML box's own formats and a study manifest.
+_MODEL_PICK_SUFFIXES = (
+    ".cellml", ".xml", ".mmt", ".model", ".py", ".omex", ".zip", "cuflynx_study.json",
+)
+
+
+def _own_page_only(request: Request) -> None:
+    """Refuse a request from any page but CUFLynx's own (403), PhLynx's included.
+
+    A browser names the page in ``Origin`` on every cross-origin read, and leaves it out
+    of a same-origin GET.
+    """
+    origin = request.headers.get("origin")
+    own = f"{request.url.scheme}://{request.headers.get('host')}"
+    if origin is not None and origin != own and origin not in DEV_ORIGINS:
+        raise HTTPException(status_code=403, detail="only CUFLynx's own page may read local files")
+
+
+@app.get("/api/fs/model", dependencies=[Depends(_own_page_only)])
+def fs_model(path: str = Query(...)) -> Response:
+    """The bytes of a model file picked in the in-app browser, or a folder as a zip.
+
+    The client loads them as it loads a dropped file, so a picked model and a dropped
+    one cannot differ. A folder's hidden files are left out, and one over the archive
+    limit is refused before anything is read. Localhost tool, as ``fs_list`` is, and for
+    CUFLynx's own page only: it returns what files hold.
+    """
+    target = Path(path).expanduser()
+    if not target.is_absolute():
+        raise HTTPException(status_code=422, detail="path must be absolute")
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"no such file or folder: {target}")
+    try:
+        if not target.is_dir():
+            if not target.name.lower().endswith(_MODEL_PICK_SUFFIXES):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f'Expected a .cellml, .mmt, .model, .py, .omex or .zip file, got "{target.name}"',
+                )
+            return Response(target.read_bytes(), media_type="application/octet-stream")
+        found: list[Path] = []
+        size = 0
+        for root, dirs, names in os.walk(target):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in names:
+                file = Path(root) / name
+                if name.startswith(".") or not file.is_file():
+                    continue
+                size += file.stat().st_size
+                if size > omex_import.MAX_UNCOMPRESSED_BYTES:
+                    limit = omex_import.MAX_UNCOMPRESSED_BYTES // (1024 * 1024)
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"{target} holds more than {limit} MB. Pick the model file, "
+                               "or a folder with only the model's files.",
+                    )
+                found.append(file)
+        if not found:
+            raise HTTPException(status_code=422, detail=f"{target} has no files in it")
+        files = {f.relative_to(target).as_posix(): f.read_bytes() for f in found}
+    except OSError as exc:
+        raise _fs_error(exc, "read", target, user_dir=True) from exc
+    return Response(omex_import.bundle_zip(files), media_type="application/zip")
+
+
 class MkdirRequest(BaseModel):
     parent: str
     name: str
@@ -2417,16 +2485,15 @@ def _offer_archive(filename: str, blob: bytes) -> str:
     return f"/api/phlynx/archive/{token}/{filename}"
 
 
-class WorkflowExportRequest(BaseModel):
-    #: Where the study's user funcs are (the working dir), as for a send.
-    output_dir: str = ""
+@app.get("/api/workflow/export.omex")
+def workflow_export(output_dir: str = "") -> Response:
+    """The open workflow as a COMBINE archive that reruns it, served as a download: the
+    target model (as the workflow names it, no calibrated values), the workflow packed by
+    CA under ``workflow/`` and a study manifest pointing at it. No results.
 
-
-@app.post("/api/workflow/export")
-def workflow_export(req: WorkflowExportRequest) -> dict:
-    """The open workflow as a COMBINE archive that reruns it: the target model (as the
-    workflow names it, no calibrated values), the workflow packed by CA under
-    ``workflow/`` and a study manifest pointing at it. No results."""
+    A GET, so the Export .omex button is a plain link and one click saves the file in
+    the browser and the desktop app alike (#340). ``output_dir`` is where the study's
+    user funcs are (the working dir), as for a send."""
     if not workflow.loaded:
         raise HTTPException(status_code=422, detail="no workflow is open")
     work_dir = UPLOAD_DIR / "workflow_exports" / uuid.uuid4().hex
@@ -2442,20 +2509,19 @@ def workflow_export(req: WorkflowExportRequest) -> dict:
             encoding="utf-8")
         name = _workflow_http(workflow.describe).get("workflow", {}).get("workflow_name") \
             or "workflow"
-        funcs, study = _study_for_archive(name, req.output_dir)
+        funcs, study = _study_for_archive(name, output_dir)
         workflow_files = _packed_workflow()
         study["workflow_origin"] = workflow_origin.record(workflow.path, workflow_files)
-        blob, report = omex_export.build_archive(
+        blob, _report = omex_export.build_archive(
             cellml_text=cellml, values={}, model_name=f"{name}.cellml", study=study,
             funcs=funcs, workflow_files=workflow_files)
     except omex_export.OmexExportError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
-    filename = f"{name}.omex"
-    return {"filename": filename, "bytes": len(blob),
-            "download_url": _offer_archive(filename, blob),
-            "members": report["members"], "member_count": len(report["members"])}
+    filename = f"{_display_stem(name, 'workflow')}.omex"
+    return Response(content=blob, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @app.get("/api/phlynx/archive/{token}/{filename}")
@@ -3424,10 +3490,13 @@ def obs_extract_scan(req: ObsExtractScanRequest) -> dict:
     if req.model_id:
         record = _get_model(req.model_id)
         meta = record.meta
-        found["suggested_binding"] = obs_extract.suggested_binding({
+        variables = {
             "params": meta.params, "odes": meta.odes, "algebraic": meta.algebraic,
             "all_names": meta.all_names, "aliases": meta.aliases, "units": meta.units,
-        }).to_config()
+        }
+        found["suggested_binding"] = obs_extract.suggested_binding(variables).to_config()
+        channels = sorted({c["name"] for d in found["datasets"] for c in d.get("channels") or ()})
+        found["suggested_channels"] = obs_extract.suggest_channels(variables, channels)
     return found
 
 
@@ -4307,6 +4376,30 @@ def reveal_file(req: RevealRequest) -> dict:
     return editor_launch.reveal(req.path)
 
 
+def _stored_study_archive(directory: str, record: "_ModelRecord",
+                          model_path: str | None) -> Path | None:
+    """The ``<prefix>.omex`` the study was imported as, kept in ``directory``, or None.
+
+    The three repacked files carry none of PhLynx's editor state; the stored archive does
+    (#692). It is taken only when it was stored after the model, as an import stores them,
+    so a model stored since never travels with an earlier canvas.
+
+    :param directory: the working dir the study is reopened from.
+    :param record: the reopened study's model record.
+    :param model_path: the model file the study was reopened with.
+    :returns: the stored archive's path, or None.
+    """
+    try:
+        archive = working_dir.latest(directory, "model", f"{_record_prefix(record)}.omex")
+        if archive is None or not model_path:
+            return None
+        model_stored = working_dir.stored_at(model_path)
+        archive_stored = working_dir.stored_at(archive)
+    except (working_dir.WorkingDirUnavailable, OSError):
+        return None
+    return archive if model_stored and archive_stored >= model_stored else None
+
+
 @app.post("/api/working-dir/study")
 def open_study_from_outputs(req: OpenStudyRequest) -> dict:
     """Load the model, obs_data and params_for_id a finished run was made from.
@@ -4368,6 +4461,9 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
         record.working_model = Path(model_path)
     else:
         _bind_working_dir(record, _working_dir_arg(req.dir))
+    stored_archive = _stored_study_archive(req.dir, record, model_path)
+    if stored_archive is not None:
+        record.archive_path = _save_model_archive(record.model_id, stored_archive.read_bytes())
     # Where each part came from, so the UI can say which run it reopened rather
     # than implying the user dropped these files.
     result["study_paths"] = {
@@ -5649,6 +5745,7 @@ def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False) -> 
     output_dir = workflow_manager.default_output_dir(
         path, outputs_dir, loaded["name"], str(UPLOAD_DIR))
     workflow.output_dir = output_dir
+    workflow.opened_in = os.path.abspath(outputs_dir) if outputs_dir else None
     if uploaded:
         workflow.upload_missing = workflow_manager.missing_relative_files(
             path, list(_module_library_dirs))
@@ -5681,6 +5778,7 @@ def workflow_load(req: WorkflowLoadRequest) -> dict:
     outputs_dir = _working_dir_arg(req.config_outputs_dir) or ""
     if req.run_dir.strip():
         _workflow_http(workflow.load_run, req.run_dir.strip(), list(_module_library_dirs))
+        workflow.opened_in = os.path.abspath(outputs_dir) if outputs_dir else None
         described = _workflow_http(workflow.describe)
     else:
         described = _open_workflow_file(req.path.strip(), outputs_dir)
@@ -5767,6 +5865,9 @@ def workflow_close() -> dict:
 class WorkflowWorkingDirRequest(BaseModel):
     #: The working dir the user has just chosen; "" when it was cleared.
     config_outputs_dir: str = ""
+    #: What to do with a workflow the user opened that would close: "" asks (``would_close``),
+    #: "bring" copies it into the new working dir and reopens it there, "close" closes it.
+    action: Literal["", "bring", "close"] = ""
 
 
 def _workflow_runs_in(directory: str | None) -> bool:
@@ -5782,16 +5883,19 @@ def _stays_open_in(directory: str | None) -> bool:
     """Whether the open workflow stays open when ``directory`` is the working dir.
 
     A study workflow stays only if it is this folder's. A workflow the user opened stays
-    unless it runs in another folder (a run directory elsewhere) and this folder has a
-    study workflow of its own to show instead.
+    where it runs, and in the working dir it was opened in (a reload) unless that folder has
+    a study workflow of its own to show instead; another working dir closes it.
     """
     if not workflow.loaded:
         return False
     folder = study_workflow.working_dir_of(workflow.path)
     if folder:
         return bool(directory) and os.path.abspath(folder) == os.path.abspath(directory)
+    if _workflow_runs_in(directory):
+        return True
     own = study_workflow.workflow_path(directory) if directory else None
-    return _workflow_runs_in(directory) or not (own and os.path.isfile(own))
+    opened_here = bool(directory) and workflow.opened_in == os.path.abspath(directory)
+    return opened_here and not (own and os.path.isfile(own))
 
 
 @app.post("/api/workflow/working-dir")
@@ -5799,19 +5903,78 @@ def workflow_working_dir(req: WorkflowWorkingDirRequest) -> dict:
     """Follow a change of working dir: the workflow open is that folder's.
 
     An open workflow that does not stay (``_stays_open_in``) is closed, and this folder's
-    study workflow opened when it has one. A running workflow stays open.
+    study workflow opened when it has one. A running workflow stays open. A workflow the
+    user opened is not closed without asking: with no ``action`` it stays open and the
+    answer carries ``would_close`` for the app to ask "bring" or "close".
     """
     directory = _working_dir_arg(req.config_outputs_dir)
     own = study_workflow.workflow_path(directory) if directory else None
-    if not workflow.busy:
-        if workflow.loaded and not _stays_open_in(directory):
-            workflow.reset()
-        if own and os.path.isfile(own) and not workflow.loaded:
-            try:
-                _open_workflow_file(own, directory)
-            except HTTPException:
-                pass
+    own = own if own and os.path.isfile(own) else None
+    if workflow.busy:
+        return _workflow_http(workflow.describe)
+    if workflow.loaded and not _stays_open_in(directory):
+        user_opened = not study_workflow.working_dir_of(workflow.path)
+        if user_opened and directory and req.action == "":
+            return {**_workflow_http(workflow.describe), "would_close": {
+                "to": os.path.abspath(directory), "opened_in": workflow.opened_in,
+                "name": workflow.name or Path(workflow.path).stem,
+                "results": workflow.output_dir if workflow.output_dir
+                and os.path.isdir(workflow.output_dir) else None,
+                "study_workflow": own}}
+        if user_opened and directory and req.action == "bring":
+            return _bring_workflow(directory)
+        workflow.reset()
+    if own and not workflow.loaded:
+        try:
+            _open_workflow_file(own, directory)
+        except HTTPException:
+            pass
     return _workflow_http(workflow.describe)
+
+
+def _named_from(value, home: Path, copy: Path):
+    """``value`` (a workflow's JSON) for its copy in ``copy``: a path relative to ``home``
+    whose file was not copied with it (``../model.cellml``) made absolute."""
+    if isinstance(value, dict):
+        return {k: _named_from(v, home, copy) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_named_from(v, home, copy) for v in value]
+    if not isinstance(value, str) or not value or os.path.isabs(value):
+        return value
+    source = home / value
+    # a bare word that is also a folder's name (a step's id) is not a path
+    is_path = os.path.isfile(source) or (os.path.isdir(source) and ("/" in value or value == ".."))
+    # "../x" from the copy could meet another file: only what is inside it counts as copied
+    copied = os.path.normpath(copy / value).startswith(f"{copy}{os.sep}") and (copy / value).exists()
+    return os.path.normpath(source) if is_path and not copied else value
+
+
+def _bring_workflow(directory: str) -> dict:
+    """Copy the open workflow into ``directory`` (``inputs/workflows/<name>/<stamp>/``)
+    with the files beside it, except its results, and reopen it there, so its runs go to
+    that working dir. Earlier results stay where they are."""
+    path = Path(workflow.path).absolute()
+    home = path.parent
+    left = {os.path.abspath(d) for d in (workflow.output_dir, directory) if d}
+    name = _display_stem(workflow.name or path.stem, "workflow")
+    stage = _workflow_input_dir(uuid.uuid4().hex).absolute()
+    try:
+        if str(home) in left:  # a run's own folder: all of it is results
+            stage.mkdir(parents=True)
+        else:
+            shutil.copytree(home, stage, ignore=lambda folder, names: [
+                n for n in names if os.path.join(folder, n) in left])
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        named = _named_from(raw, home, stage)
+        if named != raw or not (stage / path.name).exists():
+            (stage / path.name).write_text(json.dumps(named, indent=2), encoding="utf-8")
+        kept = _keep_workflow(directory, name, stage / path.name)
+    except (OSError, ValueError, working_dir.WorkingDirUnavailable) as exc:
+        raise HTTPException(status_code=422, detail=f"could not copy the workflow: {exc}") from exc
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    workflow.reset()
+    return _with_warm_up(_open_workflow_file(str(kept), directory))
 
 
 class WorkflowUpdateRequest(BaseModel):

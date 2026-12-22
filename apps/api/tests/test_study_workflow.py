@@ -659,7 +659,11 @@ def test_changing_working_dir_closes_a_workflow_that_runs_elsewhere(
     own = _with_study_workflow(work)
     _open_elsewhere(tmp_path / "entero" / "enterocyte_workflow.json", tmp_path / "entero" / "run")
 
-    client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(work)})
+    asked = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(work)})
+    assert asked.json()["would_close"]["study_workflow"] == own
+    assert opened_files == []
+    client.post("/api/workflow/working-dir",
+                json={"config_outputs_dir": str(work), "action": "close"})
     assert opened_files == [own]
 
     # A folder without a study workflow: a user's workflow running in it stays open.
@@ -1297,3 +1301,27 @@ def test_a_module_array_models_parameters_path_is_resolved_too(tmp_path):
     resolved = study_workflow.resolved_model(model, str(folder))
     assert resolved == {"module_array": str(tmp_path / "modules" / "m_module_array.json"),
                         "parameters": str(tmp_path / "modules" / "m_parameters.json")}
+
+
+def test_a_new_working_dir_closes_a_workflow_opened_in_another(client, tmp_path):
+    """A workflow opened from a folder of the working dir that is not a study workflow's
+    (check 28's working-dir/wf/) closes when another working dir is chosen and the user
+    says "close", though that one has no study workflow; returning to the one it was opened
+    in (a reload) keeps it with nothing asked."""
+    work, other = tmp_path / "working-dir", tmp_path / "working-dir-prefix"
+    other.mkdir()
+    opened = work / "wf" / "calibration_workflow.json"
+    _open_elsewhere(opened, work / "wf" / "output")
+    main.workflow.opened_in = str(work)
+
+    client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(work)})
+    assert main.workflow.path == str(opened)
+
+    _open_elsewhere(opened, tmp_path / "runs")
+    main.workflow.opened_in = str(work)
+    asked = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(other)})
+    assert asked.json()["would_close"]["to"] == str(other)
+    assert main.workflow.loaded
+    client.post("/api/workflow/working-dir",
+                json={"config_outputs_dir": str(other), "action": "close"})
+    assert not main.workflow.loaded

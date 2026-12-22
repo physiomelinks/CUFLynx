@@ -1113,6 +1113,7 @@ describe('WorkflowDiagram', () => {
     expect(c.emitted('key').at(-1)[0]).toContain('next')
     expect(c.find('[data-testid="workflow-port-__next_run__"]').exists()).toBe(false)
     await box.trigger('click')
+    expect(c.emitted('choose-step')).toHaveLength(1)
     expect(c.emitted('select-draft')).toBeUndefined()
     expect(c.find('[data-testid="workflow-tab-chip-calibration-1"]').exists()).toBe(false)
   })
