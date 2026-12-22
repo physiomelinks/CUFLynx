@@ -207,6 +207,8 @@ class UQManager:
         return meta.get("predictive_dir") or ca_run_history.uq_source_dir(job.output_dir)
 
     def _finalize(self, job: UQJob, code: int) -> None:
+        if job.state != "cancelled":  # a stopped run's salvage doesn't need the reader
+            ca_run_history.preload()
         with job.lock:
             if job.state == "cancelled":
                 self._salvage_partial(job)

@@ -928,6 +928,7 @@ class CalibrationManager:
             job.errors_pending = False
 
     def _finalize(self, job: CalibrationJob, code: int) -> None:
+        ca_run_history.preload()
         with job.lock:
             if job.state == "cancelled":
                 # Stopped early — recover the best-so-far so it can be continued
