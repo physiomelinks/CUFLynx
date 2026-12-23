@@ -204,6 +204,8 @@ async function onExtracted(payload) {
   // sensible answer.
   if (!hasExistingWork.value) adoptExtracted()
   // The editor may be scrolled down to its data items, where the extraction started.
+  // overflow-anchor (on the dialog's content) keeps the browser from scrolling back down
+  // by the height of what was added.
   await nextTick()
   extractionNotes.value?.scrollIntoView?.({ block: 'nearest' })
 }
@@ -256,6 +258,7 @@ async function onSave() {
     modal
     :header="header"
     :style="{ width: '64rem' }"
+    :content-style="{ overflowAnchor: 'none' }"
     data-testid="edit-obs"
     @update:visible="emit('update:visible', $event)"
   >
