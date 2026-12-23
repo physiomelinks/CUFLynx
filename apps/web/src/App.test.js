@@ -257,7 +257,7 @@ describe('App.vue', () => {
 
   it.each([
     [true, 'physiome-modules v2026.12.2, included'],
-    [false, 'physiome-modules v2026.12.2, included (downloaded when first used)'],
+    [false, 'physiome-modules v2026.12.2 (downloaded when first used)'],
   ])('names the module library that comes with it in Settings (downloaded: %s)', async (downloaded, text) => {
     getConfig.mockResolvedValueOnce({
       ca_dir: '', ca_exists: true, module_library_dirs: [],

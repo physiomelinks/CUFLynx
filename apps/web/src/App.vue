@@ -5236,8 +5236,8 @@ watch(() => obs.obsData.value, scheduleRun)
               data-testid="module-library-pinned"
               :title="pinnedModuleLibrary.path ?? ''"
             >
-              physiome-modules {{ pinnedModuleLibrary.tag }}, included{{
-                pinnedModuleLibrary.downloaded ? '' : ' (downloaded when first used)'
+              physiome-modules {{ pinnedModuleLibrary.tag }}{{
+                pinnedModuleLibrary.downloaded ? ', included' : ' (downloaded when first used)'
               }}
             </span>
           </span>
