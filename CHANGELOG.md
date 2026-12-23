@@ -117,7 +117,7 @@ Requires libcuflynx 0.9.3 (libCellML 0.7.2 or later).
 - The Analysis tab's error bars come from the error vectors libcuflynx writes, including for a stopped calibration. (#424)
 - Left-hand tabs show standard settings first and the rest under a collapsed Advanced settings section. (#419)
 - The calibration and UQ panels keep updating while the first result after a start is read. Before, that read could block them for tens of seconds on a fresh install. (#712)
-- A CasADi calibration with automatic differentiation fits the right model when one parameter row sets several parameters, or when `params_to_change` sets a state. With libcuflynx 0.3.0 to 0.9.2 the cost and the best fit of such a calibration were wrong, with no warning: **run those calibrations again**. (needs libcuflynx 0.9.3)
+- A CasADi calibration with automatic differentiation fits the right model when one parameter row sets several parameters, or when `params_to_change` sets a state. Up to libcuflynx 0.9.2 the cost and the best fit of such a calibration were wrong, with no warning: **run those calibrations again**. (needs libcuflynx 0.9.3)
 
 ### Solvers and settings
 - `BE_batched_c` is offered, runs live, in protocols and in all analyses, and has its own step defaults. (#384)

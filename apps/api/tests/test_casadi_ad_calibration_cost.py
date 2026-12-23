@@ -2,7 +2,7 @@
 
 Up to libcuflynx 0.9.2 the AD cost was wrong, with no warning, when one
 params_for_id row sets several parameters (CA #961) and when ``params_to_change``
-starts experiments at different values of a state (CA #962). The live cost comes from a plain forward simulation, so
+sets a state (CA #962; on this model it shows with two different start values). The live cost comes from a plain forward simulation, so
 the two agree only when the calibration scored the model it reports.
 """
 
