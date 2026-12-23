@@ -372,6 +372,26 @@ describe('EditObsDataDialog add-from-dataset', () => {
     expect(shown()).toEqual([])
   })
 
+  it('puts the offer and the warnings above the editor, and scrolls to them', async () => {
+    const wrapper = mountDialog()
+    await flushPromises()
+    const scrolled = vi.fn()
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function () { scrolled(this) }
+    try {
+      wrapper.vm.onExtracted({ obsData: structuredClone(EXTRACTION), warnings: ['a warning'] })
+      await flushPromises()
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
+    const protocol = wrapper.find('[data-testid="eo-protocol"]').element
+    for (const id of ['obs-extract-offer', 'obs-extract-warning']) {
+      const note = wrapper.find(`[data-testid="${id}"]`).element
+      expect(note.compareDocumentPosition(protocol) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(scrolled.mock.calls[0][0].contains(note)).toBe(true)
+    }
+  })
+
   it('the offer names where the report went', async () => {
     const wrapper = mountDialog()
     await flushPromises()
