@@ -472,6 +472,7 @@ def _emit_features(doc, features, operation_funcs, binding, stimulus, t, signals
     stim_sub = int(timeline.get("stim_subexperiment_index") or 0)
     n_sub = len(doc["protocol_info"]["sim_times"][experiment])
     stim_sub = min(stim_sub, n_sub - 1)
+    model_start = sum(doc["protocol_info"]["sim_times"][experiment][:stim_sub])
     emitted = False
 
     for feature in features:
@@ -522,8 +523,11 @@ def _emit_features(doc, features, operation_funcs, binding, stimulus, t, signals
                 f"{', '.join(plan.dropped)}; not passed.")
 
         t_win, x_win = window.slice(t), window.slice(x)
+        # the model's own clock, so a feature that is a time compares with the simulated one:
+        # the window is the stimulus sub-experiment, and time runs on from the ones before it
+        t_model = t_win - t_win[:1] + model_start
         try:
-            value = evaluate(plan, t_win, x_win)
+            value = evaluate(plan, t_model, x_win)
         except ObsExtractError as exc:
             outcome.skip(case, str(exc), sweep=sweep_index)
             continue
