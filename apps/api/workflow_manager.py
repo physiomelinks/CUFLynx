@@ -1287,7 +1287,7 @@ class WorkflowManager:
                 path, first = None, os.path.basename(named)
         elif isinstance(named, str) and named:
             first = os.path.splitext(named)[0] + ".json"    # a CSV's .json beside the CSV
-        if path is not None and not self._owns(raw, step_id, role, path):
+        if path is not None and not self._owns(raw, step, path):
             # a file other steps (or the study's stored inputs) read too: the step gets one of
             # its own, so an edit for it is not theirs
             path, first = None, None
@@ -1301,15 +1301,18 @@ class WorkflowManager:
             name, n = f"{stem}_{n}{ext}", n + 1
         return self._resolve(name), name
 
-    def _owns(self, raw: dict, step_id: str, role: str, path: str) -> bool:
-        """Whether ``path`` (the ``role`` file the step names) is the step's own to overwrite:
-        inside the workflow's folder, and named by no other step for any input."""
+    def _owns(self, raw: dict, step: dict, path: str) -> bool:
+        """Whether ``path`` (a file ``step``, one of ``raw``'s steps or parts, names) is its own
+        to overwrite: inside the workflow's folder, and named by no other step or part of a
+        shared fit for any input."""
         folder = os.path.dirname(os.path.abspath(self.path))
         if not working_dir.is_inside(folder, path):
             return False
         mine = os.path.normcase(os.path.realpath(path))
-        for other in raw.get("steps") or []:
-            if other.get("id") == step_id:
+        steps = raw.get("steps") or []
+        parts = [p for s in steps for p in s.get("parts") or [] if isinstance(p, dict)]
+        for other in steps + parts:
+            if other is step:
                 continue
             for key in STEP_INPUTS:
                 named = other.get(key)
