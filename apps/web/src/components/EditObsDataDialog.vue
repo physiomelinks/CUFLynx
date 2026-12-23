@@ -68,6 +68,8 @@ const opFuncsOpen = ref(false)
 const fromDatasetOpen = ref(false)
 // The last extraction, held until the user says what to do with it.
 const extracted = ref(null)
+// What the last extraction warned about, shown until it is discarded or the editor reopens.
+const extractWarnings = ref([])
 
 // Fetch the CA-sourced vocabulary (refresh=true re-introspects CA after a custom
 // func is added, so it is offered).
@@ -86,6 +88,7 @@ watch(
   async (visible) => {
     if (!visible) return
     error.value = ''
+    extractWarnings.value = []
     loading.value = true
     try {
       await loadOptions()
@@ -194,10 +197,16 @@ const hasExistingWork = computed(() => {
 
 function onExtracted(payload) {
   extracted.value = payload
+  extractWarnings.value = [...new Set(payload.warnings ?? [])]
   fromDatasetOpen.value = false
   // Nothing to lose: adopt straight away rather than asking a question with one
   // sensible answer.
   if (!hasExistingWork.value) adoptExtracted()
+}
+
+function discardExtracted() {
+  extracted.value = null
+  extractWarnings.value = []
 }
 
 function adoptExtracted() {
@@ -315,8 +324,12 @@ async function onSave() {
           @click="adoptExtracted"
         />
         <Button label="Keep mine" size="small" text data-testid="obs-extract-discard"
-                @click="extracted = null" />
+                @click="discardExtracted" />
       </div>
+    </Message>
+    <Message v-for="w in extractWarnings" :key="w" severity="warn" :closable="false"
+             data-testid="obs-extract-warning">
+      {{ w }}
     </Message>
 
     <template #footer>

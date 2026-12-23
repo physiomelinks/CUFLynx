@@ -355,6 +355,23 @@ describe('EditObsDataDialog add-from-dataset', () => {
     expect(editor(wrapper).props('document').data_items[0].data_item_name).toBe('x_max')
   })
 
+  it("shows the extraction's warnings, after adopting it too, until it is discarded", async () => {
+    const wrapper = mountDialog()
+    await flushPromises()
+    const warning = 'm/k is fixed at 2 where the recordings do not set it, so calibrating it has no effect there.'
+    const shown = () => wrapper.findAll('[data-testid="obs-extract-warning"]').map((w) => w.text())
+    wrapper.vm.onExtracted({ obsData: structuredClone(EXTRACTION), warnings: [warning, warning] })
+    await flushPromises()
+    expect(shown()).toEqual([warning])
+    await wrapper.find('[data-testid="obs-extract-adopt"]').trigger('click')
+    expect(shown()).toEqual([warning])
+
+    wrapper.vm.onExtracted({ obsData: structuredClone(EXTRACTION), warnings: [warning] })
+    await flushPromises()
+    await wrapper.find('[data-testid="obs-extract-discard"]').trigger('click')
+    expect(shown()).toEqual([])
+  })
+
   it('the offer names where the report went', async () => {
     const wrapper = mountDialog()
     await flushPromises()
