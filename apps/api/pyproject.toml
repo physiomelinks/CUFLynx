@@ -64,7 +64,10 @@ dependencies = [
     # to replace a result file.
     #
     # 0.9.2 raises it for a study returned from PhLynx, which 0.9.1 cannot simulate.
-    "libcuflynx>=0.9.2",
+    #
+    # 0.9.3 raises it for CasADi AD calibrations: before it, a grouped params_for_id row,
+    # or a state set in params_to_change, gives a wrong cost and best fit with no warning.
+    "libcuflynx>=0.9.3",
     # Myokit JIT-compiles each model to a CPython extension at run time, inside the
     # frozen process, and that compile uses setuptools' build_ext command. Python <=3.11
     # venvs happen to ship setuptools, which is why relying on it has worked so far; 3.12
@@ -190,7 +193,7 @@ analysis = [
 full = [
     # Same floor as the base dependency above, for the same reason -- the full bundle
     # ships the same engine, so it must not be allowed to resolve an older one.
-    "libcuflynx[emulation,uq]>=0.9.2",
+    "libcuflynx[emulation,uq]>=0.9.3",
     # Surrogate models -- CA's do_emulation / use_emulator, and the Emulator tab's live
     # prediction line, which currently needs a user-supplied interpreter.
     "autoemulate>=2.1,<3",
