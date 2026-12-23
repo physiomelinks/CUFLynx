@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
-vi.mock('../lib/api', () => ({ uploadParamsForId: vi.fn(), getConfig: vi.fn(), getOneCopy: vi.fn() }))
+vi.mock('../lib/api', () => ({ uploadParamsForId: vi.fn(), getConfig: vi.fn(), getOneCopy: vi.fn(), getStepInputSave: vi.fn() }))
 
 import EditParamsDialog from './EditParamsDialog.vue'
-import { uploadParamsForId, getConfig, getOneCopy } from '../lib/api'
+import { uploadParamsForId, getConfig, getOneCopy, getStepInputSave } from '../lib/api'
 
 // The prior vocabulary as CA reports it through /api/config.
 const PRIOR_TYPES = {
@@ -963,6 +963,15 @@ describe('tour anchors', () => {
 })
 
 describe('EditParamsDialog save hint', () => {
+  it("names the step's file in a workflow step's tab", async () => {
+    getStepInputSave.mockResolvedValueOnce({ step: 'kir', path: '/w/kir_p.json', mode: 'overwrite' })
+    const wrapper = mountDialog({ workingDir: '/w' })
+    await flushPromises()
+    expect(getStepInputSave).toHaveBeenLastCalledWith('abc', 'params_for_id')
+    expect(wrapper.find('.ep-hint').text()).toContain("overwrites step kir's own file, kir_p.json")
+    expect(wrapper.find('.ep-hint').text()).not.toContain('original is kept')
+  })
+
   it('says a save overwrites the one copy in a one-copy working dir, else adds a dated file', async () => {
     getOneCopy.mockResolvedValueOnce({ on: true, root: '/repo' })
     const oneCopy = mountDialog({ workingDir: '/repo' })

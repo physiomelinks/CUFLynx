@@ -1458,6 +1458,21 @@ export async function openWorkflowView(view, workingDir = '', { inputs = true, i
   return data
 }
 
+/**
+ * Where an editor's Save writes the open study's input.
+ *
+ * @param {string} modelId - The study's model.
+ * @param {string} role - 'obs_data' or 'params_for_id'.
+ * @returns {Promise<{step: string|null, path: string, mode: 'overwrite'|'new'|'version'}>} The
+ *   workflow step's file it writes; `step` null when the study is not a step's tab.
+ */
+export async function getStepInputSave(modelId, role) {
+  const { data } = await axios.get(url('/api/workflow/step_input/save'), {
+    params: { model_id: modelId, role },
+  })
+  return data
+}
+
 /** A workflow step's obs_data or params_for_id as the workflow names it: {path, content}. */
 export async function getWorkflowStepInput(stepId, role) {
   const { data } = await axios.get(url('/api/workflow/step_input'), {

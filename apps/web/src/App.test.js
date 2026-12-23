@@ -2913,6 +2913,35 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.model.modelId.value).not.toBe('kir-model')
   })
 
+  it('a file picked for the open step opens its tab again, for another step it does not', async () => {
+    const { openWorkflowView, saveWorkflowStepInput } = await import('./lib/api')
+    const wrapper = await mountApp()
+    const described = {
+      loaded: true, path: '/p/w.json',
+      workflow: { workflow_name: 'w', target: { cellml_model_path: 'm.cellml' },
+                  steps: [{ id: 'man' }, { id: 'kir' }] },
+    }
+    wrapper.vm.wf.described.value = described
+    const open = wrapper.vm.model.modelId.value
+    const pick = async (stepId, openIn) => {
+      openWorkflowView.mockClear()
+      saveWorkflowStepInput.mockResolvedValueOnce({ path: '/p/x.json', workflow: described, open_in: openIn })
+      await wrapper.vm.onPickStepInput({ stepId, role: 'params_for_id',
+        file: { name: 'x.json', text: async () => '{"params": []}' } })
+      return openWorkflowView.mock.calls.map(([view]) => view)
+    }
+    expect(open).toBeTruthy()
+    expect(await pick('man', ['older', open])).toEqual(['man'])
+    expect(await pick('kir', ['another'])).toEqual([])
+    // picked while the step's tab is still loading: what it shows may be the earlier file
+    let answer
+    openWorkflowView.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const click = wrapper.vm.onSelectWorkflowTab('kir')
+    expect(await pick('kir', [])).toEqual(['kir'])
+    answer(null)
+    await click
+  })
+
   it("a clicked step on the target shows the target's model with its own obs_data", async () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await mountApp()

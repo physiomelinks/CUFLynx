@@ -620,6 +620,18 @@ def _save_to_step(record: "_ModelRecord", role: str, content: str) -> Path | Non
     return Path(path)
 
 
+def _records_of_step(path: str, step_id: str) -> list["_ModelRecord"]:
+    """The studies that are a tab of step ``step_id`` (or a part of it) of workflow ``path``."""
+    return [r for r in list(_models.values()) if r.step_files and r.step_files["workflow"] == path
+            and (r.step_files["step"] == step_id or r.step_files["step"].startswith(f"{step_id}/"))]
+
+
+def _rename_open_step(path: str, old: str, new: str) -> None:
+    """Keep the open tabs of a renamed step saving to it."""
+    for record in _records_of_step(path, old):
+        record.step_files["step"] = new + record.step_files["step"][len(old):]
+
+
 def _give_step_files(record: "_ModelRecord", config: dict) -> None:
     """Name the step's own files in a workflow run's ``config`` where the tab shows a copy."""
     for role, attr in step_inputs.ATTRS.items():
@@ -6398,6 +6410,7 @@ def workflow_step_rename(req: WorkflowStepRenameRequest) -> dict:
             import workflow_layout  # noqa: PLC0415
 
             workflow_layout.rename(path, req.step, req.to.strip())
+            _rename_open_step(path, req.step, req.to.strip())
         except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _reopen_edited(path)
@@ -7363,6 +7376,17 @@ def workflow_step_input(step_id: str, role: str) -> dict:
     return _workflow_http(workflow.step_input, step_id, role)
 
 
+@app.get("/api/workflow/step_input/save")
+def workflow_step_input_save(model_id: str, role: str) -> dict:
+    """Where an editor's save (``for_step``) writes the ``role`` input of the study
+    ``model_id``: ``{step, path, mode}`` (``workflow.step_input_save``) in a workflow step's
+    tab, ``{step: null}`` in any other study."""
+    files = _get_model(model_id).step_files
+    if not files or files["workflow"] != workflow.path:
+        return {"step": None}
+    return {"step": files["step"], **_workflow_http(workflow.step_input_save, files["step"], role)}
+
+
 @app.get("/api/workflow/step_variables")
 def workflow_step_variables(step_id: str) -> dict:
     """The variables a step's obs_data can name (:func:`get_variables`' fields): its own
@@ -7385,9 +7409,13 @@ def workflow_write_step_input(req: WorkflowStepInputRequest) -> dict:
 
     The step's own file is overwritten, so CA marks it and every step after it stale; a
     step that names none gets a new file beside the workflow file, which then names it.
+    ``open_in`` lists the model ids of the step's tabs, which show the earlier input until
+    they are opened again.
     """
+    open_records = _records_of_step(workflow.path, req.step_id)
     path = _workflow_http(workflow.write_step_input, req.step_id, req.role, req.content)
-    return {"path": path, "workflow": _workflow_http(workflow.describe)}
+    return {"path": path, "workflow": _workflow_http(workflow.describe),
+            "open_in": [r.model_id for r in open_records]}
 
 
 class WorkflowValueOriginRequest(BaseModel):

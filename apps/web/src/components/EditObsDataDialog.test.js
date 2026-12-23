@@ -5,6 +5,8 @@ import PrimeVue from 'primevue/config'
 vi.mock('../lib/api', () => ({
   errorMessage: (e) => e?.response?.data?.detail?.message ?? e?.response?.data?.detail ?? String(e),
   uploadObsData: vi.fn(),
+  getOneCopy: vi.fn(),
+  getStepInputSave: vi.fn(),
   getObsDataOptions: vi.fn(),
   getObsDataDocument: vi.fn(),
   // Used by the embedded EditOperationFuncsDialog ("Custom funcs").
@@ -23,7 +25,7 @@ vi.mock('../lib/api', () => ({
 }))
 
 import EditObsDataDialog from './EditObsDataDialog.vue'
-import { getObsDataDocument, getObsDataOptions, uploadObsData } from '../lib/api'
+import { getObsDataDocument, getObsDataOptions, getStepInputSave, uploadObsData } from '../lib/api'
 
 const DialogStub = {
   props: ['visible'],
@@ -178,6 +180,15 @@ describe('EditObsDataDialog', () => {
     expect(save.forStep).toBe(true) // in a workflow step's tab, the step's own file
     expect(wrapper.emitted('saved')[0][0]).toMatchObject({ n_data_items: 1 })
     expect(wrapper.emitted('update:visible').at(-1)).toEqual([false])
+  })
+
+  it("says a save overwrites the step's file in a workflow step's tab", async () => {
+    getStepInputSave.mockResolvedValueOnce({ step: 'kir', path: '/w/kir_o.json', mode: 'overwrite' })
+    const wrapper = mountDialog()
+    await flushPromises()
+    expect(getStepInputSave).toHaveBeenLastCalledWith('abc', 'obs_data')
+    expect(wrapper.find('.eo-hint').text()).toContain("overwrites step kir's own file, kir_o.json")
+    expect(wrapper.find('.eo-hint').text()).not.toContain('original is kept')
   })
 
   it("names the step's own file when the server wrote that one (#695)", async () => {

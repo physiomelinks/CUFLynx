@@ -140,6 +140,83 @@ def test_an_edit_of_a_file_another_step_reads_is_the_steps_alone(tab):
     assert tab.obs() == doc
 
 
+def _rename(tab, old, new):
+    r = tab.client.post("/api/workflow/step/rename", json={"step": old, "to": new})
+    assert r.status_code == 200, r.text
+
+
+def test_a_save_after_the_open_step_was_renamed_is_the_steps(tab):
+    _rename(tab, "calibration-1", "human")
+    doc = tab.obs()
+    doc["data_items"][0]["value"] = 12.5
+    assert tab.save_obs(doc)["filename"] == "mine_obs_data.json"
+    assert tab.own("obs_data")["data_items"][0]["value"] == 12.5
+
+
+def test_renaming_a_step_renames_its_parts_tabs_and_no_other_steps(tab):
+    import main
+
+    files = main._models[tab.id].step_files
+    for step, renamed in (("fit/left", "both/left"), ("fit", "both"), ("fit-2", "fit-2")):
+        files["step"] = step
+        main._rename_open_step(files["workflow"], "fit", "both")
+        assert files["step"] == renamed
+
+
+def test_picking_an_input_names_the_steps_open_tabs_and_they_reopen_on_it(tab):
+    picked = tab.own("params_for_id")
+    picked["params"][0]["max"] = 777.0
+
+    def pick(step):
+        r = tab.client.post("/api/workflow/step_input", json={
+            "step_id": step, "role": "params_for_id", "content": json.dumps(picked)})
+        assert r.status_code == 200, r.text
+        return r.json()["open_in"]
+
+    raw = json.loads(tab.file.read_text())
+    raw["steps"].append({**raw["steps"][0], "id": "calibration-2"})
+    tab.file.write_text(json.dumps(raw))
+    assert pick("calibration-2") == []
+    assert tab.id in pick("calibration-1")
+    assert tab.open()["params_for_id"]["params"][0]["max"] == 777.0
+
+
+def _save_target(tab, role="obs_data"):
+    r = tab.client.get("/api/workflow/step_input/save", params={"model_id": tab.id, "role": role})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_the_editor_is_told_the_file_a_save_writes(tab):
+    own = str(tab.file.parent / "mine_obs_data.json")
+    assert _save_target(tab) == {"step": "calibration-1", "path": own, "mode": "overwrite"}
+    assert tab.save_obs(tab.obs())["saved_path"] == own
+
+    raw = json.loads(tab.file.read_text())
+    raw["steps"].append({**raw["steps"][0], "id": "calibration-2"})
+    tab.file.write_text(json.dumps(raw))
+    told = _save_target(tab)
+    assert told["mode"] == "new"
+    assert not (tab.file.parent / "calibration-1_obs_data.json").exists()     # asking writes nothing
+    assert tab.save_obs(tab.obs())["saved_path"] == told["path"]
+
+
+def test_the_editor_is_told_a_stored_workflow_gets_a_new_version(tab, monkeypatch):
+    import working_dir
+
+    monkeypatch.setattr(working_dir, "stored_version", lambda path: (tab.work, "workflows", tab.file.parent))
+    assert _save_target(tab)["mode"] == "version"
+    monkeypatch.setattr(working_dir, "one_copy", lambda root: str(root))
+    assert _save_target(tab)["mode"] == "overwrite"
+
+
+def test_a_study_that_is_no_steps_tab_has_no_step_file(tab):
+    import main
+
+    main._models[tab.id].step_files = None
+    assert _save_target(tab) == {"step": None}
+
+
 def test_the_targets_tab_has_the_files_of_the_step_on_it(tab):
     """CA gives the target's tab the inputs of a step on the target, and names that step."""
     import main

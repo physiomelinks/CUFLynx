@@ -1068,7 +1068,7 @@ async function onParamsDrop(event) {
         class="params-edit-btn span-two"
         data-testid="obs-edit"
         :class="{ attention: needsObsData && !obsLoaded }"
-        title="Edit obs_data items, save a new dated JSON"
+        title="Edit the obs_data items and save them"
         :disabled="!modelId"
         @click="editObsOpen = true"
       />
@@ -1100,7 +1100,7 @@ async function onParamsDrop(event) {
         size="small"
         class="params-edit-btn span-two"
         data-testid="params-edit"
-        title="Edit included parameters and ranges, save a new dated JSON"
+        title="Edit the included parameters and their ranges, and save them"
         :disabled="!modelId"
         @click="editParamsOpen = true"
       />

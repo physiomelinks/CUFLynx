@@ -38,7 +38,9 @@ elsewhere. The old name, "Outputs directory", survives only in the aliases below
   model CA generated (`generated_model`; `_keep_generated_model` stores it for a run outside
   the workflow). An upload without `for_step` is a file of the study's, never the step's. A
   step shown a copy (vessel renamed `mod`, or protocol factors resolved) is written back
-  through `step_inputs.to_step`.
+  through `step_inputs.to_step`. `SaveHint.vue` says in the editor which file a save writes
+  (`GET /api/workflow/step_input/save`). A file picked for a step in its inspector opens the
+  step's tab again (`open_in`), and a rename carries to its tabs (`_rename_open_step`).
 - **Which version is current** is the record's (`working_model`, `obs_path`, `params_path`,
   the paths a run is given and the manifest records), or for a file kept per working dir
   (funcs, `user_model.py`, the variable mapping) `working_dir.latest` (libcuflynx's
