@@ -34,6 +34,7 @@ const props = defineProps({
   visible: { type: Boolean, default: false },
   modelId: { type: String, default: null },
   // Model variables store slice: {params, odes, algebraic, all_names, initial_values, units}.
+  // Null while they load: the editor waits, since new variables redraw the field being typed in.
   modelVariables: { type: Object, default: () => ({}) },
   // The study's file_prefix: what a saved copy is named after when no file was loaded (#595).
   filePrefix: { type: String, default: null },
@@ -183,7 +184,7 @@ const dataItemCount = computed(() =>
 )
 
 const canSave = computed(
-  () => !saving.value && !loading.value && !!doc.value && problems.value.length === 0,
+  () => !saving.value && !loading.value && props.modelVariables !== null && !!doc.value && problems.value.length === 0,
 )
 
 /** Whether adopting an extraction would discard work already in the editor. */
@@ -266,8 +267,11 @@ async function onSave() {
     </Message>
 
     <div data-testid="eo-protocol">
+      <p v-if="modelVariables === null" class="eo-hint" data-testid="eo-loading-variables">
+        <i class="pi pi-spin pi-spinner" aria-hidden="true" /> Loading the model's variables…
+      </p>
       <ObsDataEditor
-        v-if="doc"
+        v-else-if="doc"
         v-model:document="doc"
         :variables="variables"
         :get-value="getValue"

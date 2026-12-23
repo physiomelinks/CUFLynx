@@ -149,15 +149,16 @@ describe('EditObsDataDialog', () => {
     expect(editor(wrapper).props('getValue')('c/k')).toBe(2)
   })
 
-  it('takes variables that arrive once it is open, keeping the edits made', async () => {
-    const wrapper = mountDialog({ modelVariables: {} })
+  it('waits for variables still loading, so their arrival clears no field being typed in', async () => {
+    const wrapper = mountDialog({ modelVariables: null })
     await flushPromises()
-    expect(editor(wrapper).props('variables')).toEqual([])
-    const edited = { ...STUDY_OBS, data_items: [] }
-    editor(wrapper).vm.$emit('update:document', edited)
+    expect(editor(wrapper).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="eo-loading-variables"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="eo-save"]').attributes('disabled')).toBeDefined()
     await wrapper.setProps({ modelVariables: MODEL_VARIABLES })
+    expect(wrapper.find('[data-testid="eo-loading-variables"]').exists()).toBe(false)
     expect(editor(wrapper).props('variables').map((v) => v.name)).toContain('m/k')
-    expect(editor(wrapper).props('document')).toEqual(edited)
+    expect(wrapper.find('[data-testid="eo-save"]').attributes('disabled')).toBeUndefined()
   })
 
   it('saves the edited document whole, as a dated copy, and says so', async () => {

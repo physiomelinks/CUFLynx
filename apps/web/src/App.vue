@@ -1500,7 +1500,8 @@ function runOpenStep(settings, which) {
   onRunWorkflow({ ...which, numCores: settings?.num_cores || undefined }, settings)
 }
 
-// The protocol editor on a workflow step's own obs_data ({stepId, document, preselect}).
+// The protocol editor on a workflow step's own obs_data ({stepId, document, preselect,
+// variables}); it waits while its variables are null.
 const stepEditor = ref(null)
 
 /**
@@ -1510,7 +1511,7 @@ const stepEditor = ref(null)
 async function onEditStepInput({ stepId, preselect = [] }) {
   try {
     const { content } = await getWorkflowStepInput(stepId, 'obs_data')
-    const editor = { stepId, document: content ? JSON.parse(content) : null, preselect, variables: {} }
+    const editor = { stepId, document: content ? JSON.parse(content) : null, preselect, variables: null }
     stepEditor.value = editor
     workflowOpen.value = true
     loadStepVariables(editor)
@@ -1524,12 +1525,9 @@ async function onEditStepInput({ stepId, preselect = [] }) {
  * be built). A step whose model cannot be built yet offers the names its document uses.
  */
 async function loadStepVariables(editor) {
-  try {
-    const variables = await getWorkflowStepVariables(editor.stepId)
-    if (stepEditor.value?.stepId === editor.stepId) stepEditor.value = { ...stepEditor.value, variables }
-  } catch {
-    /* the editor works without them */
-  }
+  // the editor works without them
+  const variables = await getWorkflowStepVariables(editor.stepId).catch(() => ({}))
+  if (stepEditor.value?.stepId === editor.stepId) stepEditor.value = { ...stepEditor.value, variables }
 }
 
 /** Saving writes the step's obs_data and CA re-plans ... */
