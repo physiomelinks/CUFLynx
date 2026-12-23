@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The desktop app comes with the physiome-modules release libcuflynx uses, so library modules work without a network, and Settings names it under Module libraries. (#390)
+
 ## 0.8.0 (unreleased)
 
 Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
