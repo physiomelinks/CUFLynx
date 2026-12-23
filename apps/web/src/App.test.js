@@ -521,6 +521,19 @@ describe('App.vue', () => {
         return answer
       }
 
+      it('closes the start-up question, also when its folder is the one remembered', async () => {
+        localStorage.setItem('cuflynx-working-dir', '/repo')
+        const wrapper = shallowMount(App)
+        await flushPromises()
+        const setup = () => wrapper.findAllComponents({ name: 'FileBrowserDialog' })
+          .find((d) => d.props('title').startsWith('Choose a working dir')).props('visible')
+        expect(setup()).toBe(true)
+        loadWorkingDir.mockResolvedValueOnce({ found: [], missing: [], warnings: [] })
+        await wrapper.findComponent({ name: 'ReviewRequestDialog' }).props('open')(review)
+        expect(setup()).toBe(false)
+        wrapper.unmount()
+      })
+
       it('opens its folder on its workflow', async () => {
         getWorkflow.mockResolvedValueOnce(null).mockResolvedValueOnce(described(null))
         expect(await send({ study_workflow: opened })).toEqual({

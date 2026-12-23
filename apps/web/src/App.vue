@@ -249,6 +249,8 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
   const dir = workingDir.value.trim()
   if (!dir) return 'no working dir is set'
   if (loadingOutputs.value) return 'CUFLynx was still reading another folder'
+  // Opening a folder answers the start-up question, also when it is the one remembered.
+  workingDirSetupOpen.value = false
   loadingOutputs.value = true
   const modelBefore = model.modelId.value
   try {
