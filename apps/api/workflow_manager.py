@@ -974,6 +974,13 @@ class WorkflowManager:
                 if isinstance(step.get(role), str) and step[role] else None
                 for role in STEP_INPUTS}
 
+    def input_paths(self, view: str) -> list:
+        """The obs_data and params_for_id files a tab may show (None for one a step names none
+        of): the step's, or every step's for the target, which shows those of a step on it."""
+        steps = ([s["id"] for s in self._read_raw().get("steps") or [] if s.get("id")]
+                 if view == "target" else [view])
+        return [path for step in steps for path in self.step_input_paths(step).values()]
+
     def step_settings(self, view: str) -> dict:
         """The settings a tab's runs use: the workflow's with the step's on top, one level
         of dict merge (CA's ``step_settings``), and a shared fit part's (``step/part``) over its
@@ -1237,6 +1244,38 @@ class WorkflowManager:
         step = self._step(raw, step_id, role)
         if role == "params_for_id":
             content = _params_for_id_json(content)
+        path, new = self._step_input_file(raw, step, step_id, role)
+        if new:
+            named = step.get(role)
+            if self._edit_root and named and not working_dir.is_inside(
+                    self._edit_root, self._resolve(named)):
+                self.upload_missing = [f for f in self.upload_missing
+                                       if os.path.normpath(f) != os.path.normpath(named)]
+            step[role] = new
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(content)
+        if new:
+            with open(self.path, "w") as fh:
+                json.dump(raw, fh, indent=2)
+                fh.write("\n")
+        return path
+
+    def step_input_save(self, step_id: str, role: str) -> dict:
+        """What :meth:`write_step_input` would do: ``{path, mode}``. ``mode`` is ``overwrite``
+        (the step's own file ``path``), ``new`` (a new file ``path``, which the step then
+        names) or ``version`` (a new version of a workflow stored in a working dir)."""
+        raw = self._read_raw()
+        path, new = self._step_input_file(raw, self._step(raw, step_id, role), step_id, role)
+        stored = working_dir.stored_version(self.path)
+        if stored and not working_dir.one_copy(stored[0]):
+            return {"path": path, "mode": "version"}
+        return {"path": path, "mode": "new" if new else "overwrite"}
+
+    def _step_input_file(self, raw: dict, step: dict, step_id: str, role: str,
+                         ) -> tuple[str, str | None]:
+        """``(path, new)``: the file an edit of the step's ``role`` input is written to, and the
+        name the step is to give it when that is a new file (None: its own, overwritten)."""
         named = step.get(role)
         path = first = None
         if isinstance(named, str) and named and (
@@ -1246,41 +1285,34 @@ class WorkflowManager:
                 # a stored version keeps only its own folder: a file it names outside it (an
                 # uploaded workflow's "../" path) is written beside the workflow instead
                 path, first = None, os.path.basename(named)
-                self.upload_missing = [f for f in self.upload_missing
-                                       if os.path.normpath(f) != os.path.normpath(named)]
         elif isinstance(named, str) and named:
             first = os.path.splitext(named)[0] + ".json"    # a CSV's .json beside the CSV
-        if path is not None and not self._owns(raw, step_id, role, path):
+        if path is not None and not self._owns(raw, step, path):
             # a file other steps (or the study's stored inputs) read too: the step gets one of
             # its own, so an edit for it is not theirs
             path, first = None, None
-        if path is None:
-            # a new file; one already there is never taken over
-            first = first or f"{step_id}{STEP_INPUTS[role]}"
-            name, n = first, 2
-            while os.path.exists(self._resolve(name)):
-                stem, ext = os.path.splitext(first)
-                name, n = f"{stem}_{n}{ext}", n + 1
-            path = self._resolve(name)
-            step[role] = name
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            fh.write(content)
-        if step.get(role) != named:
-            with open(self.path, "w") as fh:
-                json.dump(raw, fh, indent=2)
-                fh.write("\n")
-        return path
+        if path is not None:
+            return path, None
+        # a new file; one already there is never taken over
+        first = first or f"{step_id}{STEP_INPUTS[role]}"
+        name, n = first, 2
+        while os.path.exists(self._resolve(name)):
+            stem, ext = os.path.splitext(first)
+            name, n = f"{stem}_{n}{ext}", n + 1
+        return self._resolve(name), name
 
-    def _owns(self, raw: dict, step_id: str, role: str, path: str) -> bool:
-        """Whether ``path`` (the ``role`` file the step names) is the step's own to overwrite:
-        inside the workflow's folder, and named by no other step for any input."""
+    def _owns(self, raw: dict, step: dict, path: str) -> bool:
+        """Whether ``path`` (a file ``step``, one of ``raw``'s steps or parts, names) is its own
+        to overwrite: inside the workflow's folder, and named by no other step or part of a
+        shared fit for any input."""
         folder = os.path.dirname(os.path.abspath(self.path))
         if not working_dir.is_inside(folder, path):
             return False
         mine = os.path.normcase(os.path.realpath(path))
-        for other in raw.get("steps") or []:
-            if other.get("id") == step_id:
+        steps = raw.get("steps") or []
+        parts = [p for s in steps for p in s.get("parts") or [] if isinstance(p, dict)]
+        for other in steps + parts:
+            if other is step:
                 continue
             for key in STEP_INPUTS:
                 named = other.get(key)

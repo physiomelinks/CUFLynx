@@ -399,11 +399,22 @@ export async function phlynxBestFitAvailable(modelId, workingDir = '') {
   return data.available
 }
 
+// How an editor's Save asks the server to write the file: under `filename` in `workingDir`, or,
+// with `forStep` in a workflow step's tab, to the file the step names (the reply's `filename`).
+function saveParamsOf(save) {
+  if (!save?.filename) return {}
+  return {
+    filename: save.filename,
+    working_dir: save.workingDir || '',
+    ...(save.forStep ? { for_step: true } : {}),
+  }
+}
+
 export async function uploadObsData(modelId, obsData, save = null) {
   const { data } = await axios.post(
     url('/api/obs_data/upload'),
     { model_id: modelId, obs_data: obsData },
-    { params: save?.filename ? { filename: save.filename, working_dir: save.workingDir || '' } : {} },
+    { params: saveParamsOf(save) },
   )
   return data
 }
@@ -474,7 +485,7 @@ export async function uploadParamsForId(file, modelId, save = null) {
   form.append('file', file)
   if (modelId) form.append('model_id', modelId)
   const { data } = await axios.post(url('/api/params_for_id/upload'), form, {
-    params: save?.filename ? { filename: save.filename, working_dir: save.workingDir || '' } : {},
+    params: saveParamsOf(save),
   })
   return data
 }
@@ -1443,6 +1454,21 @@ export async function openWorkflowView(view, workingDir = '', { inputs = true, i
     ...(inputsFrom ? { inputs_from: inputsFrom } : {}),
     // a library module no step uses yet: its model alone, as a new step on it runs it (#649)
     ...(module ? { module } : {}),
+  })
+  return data
+}
+
+/**
+ * Where an editor's Save writes the open study's input.
+ *
+ * @param {string} modelId - The study's model.
+ * @param {string} role - 'obs_data' or 'params_for_id'.
+ * @returns {Promise<{step: string|null, path: string, mode: 'overwrite'|'new'|'version'}>} The
+ *   workflow step's file it writes; `step` null when the study is not a step's tab.
+ */
+export async function getStepInputSave(modelId, role) {
+  const { data } = await axios.get(url('/api/workflow/step_input/save'), {
+    params: { model_id: modelId, role },
   })
   return data
 }

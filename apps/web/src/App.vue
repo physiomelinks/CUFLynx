@@ -1544,11 +1544,16 @@ function onStepObsSaved({ stepId }) {
   setTimeout(() => onSelectWorkflowTab(stepId))
 }
 
-/** A file the user picked becomes a step's own obs_data or params_for_id. */
+/** A file the user picked becomes a step's own obs_data or params_for_id. The step's tab, when
+ * it is the open study, is opened again on it, so its editors and runs use the picked file. */
 async function onPickStepInput({ stepId, role, file }) {
   try {
     const text = await file.text()
-    await wf.saveStepInput(stepId, role, role === 'obs_data' ? JSON.parse(text) : text)
+    const saved = await wf.saveStepInput(stepId, role, role === 'obs_data' ? JSON.parse(text) : text)
+    const step = workflowFileSteps.value.find((s) => s.id === stepId)
+    if (step && (saved.open_in?.includes(model.modelId.value) || loadingStudy.value === stepId)) {
+      await loadWorkflowStep(step)
+    }
   } catch (e) {
     sim.setError(e instanceof SyntaxError ? `${file.name} is not JSON: ${e.message}` : errorMessage(e))
   }
