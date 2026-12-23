@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0 (unreleased)
+
+### Desktop app
+- The Windows app is built with a PyInstaller bootloader compiled in the release build, not the stock one antivirus signatures match. (#73)
+
 ## 0.8.0 (unreleased)
 
 Requires libcuflynx 0.9.2 (libCellML 0.7.2 or later).
