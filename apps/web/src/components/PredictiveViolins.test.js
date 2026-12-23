@@ -60,6 +60,21 @@ describe('PredictiveViolins', () => {
     expect(w.html()).not.toContain('NaN')
   })
 
+  it('adds the item measured where two conditions have the same name', () => {
+    const items = ['spike_frequency_of_soma_early', 'spike_frequency_of_soma_late', 'other']
+    const w = show({ outputs: [{ label: 'x', conditions: items.map((item, i) => (
+      condition({ item, condition: `Experiment ${i === 2 ? 1 : 0}` }))) }] })
+    const rows = w.findAll('[data-testid="violin-table"] tbody tr').map((r) => r.find('td').text())
+    expect(rows).toEqual([`Experiment 0: control: ${items[0]}`, `Experiment 0: control: ${items[1]}`,
+      'Experiment 1: control'])
+    const violins = w.findAll('[data-testid="violin"]')
+    expect(violins.map((v) => v.find('title').text().split('\n')[0])).toEqual(rows)
+    const axis = violins.map((v) => v.findAll('.violin-name').map((t) => t.text()))
+    expect(axis[0]).toHaveLength(3)
+    expect(axis[0][2]).not.toBe(axis[1][2])
+    expect(axis[2]).toEqual(['Experiment 1', 'control'])
+  })
+
   it('keeps sub-experiments apart in the axis names', () => {
     const w = show({ outputs: [{ label: 'x', conditions: [condition({ condition: 'Experiment 0, sub-experiment 1' })] }] })
     expect(w.findAll('.violin-name').map((t) => t.text())).toEqual(['Experiment 0', 'sub-experiment 1', 'control'])

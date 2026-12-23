@@ -1708,8 +1708,9 @@ def predictive_outputs(predictions, truth, std, labels: list, described=((), ())
     """The posterior predictive draws per model output, for violin plots in the data's units.
 
     An output is one operation on one variable (``described``, :func:`_predictive_items`);
-    each experiment, or sub-experiment, it was measured in is one of its conditions. Without
-    ``described`` every observable is an output of its own. ``[{label, conditions: [{item,
+    each experiment, or sub-experiment, it was measured in is one of its conditions. An
+    observable without a variable (computed from other items), and every observable without
+    ``described``, is an output of its own. ``[{label, conditions: [{item,
     condition, name, measured, std, n, min, q25, median, q75, max, density}]}]``, where
     ``density`` is ``{y, width}``, a Gaussian kernel density over the range of the draws with
     its widest point 1, or None when the draws are all one value. ``n`` counts the draws that
@@ -1727,7 +1728,7 @@ def predictive_outputs(predictions, truth, std, labels: list, described=((), ())
         if not draws.size or not np.isfinite(truth[i]):
             continue
         item = items[i] if items else {}
-        key = (item["variable"], item.get("operation") or "") if items else (label,)
+        key = (item["variable"], item.get("operation") or "") if item.get("variable") else (i,)
         low, q25, median, q75, high = np.percentile(draws, [0, 25, 50, 75, 100]).tolist()
         groups.setdefault(key, []).append((item, {
             "item": label, "measured": float(truth[i]),

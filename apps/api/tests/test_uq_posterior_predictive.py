@@ -224,6 +224,18 @@ def test_sub_experiments_are_named_when_an_experiment_has_more_than_one(job):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("variable", [None, ""])
+def test_items_computed_from_other_items_are_outputs_of_their_own(job, variable):
+    manager, _, tmp_path = job
+    write_predictive(tmp_path)
+    write_items(tmp_path, [(0, 0, variable, "subtraction"), (0, 0, "m/x", "max"),
+                           (1, 0, variable, "subtraction"), (1, 0, "m/x", "max")])
+    outputs = manager.posterior_predictive("job-1")["outputs"]
+    assert [(o["label"], len(o["conditions"])) for o in outputs] == [
+        ("obs0", 1), ("max m/x", 2), ("obs2", 1)]
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("items", [None, [(0, 0, "m/x", "max")]])
 def test_without_a_matching_description_each_observable_is_an_output(job, items):
     manager, _, tmp_path = job

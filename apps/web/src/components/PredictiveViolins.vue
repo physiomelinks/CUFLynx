@@ -32,8 +32,19 @@ const unit = computed(() => {
   return found.size === 1 ? [...found][0] : ''
 })
 
-const short = (text) => (text.length > LABEL_CHARS ? `${text.slice(0, LABEL_CHARS - 1)}…` : text)
+// The start and the end are kept: names of one family often differ only at the end.
+const short = (text) => (text.length > LABEL_CHARS ? `${text.slice(0, 9)}…${text.slice(-10)}` : text)
 const num = (v) => fmtSigFigs(v, 4)
+
+// What each condition is called, in parts: the item measured is one of them only where the
+// others are the same for two conditions.
+const names = computed(() => {
+  const parts = output.value.conditions.map((c) => [c.condition, c.name].filter(Boolean))
+  const all = parts.map((p) => p.join(': '))
+  return parts.map((p, i) => (
+    !p.length || all.filter((n) => n === all[i]).length > 1
+      ? [...p, output.value.conditions[i].item] : p))
+})
 
 const chart = computed(() => {
   const conditions = output.value.conditions
@@ -47,15 +58,16 @@ const chart = computed(() => {
   hi += pad
   const y = (v) => TOP + ((hi - v) / (hi - lo)) * HEIGHT
   const ticks = niceTicks(lo, hi, 5)
+  const lines = names.value.map((p, i) => p.flatMap(
+    (n, k) => (k || !conditions[i].condition ? n : n.split(', '))).map(short))
   return {
     width: LEFT + conditions.length * SLOT + 8,
-    height: TOP + HEIGHT + 55,
+    height: TOP + HEIGHT + 10 + 15 * Math.max(3, ...lines.map((l) => l.length)),
     ticks: ticks.map((v) => ({ y: y(v), text: fmtAxisTick(v, ticks) })),
     columns: conditions.map((c, i) => {
       const x = LEFT + (i + 0.5) * SLOT
       const side = (sign) => c.density.y.map(
         (v, k) => `${(x + sign * HALF * c.density.width[k]).toFixed(1)},${y(v).toFixed(1)}`)
-      const names = [c.condition, c.name].filter(Boolean)
       return {
         x,
         violin: c.density ? `M${[...side(-1), ...side(1).reverse()].join('L')}Z` : null,
@@ -65,9 +77,9 @@ const chart = computed(() => {
         median: y(c.median),
         measured: y(c.measured),
         sd: c.std ? [y(c.measured + c.std), y(c.measured - c.std)] : null,
-        names: names.flatMap((n, k) => (k ? n : n.split(', '))).map(short),
+        names: lines[i],
         title: [
-          names.join(': ') || c.item,
+          names.value[i].join(': '),
           `Model: median ${num(c.median)}, quartiles ${num(c.q25)} to ${num(c.q75)}, `
             + `range ${num(c.min)} to ${num(c.max)} (${c.n} draws)`,
           `Measured: ${num(c.measured)}${c.std ? ` ± ${num(c.std)}` : ''}`,
@@ -122,6 +134,7 @@ const chart = computed(() => {
     </div>
     <details class="violin-values">
       <summary>Values</summary>
+      <div class="violin-scroll">
       <table data-testid="violin-table">
         <thead>
           <tr><th>Condition</th><th>Model median</th><th>Quartiles</th><th>Range</th>
@@ -129,7 +142,7 @@ const chart = computed(() => {
         </thead>
         <tbody>
           <tr v-for="(c, i) in output.conditions" :key="i">
-            <td>{{ [c.condition, c.name].filter(Boolean).join(': ') || c.item }}</td>
+            <td>{{ names[i].join(': ') }}</td>
             <td>{{ num(c.median) }}</td>
             <td>{{ num(c.q25) }} to {{ num(c.q75) }}</td>
             <td>{{ num(c.min) }} to {{ num(c.max) }}</td>
@@ -138,6 +151,7 @@ const chart = computed(() => {
           </tr>
         </tbody>
       </table>
+      </div>
     </details>
   </div>
 </template>
