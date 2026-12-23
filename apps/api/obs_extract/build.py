@@ -801,12 +801,12 @@ def _own_value(name: str, variables: dict | None, outcome: Outcome) -> float:
     variables = variables or {}
     values = variables.get("initial_values") or {}
     value = values.get(name, values.get((variables.get("aliases") or {}).get(name)))
-    if value is not None:
-        return float(value)
-    outcome.warnings.append(
-        f"{name}: the model's own value is not known, so 1.0 is used where the "
-        f"recordings do not set it.")
-    return 1.0
+    if value is None:
+        value = 1.0
+        outcome.warnings.append(
+            f"{name}: the model's own value is not known, so 1.0 is used where the "
+            f"recordings do not set it.")
+    return float(value)
 
 
 def _finalise_params_to_change(doc: dict, outcome: Outcome,
@@ -828,6 +828,9 @@ def _finalise_params_to_change(doc: dict, outcome: Outcome,
         neutral = 0.0
         if any(row is None or None in row for row in given) and not _is_command_row(by_exp):
             neutral = _own_value(key, variables, outcome)
+            outcome.warnings.append(
+                f"{key} is fixed at {neutral:g} where the recordings do not set it, "
+                f"so calibrating it has no effect there.")
         for exp in range(n_exp):
             n_sub = len(info["sim_times"][exp])
             row = given[exp]

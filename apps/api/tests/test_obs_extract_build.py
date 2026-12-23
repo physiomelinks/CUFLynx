@@ -201,9 +201,13 @@ def test_recordings_that_do_not_set_a_parameter_keep_the_models_value():
     doc = {"protocol_info": {"sim_times": [[1, 1], [1, 1]],
                              "params_to_change": {"soma/g": {0: [0.3, 0.3]},
                                                   "soma/I_in": {0: [0.0, "trace"]}}}}
-    _finalise_params_to_change(doc, Outcome(), {"initial_values": {"soma/g": 0.02}})
+    outcome = Outcome()
+    _finalise_params_to_change(doc, outcome, {"initial_values": {"soma/g": 0.02}})
     assert doc["protocol_info"]["params_to_change"] == {
         "soma/g": [[0.3, 0.3], [0.02, 0.02]], "soma/I_in": [[0.0, "trace"], [0.0, 0.0]]}
+    assert outcome.warnings == [
+        "soma/g is fixed at 0.02 where the recordings do not set it, "
+        "so calibrating it has no effect there."]
 
 
 def test_a_recording_made_in_a_drug_holds_the_parameter_there_throughout(tmp_path):
@@ -212,12 +216,14 @@ def test_a_recording_made_in_a_drug_holds_the_parameter_there_throughout(tmp_pat
     ``auto`` leaves the model's own value in place; a recording made in a drug
     needs the drug's value before the step as well as during it, since the cell
     was in the drug the whole time. Other groups keep the model's value, so
-    baseline and drug recordings calibrate together.
+    baseline and drug recordings calibrate the other parameters together; this
+    one is fixed in both.
     """
     cfg = _config(_corpus(tmp_path), modulated_parameter="soma/alpha",
                   param_pre_value=0.3, param_stim_value=0.3)
-    doc, _ = _build(cfg)
+    doc, outcome = _build(cfg)
     assert doc["protocol_info"]["params_to_change"]["soma/alpha"][0] == [0.3, 0.3]
+    assert not any("is fixed at" in w for w in outcome.warnings)
 
 
 def test_params_to_change_is_dense_and_rectangular(tmp_path):
