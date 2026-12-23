@@ -410,20 +410,21 @@ function applyLoadedOutputs(found) {
     calib.applyProgress(found.progress)
   }
 
+  // A posterior and its predictive check arrive together: a step with no posterior of its
+  // own leaves both as they are.
   if (found.uq?.params?.length) {
     uq.params.value = found.uq.params
     uq.method.value = found.uq.method ?? 'mcmc'
+    // null is "not scored", which the panel says out loud.
+    uq.coverage.value = found.uq.coverage ?? null
+    // The predictive band the run saved (a reopened direct run's, or a study workflow uq
+    // step's), or null when it saved none.
+    uq.posteriorPredictive.value = found.uq.posterior_predictive ?? null
   }
   // The chain behind those distributions -- the trace, cumulative-mean and
   // autocorrelation views. Same rule the live poll uses: a payload with no steps
   // in it is not a chain, and must not replace one already on screen.
   if (found.uq?.progress?.steps) uq.progress.value = found.uq.progress
-  // null is "not scored", which the panel says out loud -- so it is assigned
-  // either way rather than only when present.
-  uq.coverage.value = found.uq?.coverage ?? null
-  // The predictive band the run saved (a reopened direct run's, or a study workflow uq
-  // step's), or null when it saved none.
-  uq.posteriorPredictive.value = found.uq?.posterior_predictive ?? null
 
   // A profile-likelihood run's profiles (a workflow identifiability step's), shown as a
   // finished identifiability run's are; never over a run in progress.
@@ -1377,7 +1378,7 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       /* the step's results are a bonus; the model is what the tab is for */
     }
   }
-  // A sensitivity, emulation or identifiability step's own results (read with the tab).
+  // A sensitivity, emulation, identifiability or uq step's own results (read with the tab).
   const stepOutputs = opened.workflow_view?.step_outputs
   if (stepOutputs) applyLoadedOutputs(stepOutputs)
   return true
