@@ -70,11 +70,11 @@ def installed_dir() -> Path:
 
 
 def fetch_source(version: str, into: Path) -> Path:
-    subprocess.run([sys.executable, "-m", "pip", "download", "--no-binary", ":all:", "--no-deps",
+    subprocess.run([sys.executable, "-m", "pip", "download", "--no-binary", "pyinstaller", "--no-deps",
                     f"pyinstaller=={version}", "-d", str(into)], check=True)
     archive, = into.glob("*.tar.gz")
     with tarfile.open(archive) as tar:
-        tar.extractall(into, filter="data")
+        tar.extractall(into)
     return into / archive.name[:-len(".tar.gz")]
 
 
@@ -87,7 +87,7 @@ def build() -> None:
         for exe in built.glob("*.exe"):
             exe.unlink()
         print(f"Compiling the PyInstaller {version} bootloader", flush=True)
-        subprocess.run([sys.executable, "./waf", "distclean", "all", "--target-arch=64bit"],
+        subprocess.run([sys.executable, "./waf", "all", "--target-arch=64bit"],
                        cwd=source / "bootloader", check=True)
         compiled = code_hashes(built)
         if same := still_stock(compiled, stock):
