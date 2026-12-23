@@ -3539,7 +3539,8 @@ watch(
   () => calib.state.value,
   (state) => {
     if (state === 'done' && calib.bestParams.value) {
-      applyBestParams(sliders, paramsForId.paramSpecs.value, calib.bestParams.value)
+      applyBestParams(
+    sliders, paramsForId.paramSpecs.value, calib.bestParams.value, calib.bestModifiers.value)
       runSimulation()
     }
   },
@@ -3638,7 +3639,8 @@ function onResetInit() {
 // Reset all parameter values to the latest calibration best-fit.
 function onResetBest() {
   if (!calib.bestParams.value) return
-  applyBestParams(sliders, paramsForId.paramSpecs.value, calib.bestParams.value)
+  applyBestParams(
+    sliders, paramsForId.paramSpecs.value, calib.bestParams.value, calib.bestModifiers.value)
   runSimulation()
 }
 
@@ -4454,8 +4456,8 @@ watch(() => obs.obsData.value, scheduleRun)
           <ControlPanel
             :sliders="sliders.sliders"
             :holding="!!loadingStudy"
-            :has-best-fit="hasBestFit"
-            :has-uq-median="hasUqMedian"
+            :has-best-fit="hasBestFit && !loadingStudy"
+            :has-uq-median="hasUqMedian && !loadingStudy"
             @update="onSliderUpdate"
             @remove="({ qname }) => sliders.removeSlider(qname)"
             @reset-init="onResetInit"
