@@ -325,6 +325,9 @@ class ParamEntry:
     # inputs exist is the modifier function's business, and re-deriving it here
     # is how the two drift apart. None/absent for entries that need none.
     inputs: dict | None = None
+    # Whether a modifier's baselines are a finished run's rather than the model's own
+    # values (:func:`_run_point`); a run then needs the model at those baselines.
+    from_run: bool = False
 
     def __post_init__(self) -> None:
         if not self.qnames:
@@ -361,10 +364,14 @@ def parse_params_for_id(
     initial_values: dict[str, float] | None = None,
     component_ids: dict[str, str | None] | None = None,
     funcs_dir: str | None = None,
+    modifier_runs: list[dict] | None = None,
 ) -> list[ParamEntry]:
     """Parse a params_for_id document into a list of slider entries.
 
     ``funcs_dir`` is the working dir holding the user's own modifier functions.
+    ``modifier_runs`` are the modifiers of finished calibrations
+    (:func:`load_outputs.modifier_runs`): one whose fitted values the model holds gives its
+    entry's slider its baselines and theta, so the theta is not applied to them again.
 
     Accepts the canonical JSON form (:mod:`params_json`) or a legacy CSV. **A CSV
     is converted to that JSON first**, so there is a single code path after the
@@ -385,7 +392,7 @@ def parse_params_for_id(
         # cannot import this one without a cycle, so it is translated here.
         raise ParamsForIdError(str(exc)) from exc
 
-    return _entries_from_doc(doc, initial_values, component_ids, funcs_dir)
+    return _entries_from_doc(doc, initial_values, component_ids, funcs_dir, modifier_runs)
 
 
 def drop_missing_targets(
@@ -511,6 +518,27 @@ def _modifier_affine(op: str, meta: dict, baselines: dict, inputs: dict | None,
     return {t: list(probe_affine(fn, b, resolved, op)) for t, b in baselines.items()}
 
 
+def _run_point(op: str, modifies: list[str], values: dict[str, float],
+               runs: list[dict] | None, affine_of) -> tuple[dict, dict, float] | None:
+    """``(baselines, affine, theta)`` of the first of ``runs`` whose fitted values the model
+    holds: this modifier's theta there, at that run's baselines, gives every target its value
+    in the model (``values``). None when no run does, or the model is at those baselines."""
+    for run in runs or []:
+        baselines = {t: run["baselines"].get(t) for t in modifies}
+        if run["operation"] != op or None in baselines.values() or \
+                len(values) < len(baselines) or baselines == values:
+            continue
+        try:
+            affine = affine_of(baselines)
+        except Exception:  # noqa: BLE001 - a user's function may raise anything
+            continue
+        theta = run["theta"]
+        if all(math.isclose(a * theta + b, values[t], rel_tol=1e-6)
+               for t, (a, b) in affine.items()):
+            return baselines, affine, theta
+    return None
+
+
 def _modifier_entry(
     idx: int,
     label: str,
@@ -528,6 +556,7 @@ def _modifier_entry(
     gen_index: dict,
     inputs: dict | None = None,
     funcs_dir: str | None = None,
+    modifier_runs: list[dict] | None = None,
 ) -> ParamEntry:
     """A modifier entry: the slider carries θ, targets get aᵢ·θ + bᵢ (θ·baselineᵢ for scale).
 
@@ -535,7 +564,9 @@ def _modifier_entry(
     live tier (CA resolves its own copy against the sim helper for analysis
     runs -- same source values, per the modifier design). ``initial_value`` is
     the θ at which the targets sit at their baselines (1.0 for scale): a fresh
-    modifier slider must start at the model as it is.
+    modifier slider must start at the model as it is. When the model holds the fitted
+    values of one of ``modifier_runs``, the baselines are that run's and ``initial_value``
+    its theta, which is the model as it is too.
     """
     op, meta = _modifier_operation_meta(operation, funcs_dir)
     if not meta:
@@ -582,13 +613,19 @@ def _modifier_entry(
             f"modifier cannot move a zero baseline."
         )
 
+    def affine_of(at: dict) -> dict:
+        return _modifier_affine(
+            op, meta, at, inputs,
+            lambda q: _resolve_initial_value(*q.rpartition("/")[::2], initial_values, gen_index),
+            funcs_dir)
+
+    fitted = _run_point(op, modifies, baselines, modifier_runs, affine_of)
     affine: dict = {}
-    if baselines:
+    if fitted:
+        baselines, affine, _ = fitted
+    elif baselines:
         try:
-            affine = _modifier_affine(
-                op, meta, baselines, inputs,
-                lambda q: _resolve_initial_value(*q.rpartition("/")[::2], initial_values, gen_index),
-                funcs_dir)
+            affine = affine_of(baselines)
         except Exception as exc:  # noqa: BLE001 - a user's function may raise anything
             warnings.append(f"modifier '{label}': its slider does not change the live "
                             f"simulation, because {op} could not be worked out ({exc}).")
@@ -604,7 +641,7 @@ def _modifier_entry(
         max=pmax,
         name_for_plotting=name_for_plotting,
         param_type=param_type,
-        initial_value=identity,
+        initial_value=fitted[2] if fitted else identity,
         comment=comment,
         prior=prior,
         unbounded=False,
@@ -617,6 +654,7 @@ def _modifier_entry(
         affine=affine,
         identity=identity,
         inputs=dict(inputs) if inputs else None,
+        from_run=fitted is not None,
     )
 
 
@@ -625,6 +663,7 @@ def _entries_from_doc(
     initial_values: dict[str, float] | None = None,
     component_ids: dict[str, str | None] | None = None,
     funcs_dir: str | None = None,
+    modifier_runs: list[dict] | None = None,
 ) -> list[ParamEntry]:
     """Slider entries from the canonical JSON form.
 
@@ -702,6 +741,7 @@ def _entries_from_doc(
                     name_for_plotting, param_type, comment, prior,
                     dict(prior_params), initial_values, gen_index,
                     inputs=item.get("inputs") or None, funcs_dir=funcs_dir,
+                    modifier_runs=modifier_runs,
                 )
             )
             continue

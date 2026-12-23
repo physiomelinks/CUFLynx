@@ -592,6 +592,42 @@ def latest_study_steps(output_dir: str) -> dict:
     return {panel: result for panel, (_, result) in latest.items()}
 
 
+def modifier_runs(run_dir: str | None, steps: set[str] | None = None) -> list[dict]:
+    """The modifiers of every finished calibration of the workflow run directory
+    ``run_dir`` (of those in ``steps``, when given), the latest first: ``{operation, baselines: {target: value}, theta}`` each,
+    theta applying to those baselines. A shared fit step's parts count as calibrations."""
+    if not run_dir or not os.path.isdir(run_dir):
+        return []
+    found = []
+    for entry in os.listdir(run_dir):
+        if steps is not None and entry not in steps:
+            continue
+        result = ca_run_history.step_result(os.path.join(run_dir, entry))
+        if not result or result.get("status") != "done":
+            continue
+        for part in [result, *(result.get("parts") or {}).values()]:
+            for mod in part.get("modifiers") or []:
+                found.append((str(result.get("finished") or ""), _modifier_run(
+                    mod.get("modifier"), mod["targets"], mod["baselines"], mod["theta"])))
+    return [run for _, run in sorted(found, key=lambda f: f[0], reverse=True)]
+
+
+def study_modifier_runs(output_dir: str | None) -> list[dict]:
+    """:func:`modifier_runs` of the working dir's study workflow, then of a calibration run
+    directly in ``output_dir``."""
+    if not output_dir or not os.path.isdir(output_dir):
+        return []
+    direct = [_modifier_run(m["operation"], m["targets"], m["baselines"], m["theta"])
+              for m in ca_run_history.modifiers(output_dir)
+              if m["baselines"] is not None and m["theta"] is not None]
+    return modifier_runs(_study_run_dir(output_dir)) + direct
+
+
+def _modifier_run(operation, targets, baselines, theta) -> dict:
+    return {"operation": operation or "scale", "theta": float(theta),
+            "baselines": {t: float(b) for t, b in zip(targets, baselines)}}
+
+
 def _study_step_uq(result: dict, missing: list) -> dict:
     """A workflow uq step's results in :func:`_uq`'s shape: its posterior, its posterior
     predictive check (coverage and band) and, for MCMC, its chain."""

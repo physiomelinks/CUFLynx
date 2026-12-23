@@ -194,6 +194,22 @@ def external_parameter_values(path: str) -> dict[str, float]:
         raise WorkflowError(f"cannot read the step's values {path}: {exc}") from exc
 
 
+def with_parameter_values(path: str, values: dict[str, float]) -> bytes:
+    """The external Python model's values file ``path`` with ``values``
+    (``{component/variable: value}``) in it, the file itself unchanged."""
+    read, leaves, separator = _ca_from_parameters_file(
+        "read_parameters_file", "leaves", "SEPARATOR")
+    try:
+        doc = read(path)
+        for place, leaf in leaves(doc):
+            name = separator.join(place)
+            if name in values:
+                leaf["value"] = values[name]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise WorkflowError(f"cannot read the step's values {path}: {exc}") from exc
+    return json.dumps(doc, indent=1).encode("utf-8")
+
+
 def set_parameter_values(path: str, values: dict[str, float]) -> list[str]:
     """Write ``values`` (``{qname: value}``, as the target's generated model names them:
     ``parameters/C_aortic_root``, ``parameters_global/R``) into the parameters file ``path``
