@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
 import SearchableSelect from './SearchableSelect.vue'
@@ -9,8 +9,8 @@ import SearchableSelect from './SearchableSelect.vue'
 
 const OPTIONS = ['aortic_root/v', 'aortic_root/u', 'heart/q_lv', 'pvn_module/u']
 
-const mountIt = (props = {}) =>
-  mount(SearchableSelect, { props: { options: OPTIONS, ...props } })
+const mountIt = (props = {}, options = {}) =>
+  mount(SearchableSelect, { props: { options: OPTIONS, ...props }, ...options })
 
 const open = async (w) => {
   await w.find('[data-testid="searchable-select"]').trigger('click')
@@ -127,6 +127,19 @@ describe('SearchableSelect', () => {
     await w.find('[data-testid="searchable-select-search"]').trigger('keydown', { key: 'Escape' })
     expect(w.emitted('update:modelValue')).toBeFalsy()
     expect(w.find('[data-testid="searchable-select"]').text()).toBe('heart/q_lv')
+  })
+
+  it('keeps Escape from the dialog around it while the list is open', async () => {
+    const w = await open(mountIt({ modelValue: 'heart/q_lv' }, { attachTo: document.body }))
+    const reached = vi.fn()
+    document.addEventListener('keydown', reached)
+    const search = w.find('[data-testid="searchable-select-search"]')
+    await search.trigger('keydown', { key: 'a' })
+    expect(reached).toHaveBeenCalledTimes(1)
+    await search.trigger('keydown', { key: 'Escape' })
+    expect(reached).toHaveBeenCalledTimes(1)
+    document.removeEventListener('keydown', reached)
+    w.unmount()
   })
 
   it('renders labels through labelFor, so a value can read differently', async () => {
