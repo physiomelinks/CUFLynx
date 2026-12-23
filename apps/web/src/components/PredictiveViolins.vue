@@ -156,7 +156,7 @@ const chart = computed(() => {
 .violin-hit { fill: transparent; }
 .violin-shape { fill: #2a78d6; fill-opacity: 0.28; stroke: #2a78d6; }
 .violin-line { stroke: #2a78d6; stroke-width: 1.5; }
-.violin-box { fill: #fff; stroke: #2a78d6; stroke-width: 1.5; }
+.violin-box { fill: var(--p-content-background, #fff); stroke: #2a78d6; stroke-width: 1.5; }
 .violin-median { stroke: #2a78d6; stroke-width: 3; }
 .violin-data line { stroke: currentColor; stroke-width: 2; }
 .violin-data circle { fill: currentColor; }
