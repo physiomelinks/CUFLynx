@@ -87,6 +87,7 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
 - Add from dataset reads recordings that are not patch clamp: CSV columns keep their header names and units, a group of **general channels** binds its command channel to a parameter and each measured channel to a variable, and a headerless file read by position says so and can be swapped. (#691)
 - In Add from dataset, Browse also opens a saved extraction config, the current command scale (default -0.001) is shown and can be changed, and one recording can have its own study role and sweeps, apart from its group's.
+- A sweep's time counts from the start of that sweep, whichever library reads the file, so a feature's range in seconds and a feature that is a time are right for every sweep of an .abf or .wcp recording.
 - A data modifier can read the recording's other channels, and validation recordings become held-out prediction items. (#380)
 - The Analysis tab validates the best fit against held-out data and shows the result. (#365)
 - Prediction items with an operation can be included as features in sensitivity analysis and emulator training. (#366)

@@ -175,7 +175,7 @@ def test_myokit_sweeps_count_their_time_from_their_own_start(tmp_path):
     """As neo's do: Myokit's times run on from one sweep to the next."""
     _skip_without_myokit()
     path = write_wcp(tmp_path / "a.1.Currentsteps.1.wcp", _sweeps(n_sweeps=3, n=64),
-                     record_times=[0.0, 1.4375, 2.84375])
+                     record_times=[0.25, 1.4375, 2.84375])
     rec = readers._read_wcp_myokit(path, {})
     for index in range(3):
         t, _signals = rec.sweep(index)
