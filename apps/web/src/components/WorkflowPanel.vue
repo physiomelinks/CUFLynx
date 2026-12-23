@@ -498,6 +498,7 @@ const progressText = computed(() => {
       v-if="differsLine"
       :key="offered.path"
       severity="warn"
+      closable
       data-testid="workflow-model-differs"
     >
       The imported study and its workflow have different models: {{ differsLine }}. Running
