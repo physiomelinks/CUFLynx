@@ -90,6 +90,22 @@ const baseName = (path) => path.split(/[\\/]/).pop()
 const heldLine = (held) =>
   held.map((h) => `${h.name} = ${h.value}${h.units ? ` ${h.units}` : ''} (${h.steps.join(', ')})`)
     .join('; ')
+// Each import has its own notice: closing one leaves the next to show, also at the same path.
+const importCount = ref(0)
+watch(() => props.offered, () => { importCount.value += 1 })
+// How the study's model differs from the one the archive's workflow runs.
+const differsLine = computed(() => {
+  const d = props.offered?.model_differs
+  if (!d) return ''
+  const shown = d.values.slice(0, 5).map((v) => {
+    const units = v.units && v.units !== 'dimensionless' ? ` ${v.units}` : ''
+    return `${v.name} is ${v.study}${units} in the study and ${v.other}${units} in the workflow`
+  })
+  const more = d.values.length - shown.length
+  if (more) shown.push(`${more} more value${more === 1 ? ' differs' : 's differ'}`)
+  if (d.equations || !shown.length) shown.push(d.equations ? 'the equations differ' : 'a value differs')
+  return shown.join('; ')
+})
 const updatedLine = computed(() => {
   const u = props.updated
   if (!u) return ''
@@ -481,6 +497,16 @@ const progressText = computed(() => {
         @change="onFile"
       />
     </div>
+    <Message
+      v-if="differsLine"
+      :key="importCount"
+      severity="warn"
+      closable
+      data-testid="workflow-model-differs"
+    >
+      The imported study and its workflow have different models: {{ differsLine }}. Running
+      the workflow uses its own model (<code>{{ offered.model_differs.file }}</code>), not the study's.
+    </Message>
     <Message
       v-if="showOffer"
       severity="info"

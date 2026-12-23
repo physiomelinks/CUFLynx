@@ -184,6 +184,31 @@ def test_an_origin_targeting_a_cellml_file_is_not_offered_for_updating(sent):
     assert wo.offer(str(archive), str(work)) is None
 
 
+def test_an_import_says_when_its_workflow_runs_another_model(client, tmp_path):
+    """T-1680: PhLynx returns the study's model edited and the workflow's target as sent; the
+    workflow then runs without the edit, so the import says how the two differ."""
+    pytest.importorskip("libcellml")
+    pack = {"calibration_workflow.json": json.dumps({
+        "workflow_name": "w", "target": {"cellml_model_path": "inputs/_target/lv.cellml"},
+        "steps": [{"id": "w"}]}).encode(),
+        "inputs/_target/lv.cellml": LV_MODEL_PATH.read_bytes()}
+
+    def offered(values):
+        blob, _ = omex_export.build_archive(
+            cellml_text=LV_MODEL_PATH.read_text(), values=values, workflow_files=pack,
+            study={"study_name": "w"})
+        r = client.post("/api/omex/upload", params={"working_dir": str(tmp_path / "work")},
+                        files={"file": ("w.omex", blob, "application/zip")})
+        assert r.status_code == 200, r.text
+        return r.json()["calibration_workflow"]
+
+    assert "model_differs" not in offered({})
+    differs = offered({"Lotka_Volterra_module/alpha": 9.0})["model_differs"]
+    assert (differs["file"], differs["equations"]) == ("lv.cellml", False)
+    assert [(v["name"], v["study"]) for v in differs["values"]] == \
+        [("Lotka_Volterra_module/alpha", 9.0)]
+
+
 def test_an_archive_returned_unchanged_is_offered_as_unchanged(tmp_path):
     """#665: an exported archive dropped back changes nothing, so it is not called changed."""
     work = tmp_path / "work"
