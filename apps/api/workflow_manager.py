@@ -194,6 +194,24 @@ def external_parameter_values(path: str) -> dict[str, float]:
         raise WorkflowError(f"cannot read the step's values {path}: {exc}") from exc
 
 
+def with_parameter_values(path: str, values: dict[str, float]) -> bytes:
+    """The external Python model's values file ``path`` with ``values``
+    (``{component/variable: value}``) in it, the file itself unchanged."""
+    read, leaves, separator, write = _ca_from_parameters_file(
+        "read_parameters_file", "leaves", "SEPARATOR", "write_parameters_file")
+    try:
+        doc = read(path)
+        for place, leaf in leaves(doc):
+            if separator.join(place) in values:
+                leaf["value"] = values[separator.join(place)]
+        with tempfile.TemporaryDirectory() as scratch:
+            out = os.path.join(scratch, os.path.basename(path))
+            write(out, doc)
+            return Path(out).read_bytes()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise WorkflowError(f"cannot set the baselines in the step's values {path}: {exc}") from exc
+
+
 def set_parameter_values(path: str, values: dict[str, float]) -> list[str]:
     """Write ``values`` (``{qname: value}``, as the target's generated model names them:
     ``parameters/C_aortic_root``, ``parameters_global/R``) into the parameters file ``path``

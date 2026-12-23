@@ -4968,6 +4968,10 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     for (let i = 0; i < 20 && !wrapper.vm.loadingStudy; i++) await nextTick()
     expect(wrapper.vm.loadingStudy).toBe('calib-1')
     await nextTick()
+    // the sliders are still the study left, so its best fit is not put on them meanwhile (#729)
+    wrapper.vm.calib.bestParams.value = { 'm/a': 1 }
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'ControlPanel' }).props('hasBestFit')).toBe(false)
     expect(wrapper.find('[data-testid="workflow-step-saved"]').text()).toContain('calib-1')
     expect(wrapper.find('[data-testid="workflow-step-simulate"]').attributes('disabled')).toBe('true')
     await flushPromises()
