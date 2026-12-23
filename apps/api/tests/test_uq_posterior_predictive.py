@@ -181,3 +181,71 @@ def test_coverage_travels_on_the_status_payload(job):
     status = manager.status("job-1")
     assert status["coverage"]["coverage"]["levels"]["0.8"][
         "data_interval_coverage"] == 0.79
+
+
+def write_items(directory, items, experiment_labels=()):
+    """The series file's description of the observables, as libcuflynx saves it."""
+    observables = [{"kind": "constant", "experiment": e, "subexperiment": sub, "variable": v,
+                    "operation": op} for e, sub, v, op in items]
+    observables.append({"kind": "series", "experiment": 0, "subexperiment": 0, "variable": "m/x"})
+    np.savez(os.path.join(str(directory), "posterior_predictive_series.npz"), __meta__=np.array(
+        json.dumps({"observables": observables, "experiment_labels": list(experiment_labels)})))
+
+
+@pytest.mark.unit
+def test_an_output_has_a_violin_per_condition_in_the_datas_units(job):
+    manager, _, tmp_path = job
+    preds, truth, std = write_predictive(tmp_path)
+    write_items(tmp_path, [(1, 0, "m/x", "max"), (0, 0, "m/x", "max"), (0, 0, "m/x", "min"),
+                           (0, 0, "m/y", "max")], ["control", None])
+    outputs = manager.posterior_predictive("job-1")["outputs"]
+
+    assert [o["label"] for o in outputs] == ["max m/x", "obs2", "obs3"]
+    first, second = outputs[0]["conditions"]
+    assert (first["condition"], first["name"], first["item"]) == ("Experiment 0", "control", "obs1")
+    assert (second["condition"], second["name"], second["item"]) == ("Experiment 1", "", "obs0")
+    assert (first["measured"], first["std"]) == (truth[1], std[1])
+    assert first["median"] == pytest.approx(np.median(preds[:, 1]))
+    assert first["q25"] == pytest.approx(np.percentile(preds[:, 1], 25))
+    y, width = first["density"]["y"], first["density"]["width"]
+    assert (y[0], y[-1]) == pytest.approx((preds[:, 1].min(), preds[:, 1].max()))
+    assert max(width) == 1 and len(y) == len(width)
+
+
+@pytest.mark.unit
+def test_sub_experiments_are_named_when_an_experiment_has_more_than_one(job):
+    manager, _, tmp_path = job
+    write_predictive(tmp_path)
+    write_items(tmp_path, [(0, 1, "m/x", "max"), (0, 0, "m/x", "max"), (1, 2, "m/x", "max"),
+                           (1, 0, "m/y", "max")])
+    outputs = manager.posterior_predictive("job-1")["outputs"]
+    assert [c["condition"] for c in outputs[0]["conditions"]] == [
+        "Experiment 0, sub-experiment 0", "Experiment 0, sub-experiment 1", "Experiment 1"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("items", [None, [(0, 0, "m/x", "max")]])
+def test_without_a_matching_description_each_observable_is_an_output(job, items):
+    manager, _, tmp_path = job
+    write_predictive(tmp_path)
+    if items:
+        write_items(tmp_path, items)
+    outputs = manager.posterior_predictive("job-1")["outputs"]
+    assert [o["label"] for o in outputs] == ["obs0", "obs1", "obs2", "obs3"]
+    assert [c["condition"] for o in outputs for c in o["conditions"]] == [""] * 4
+
+
+@pytest.mark.unit
+def test_failed_draws_are_not_counted_and_equal_draws_have_no_density(job):
+    manager, _, tmp_path = job
+    preds, truth, std = write_predictive(tmp_path)
+    preds[:5, 0] = np.nan
+    preds[:, 1] = np.nan
+    preds[:, 2] = 7.0
+    np.savez(os.path.join(str(tmp_path), "posterior_predictive.npz"), predictions=preds,
+             ground_truth=truth, std=std, labels=np.array(list("abcd"), dtype=object))
+    outputs = manager.posterior_predictive("job-1")["outputs"]
+    assert [o["label"] for o in outputs] == ["a", "c", "d"]
+    assert outputs[0]["conditions"][0]["n"] == 45
+    assert outputs[1]["conditions"][0]["density"] is None
+    json.dumps(outputs, allow_nan=False)

@@ -3139,6 +3139,9 @@ const errorScored = computed(() => {
   return items.map((item) => Number(item?.weight ?? 1) !== 0)
 })
 
+const observableUnits = computed(() => Object.fromEntries(
+  (obs.obsData.value?.data_items ?? []).map((item) => [item.data_item_name, item.unit])))
+
 // Live calibration settings, mirrored from the Calibration panel so the
 // sensitivity tab's "run calibration first" can reuse the same configuration.
 const calibSettings = ref({})
@@ -5058,6 +5061,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :uq-outside-bounds="uq.outsideBounds.value"
             :coverage="uq.coverage.value"
             :posterior-predictive="uq.posteriorPredictive.value"
+            :observable-units="observableUnits"
             :emulator-metadata="emu.metadata.value"
             :emulator-error-points="emu.errorPoints.value"
             :emulator-in-use="emu.useEmulator.value"

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0 (unreleased)
+
+### Uncertainty quantification
+- The posterior predictive is drawn as violin plots with box plots, one per condition, against the measured mean and SD, with a selector for the output. (#339)
+
 ## 0.8.0 (unreleased)
 
 Requires libcuflynx 0.9.2 (libCellML 0.7.2 or later).

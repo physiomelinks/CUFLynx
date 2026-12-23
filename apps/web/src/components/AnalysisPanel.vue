@@ -6,6 +6,7 @@ import { renderMath, renderLabel } from '../lib/math'
 import { fmtSci, fmtSigFigs } from '../lib/format'
 import { niceTicks, fmtTick } from '../lib/plot'
 import ScatterChart from './ScatterChart.vue'
+import PredictiveViolins from './PredictiveViolins.vue'
 import { emulatorPredictionFlags } from '../lib/obsDataJson'
 
 const props = defineProps({
@@ -65,6 +66,8 @@ const props = defineProps({
   // not the same as scoring badly, so the panel says so rather than showing 0.
   coverage: { type: Object, default: null },
   posteriorPredictive: { type: Object, default: null },
+  // {data_item_name: unit} of the obs_data, for the violin plots' axis.
+  observableUnits: { type: Object, default: () => ({}) },
   // Saved sensitivity runs for comparison: [{ id, label, at }]. The currently
   // shown run's matrix is in `indices`; this list lets the user switch between
   // saved runs (e.g. global Sobol vs local FD) without overwriting.
@@ -1614,6 +1617,14 @@ function sectionOpen(key) {
               </span>
             </div>
           </div>
+          <template v-if="posteriorPredictive.outputs?.length">
+            <h4>Predictions per output</h4>
+            <p class="empty-hint">
+              The model's value at each posterior draw, in the data's own units, for every
+              condition the output was measured in. Measurement noise is not added to the draws.
+            </p>
+            <PredictiveViolins :outputs="posteriorPredictive.outputs" :units="observableUnits" />
+          </template>
         </section>
 
         <p
