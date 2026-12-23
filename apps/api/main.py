@@ -102,6 +102,7 @@ import params_json
 import ca_run_history
 import load_outputs
 import study_manifest
+import step_variables
 import study_workflow
 from params_for_id import ParamsForIdError, drop_missing_targets, parse_params_for_id
 import saved_runs
@@ -7152,6 +7153,22 @@ def workflow_step_input(step_id: str, role: str) -> dict:
     (both null when it names none). A selection step's names the target's instances,
     where the tab's copy (``workflow_view.obs_data_path``) may name ``mod``."""
     return _workflow_http(workflow.step_input, step_id, role)
+
+
+@app.get("/api/workflow/step_variables")
+def workflow_step_variables(step_id: str) -> dict:
+    """The variables a step's obs_data can name (:func:`get_variables`' fields): its own
+    model's, or the target's for a step run on it, whichever tab is open. Builds the step's
+    model when no tab has yet."""
+    step = _workflow_http(workflow.step, step_id)
+    req = (WorkflowViewRequest(view="target", inputs_from=step_id) if step.get("on_target")
+           else WorkflowViewRequest(view=step_id))
+    view = _workflow_view(req)
+    variables = get_variables(view["model_id"])
+    place = view["workflow_view"]["place"]
+    if place and "select" in (step.get("model") or {}):
+        return step_variables.named_at(variables, place)
+    return variables
 
 
 @app.post("/api/workflow/step_input")

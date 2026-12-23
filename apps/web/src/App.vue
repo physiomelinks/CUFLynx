@@ -89,6 +89,7 @@ import {
   loadWorkingDir,
   openStudyFromOutputs,
   getWorkflowStepInput,
+  getWorkflowStepVariables,
   workflowReductionCandidates,
   adoptWorkflowReduction,
   workflowFigureFunctions,
@@ -1499,7 +1500,8 @@ function runOpenStep(settings, which) {
   onRunWorkflow({ ...which, numCores: settings?.num_cores || undefined }, settings)
 }
 
-// The protocol editor on a workflow step's own obs_data ({stepId, document, preselect}).
+// The protocol editor on a workflow step's own obs_data ({stepId, document, preselect,
+// variables}); it waits while its variables are null.
 const stepEditor = ref(null)
 
 /**
@@ -1509,11 +1511,23 @@ const stepEditor = ref(null)
 async function onEditStepInput({ stepId, preselect = [] }) {
   try {
     const { content } = await getWorkflowStepInput(stepId, 'obs_data')
-    stepEditor.value = { stepId, document: content ? JSON.parse(content) : null, preselect }
+    const editor = { stepId, document: content ? JSON.parse(content) : null, preselect, variables: null }
+    stepEditor.value = editor
     workflowOpen.value = true
+    loadStepVariables(editor)
   } catch (e) {
     sim.setError(errorMessage(e))
   }
+}
+
+/**
+ * Offer the step's own model's variables once they are known (its model may still have to
+ * be built). A step whose model cannot be built yet offers the names its document uses.
+ */
+async function loadStepVariables(editor) {
+  // the editor works without them
+  const variables = await getWorkflowStepVariables(editor.stepId).catch(() => ({}))
+  if (stepEditor.value?.stepId === editor.stepId) stepEditor.value = { ...stepEditor.value, variables }
 }
 
 /** Saving writes the step's obs_data and CA re-plans ... */
@@ -4696,7 +4710,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :document="stepEditor.document"
             :preselect="stepEditor.preselect"
             :save="saveStepObsData"
-            :model-variables="model.variables.value"
+            :model-variables="stepEditor.variables"
             :header="`obs_data of step ${stepEditor.stepId}`"
             hint="This step's own obs_data, naming the target's instances. Saving writes it and
               opens the step again; it and every step after it rerun."

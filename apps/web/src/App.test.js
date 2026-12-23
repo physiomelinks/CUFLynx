@@ -27,6 +27,7 @@ vi.mock('./lib/api', () => ({
   runWorkflow: vi.fn().mockResolvedValue({ job_id: 'w1' }),
   getWorkflowStatus: vi.fn().mockResolvedValue({ state: 'done', lines: [], next_offset: 0 }),
   cancelWorkflow: vi.fn().mockResolvedValue({ cancelled: true }),
+  getWorkflowStepVariables: vi.fn().mockResolvedValue({}),
   getWorkflowStepInput: vi.fn().mockResolvedValue({ path: null, content: null }),
   saveWorkflowStepInput: vi.fn().mockResolvedValue({ path: '/w/x.json', workflow: { loaded: true } }),
   unsetParameters: (e) => e?.response?.data?.detail?.unset_parameters ?? null,
@@ -110,6 +111,7 @@ import {
   followWorkingDir,
   getWorkflow,
   getWorkflowStepInput,
+  getWorkflowStepVariables,
   loadWorkflow,
   openWorkflowView,
   saveWorkflowStepInput,
@@ -4234,6 +4236,32 @@ describe('App.vue: calibrating PhLynx selections (PhLynx #492)', () => {
     panel.vm.$emit('pick-input', { stepId: 'right', role: 'obs_data', file: file('bad.json', '{nope') })
     await flushPromises()
     expect(saveWorkflowStepInput).not.toHaveBeenCalled()
+  })
+
+  it("offers a step's own variables in its obs_data editor, never the open tab's", async () => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    const panel = await openView(wrapper)
+    const editor = () => wrapper.findComponent({ name: 'EditObsDataDialog' })
+    const edit = async (stepId) => {
+      panel.vm.$emit('edit-input', { stepId, role: 'obs_data', preselect: [] })
+      await flushPromises()
+    }
+    let answer
+    getWorkflowStepVariables.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    await edit('left')
+    // open at once, waiting for the step's names
+    expect(editor().props('modelVariables')).toBeNull()
+    const own = { params: ['Frog/K'], odes: [], algebraic: ['Frog/S_eq'], all_names: [] }
+    answer(own)
+    await flushPromises()
+    expect(getWorkflowStepVariables).toHaveBeenLastCalledWith('left')
+    expect(editor().props('modelVariables')).toEqual(own)
+
+    // a step whose model cannot be built yet is still edited
+    getWorkflowStepVariables.mockRejectedValueOnce(new Error('422'))
+    await edit('right')
+    expect(editor().props('modelVariables')).toEqual({})
   })
 
   it("opens a step's protocol on its unset parameters, and the step again once saved", async () => {
