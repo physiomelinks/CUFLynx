@@ -172,6 +172,25 @@ describe('WorkflowPanel', () => {
     expect(panel.find('[data-testid="workflow-open-offered"]').exists()).toBe(true)
   })
 
+  it('says when the imported study and its workflow have different models, also once it is open', async () => {
+    const value = { name: 'parameters/R', study: 220, other: 110, units: 'Js_per_m6' }
+    const offered = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json',
+      model_differs: { file: 'heart.cellml', equations: false, values: [value] } }
+    const panel = mountPanel({ described, tabs, offered })
+    const text = () => panel.find('[data-testid="workflow-model-differs"]').text().replace(/\s+/g, ' ')
+    expect(text()).toContain('parameters/R is 220 Js_per_m6 in the study and 110 Js_per_m6 in the workflow.')
+    expect(text()).toContain('uses its own model (heart.cellml), not the study\'s')
+    await panel.setProps({ described: { ...described, path: offered.path } })
+    expect(panel.find('[data-testid="workflow-offered"]').exists()).toBe(false)
+    expect(text()).toContain('parameters/R')
+    // a long list is cut, and an edited equation is said
+    await panel.setProps({ offered: { ...offered, model_differs: {
+      file: 'heart.cellml', equations: true, values: Array(7).fill(value) } } })
+    expect(text()).toContain('2 more values differ; the equations differ.')
+    await panel.setProps({ offered: { ...offered, model_differs: undefined } })
+    expect(panel.find('[data-testid="workflow-model-differs"]').exists()).toBe(false)
+  })
+
   it('says what the update did, where the replaced files are, and what was changed here too', () => {
     const updated = { written: ['/w/a.json', '/w/b.json'], added: ['/w/k.cellml'],
       conflicts: ['/w/b.json'], backup: '/w/inputs/workflows/wf_before_update/x' }

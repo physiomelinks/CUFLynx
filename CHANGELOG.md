@@ -14,6 +14,7 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - libCellML 0.7.2 or later is required. (#387, #410)
 
 ### Calibration workflows and the Workflow view
+- An archive whose workflow runs a different model from its study says so when it is imported, naming the values that differ and whether the equations do. A study with a CellML target, edited in PhLynx 0.7.3 or earlier, comes back that way: its tab has the edit, its workflow does not.
 - A workflow's warnings are no longer shown on another workflow described at the same time.
 - The question about bringing the open workflow into a new working dir goes away when another workflow is opened, instead of blocking the page and acting on that one.
 - A new working dir asks before closing a workflow the user opened elsewhere (or with no working dir): **Bring it into <dir>** copies it, with the files beside it, into that working dir and reopens it there, so its runs go there; **Close it** closes it and opens the folder's own workflow, if any. Earlier results stay where they are. (#689)

@@ -331,6 +331,50 @@ def offer(archive_workflow: str, working_dir: str, fallback_libraries: list[str]
             "held": held}
 
 
+def model_differs(study_model: str, workflow_path: str, step: str = "",
+                  fallback_libraries: list[str] = ()) -> dict | None:
+    """How the study's model at ``study_model`` differs from the CellML model the workflow
+    beside it in an archive runs: ``{file, equations, values}`` (``model_difference``), or None
+    when they compute the same thing.
+
+    PhLynx can return a study with its model edited and its workflow's as sent, and the
+    workflow then runs without the edit. ``step`` is the step the study is of (the study's
+    name); its model is compared, else the target's. A value a step of the workflow gives is
+    not compared: a run replaces it. A model that is not a CellML file, or cannot be read, is
+    not compared (:func:`offer` reports a module array PhLynx changed)."""
+    from cellml_flatten import CellMLFlattenError, flatten_cellml  # noqa: PLC0415
+    from model_difference import Maths, difference  # noqa: PLC0415
+
+    path = Path(workflow_path)
+    try:
+        raw = _read_json(path)
+        if not isinstance(raw, dict):
+            return None
+        # a shared fit step's part is packed as "<step>__<part>"
+        own = next((s["model"] for s in raw.get("steps") or []
+                    if s.get("model") and s.get("id") in (step, step.split("__")[0])), None)
+        model = own or raw.get("target")
+        if not isinstance(model, dict) or not isinstance(model.get("cellml_model_path"), str):
+            return None
+        file = path.parent / model["cellml_model_path"]
+        values = {}
+        if isinstance(model.get("parameters"), str):
+            values = {name: float(value) for name, (value, _units, _reference) in
+                      parameter_values(str(path.parent / model["parameters"])).items()
+                      if _number(value) is not None}
+        study, runs = Maths(flatten_cellml(study_model)), Maths(flatten_cellml(str(file)), values)
+        if difference(study, runs) is None:
+            return None
+        try:
+            given = set(_steps_giving(path, list(fallback_libraries)))
+        except WorkflowOriginError:
+            given = set()   # opening the workflow says what is wrong with it
+        found = difference(study, runs, given)
+    except (WorkflowOriginError, CellMLFlattenError, OSError, ValueError, SyntaxError):
+        return None
+    return {"file": file.name, **found} if found else None
+
+
 def update(archive_workflow: str, *, working_dir: str,
            fallback_libraries: list[str] = ()) -> dict:
     """Bring the origin of the archive's workflow at ``archive_workflow`` up to date.
