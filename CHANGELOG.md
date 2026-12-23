@@ -2,10 +2,10 @@
 
 ## 0.8.0 (unreleased)
 
-Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
+Requires libcuflynx 0.9.2 (libCellML 0.7.2 or later).
 
 ### Breaking changes
-- libcuflynx 0.9.1 or later is required. Every calibrated model, and every model sent to PhLynx, is written by libcuflynx's writer; CUFLynx's own copy is gone. A circulatory_autogen folder chosen in Settings must be 0.9.1 or later too: before 0.9.0, some calibrated values are skipped or written to the wrong component, and 0.9.0 can stop a calibration on Windows with "Access is denied". (#307)
+- libcuflynx 0.9.2 or later is required. Every calibrated model, and every model sent to PhLynx, is written by libcuflynx's writer; CUFLynx's own copy is gone. A circulatory_autogen folder chosen in Settings must be 0.9.2 or later too: before 0.9.0, some calibrated values are skipped or written to the wrong component, and 0.9.0 can stop a calibration on Windows with "Access is denied"; 0.9.1 cannot simulate a study returned from PhLynx. (#307)
 - Only libcuflynx's current forms are read: `ParamID`/`MCMC`, `run_UQ` with `uq_options`, `do_uq`, and JSON `params_for_id`. The old names, the `mcmc_options` and `cellml_only` keys and the `bdf_tape`/`bdf_kernel` entries are gone. (#387)
 - An obs_data without `protocol_info`, or a bare list, is refused with libcuflynx's error; `cuflynx-upgrade obs-data` converts an old file. (#387)
 - An uploaded params_for_id CSV is converted to JSON on the way in. (#387)
@@ -26,6 +26,7 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - The Workflow tab opens, runs and steps through a calibration workflow, from submodules to the supermodule. (#369)
 - Every calibration, sensitivity analysis and UQ run is a step of one growing workflow per working dir, with CA's provenance diagram shown as the workflow grows. (#414)
 - The Workflow view is an editable diagram of the study workflow; a run from a panel changes its step, and New step or New workflow adds one. (#417)
+- A mouse click on the **Target** box opens the target with every calibrated value as the current study; the chart no longer takes the click to pan. (#732)
 - Clicking the dashed New step box on the workflow opens the choice of step, as the New step button does; with no model to choose, that choice says to open a workflow or import a model.
 - **Run only <step>**, and any run that changes an open step, keeps the step's settings its panel does not show (such as the optimiser's or a UQ step's `cost_type` and `seed`), and solves with the `dt` and solver options the step's tab is simulated with, not the app's.
 - Workflow steps and targets can be external Python models, with step results and provenance shown. (#413)
@@ -48,6 +49,7 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - A calibration step's Configure dialog (the parameters it calibrates), Choose parameters and a value-origin box (e.g. "Origin not recorded") have a **Search parameters…** box, as the params_for_id window has: it shows only the parameters whose names match, and a ticked one it hides stays ticked; **Tick every value** ticks only those shown.
 
 ### PhLynx exchange
+- A study returned from PhLynx simulates and calibrates in CUFLynx, with the values set there. (needs libcuflynx 0.9.2)
 - **Update it** on a study back from PhLynx writes only the parameter values changed in PhLynx into the workflow's parameters file. It wrote every value, those the workflow's steps set or calibrated too, so a step scaling the inherited value scaled it again on the next run (5 became 25). Values changed in the workflow since the send are kept. A value changed in PhLynx that a step sets or calibrates is not written: the panel names it and the step to change. (#708)
 - Send to PhLynx with "Last calibration best fit" sends a calibration workflow step's fit, in the same session or reopened; it found only a calibration run directly in the working dir. Modifiers of every type are sent as the values they give the model, and the choice is offered only when there is a fit.
 - Send to PhLynx carries the study's observations and protocol, edits included, replacing the archive's copy under its own name. (#371)
@@ -101,6 +103,9 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
+- A `modifies` parameter's best fit is applied once on an opened finished step or target: its slider opens at the fitted factor, about the baselines of the calibration, and sensitivity, calibration, UQ and identifiability runs use the same baselines. **Reset to best fit** and runs at the best fit scaled the fitted values a second time. This holds for a modifier whose inputs were fitted too; when the starting values cannot be worked out, the parameter has a warning. (#729)
+- **Reset to best fit** and **Reset to UQ median** wait until the study being opened has loaded. (#729)
+- A gradient calibration run outside the study's workflow starts at the point chosen in **Start from**. **Current parameter values** and **Previous best fit** were ignored there, and it started at the model's values. (#729)
 - A modifier that is not a scale (a remainder, or a modifier function of your own) gives the live simulation, the cost sensitivity and Send to PhLynx its own values; every modifier was treated as a scale. Its slider starts at the model's value, and a modifier function saved in the working dir is accepted in a params_for_id.
 - A function added by hand to a modifier file CUFLynx has already read is offered and accepted without a restart.
 - The Analysis tab's calibration best fit shows CA's best cost, not the last one in the cost history, which can be higher.

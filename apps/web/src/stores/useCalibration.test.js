@@ -64,6 +64,19 @@ describe('expandBestFitParams (#208)', () => {
 })
 
 describe('applyBestParams', () => {
+  // a modifier's best fit is its theta, which is no value of the parameters it modifies (#729)
+  it('gives a theta only to the modifier\'s own slider', () => {
+    const modifiers = [{ operation: 'scale', targets: ['v/a', 'v/b'], baselines: [5, 3], theta: 0.5 }]
+    const best = { 'v/a': 0.5, 'v/b': 0.5 }
+    const set = {}
+    const store = { sliders: { 'v/a': {}, 'v/b': {} }, setValue: (q, x) => { set[q] = x } }
+    const modifier = { primary: 'v/a', kind: 'modifier' }
+    applyBestParams(store, { 'v/a': modifier, 'v/b': modifier }, best, modifiers)
+    expect(set).toEqual({ 'v/a': 0.5 })
+    applyBestParams(store, {}, best, modifiers)
+    expect(set).toEqual({ 'v/a': 2.5, 'v/b': 1.5 })
+  })
+
   it('updates an existing slider', () => {
     const s = useSliders()
     s.addSlider('a/x', { min: 0, max: 10, value: 1 })

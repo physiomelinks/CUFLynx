@@ -72,8 +72,10 @@ export function mergedRows(currentParams = [], modelVariables = {}) {
       // entry names them (CA #383). Carried through the editor untouched so a
       // hand-written `remainder` entry survives a save (see paramsJson).
       inputs: p.inputs ? { ...p.inputs } : null,
-      // Per-target model default ({qname: baseline}) for the θ·baselineᵢ preview.
+      // Per-target baseline ({qname: baseline}) for the θ·baselineᵢ preview, and the θ that
+      // leaves every target at it. A fitted step's row starts at its fitted θ instead.
       baselines: p.baselines ? { ...p.baselines } : null,
+      identity: p.identity ?? null,
       min: p.min,
       max: p.max,
       name_for_plotting: p.name_for_plotting ?? p.qname,
@@ -267,6 +269,7 @@ export function createModifier(rows, selectedRows, opMeta = {}) {
     // naming them, so only a hand-written entry carries any (CA #383).
     inputs: null,
     baselines,
+    identity: opMeta.identity ?? null,
     min: opMeta.default_min ?? 0.5,
     max: opMeta.default_max ?? 2.0,
     name_for_plotting: name,

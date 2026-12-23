@@ -103,15 +103,12 @@ def _solver_info_from_config(config: dict, settings: dict) -> dict:
 def _apply_start_point(param_id, values: dict, source_label: str) -> None:
     """Override the gradient-descent start point with a ``{qname: value}`` map.
 
-    CA seeds ``ParamID.param_init`` (the sp_minimize x0) from the model's
-    built-in initial values; this replaces it with ``values`` so the descent starts
-    from a chosen point instead — the user's current slider values (issue #65) or the
-    previous completed calibration's best fit, so a stopped run can be continued
-    (issue #83). ``source_label`` names the chosen point for the log line. Parameter
-    order follows ``param_id_info``; a param absent from ``values`` keeps its
-    model-default init. ``param_init`` is a list with one entry per parameter
-    (``[value]`` or a bare value), matching ``get_init_param_vals`` — CA reads
-    ``vals[0]`` for the x0.
+    CA's run takes its start (the sp_minimize x0) from ``ParamID.initial_param_vals``, one value
+    per params_for_id entry; ``values`` replaces what it returns, so the descent starts from a
+    chosen point instead -- the user's current slider values (issue #65) or the previous
+    completed calibration's best fit, so a stopped run can be continued (issue #83).
+    ``source_label`` names the chosen point for the log line. A param absent from ``values``
+    keeps its model-default start.
 
     Best-effort: a start-point tweak must never abort the run, so any failure is
     logged and the model-default start is kept.
@@ -119,17 +116,19 @@ def _apply_start_point(param_id, values: dict, source_label: str) -> None:
     try:
         pid = param_id.param_id
         names = ca_obs.param_row_keys(pid.param_id_info)
-        current = list(pid.param_init) if pid.param_init is not None else [None] * len(names)
-        applied = 0
-        for i, name in enumerate(names):
-            val = values.get(name)
-            if val is not None:
-                current[i] = [float(val)]
-                applied += 1
-        pid.param_init = current
+        chosen = {i: float(values[n]) for i, n in enumerate(names) if values.get(n) is not None}
+        model_start = pid.initial_param_vals
+
+        def initial_param_vals():
+            start = model_start()
+            for i, value in chosen.items():
+                start[i] = value
+            return start
+
+        pid.initial_param_vals = initial_param_vals
         print(
             f"Starting gradient descent from {source_label} "
-            f"({applied}/{len(names)} params overridden)",
+            f"({len(chosen)}/{len(names)} params overridden)",
             flush=True,
         )
     except Exception as exc:  # noqa: BLE001 - never fail the run over a start-point tweak
@@ -259,7 +258,8 @@ def run(config: dict) -> dict:
     # model's built-in initial values. The user can instead start from a chosen point
     # (issues #65 / #83) via the ``start_from`` selector: ``current`` = the UI slider
     # values, ``best_fit`` = the previous completed calibration's best fit (so a
-    # stopped run can be continued). ``model`` (default) keeps CA's model-default x0.
+    # stopped run can be continued). ``model`` (default) keeps CA's model-default x0,
+    # or takes ``model_params`` when the run's model is not at the opened model's values.
     # The legacy ``start_from_current`` boolean maps to ``current``.
     start_from = settings.get("start_from")
     if not start_from:
@@ -268,6 +268,8 @@ def run(config: dict) -> dict:
         _apply_start_point(param_id, config["current_params"], "current parameter values")
     elif start_from == "best_fit" and config.get("best_fit_params"):
         _apply_start_point(param_id, config["best_fit_params"], "previous best fit")
+    elif start_from == "model" and config.get("model_params"):
+        _apply_start_point(param_id, config["model_params"], "the opened model's values")
 
     param_id.run()
 
