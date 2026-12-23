@@ -416,7 +416,8 @@ def is_empty(raw: dict) -> bool:
 
 
 def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
-                  new: bool = False, step: str | None = None, keep: bool = False):
+                  new: bool = False, step: str | None = None, keep: bool = False,
+                  elsewhere: bool = False):
     """``(builder, note)``: the workflow a run of ``target`` goes to, and a note for the run
     log when it is not the one asked for (None when it is).
 
@@ -425,14 +426,17 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
     model: a library module's or a module array's step has no CellML of the study's), or
     ``keep`` (the run makes a step of it on a model of its own: a library module's new step,
     #649), or is of this model; else the working dir's latest workflow of this model; else a
-    new one.
+    new one. ``elsewhere``: ``path`` is the open workflow, in no working dir, and has ``step``.
+
+    Raises:
+        StudyWorkflowError: the run changes ``step`` and no workflow here is of this model.
     """
     (Builder,) = _ca("WorkflowBuilder")
     if new:
         return new_workflow(working_dir, target), None
     files = [w["path"] for w in list_workflows(working_dir)]
     asked = os.path.abspath(path) if path else None
-    if step and asked in files:
+    if step and (elsewhere or asked in files):
         builder = Builder.load(asked)
         if any(s["id"] == step for s in file_steps(builder)):
             return builder, None
@@ -452,6 +456,8 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
                 note = (f"the open workflow {asked} is not of this model, so this run is a "
                         f"step of {candidate}, which is")
             return builder, note
+    if step:
+        raise StudyWorkflowError(f"no workflow of this study has a step {step!r} to change")
     builder = new_workflow(working_dir, target)
     note = None
     if asked:

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A workflow step opened as the study uses the step's own obs_data and params_for_id: saving either in its editor changes the step's file (or gives the step one of its own when other steps read it), and no copy of them, nor of the model generated for the step, is added to `inputs/`. (#695)
+- **Run only** a step, and Configure, work on a workflow opened from outside the working dir: the settings go into that workflow's own file and it keeps its run directory and module libraries. A refused change no longer leaves an empty `workflow/study-N` folder. (#728)
 
 ## 0.8.0 (unreleased)
 

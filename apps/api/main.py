@@ -4938,6 +4938,20 @@ def _study_entries(record: "_ModelRecord") -> list:
         return []
 
 
+def _opened_from_elsewhere(path: str | None) -> bool:
+    """Whether ``path`` is the open workflow and not one of a working dir's study workflows
+    (such as a workflow of module-library models)."""
+    return bool(path and workflow.loaded and os.path.abspath(path) == workflow.path
+                and not study_workflow.working_dir_of(workflow.path))
+
+
+def _keep_opened_run(plan) -> None:
+    """A run into a workflow opened from elsewhere goes to that workflow's own run directory,
+    with its module libraries."""
+    plan.external_run_dir = workflow.output_dir or None
+    plan.module_library_dirs = list(workflow.module_library_dirs or _module_library_dirs)
+
+
 def _external_draft_plan(configured: str, config: dict):
     """``(plan, notes)`` for a run that makes a model box of the open workflow when that
     workflow is not one of the working dir's study workflows (one opened from elsewhere, such
@@ -4952,10 +4966,8 @@ def _external_draft_plan(configured: str, config: dict):
 
     wanted = config.get("workflow_target") or {}
     path = wanted.get("workflow")
-    if wanted.get("mode") != "new_step" or not wanted.get("draft") or not path:
-        return None
-    if not workflow.loaded or os.path.abspath(path) != workflow.path \
-            or study_workflow.working_dir_of(workflow.path):
+    if wanted.get("mode") != "new_step" or not wanted.get("draft") \
+            or not _opened_from_elsewhere(path):
         return None
     draft = next((d for d in workflow_layout.read(path)["drafts"]
                   if d.get("id") == wanted["draft"]), None)
@@ -4971,8 +4983,7 @@ def _external_draft_plan(configured: str, config: dict):
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=422, detail=f"the workflow: {exc}") from exc
     plan = study_workflow.Plan(builder, configured)
-    plan.external_run_dir = workflow.output_dir or None
-    plan.module_library_dirs = list(workflow.module_library_dirs or _module_library_dirs)
+    _keep_opened_run(plan)
     plan.draft = draft["id"]
     # every step this run writes is on the box's model, not the study's: its paths resolved
     # against the workflow's folder, and none at all when it is the target (a step with no
@@ -5077,10 +5088,11 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
         open_path = wanted.get("workflow") or (
             workflow.path if study_workflow.working_dir_of(workflow.path) else None)
         editing = wanted.get("step") if wanted.get("mode") == "edit" else None
+        elsewhere = editing and _opened_from_elsewhere(open_path)
         module = _library_draft_model(open_path, wanted)
         builder, note = study_workflow.open_workflow(
             configured, target, path=open_path, new=wanted.get("mode") == "new_workflow",
-            step=editing, keep=module is not None)
+            step=editing, keep=module is not None, elsewhere=elsewhere)
         if module is not None:
             # the step is on the box's library module, not the study (its model, generated),
             # and names its constants as CA's step on the module does
@@ -5118,6 +5130,8 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
             f"steps that take from it (choose a new step in the Workflow view to add one "
             f"instead)."))
     plan = study_workflow.Plan(builder, configured, edit=edit)
+    if elsewhere:
+        _keep_opened_run(plan)
     plan.configure_only = _configuring(config)
     if edit and wanted.get("mode") == "edit":
         plan.keep_settings = True
@@ -5324,7 +5338,7 @@ def _study_show(plan) -> None:
     if not workflow.busy and (not workflow.loaded or workflow.path == plan.path
                               or study_workflow.working_dir_of(workflow.path)):
         try:
-            workflow.load(plan.path, plan.run_dir, [])
+            workflow.load(plan.path, plan.run_dir, list(plan.module_library_dirs))
         except (workflow_manager.WorkflowError, workflow_manager.WorkflowUnavailable,
                 RuntimeError):
             pass

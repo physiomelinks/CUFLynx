@@ -445,6 +445,60 @@ def test_a_model_box_on_a_workflow_from_elsewhere_is_made_there_by_a_panel_run(
     assert list(_steps(work)) == ["calibration-1"]
 
 
+def test_a_step_of_a_workflow_from_elsewhere_is_changed_in_its_own_file(
+        client, fake_runs, tmp_path):
+    """Run only a step of a workflow opened from elsewhere (#728): the panel's settings go
+    into that workflow's file, its run directory and module libraries stay, and the working
+    dir gains no workflow."""
+    from main import workflow
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    ext = _external_copy(work)
+    run_dir, empty, library = tmp_path / "ext_run", tmp_path / "empty", tmp_path / "library"
+    library.mkdir()
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(run_dir)})
+    assert r.status_code == 200, r.text
+    workflow.module_library_dirs = [str(library)]
+    opened_run_dir = workflow.output_dir
+    before = json.loads(ext.read_text())["steps"][-1]
+    target = {"mode": "edit", "step": "calibration-1", "workflow": str(ext)}
+
+    r = client.post("/api/calibration/run", json={"model_id": model_id, "settings": {
+        "config_outputs_dir": str(empty), "num_calls_to_function": 77,
+        "workflow_target": {**target, "configure_only": True}}})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"configured": ["calibration-1"]}
+    (step,) = json.loads(ext.read_text())["steps"]
+    assert step["settings"]["optimiser_options"]["num_calls_to_function"] == 77
+    assert step.get("model") == before.get("model")
+    assert (workflow.path, workflow.output_dir, workflow.module_library_dirs) == (
+        str(ext), opened_run_dir, [str(library)])
+    assert not list(empty.glob("workflow/*"))
+
+    status = _calibrate(client, model_id, empty, workflow_target=target)
+    assert status["state"] == "done", status["lines"]
+    config = fake_runs()[-1]
+    assert config["workflow"] == str(ext) and config["run_steps"] == ["calibration-1"]
+    assert config["workflow_output_dir"] == opened_run_dir
+    assert config["module_library_dirs"] == [str(library)]
+    assert not list(empty.glob("workflow/*"))
+    assert list(_steps(work)) == ["calibration-1"]
+
+
+def test_changing_a_step_no_workflow_has_leaves_no_new_workflow(client, fake_runs, tmp_path):
+    """A refused change of a step makes no workflow folder (#728)."""
+    empty = tmp_path / "empty"
+    r = client.post("/api/calibration/run", json={"model_id": _setup(client), "settings": {
+        "config_outputs_dir": str(empty),
+        "workflow_target": {"mode": "edit", "step": "gone", "workflow": str(tmp_path / "x.json")}}})
+    assert r.status_code == 422
+    assert "gone" in r.json()["detail"]
+    assert not list(empty.glob("workflow/*"))
+
+
 def test_an_action_box_sets_values_by_hand(client, fake_runs, tmp_path):
     work = tmp_path / "w"
     model_id = _setup(client)
