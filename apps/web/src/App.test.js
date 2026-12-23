@@ -4250,8 +4250,8 @@ describe('App.vue: calibrating PhLynx selections (PhLynx #492)', () => {
     let answer
     getWorkflowStepVariables.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
     await edit('left')
-    // open at once, with no model's names until the step's are known
-    expect(editor().props('modelVariables')).toEqual({})
+    // open at once, waiting for the step's names
+    expect(editor().props('modelVariables')).toBeNull()
     const own = { params: ['Frog/K'], odes: [], algebraic: ['Frog/S_eq'], all_names: [] }
     answer(own)
     await flushPromises()
