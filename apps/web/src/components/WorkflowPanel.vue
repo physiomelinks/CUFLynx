@@ -90,6 +90,9 @@ const baseName = (path) => path.split(/[\\/]/).pop()
 const heldLine = (held) =>
   held.map((h) => `${h.name} = ${h.value}${h.units ? ` ${h.units}` : ''} (${h.steps.join(', ')})`)
     .join('; ')
+// Each import has its own notice: closing one leaves the next to show, also at the same path.
+const importCount = ref(0)
+watch(() => props.offered, () => { importCount.value += 1 })
 // How the study's model differs from the one the archive's workflow runs.
 const differsLine = computed(() => {
   const d = props.offered?.model_differs
@@ -496,7 +499,7 @@ const progressText = computed(() => {
     </div>
     <Message
       v-if="differsLine"
-      :key="offered.path"
+      :key="importCount"
       severity="warn"
       closable
       data-testid="workflow-model-differs"
