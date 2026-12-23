@@ -100,6 +100,8 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
+- A `modifies` parameter's best fit is applied once on an opened finished step or target: its slider opens at the fitted factor, about the baselines of the calibration, and sensitivity, calibration, UQ and identifiability runs use the same baselines. **Reset to best fit** and runs at the best fit scaled the fitted values a second time. (#729)
+- **Reset to best fit** and **Reset to UQ median** wait until the study being opened has loaded. (#729)
 - A modifier that is not a scale (a remainder, or a modifier function of your own) gives the live simulation, the cost sensitivity and Send to PhLynx its own values; every modifier was treated as a scale. Its slider starts at the model's value, and a modifier function saved in the working dir is accepted in a params_for_id.
 - A function added by hand to a modifier file CUFLynx has already read is offered and accepted without a restart.
 - The Analysis tab's calibration best fit shows CA's best cost, not the last one in the cost history, which can be higher.

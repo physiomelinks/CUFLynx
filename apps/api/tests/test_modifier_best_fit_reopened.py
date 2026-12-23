@@ -156,7 +156,7 @@ def test_a_runs_baselines_are_used_only_when_the_model_holds_its_fit(values, sta
 def test_an_external_models_run_gets_a_values_file_at_the_baselines(client, tmp_path):
     values = tmp_path / "values.json"
     leaf = {"units": "dimensionless", "data_reference": "", "origin": "calibrated"}
-    values.write_text(json.dumps({"Lotka_Volterra_module": {
+    values.write_text(json.dumps({"schema_version": 1, "Lotka_Volterra_module": {
         "alpha": {"value": 2.5, **leaf}, "gamma": {"value": 1.5, **leaf},
         "beta": {"value": 7.0, **leaf}}}))
     from workflow_manager import external_parameter_values, with_parameter_values
