@@ -475,7 +475,8 @@ def _sweep_source_sweep(src, index: int, names: list[str]):
     """One sweep out of a SweepSource, as ``(t, {name: values})``.
 
     ``channel(i)`` returns ``(times, sweeps)`` with one entry per sweep, so the
-    per-sweep slice happens here rather than in every caller.
+    per-sweep slice happens here rather than in every caller. Its times count from the
+    start of the recording; a sweep's count from its own start, as neo's do.
     """
     out: dict[str, np.ndarray] = {}
     times = None
@@ -488,7 +489,7 @@ def _sweep_source_sweep(src, index: int, names: list[str]):
                                dtype=float).ravel()
     if times is None:  # pragma: no cover - a file with no channels
         raise ObsExtractError("recording has no channels")
-    return times, out
+    return times - times[:1], out
 
 
 # ---------------------------------------------------------------------------
