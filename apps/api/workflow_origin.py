@@ -19,11 +19,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import tempfile
 import time
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 #: The send's record, kept beside the archive's workflow on import.
 RECORD_NAME = "workflow_origin.json"
@@ -331,6 +334,26 @@ def offer(archive_workflow: str, working_dir: str, fallback_libraries: list[str]
             "held": held}
 
 
+def _flat_text(path: Path) -> str:
+    """The model at ``path`` as flat CellML 2.0. One that is so already is read as it is:
+    libCellML takes minutes to flatten a model of a few MB."""
+    from cellml_flatten import flatten_cellml, has_imports  # noqa: PLC0415
+
+    blob = path.read_bytes()
+    if b"http://www.cellml.org/cellml/2.0#" in blob and not has_imports(blob):
+        return blob.decode("utf-8")
+    return flatten_cellml(str(path))
+
+
+def _scaled_from_target(steps: list[dict]) -> set[str]:
+    """``<instance>/<variable>`` of the target's own values that a set step multiplies."""
+    from study_workflow import INHERITED  # noqa: PLC0415
+
+    name_path = _parameters_file("name_path")
+    return {"/".join(name_path(entry["parameter"])) for step in steps
+            for entry in step.get("set") or [] if entry.get("of") == INHERITED}
+
+
 def model_differs(study_model: str, workflow_path: str, step: str = "",
                   fallback_libraries: list[str] = ()) -> dict | None:
     """How the study's model at ``study_model`` differs from the CellML model the workflow
@@ -340,9 +363,9 @@ def model_differs(study_model: str, workflow_path: str, step: str = "",
     PhLynx can return a study with its model edited and its workflow's as sent, and the
     workflow then runs without the edit. ``step`` is the step the study is of (the study's
     name); its model is compared, else the target's. A value a step of the workflow gives is
-    not compared: a run replaces it. A model that is not a CellML file, or cannot be read, is
-    not compared (:func:`offer` reports a module array PhLynx changed)."""
-    from cellml_flatten import CellMLFlattenError, flatten_cellml  # noqa: PLC0415
+    not compared, since a run replaces it, unless the step scales the target's own value. A
+    model that is not a CellML file, or cannot be read, is not compared (:func:`offer` reports
+    a module array PhLynx changed). No error here stops an import."""
     from model_difference import Maths, difference  # noqa: PLC0415
 
     path = Path(workflow_path)
@@ -362,15 +385,17 @@ def model_differs(study_model: str, workflow_path: str, step: str = "",
             values = {name: float(value) for name, (value, _units, _reference) in
                       parameter_values(str(path.parent / model["parameters"])).items()
                       if _number(value) is not None}
-        study, runs = Maths(flatten_cellml(study_model)), Maths(flatten_cellml(str(file)), values)
+        study, runs = Maths(_flat_text(Path(study_model))), Maths(_flat_text(file), values)
         if difference(study, runs) is None:
             return None
         try:
             given = set(_steps_giving(path, list(fallback_libraries)))
+            given -= _scaled_from_target(raw.get("steps") or [])
         except WorkflowOriginError:
             given = set()   # opening the workflow says what is wrong with it
         found = difference(study, runs, given)
-    except (WorkflowOriginError, CellMLFlattenError, OSError, ValueError, SyntaxError):
+    except Exception:  # noqa: BLE001 - the notice is optional, the import is not
+        log.warning("could not compare the study's model with its workflow's", exc_info=True)
         return None
     return {"file": file.name, **found} if found else None
 

@@ -127,6 +127,49 @@ def test_a_value_a_step_gives_is_not_reported(archive, plan):
     assert wo.model_differs(str(study), str(workflow)) is None
 
 
+def test_a_target_value_a_step_scales_is_reported(archive, plan):
+    """The run multiplies the target's own value, so an edit to it changes the run."""
+    study, workflow = archive
+    plan.append({"name": "parameters/k_decay", "set_by": ["scale"]})
+    raw = json.loads(workflow.read_text())
+    entry = {"parameter": "parameters/k_decay", "scale": 2, "of": "inherited", "reason": "r"}
+    raw["steps"] = [{"id": "scale", "kind": "set", "set": [entry]}]
+    workflow.write_text(json.dumps(raw))
+    assert wo.model_differs(str(study), str(workflow))["values"][0]["study"] == 4.0
+    raw["steps"][0]["set"] = [{"parameter": "parameters/k_decay", "value": 3, "reason": "r"}]
+    workflow.write_text(json.dumps(raw))
+    assert wo.model_differs(str(study), str(workflow)) is None
+
+
+def test_only_a_model_with_imports_is_flattened(archive, plan, monkeypatch):
+    """libCellML takes minutes to flatten a flat model of a few MB."""
+    study, workflow = archive
+    flattened = []
+    monkeypatch.setattr("cellml_flatten.flatten_cellml",
+                        lambda path: flattened.append(path) or _model(k="3"))
+    assert wo.model_differs(str(study), str(workflow))["values"][0]["other"] == 2.0
+    assert flattened == []
+    target = workflow.parent / "inputs" / "target.cellml"
+    target.write_text(f'{HEAD}<import xmlns:xlink="http://www.w3.org/1999/xlink" '
+                      'xlink:href="part.cellml"/></model>')
+    assert wo.model_differs(str(study), str(workflow))["values"][0]["other"] == 3.0
+    assert flattened == [str(target)]
+
+
+@pytest.mark.parametrize("steps, unit", [
+    (["fit"], 'exponent="-1"'),
+    ([{"id": "fit"}], 'exponent="-1" multiplier="0"'),
+    ([{"id": "fit"}], 'exponent="-1" prefix="400"'),
+])
+def test_an_odd_archive_gives_no_notice_and_no_error(archive, plan, steps, unit):
+    study, workflow = archive
+    raw = json.loads(workflow.read_text())
+    workflow.write_text(json.dumps({**raw, "steps": steps}))
+    target = workflow.parent / "inputs" / "target.cellml"
+    target.write_text(_model().replace('exponent="-1"', unit))
+    assert wo.model_differs(str(study), str(workflow)) is None
+
+
 def test_the_step_the_study_is_of_is_compared_by_its_own_model(archive, plan):
     study, workflow = archive
     raw = json.loads(workflow.read_text())
