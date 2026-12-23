@@ -247,19 +247,19 @@ def _check_ad_operations() -> None:
 
 
 def _ca_feature_values(pid, nominal) -> dict:
-    """Nominal feature value ``Y`` per observable label, for the log-log denominator.
+    """Nominal feature value ``Y`` per observable label, for the log-log denominator,
+    each from its own experiment and sub-experiment.
 
-    Uses the param-id engine's own const-observable evaluation so the keys line up
-    exactly with ``get_observable_sensitivities``' labels (``pid._observable_label``).
+    libcuflynx's own evaluation, the one its finite differences use, keyed by
+    ``get_observable_sensitivities``' labels (``pid._observable_label``).
     """
-    _, operands_list, _ = pid.get_cost_obs_and_pred_from_params(
-        np.asarray(nominal, dtype=float), reset=True, only_one_exp=0
-    )
-    if not operands_list or operands_list[0] is None:
+    from ca_imports import ca_from  # noqa: PLC0415
+
+    values = ca_from("param_id.fd_backend", "observable_features")(pid, nominal)
+    if values is None:
         raise RuntimeError("Local sensitivity nominal simulation failed to converge.")
-    const = np.asarray(pid.get_obs_output_dict(operands_list[0])["const"], dtype=float)
-    c2o = ca_obs.scalar_rows(pid.obs_info)
-    return {pid._observable_label(o): float(const[k]) for k, o in enumerate(c2o)}
+    return {pid._observable_label(o): float(y)
+            for o, y in zip(ca_obs.scalar_rows(pid.obs_info), values)}
 
 
 def _ca_local_sensitivity(
@@ -305,7 +305,6 @@ def _ca_local_sensitivity(
         sens = pid.get_observable_sensitivities(nominal, **kwargs)
     except TypeError:  # a CA whose accessor predates the two arguments
         sens = pid.get_observable_sensitivities(nominal)
-    obs = pid.obs_info
     # CA keys its columns by *entry label*, not by the first member's qname: a
     # grouped entry is 'a/E+b/E' and a modifier is its own name, because the
     # sensitivity is d/dtheta over all of that entry's members. Looking them up
@@ -313,24 +312,10 @@ def _ca_local_sensitivity(
     # as "no sensitivity" rather than "asked the wrong question".
     labels = ca_obs.param_row_labels(pid.param_id_info) or list(param_names)
 
-    # Bound once. Each of these was a dict read (or, for the labels, a CA resolution) inside
-    # the loop below, which runs per constant observable per parameter.
-    item_labels = ca_obs.item_labels(obs)
-    experiment_idxs = ca_obs.experiment_indices(obs)
-    subexperiment_idxs = ca_obs.subexperiment_indices(obs)
-    operations = ca_obs.operations(obs)
-
     local: dict[str, dict[str, float | None]] = {}
-    output_names: list[str] = []
-    for _k, obs_idx in enumerate(ca_obs.scalar_rows(obs)):
+    output_names = _data_row_names(pid)
+    for oname, obs_idx in zip(output_names, ca_obs.scalar_rows(pid.obs_info)):
         label = pid._observable_label(obs_idx)
-        oname = format_output_name(
-            item_labels[obs_idx],
-            experiment_idxs[obs_idx],
-            subexperiment_idxs[obs_idx],
-            operations[obs_idx],
-        )
-        output_names.append(oname)
         denom = y0.get(label, float("nan"))
         deriv_map = sens.get(label, {})
         row: dict[str, float | None] = {}
@@ -347,8 +332,23 @@ def _ca_local_sensitivity(
     return local, output_names
 
 
-def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs, local, output_names):
-    """Add the prediction features' rows (``include_prediction_items``); return their names.
+def _data_row_names(pid) -> list:
+    """The output name of each constant observable's row, in ``scalar_rows`` order."""
+    obs = pid.obs_info
+    item_labels = ca_obs.item_labels(obs)
+    experiment_idxs = ca_obs.experiment_indices(obs)
+    subexperiment_idxs = ca_obs.subexperiment_indices(obs)
+    operations = ca_obs.operations(obs)
+    return [format_output_name(item_labels[o], experiment_idxs[o], subexperiment_idxs[o],
+                               operations[o])
+            for o in ca_obs.scalar_rows(obs)]
+
+
+def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs) -> dict:
+    """The prediction features' rows (``include_prediction_items``), by row name.
+
+    Finite differences, so call it before an AD run's sensitivities: those leave the
+    simulation helper symbolic.
 
     Computed by libcuflynx, never here: its local SA's
     ``SensitivityAnalysis._prediction_feature_sensitivities`` -- the same call its own
@@ -356,20 +356,21 @@ def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs, local,
     trained with these features -- evaluated at CUFLynx's nominal point, which is the one
     thing libcuflynx's local SA does not let a caller choose (it linearises about the model
     defaults). The rows are named by data_item_name (``" [prediction]"`` on a clash) and
-    normalised like the data_item rows. Nothing is added when the option is off or this
-    libcuflynx does not support it.
+    normalised like the data_item rows. Empty when the option is off or this libcuflynx
+    does not support it.
     """
     from obs_data import prediction_features_option  # noqa: PLC0415 (runners/ too)
 
     if not prediction_features_option(settings):
-        return []
+        return {}
     rows_for = getattr(sa, "_prediction_feature_sensitivities", None)
     if rows_for is None:
         print("warning: this libcuflynx's local sensitivity has no prediction features; "
               "they are left out", flush=True)
-        return []
-    psens, pnominal, rows = rows_for(pid, nominal, dict.fromkeys(output_names))
+        return {}
+    psens, pnominal, rows = rows_for(pid, nominal, dict.fromkeys(_data_row_names(pid)))
     labels = ca_obs.param_row_labels(pid.param_id_info) or list(param_names)
+    out = {}
     for row in rows:
         denom = float(pnominal.get(row, float("nan")))
         deriv_map = psens.get(row, {})
@@ -381,9 +382,8 @@ def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs, local,
                 deriv = deriv_map.get(pname)
             values[pname] = (None if deriv is None else relative_coeff(
                 float(deriv), nominal[j], denom, maxs[j] - mins[j]))
-        local[row] = values
-        output_names.append(row)
-    return list(rows)
+        out[row] = values
+    return out
 
 
 #: Which model formats each gradient method supports **in this module**.
@@ -502,6 +502,10 @@ def compute_local_sensitivity(
     h = float(settings.get("rel_step", 0.01))
     if gradient_method == "AD":
         _check_ad_operations()
+    # "Include prediction items": libcuflynx's own local SA supplies the extra rows
+    # (always FD), at *this* nominal point -- see _prediction_rows.
+    prediction_rows = _prediction_rows(
+        sa, pid, settings, param_names, nominal, mins, maxs)
     # The output names are CA's. It answers for the scalar (const) observables
     # only, and a series row has no local sensitivity to report -- listing one
     # with an empty cell reads as "no sensitivity" rather than "not a question
@@ -510,10 +514,8 @@ def compute_local_sensitivity(
         pid, param_names, nominal, mins, maxs,
         gradient_method=gradient_method, rel_step=h,
     )
-    # "Include prediction items": libcuflynx's own local SA supplies the extra rows
-    # (always FD), at *this* nominal point -- see _prediction_rows.
-    prediction_outputs = _prediction_rows(
-        sa, pid, settings, param_names, nominal, mins, maxs, local, output_names)
+    local.update(prediction_rows)
+    output_names += prediction_rows
 
     source = {
         "AD": "AD jacobian",
@@ -530,7 +532,7 @@ def compute_local_sensitivity(
         "param_names": param_names,
         "output_names": output_names,
         # The rows that are prediction features (include_prediction_items), by name.
-        "prediction_outputs": prediction_outputs,
+        "prediction_outputs": list(prediction_rows),
         "method": "local",
         "gradient_method": gradient_method,
         "nominal": nominal.tolist(),
