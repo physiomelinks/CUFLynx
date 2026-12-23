@@ -325,9 +325,9 @@ class ParamEntry:
     # inputs exist is the modifier function's business, and re-deriving it here
     # is how the two drift apart. None/absent for entries that need none.
     inputs: dict | None = None
-    # Whether a modifier's baselines are a finished run's rather than the model's own
-    # values (:func:`_run_point`); a run then needs the model at those baselines.
-    from_run: bool = False
+    # ``{qname: value}`` a run's model needs when a modifier's baselines are a finished run's
+    # (:func:`_run_point`): the targets and the modifier's inputs as that run started from them.
+    run_values: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.qnames:
@@ -519,24 +519,44 @@ def _modifier_affine(op: str, meta: dict, baselines: dict, inputs: dict | None,
 
 
 def _run_point(op: str, modifies: list[str], values: dict[str, float],
-               runs: list[dict] | None, affine_of) -> tuple[dict, dict, float] | None:
-    """``(baselines, affine, theta)`` of the first of ``runs`` whose fitted values the model
-    holds: this modifier's theta there, at that run's baselines, gives every target its value
-    in the model (``values``). None when no run does, or the model is at those baselines."""
+               runs: list[dict] | None, affine_of, value_of, fitted: set[str],
+               inputs: dict | None) -> tuple[dict | None, bool]:
+    """``(point, holds_fit)``. ``point`` is ``{baselines, inputs, affine, theta}`` of the first
+    of ``runs`` whose fitted values the model holds: this modifier's theta there, at that run's
+    baselines and input values, gives every target its value in the model (``values``). None
+    when no run does, or the model is where the latest run it can be from started: that run's
+    theta applies to the model as it is. ``holds_fit`` then says whether the model still holds
+    a value one of them fitted.
+
+    An input whose value differs from the run's must be in ``fitted``, the parameters these
+    entries calibrate: a run gives it a value of its own, and any other would lose the model's."""
+    def close(a, b) -> bool:
+        return a is not None and b is not None and math.isclose(a, b, rel_tol=1e-6)
+
+    names = [q for given in (inputs or {}).values()
+             for q in (given if isinstance(given, list) else [given])]
+    holds_fit = False
     for run in runs or []:
         baselines = {t: run["baselines"].get(t) for t in modifies}
         if run["operation"] != op or None in baselines.values() or \
-                len(values) < len(baselines) or baselines == values:
+                len(values) < len(baselines):
             continue
+        at = {q: run["inputs"].get(q, value_of(q)) for q in names}
+        moved = {q for q in names if not close(at[q], value_of(q))}
+        if baselines == values and not moved:
+            return None, holds_fit
         try:
-            affine = affine_of(baselines)
+            affine = affine_of(baselines, at)
         except Exception:  # noqa: BLE001 - a user's function may raise anything
-            continue
+            affine = {}
         theta = run["theta"]
-        if all(math.isclose(a * theta + b, values[t], rel_tol=1e-6)
-               for t, (a, b) in affine.items()):
-            return baselines, affine, theta
-    return None
+        if affine and moved <= fitted and all(
+                close(a * theta + b, values[t]) for t, (a, b) in affine.items()):
+            return {"baselines": baselines, "inputs": at, "affine": affine, "theta": theta}, True
+        holds_fit = holds_fit or any(
+            close(run["values"].get(t), values[t]) and not close(baselines[t], values[t])
+            for t in modifies)
+    return None, holds_fit
 
 
 def _modifier_entry(
@@ -557,6 +577,7 @@ def _modifier_entry(
     inputs: dict | None = None,
     funcs_dir: str | None = None,
     modifier_runs: list[dict] | None = None,
+    fitted: set[str] = frozenset(),
 ) -> ParamEntry:
     """A modifier entry: the slider carries θ, targets get aᵢ·θ + bᵢ (θ·baselineᵢ for scale).
 
@@ -613,16 +634,24 @@ def _modifier_entry(
             f"modifier cannot move a zero baseline."
         )
 
-    def affine_of(at: dict) -> dict:
-        return _modifier_affine(
-            op, meta, at, inputs,
-            lambda q: _resolve_initial_value(*q.rpartition("/")[::2], initial_values, gen_index),
-            funcs_dir)
+    def value_of(qname: str) -> float | None:
+        return _resolve_initial_value(*qname.rpartition("/")[::2], initial_values, gen_index)
 
-    fitted = _run_point(op, modifies, baselines, modifier_runs, affine_of)
+    def affine_of(at: dict, input_values: dict | None = None) -> dict:
+        return _modifier_affine(op, meta, at, inputs,
+                                input_values.get if input_values else value_of, funcs_dir)
+
+    point, holds_fit = _run_point(op, modifies, baselines, modifier_runs, affine_of, value_of,
+                                  fitted, inputs)
     affine: dict = {}
-    if fitted:
-        baselines, affine, _ = fitted
+    if holds_fit and not point:
+        warnings.append(
+            f"modifier '{label}': the model holds values a finished calibration fitted with it, "
+            f"and that calibration's starting values cannot be worked out from them. It starts "
+            f"from the fitted values here, so do not use that calibration's best fit with it: "
+            f"it would be applied to them a second time.")
+    if point:
+        baselines, affine = point["baselines"], point["affine"]
     elif baselines:
         try:
             affine = affine_of(baselines)
@@ -641,7 +670,7 @@ def _modifier_entry(
         max=pmax,
         name_for_plotting=name_for_plotting,
         param_type=param_type,
-        initial_value=fitted[2] if fitted else identity,
+        initial_value=point["theta"] if point else identity,
         comment=comment,
         prior=prior,
         unbounded=False,
@@ -654,7 +683,7 @@ def _modifier_entry(
         affine=affine,
         identity=identity,
         inputs=dict(inputs) if inputs else None,
-        from_run=fitted is not None,
+        run_values={**point["inputs"], **baselines} if point else {},
     )
 
 
@@ -675,6 +704,8 @@ def _entries_from_doc(
     gen_index = _build_gen_index(initial_values, component_ids)
     prior_names = params_json.prior_param_names()
 
+    fitted = {str(t).strip() for item in doc.get("params") or []
+              for t in [*(item.get("targets") or []), *(item.get("modifies") or [])]}
     entries: list[ParamEntry] = []
     for idx, item in enumerate(doc.get("params") or []):
         targets = [str(t).strip() for t in (item.get("targets") or []) if str(t).strip()]
@@ -741,7 +772,7 @@ def _entries_from_doc(
                     name_for_plotting, param_type, comment, prior,
                     dict(prior_params), initial_values, gen_index,
                     inputs=item.get("inputs") or None, funcs_dir=funcs_dir,
-                    modifier_runs=modifier_runs,
+                    modifier_runs=modifier_runs, fitted=fitted,
                 )
             )
             continue

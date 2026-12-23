@@ -893,6 +893,23 @@ describe('EditParamsDialog — modifier parameters', () => {
     expect(wrapper.find('[data-testid="ep-modifier-badge"]').exists()).toBe(false)
   })
 
+  // an opened finished step's row starts at its fitted theta (#729)
+  it('names the theta that leaves the targets at their baselines, not the fitted one', async () => {
+    const wrapper = mountDialog({
+      ...modProps,
+      currentParams: [{
+        qname: 'a/C', qnames: ['a/C', 'b/C'], name: 'C_scale',
+        modifies: ['a/C', 'b/C'], operation: 'scale',
+        baselines: { 'a/C': 5, 'b/C': 3 },
+        min: 0.1, max: 2, initial_value: 0.2878, identity: 1.0,
+      }],
+    })
+    await flushPromises()
+    const hint = wrapper.find('[data-testid="ep-modifier-targets"]').text()
+    expect(hint).toContain('θ = 1 leaves')
+    expect(hint).not.toContain('0.2878')
+  })
+
   it('deleting a modifier loaded from the file restores its targets', async () => {
     const wrapper = mountDialog({
       ...modProps,

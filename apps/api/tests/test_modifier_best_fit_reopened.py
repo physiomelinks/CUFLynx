@@ -26,8 +26,9 @@ PARAMS = {"version": 1, "params": [
      "min": 0.1, "max": 0.9}]}
 
 
-def _run(client, kind, model_id, work, **settings) -> dict:
-    r = client.post(f"/api/{kind}/run", json={"model_id": model_id, "settings": {
+def _run(client, kind, model_id, work, current_params=None, **settings) -> dict:
+    sent = {"current_params": current_params} if current_params else {}
+    r = client.post(f"/api/{kind}/run", json={"model_id": model_id, **sent, "settings": {
         "config_outputs_dir": str(work), "working_dir": str(work), "num_cores": 1,
         "dt": 0.01, **settings}})
     assert r.status_code == 200, r.text
@@ -139,7 +140,8 @@ def test_a_calibration_from_the_best_fit_of_an_opened_step(client, finished):
     assert status["best_params"][ALPHA] == pytest.approx(theta, rel=0.2)
 
 
-RUN = {"operation": "scale", "theta": 0.5, "baselines": {ALPHA: 5.0, GAMMA: 3.0}}
+RUN = {"operation": "scale", "theta": 0.5, "baselines": {ALPHA: 5.0, GAMMA: 3.0},
+       "inputs": {}, "values": {ALPHA: 2.5, GAMMA: 1.5}}
 
 
 @pytest.mark.parametrize("values, start, baselines", [
@@ -150,7 +152,96 @@ RUN = {"operation": "scale", "theta": 0.5, "baselines": {ALPHA: 5.0, GAMMA: 3.0}
 def test_a_runs_baselines_are_used_only_when_the_model_holds_its_fit(values, start, baselines):
     entry = parse_params_for_id(PARAMS, values, modifier_runs=[RUN])[0]
     assert (entry.initial_value, entry.baselines) == (start, baselines)
-    assert entry.from_run == (start == 0.5)
+    assert entry.run_values == (baselines if start == 0.5 else {})
+
+
+def test_the_latest_fit_wins_when_it_ended_where_it_started():
+    # a second fit about the first one's values, ended at a factor of exactly 1
+    second = {**RUN, "theta": 1.0, "baselines": RUN["values"]}
+    entry = parse_params_for_id(PARAMS, RUN["values"], modifier_runs=[second, RUN])[0]
+    assert (entry.initial_value, entry.baselines) == (1.0, RUN["values"])
+
+
+@pytest.mark.parametrize("params", ["scale", "remainder"])
+def test_a_direct_gradient_calibration_starts_at_the_chosen_point(
+        client, requires_simulation, study_workflow_on, monkeypatch, tmp_path, params):
+    doc = {"scale": {"version": 1, "params": [
+        *PARAMS["params"], {"name": "beta", "targets": ["Lotka_Volterra_module/beta"],
+                            "min": 0.01, "max": 1.0}]}, "remainder": REMAINDER}[params]
+    model_id, _ = _load(client, doc)
+    _run(client, "calibration", model_id, tmp_path, param_id_method="genetic_algorithm",
+         num_calls_to_function=40, DEBUG=True)
+    calibration_mod.calibration.reset()
+    opened = _view(client, "calibration-1")
+    fitted = [p["initial_value"] for p in opened["params_for_id"]["params"]]
+    monkeypatch.setenv("CUFLYNX_STUDY_WORKFLOW", "0")
+
+    def start(**settings) -> list[float]:
+        lines = _run(client, "calibration", opened["model_id"], tmp_path / "direct", DEBUG=True,
+                     param_id_method="sp_minimize", gradient_method="FD",
+                     num_calls_to_function=2, **settings)["lines"]
+        printed = next(line for line in lines if line.startswith("init params"))
+        return [float(x) for x in re.findall(r"[-+.\de]+", printed.partition(":")[2])]
+
+    # the opened model's values, though the run's model is at the baselines
+    assert start(start_from="model") == pytest.approx(fitted, rel=1e-5)
+    current = {p["qname"]: p["initial_value"] * 0.95 for p in opened["params_for_id"]["params"]}
+    assert start(start_from="current", current_params=current) == \
+        pytest.approx([v * 0.95 for v in fitted], rel=1e-5)
+
+
+# alpha is what is left of a fitted total once gamma, fitted too, is taken off it
+REMAINDER = {"version": 1, "params": [
+    {"name": "total", "modifies": [ALPHA], "modifier": "remainder",
+     "inputs": {"subtract": [GAMMA]}, "min": 4.0, "max": 12.0},
+    {"name": "gamma", "targets": [GAMMA], "min": 1.0, "max": 2.5}]}
+REMAINDER_RUN = {"operation": "remainder", "theta": 6.0, "baselines": {ALPHA: 5.0},
+                 "inputs": {GAMMA: 3.0}, "values": {ALPHA: 3.0}}
+
+
+@pytest.mark.parametrize("workflow", [True, False], ids=["workflow", "direct"])
+def test_a_modifier_whose_input_is_fitted_too(client, requires_simulation, study_workflow_on,
+                                              tmp_path, workflow):
+    model_id, slider = _load(client, REMAINDER)
+    assert (slider["initial_value"], slider["warning"]) == (8.0, None)
+    status = _run(client, "calibration", model_id, tmp_path, param_id_method="genetic_algorithm",
+                  num_calls_to_function=40, DEBUG=True)
+    theta, gamma = status["best_params"][ALPHA], status["best_params"][GAMMA]
+    assert gamma < 3.0
+    calibration_mod.calibration.reset()
+    record = main._get_model(_view(client, "calibration-1")["model_id"])
+    if not workflow:  # the run's own directory, read as a study's direct run
+        record.modifier_runs = main.load_outputs._direct_modifier_runs(
+            str(next(tmp_path.rglob("param_modifiers.json")).parent.parent))
+    entry = main._param_entries(record, record.params_path.read_bytes())[0]
+    assert record.meta.initial_values[ALPHA] == pytest.approx(theta - 3.0)
+    assert entry.initial_value == pytest.approx(theta)
+    assert entry.warning is None
+    # the run is given the input it was fitted about, not the fitted one
+    path = main._run_model_file(record)
+    assert _initial(path, "alpha") == pytest.approx(5.0)
+    assert _initial(path, "gamma") == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize("values, params, warned", [
+    ({ALPHA: 5.0, GAMMA: 3.0}, REMAINDER["params"], False),       # the original, never fitted
+    ({ALPHA: 7.0, GAMMA: 1.0}, REMAINDER["params"], False),       # another model
+    ({ALPHA: 3.0, GAMMA: 2.0}, REMAINDER["params"], False),       # the calibrated model
+    ({ALPHA: 3.0, GAMMA: 2.0}, REMAINDER["params"][:1], True),    # its input no longer fitted
+])
+def test_a_fit_that_cannot_be_matched_is_warned_about(values, params, warned):
+    doc = {"version": 1, "params": params}
+    entry = parse_params_for_id(doc, values, modifier_runs=[REMAINDER_RUN])[0]
+    assert ("a second time" in (entry.warning or "")) == warned
+    assert entry.run_values == ({ALPHA: 5.0, GAMMA: 3.0}
+                                if values[ALPHA] == 3.0 and not warned else {})
+    assert parse_params_for_id(doc, values)[0].warning is None
+
+
+def test_a_fit_only_partly_in_the_model_is_warned_about():
+    # a later step fitted gamma again
+    entry = parse_params_for_id(PARAMS, {ALPHA: 2.5, GAMMA: 4.0}, modifier_runs=[RUN])[0]
+    assert "a second time" in entry.warning
 
 
 def test_an_external_models_run_gets_a_values_file_at_the_baselines(client, tmp_path):

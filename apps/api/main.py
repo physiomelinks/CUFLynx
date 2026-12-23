@@ -326,8 +326,8 @@ class _ModelRecord:
         #: (``load_outputs.modifier_runs``), for a tab of a workflow; None for a study, whose
         #: are its working dir's.
         self.modifier_runs: list[dict] | None = None
-        #: ``{target: baseline}`` of the modifiers whose baselines are a finished run's
-        #: (:func:`_param_entries`). A run is given the model at them (:func:`_run_model_file`).
+        #: ``{qname: value}`` of the targets and inputs of the modifiers whose baselines are a
+        #: finished run's, as that run started from them (:func:`_param_entries`). A run is given the model at them (:func:`_run_model_file`).
         self.run_baselines: dict[str, float] = {}
         # the study workflow's own target, when the study is one of its steps opened as the
         # study (/api/workflow/view): what runs from it name as their model -- its CellML or
@@ -530,7 +530,7 @@ def _param_entries(record: "_ModelRecord", data: bytes | str,
         runs = load_outputs.study_modifier_runs(directory)
     entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids,
                                   directory, modifier_runs=runs)
-    record.run_baselines = {t: b for e in entries if e.from_run for t, b in e.baselines.items()}
+    record.run_baselines = {q: value for e in entries for q, value in e.run_values.items()}
     return entries
 
 
@@ -544,10 +544,10 @@ def _refresh_param_entries(record: "_ModelRecord", result: dict) -> None:
 
 
 def _run_model_file(record: "_ModelRecord") -> str:
-    """The model file a run is given: :func:`_model_file`, with the targets of a modifier
-    whose baselines are a finished run's (``record.run_baselines``) at those baselines. CA
-    applies theta to the values of the model it is given, so the fitted ones would be scaled
-    a second time."""
+    """The model file a run is given: :func:`_model_file`, with the targets and inputs
+    of a modifier whose baselines are a finished run's at that run's starting values
+    (``record.run_baselines``). CA applies theta to the values of the model it is given, so the
+    fitted ones would be scaled a second time."""
     source = Path(_model_file(record))
     if not record.run_baselines or source.suffix != ".cellml":
         return str(source)
@@ -558,6 +558,15 @@ def _run_model_file(record: "_ModelRecord") -> str:
             f"the model has no constant for {', '.join(report['unresolved'])}, so the "
             f"modifier's baselines of its calibration cannot be set for this run"))
     return _keep_run_input(record, text.encode("utf-8"), "baselines.cellml")
+
+
+def _opened_model_point(record: "_ModelRecord") -> dict[str, float] | None:
+    """The opened model's value of each parameter to calibrate (a modifier's theta), when the
+    model a run is given holds others (:func:`_run_model_file`); else None."""
+    if not record.run_baselines:
+        return None
+    entries = _param_entries(record, record.params_path.read_bytes())
+    return {e.qname: e.initial_value for e in entries if e.initial_value is not None}
 
 
 def _keep_run_input(record: "_ModelRecord", data: bytes, suffix: str) -> str:
@@ -5666,6 +5675,7 @@ def calibration_run(req: CalibrationRequest) -> dict:
         "cellml_path": _run_model_file(record),
         "current_params": req.current_params,
         "best_fit_params": best_fit_params,
+        "model_params": _opened_model_point(record),
         # Global random seed (Settings popup); None => non-deterministic run.
         "seed": _analysis_seed,
         # Evaluate the trained emulator instead of the solver when the
