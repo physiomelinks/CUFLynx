@@ -2196,6 +2196,12 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
             settings_store.load().get("module_library_dirs") or [])
         if origin is not None:
             result["calibration_workflow"]["origin"] = origin
+        differs = workflow_origin.model_differs(
+            str(path), result["calibration_workflow"]["path"],
+            ((parts.get("study") or {}).get("manifest") or {}).get("study_name") or "",
+            settings_store.load().get("module_library_dirs") or [])
+        if differs is not None:
+            result["calibration_workflow"]["model_differs"] = differs
         result["calibration_workflow"]["select_steps"] = _select_steps(
             result["calibration_workflow"]["path"])
     elif parts.get("calibration_workflow"):
