@@ -1609,6 +1609,22 @@ describe('App.vue saved-run overlays (#126)', () => {
       expect(saveParams.mock.calls.at(-1)[4].experiments[0].outputs['m/y']).toEqual([3, 4])
     })
 
+    // The pooled figures place a null input at the value it had in its own sub-experiment.
+    it('asks a live run for an input that is null in some sub-experiment', async () => {
+      const wrapper = await mountForSave()
+      runProtocol.mockClear()
+      wrapper.vm.obs.setObsData({
+        protocol_info: {
+          pre_times: [0], sim_times: [[1, 1]],
+          params_to_change: { 'global/G': [[12, null]], 'm/k': [[1, 2]] },
+        },
+        data_items: [],
+      })
+      await drainAutoRun()
+      expect(runProtocol.mock.calls.at(-1)[2].outputs).toContain('global/G')
+      expect(runProtocol.mock.calls.at(-1)[2].outputs).not.toContain('m/k')
+    })
+
     // A solver failure while widening the outputs must not cost the save.
     it('falls back to the displayed run when the wider run fails', async () => {
       const wrapper = await mountForSave()
