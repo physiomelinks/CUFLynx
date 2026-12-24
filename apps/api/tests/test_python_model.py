@@ -50,7 +50,7 @@ def test_run_python_model_generates_and_simulates(client, requires_simulation):
     assert len(out) > 0
     assert np.all(np.isfinite(out))
     # The CellML was code-generated to a python module.
-    assert (model_codegen.GEN_DIR / f"gen_{model_id}_py.py").is_file()
+    assert (model_codegen.GEN_DIR / f"gen_{model_id}_py" / f"gen_{model_id}_py.py").is_file()
 
 
 @pytest.mark.integration
@@ -65,7 +65,7 @@ def test_run_casadi_python_model_generates_and_simulates(client, requires_casadi
     assert len(out) > 0
     assert np.all(np.isfinite(out))
     # casadi_python uses the CasADi-compatible generated module.
-    assert (model_codegen.GEN_DIR / f"gen_{model_id}_casadi.py").is_file()
+    assert (model_codegen.GEN_DIR / f"gen_{model_id}_casadi" / f"gen_{model_id}_casadi.py").is_file()
 
 
 @pytest.mark.integration

@@ -80,6 +80,7 @@ Requires libcuflynx 0.9.2 (libCellML 0.7.2 or later).
 - The pipeline export uses libcuflynx's bundle writer, and MCMC results are read from the new run layout, falling back to the old one. (#409, #423)
 - On Linux, the process and its temporary files are removed when the last browser tab closes. (#379)
 - A study manifest dropped from the browser that records no `study_dir` opens the working dir when that holds it. (#599)
+- A model with Python derivations runs them wherever CUFLynx copies it: an uploaded folder or archive, the working dir, generated Python and CasADi, the Workflow view, a reopened run, an exported `.omex` and an exported pipeline. It ran with the stored values instead, without a warning. A model loaded without the files its derivations run from (`<prefix>_python_derivations.json` and `derivations/`) is refused with those files named. Needs libcuflynx 0.9.3. (circulatory_autogen#1036)
 - A CellML model picked without the files it imports is refused with those files named, and the CellML box offers the folder picker or a fresh pick of the model with its files. (#214)
 - **Export .omex** in the Workflow view downloads the archive in one click, and carries the working dir's user funcs; it is greyed, with the reason, while a run goes, while the workflow has an error, or for an external Python target.
 - Browsing for a working dir starts in the one already set, or in the home folder when that folder does not exist yet.
