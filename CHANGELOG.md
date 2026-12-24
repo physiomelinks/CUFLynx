@@ -3,7 +3,7 @@
 ## 1.0.0 (unreleased)
 
 ### Uncertainty quantification
-- The posterior predictive is drawn as violin plots with box plots, one per condition, against the measured mean and SD, with a selector for the output. (#339)
+- The posterior predictive is drawn as violin plots with box plots, one per condition, each beside the measurement drawn as the Gaussian its mean and SD imply, with a selector for the output. (#339)
 - Opening a finished uq step of a workflow shows its posterior and predictive check. Its tab said the run was not scored against its data, or showed no result.
 - Opening another step of a workflow keeps the predictive check beside the posterior it belongs to; only the posterior stayed.
 

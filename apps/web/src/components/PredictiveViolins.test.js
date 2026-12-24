@@ -12,7 +12,13 @@ const OUTPUTS = [
   { label: 'min V', conditions: [condition({ item: 'min V' })] },
 ]
 const show = (props) => mount(PredictiveViolins, { props: { outputs: OUTPUTS, ...props } })
-const ys = (w, sel) => w.findAll(sel).map((e) => Number(e.attributes('y1')))
+const at = (w, sel, name = 'y1') => Number(w.find(sel).attributes(name))
+// [y, half width] of each point of one side of a violin
+const outline = (w, sel) => {
+  const points = w.find(sel).attributes('d').slice(1, -1).split('L').map((p) => p.split(',').map(Number))
+  const middle = (points[0][0] + points.at(-1)[0]) / 2
+  return points.slice(0, points.length / 2).map(([x, y]) => [y, middle - x])
+}
 
 describe('PredictiveViolins', () => {
   it('draws a violin per condition, named, with the values in a table', () => {
@@ -22,16 +28,34 @@ describe('PredictiveViolins', () => {
     expect(violins[0].findAll('.violin-name').map((t) => t.text())).toEqual(['Experiment 0', 'control'])
     expect(violins[0].find('title').text()).toContain('Measured: 20 ± 2')
     expect(w.find('[data-testid="violin-table"] tbody').text()).toContain('14 to 16')
+    expect(w.find('[data-testid="violin-table"] tbody').text()).toContain('18.65 to 21.35')
   })
 
   it('puts the draws and the measurement on one axis', () => {
     const w = show()
-    // The SD line runs from 22 to 18, so a unit of data is a quarter of it.
-    const sd = w.find('.violin-data line')
-    const perUnit = (Number(sd.attributes('y2')) - Number(sd.attributes('y1'))) / 4
-    const measured = Number(w.find('circle').attributes('cy'))
-    const [median] = ys(w, '.violin-median')
-    expect(median - measured).toBeCloseTo(5 * perUnit, 5)
+    // The model's box runs from 14 to 16, its median is 15 and the measured mean 20.
+    const perUnit = at(w, '.violin-model .violin-box', 'height') / 2
+    expect(at(w, '.violin-model .violin-middle') - at(w, '.violin-data .violin-middle'))
+      .toBeCloseTo(5 * perUnit, 5)
+  })
+
+  it('draws the measurement as the Gaussian of its mean and SD, and says it is assumed', () => {
+    const w = show()
+    const perUnit = at(w, '.violin-model .violin-box', 'height') / 2
+    const mean = at(w, '.violin-data .violin-middle')
+    const curve = outline(w, '.violin-data .violin-shape')
+    const widest = Math.max(...curve.map(([, width]) => width))
+    // 3 SD (of 2) either side, and exp(-1/2) of the widest at 1 SD
+    expect(curve[0][0] - mean).toBeCloseTo(6 * perUnit, 0)
+    expect(mean - curve.at(-1)[0]).toBeCloseTo(6 * perUnit, 0)
+    const [, atSd] = curve.find(([y]) => Math.abs(y - (mean + 2 * perUnit)) < 0.1)
+    expect(atSd / widest).toBeCloseTo(0.607, 2)
+    // half of a Gaussian is within 0.6745 SD of its mean
+    expect(at(w, '.violin-data .violin-box', 'height')).toBeCloseTo(2 * 0.6745 * 2 * perUnit, 5)
+    expect(w.findAll('.violin-data .violin-line')).toHaveLength(0)
+    const legend = w.find('[data-testid="violin-legend-data"]').text().replace(/\s+/g, ' ')
+    expect(legend).toContain('assumed Gaussian')
+    expect(legend).toContain('not the measured samples')
   })
 
   it('shows the output chosen, and keeps it when the results are replaced', async () => {
@@ -45,10 +69,10 @@ describe('PredictiveViolins', () => {
   })
 
   it('names the unit only when every condition has the same one', async () => {
-    const w = show({ units: { 'max V': 'mV' } })
+    const w = show({ items: { 'max V': { unit: 'mV' } } })
     expect(w.find('[data-testid="violin-unit"]').text()).toBe('mV')
     const mixed = [{ label: 'V', conditions: [condition(), condition({ item: 'other' })] }]
-    await w.setProps({ outputs: mixed, units: { 'max V': 'mV', other: 'V' } })
+    await w.setProps({ outputs: mixed, items: { 'max V': { unit: 'mV' }, other: { unit: 'V' } } })
     expect(w.find('[data-testid="violin-unit"]').exists()).toBe(false)
   })
 
@@ -56,8 +80,18 @@ describe('PredictiveViolins', () => {
     const flat = condition({ min: 5, q25: 5, median: 5, q75: 5, max: 5, measured: 5, std: 0, density: null })
     const w = show({ outputs: [{ label: 'x', conditions: [flat] }] })
     expect(w.find('.violin-shape').exists()).toBe(false)
-    expect(w.findAll('.violin-data line')).toHaveLength(0)
+    expect(w.find('.violin-data .violin-box').exists()).toBe(false)
+    expect(w.findAll('.violin-data circle')).toHaveLength(1)
     expect(w.html()).not.toContain('NaN')
+  })
+
+  it('draws no Gaussian for data given as a distribution', () => {
+    const w = show({ items: { 'max V': { prob_dist_params: { counts: [3, 4] } } } })
+    expect(w.findAll('.violin-data .violin-shape')).toHaveLength(0)
+    expect(w.findAll('.violin-data circle')).toHaveLength(2)
+    expect(w.find('[data-testid="violin-legend-dot"]').exists()).toBe(true)
+    expect(w.text()).not.toContain('18.65 to 21.35')
+    expect(show().find('[data-testid="violin-legend-dot"]').exists()).toBe(false)
   })
 
   it('adds the item measured where two conditions have the same name', () => {

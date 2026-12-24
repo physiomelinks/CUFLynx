@@ -66,8 +66,8 @@ const props = defineProps({
   // not the same as scoring badly, so the panel says so rather than showing 0.
   coverage: { type: Object, default: null },
   posteriorPredictive: { type: Object, default: null },
-  // {data_item_name: unit} of the obs_data, for the violin plots' axis.
-  observableUnits: { type: Object, default: () => ({}) },
+  // {data_item_name: data_item} of the obs_data, for the violin plots.
+  observableItems: { type: Object, default: () => ({}) },
   // Saved sensitivity runs for comparison: [{ id, label, at }]. The currently
   // shown run's matrix is in `indices`; this list lets the user switch between
   // saved runs (e.g. global Sobol vs local FD) without overwriting.
@@ -1621,9 +1621,10 @@ function sectionOpen(key) {
             <h4>Predictions per output</h4>
             <p class="empty-hint">
               The model's value at each posterior draw, in the data's own units, for every
-              condition the output was measured in. Measurement noise is not added to the draws.
+              condition the output was measured in, beside the measurement. Measurement noise is not
+              added to the draws, so the model's violin is often the narrower one.
             </p>
-            <PredictiveViolins :outputs="posteriorPredictive.outputs" :units="observableUnits" />
+            <PredictiveViolins :outputs="posteriorPredictive.outputs" :items="observableItems" />
           </template>
         </section>
 

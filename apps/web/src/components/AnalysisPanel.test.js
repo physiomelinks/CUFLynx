@@ -871,7 +871,7 @@ describe('AnalysisPanel — posterior predictive', () => {
       min: 0, q25: 1, median: 2, q75: 3, max: 4, density: { y: [0, 4], width: [1, 1] },
     }
     const props = { uqParams: UQ_PARAMS, uqMethod: 'mcmc', coverage: coverageStub(),
-      posteriorPredictive: predictiveStub(), observableUnits: { 'max V': 'mV' } }
+      posteriorPredictive: predictiveStub(), observableItems: { 'max V': { unit: 'mV' } } }
     const wrapper = mount(AnalysisPanel, { props })
     expect(wrapper.find('[data-testid="predictive-violins"]').exists()).toBe(false)
     await wrapper.setProps({ posteriorPredictive: {
