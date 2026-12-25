@@ -103,6 +103,8 @@ Requires libcuflynx 0.9.3 (libCellML 0.7.2 or later).
 - `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
+- **Local sensitivities of data in more than one experiment or sub-experiment are now right; run these analyses again.** Each data item's relative sensitivity was divided by its value in the first sub-experiment of the first experiment, not in its own, so its size, and sometimes its sign, was wrong in every version since 0.1.5. libcuflynx 0.9.3 fixes the runs that are workflow steps, and the sensitivities `AD` computes; CUFLynx's own fix is for the runs that are not steps (a study with a `modifies` parameter). Data in a single sub-experiment was not affected. (#741)
+- A local sensitivity run that is not a workflow step works with `AD` and prediction items; it stopped with a `TypeError`. (#741)
 - A `modifies` parameter's best fit is applied once on an opened finished step or target: its slider opens at the fitted factor, about the baselines of the calibration, and sensitivity, calibration, UQ and identifiability runs use the same baselines. **Reset to best fit** and runs at the best fit scaled the fitted values a second time. This holds for a modifier whose inputs were fitted too; when the starting values cannot be worked out, the parameter has a warning. (#729)
 - **Reset to best fit** and **Reset to UQ median** wait until the study being opened has loaded. (#729)
 - A gradient calibration run outside the study's workflow starts at the point chosen in **Start from**. **Current parameter values** and **Previous best fit** were ignored there, and it started at the model's values. (#729)
