@@ -26,7 +26,7 @@ WCP_VMAX = 10.0
 
 
 def write_wcp(path, sweeps, *, dt=1e-4, channels=(("Vm0", "mV"), ("Im0", "pA")),
-              gains=None):
+              gains=None, record_times=None):
     """Write a WinWCP file holding ``sweeps``.
 
     ``sweeps`` is ``[[ch0_values, ch1_values], ...]`` in the channels' own units.
@@ -38,6 +38,8 @@ def write_wcp(path, sweeps, *, dt=1e-4, channels=(("Vm0", "mV"), ("Im0", "pA")),
     first** -- the opposite of this corpus's real files, which record ``Im0``
     then ``Vm0``. Tests use both orders, because a reader that quietly assumes
     either one is the bug this fixture exists to catch.
+
+    ``record_times`` are the seconds into the recording at which each sweep starts.
     """
     sweeps = [[np.asarray(c, dtype=float) for c in sweep] for sweep in sweeps]
     n_rec = len(sweeps)
@@ -85,10 +87,10 @@ def write_wcp(path, sweeps, *, dt=1e-4, channels=(("Vm0", "mV"), ("Im0", "pA")),
     rdb = 512 * header["nbd"]
     with open(path, "wb") as fh:
         fh.write(head)
-        for rec in sweeps:
+        for k, rec in enumerate(sweeps):
             block = b"ACCEPTED" + b"TEST"
             block += struct.pack("<f", 0.0)          # leak-subtraction group
-            block += struct.pack("<f", 0.0)          # record time
+            block += struct.pack("<f", record_times[k] if record_times else 0.0)
             block += struct.pack("<f", dt)           # sampling interval
             block += struct.pack("<" + "f" * n_ch, *([WCP_VMAX] * n_ch))
             block += b"synthetic".ljust(16, b"\x00")

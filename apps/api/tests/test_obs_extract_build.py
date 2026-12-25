@@ -114,6 +114,16 @@ def test_current_clamp_carries_a_settling_subexperiment(tmp_path):
     assert all(item["subexperiment_idx"] == 1 for item in doc["data_items"])
 
 
+@pytest.mark.parametrize("stimulus, start", [("current", 1.0), ("voltage", 0.0)])
+def test_a_feature_that_is_a_time_is_on_the_model_s_clock(tmp_path, stimulus, start):
+    """libcuflynx's time runs on from one sub-experiment to the next, after the warm-up, and
+    the stimulus sub-experiment starts at the window (0.01 s into these sweeps)."""
+    doc, _ = _build(_config(_corpus(tmp_path), stimulus=stimulus, features=[{
+        "operation": "first_time", "unit": "second", "unit_confirmed": True,
+        "operation_kwargs": {}, "name_suffix": "t"}]))
+    assert [item["value"] for item in doc["data_items"]] == pytest.approx([start] * 3)
+
+
 def test_voltage_clamp_has_one_subexperiment_and_no_pre_time(tmp_path):
     """A voltage clamp pins the membrane from the first sample, so there is
     nothing to settle."""

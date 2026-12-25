@@ -7,13 +7,15 @@
 - In Add from dataset, a parameter that a group's recordings do not set (`auto`, or another group's parameter) takes the model's own value; it was written as 1.0. The parameter is fixed at that value in those recordings, so calibrating it has no effect on them, and a warning says so.
 - The obs_data editor shows the warnings of an Add from dataset extraction; they were only in its report.
 - In Add from dataset, Escape in an open list closes the list, not the dialogs around it; a negative weight is not taken; another parameter chosen for a group starts from the model's own value; and opening a saved config scans its folder, so sweeps a recording lacks are named at once.
+- A workflow step that a figure reads can be deleted: the figure goes with it, and the question before the delete names it. It was refused with "takes from unknown step". (#716)
+- Running a changed step again also draws the figures that read it again. (#716)
 
-## 0.8.0 (unreleased)
+## 0.8.0 (2026-12-26)
 
-Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
+Requires libcuflynx 0.9.3 (libCellML 0.7.2 or later).
 
 ### Breaking changes
-- libcuflynx 0.9.1 or later is required. Every calibrated model, and every model sent to PhLynx, is written by libcuflynx's writer; CUFLynx's own copy is gone. A circulatory_autogen folder chosen in Settings must be 0.9.1 or later too: before 0.9.0, some calibrated values are skipped or written to the wrong component, and 0.9.0 can stop a calibration on Windows with "Access is denied". (#307)
+- libcuflynx 0.9.3 or later is required. Every calibrated model, and every model sent to PhLynx, is written by libcuflynx's writer; CUFLynx's own copy is gone. A circulatory_autogen folder chosen in Settings must be 0.9.3 or later too: before 0.9.0, some calibrated values are skipped or written to the wrong component, and 0.9.0 can stop a calibration on Windows with "Access is denied"; 0.9.1 cannot simulate a study returned from PhLynx; up to 0.9.2, some CasADi calibrations are wrong (see Analyses). (#307)
 - Only libcuflynx's current forms are read: `ParamID`/`MCMC`, `run_UQ` with `uq_options`, `do_uq`, and JSON `params_for_id`. The old names, the `mcmc_options` and `cellml_only` keys and the `bdf_tape`/`bdf_kernel` entries are gone. (#387)
 - An obs_data without `protocol_info`, or a bare list, is refused with libcuflynx's error; `cuflynx-upgrade obs-data` converts an old file. (#387)
 - An uploaded params_for_id CSV is converted to JSON on the way in. (#387)
@@ -22,16 +24,19 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - libCellML 0.7.2 or later is required. (#387, #410)
 
 ### Calibration workflows and the Workflow view
+- An import warns when its workflow runs a different model from its study, and names what differs.
 - A workflow's warnings are no longer shown on another workflow described at the same time.
 - The question about bringing the open workflow into a new working dir goes away when another workflow is opened, instead of blocking the page and acting on that one.
 - A new working dir asks before closing a workflow the user opened elsewhere (or with no working dir): **Bring it into <dir>** copies it, with the files beside it, into that working dir and reopens it there, so its runs go there; **Close it** closes it and opens the folder's own workflow, if any. Earlier results stay where they are. (#689)
 - **Bring it into <dir>** brings the files beside the workflow even when it runs beside them, leaving only its results behind, and paths to files outside its folder still find them; it copied the workflow alone, so its model was "does not exist".
 - After a page refresh, a new working dir closes a workflow left open from before it without asking, unless it has been used since or was opened with no working dir.
+- A step's obs_data editor offers that step's own variables, in the names its file uses (`BullfrogAdult/S_eq`); it offered those of whichever model was open.
 - Saving a step's obs_data or params_for_id in the editor re-reads the open workflow, so the Workflow view shows the step stale straight away instead of keeping its tick. (#686)
 - A step box says when a later step replaces a value it calibrates, sets or combines (`↻ n replaced later`), and when it and a step it takes from, or that takes from it, run with different values of a parameter (`≠ n values differ`); the tooltip names each parameter. Needs libcuflynx's `overwritten_by` / `value_differences` in the plan (CA #803).
 - The Workflow tab opens, runs and steps through a calibration workflow, from submodules to the supermodule. (#369)
 - Every calibration, sensitivity analysis and UQ run is a step of one growing workflow per working dir, with CA's provenance diagram shown as the workflow grows. (#414)
 - The Workflow view is an editable diagram of the study workflow; a run from a panel changes its step, and New step or New workflow adds one. (#417)
+- A mouse click on the **Target** box opens the target with every calibrated value as the current study; the chart no longer takes the click to pan. (#732)
 - Clicking the dashed New step box on the workflow opens the choice of step, as the New step button does; with no model to choose, that choice says to open a workflow or import a model.
 - **Run only <step>**, and any run that changes an open step, keeps the step's settings its panel does not show (such as the optimiser's or a UQ step's `cost_type` and `seed`), and solves with the `dt` and solver options the step's tab is simulated with, not the app's.
 - Workflow steps and targets can be external Python models, with step results and provenance shown. (#413)
@@ -54,6 +59,7 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - A calibration step's Configure dialog (the parameters it calibrates), Choose parameters and a value-origin box (e.g. "Origin not recorded") have a **Search parameters…** box, as the params_for_id window has: it shows only the parameters whose names match, and a ticked one it hides stays ticked; **Tick every value** ticks only those shown.
 
 ### PhLynx exchange
+- A study returned from PhLynx simulates and calibrates in CUFLynx, with the values set there. (needs libcuflynx 0.9.2)
 - **Update it** on a study back from PhLynx writes only the parameter values changed in PhLynx into the workflow's parameters file. It wrote every value, those the workflow's steps set or calibrated too, so a step scaling the inherited value scaled it again on the next run (5 became 25). Values changed in the workflow since the send are kept. A value changed in PhLynx that a step sets or calibrates is not written: the panel names it and the step to change. (#708)
 - Send to PhLynx with "Last calibration best fit" sends a calibration workflow step's fit, in the same session or reopened; it found only a calibration run directly in the working dir. Modifiers of every type are sent as the values they give the model, and the choice is offered only when there is a fit.
 - Send to PhLynx carries the study's observations and protocol, edits included, replacing the archive's copy under its own name. (#371)
@@ -84,6 +90,7 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - The pipeline export uses libcuflynx's bundle writer, and MCMC results are read from the new run layout, falling back to the old one. (#409, #423)
 - On Linux, the process and its temporary files are removed when the last browser tab closes. (#379)
 - A study manifest dropped from the browser that records no `study_dir` opens the working dir when that holds it. (#599)
+- A model with Python derivations runs them wherever CUFLynx copies it: an uploaded folder or archive, the working dir, generated Python and CasADi, the Workflow view, a reopened run, an exported `.omex` and an exported pipeline. It ran with the stored values instead, without a warning. A model loaded without the files its derivations run from (`<prefix>_python_derivations.json` and `derivations/`) is refused with those files named. Needs libcuflynx 0.9.3. (#749, circulatory_autogen#1036)
 - A CellML model picked without the files it imports is refused with those files named, and the CellML box offers the folder picker or a fresh pick of the model with its files. (#214)
 - **Export .omex** in the Workflow view downloads the archive in one click, and carries the working dir's user funcs; it is greyed, with the reason, while a run goes, while the workflow has an error, or for an external Python target.
 - Browsing for a working dir starts in the one already set, or in the home folder when that folder does not exist yet.
@@ -93,12 +100,14 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - Add from dataset in the obs_data editor reads patch-clamp recordings, groups them, applies data modifiers and builds an obs_data. (#324, #325, #326, #327)
 - Add from dataset reads recordings that are not patch clamp: CSV columns keep their header names and units, a group of **general channels** binds its command channel to a parameter and each measured channel to a variable, and a headerless file read by position says so and can be swapped. (#691)
 - In Add from dataset, Browse also opens a saved extraction config, the current command scale (default -0.001) is shown and can be changed, and one recording can have its own study role and sweeps, apart from its group's.
+- A sweep's time counts from the start of that sweep, whichever library reads the file, so a feature's range in seconds is right for every sweep of an .abf or .wcp recording. A feature that is a time (`first_peak_time`) is extracted on the simulation's clock, after the settling time, so it compares with the simulated one.
 - A data modifier can read the recording's other channels, and validation recordings become held-out prediction items. (#380)
 - The Analysis tab validates the best fit against held-out data and shows the result. (#365)
 - Prediction items with an operation can be included as features in sensitivity analysis and emulator training. (#366)
 - A data item whose `operation_kwargs` name an item in another sub-experiment (a ratio to a reference mean, say) is scored by circulatory_autogen in the live cost, as the calibration scores it. Before, the live cost and the per-item model values were missing for such a study. (#521)
 - A data item whose operation's result isn't in its operand's units (a custom ratio, a period, a frequency) is plotted on a chart of its own, observed ± std beside the model value the cost scores, which the backend computes, custom operations included. Plain reductions (max, min, mean) stay over the trace, and take that model value too. (#519)
 - That chart is the plot_type `pooled`: every item of one label (`item_name_for_plotting`) on one chart, whatever its experiment, against the protocol input that varies between them (or the one `plot_vs` names), with one colour per value of any other input that varies, and no lines. An input an item leaves to the model is drawn at the model's value and marked so. `pooled_vs_exp_name` draws the same against the experiments. A constant with no plot_type is pooled when its unit isn't its trace's or another constant has its label, as in libcuflynx's own figures, and the obs_data editor names that default. (#528, #543, #557)
+- A null in `params_to_change` (the parameter's own value) is drawn on a pooled chart at the value the run had in that sub-experiment: a derived parameter was drawn at the one value stored in the model, and `global/<name>` lost its axis. (#748)
 - `plot_type` may be a list, so one item is drawn on its trace and on its pooled chart. (#557)
 - The plot_type `vertical_from_subexp_start` draws a time measured from its sub-experiment's start as a vertical line at that time. (#557)
 - In the obs_data editor, a user operation's kwarg set to another item, such as a ratio's denominator, shows that item's name, and constants share a row only when they are drawn pooled, so a pre and a post value have a row each (protocol-kit 0.6.6). The 3-compartment multi-sub-experiment fixture draws its post max pooled. (#604)
@@ -106,6 +115,11 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - `N_avo` and `N_Avogadro` are recognised as Avogadro's constant. (#553)
 
 ### Analyses
+- **Local sensitivities of data in more than one experiment or sub-experiment are now right; run these analyses again.** Each data item's relative sensitivity was divided by its value in the first sub-experiment of the first experiment, not in its own, so its size, and sometimes its sign, was wrong in every version since 0.1.5. libcuflynx 0.9.3 fixes the runs that are workflow steps, and the sensitivities `AD` computes; CUFLynx's own fix is for the runs that are not steps (a study with a `modifies` parameter). Data in a single sub-experiment was not affected. (#741)
+- A local sensitivity run that is not a workflow step works with `AD` and prediction items; it stopped with a `TypeError`. (#741)
+- A `modifies` parameter's best fit is applied once on an opened finished step or target: its slider opens at the fitted factor, about the baselines of the calibration, and sensitivity, calibration, UQ and identifiability runs use the same baselines. **Reset to best fit** and runs at the best fit scaled the fitted values a second time. This holds for a modifier whose inputs were fitted too; when the starting values cannot be worked out, the parameter has a warning. (#729)
+- **Reset to best fit** and **Reset to UQ median** wait until the study being opened has loaded. (#729)
+- A gradient calibration run outside the study's workflow starts at the point chosen in **Start from**. **Current parameter values** and **Previous best fit** were ignored there, and it started at the model's values. (#729)
 - A modifier that is not a scale (a remainder, or a modifier function of your own) gives the live simulation, the cost sensitivity and Send to PhLynx its own values; every modifier was treated as a scale. Its slider starts at the model's value, and a modifier function saved in the working dir is accepted in a params_for_id.
 - A function added by hand to a modifier file CUFLynx has already read is offered and accepted without a restart.
 - The Analysis tab's calibration best fit shows CA's best cost, not the last one in the cost history, which can be higher.
@@ -117,6 +131,7 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - The Analysis tab's error bars come from the error vectors libcuflynx writes, including for a stopped calibration. (#424)
 - Left-hand tabs show standard settings first and the rest under a collapsed Advanced settings section. (#419)
 - The calibration and UQ panels keep updating while the first result after a start is read. Before, that read could block them for tens of seconds on a fresh install. (#712)
+- A CasADi calibration with automatic differentiation fits the right model when one parameter row sets several parameters, or when `params_to_change` sets a state. Up to libcuflynx 0.9.2 the cost and the best fit of such a calibration were wrong, with no warning: **run those calibrations again**. (needs libcuflynx 0.9.3)
 
 ### Solvers and settings
 - `BE_batched_c` is offered, runs live, in protocols and in all analyses, and has its own step defaults. (#384)
@@ -124,6 +139,8 @@ Requires libcuflynx 0.9.1 (libCellML 0.7.2 or later).
 - The top bar shows the selected solver; hovering shows its settings and clicking opens Settings. (#420)
 - A newer live run stops a long one in flight, and the status bar has a Cancel button. (#421)
 - A protocol whose sub-experiments return a constant output plots it against the right times: sub-experiments are joined by libcuflynx's `join_segments`, so every output is as long as the time. (#453)
+- With the CasADi solver, a live plot after the first one starts from the model's initial state. Up to libcuflynx 0.9.2 it started from the last run's end state, with no warning. (needs libcuflynx 0.9.3, circulatory_autogen#1044)
+- A protocol plot runs the protocol's `offline_pre_time` warm-up, as calibration does, so it shows the model the calibration fitted. Up to libcuflynx 0.9.2 it started from the model's initial values, with no warning. (needs libcuflynx 0.9.3, circulatory_autogen#1048)
 
 ### Desktop app and packaging
 - The desktop bundle excludes the proprietary AADC and aadc-ode packages. (#392)
