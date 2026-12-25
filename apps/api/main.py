@@ -3750,7 +3750,8 @@ def obs_extract_run(req: ObsExtractRunRequest) -> dict:
         meta = _get_model(req.model_id).meta
         variables = {"params": meta.params, "odes": meta.odes,
                      "algebraic": meta.algebraic, "all_names": meta.all_names,
-                     "aliases": meta.aliases, "units": meta.units}
+                     "aliases": meta.aliases, "units": meta.units,
+                     "initial_values": meta.initial_values}
     output_dir = _obs_extract_dir(req.output_dir)
     try:
         job_id = obs_extract_jobs.start(
