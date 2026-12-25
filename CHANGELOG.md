@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A workflow's target and steps simulate in the Workflow view as the workflow runs them: with no cap on the solver step unless the step sets one. A long warm-up was solved at 0.001 s steps, so opening a working dir could take over half an hour. (#735)
+
+## Unreleased
+
 - A workflow step that a figure reads can be deleted: the figure goes with it, and the question before the delete names it. It was refused with "takes from unknown step". (#716)
 - Running a changed step again also draws the figures that read it again. (#716)
 

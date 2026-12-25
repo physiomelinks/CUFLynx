@@ -81,6 +81,7 @@ from engine import LiveRunStopped, SimulationError, engine, _circulatory_autogen
 from examples import EXAMPLE_MODELS, media_type as example_media_type
 from local_sensitivity import local_gradient_sources
 import ca_imports
+import ca_obs
 import export_pipeline
 import schema_checks
 from optimiser_budget import default_method as default_param_id_method
@@ -3027,14 +3028,20 @@ def _adopt_step_settings(model_id: str, view: str) -> None:
     """A workflow tab runs live as its step's runs do: with the func files its workflow
     names, and its step's output step ``dt`` and ``solver_info`` (the latter only for the
     solver the app runs, whose keys it is). A step calibrated at 1e-6 s shows nothing at
-    the app's 0.01 s, and its operations are not the working dir's."""
+    the app's 0.01 s, and its operations are not the working dir's.
+
+    A step that sets no ``MaximumStep`` runs with no cap on the step, so its tab does too
+    (``None``), rather than at the app's: a long warm-up at CVODE_myokit's 0.001 s took
+    half an hour where the step's own run takes seconds (#735)."""
     _models[model_id].func_paths = FuncPaths(_workflow_http(workflow.func_paths, view))
     settings = _workflow_http(workflow.step_settings, view)
     solver_info = dict(settings.get("solver_info") or {})
     step_solver = solver_info.pop("solver", None) or settings.get("solver")
+    adopted = step_solver in (None, engine.solver)
+    if adopted and "MaximumStep" in ca_obs.solver_info_keys(engine.solver):
+        solver_info.setdefault("MaximumStep", None)
     engine.set_model_settings(
-        model_id, dt=settings.get("dt"),
-        solver_info=solver_info if step_solver in (None, engine.solver) else None)
+        model_id, dt=settings.get("dt"), solver_info=solver_info if adopted else None)
 
 
 def _funcs_source(record, output_dir: str | None):

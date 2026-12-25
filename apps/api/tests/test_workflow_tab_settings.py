@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+import ca_obs
 import engine as engine_mod
 import main
 import obs_series
@@ -109,6 +110,30 @@ def test_a_tab_runs_with_its_steps_output_step_and_solver_settings(open_workflow
     main._adopt_step_settings("m", "kinetics")
     assert main.engine.dt_for("m") == 1e-6
     assert main.engine.solver_info_for("m") == {}
+
+
+def test_a_tab_whose_step_sets_no_maximum_step_runs_uncapped_as_the_step_does(
+        open_workflow, monkeypatch):
+    """CA runs a step that sets no MaximumStep with no cap on the step. At the app's 0.001 s
+    a target with a 3e5 s warm-up took over half an hour to open; the step's run took
+    seconds (#735)."""
+    monkeypatch.setitem(main._models, "m", main._ModelRecord("m", LV_MODEL_PATH, None))
+    monkeypatch.setattr(main.engine, "model_settings", {})
+    monkeypatch.setattr(main.engine, "solver", "CVODE_myokit")
+    monkeypatch.setattr(main.engine, "_solver_info", {"MaximumStep": 0.001, "rtol": 1e-6})
+    monkeypatch.setattr(ca_obs, "solver_info_keys",
+                        lambda solver: frozenset({"MaximumStep", "rtol", "atol"}))
+    for view in ("target", "own"):
+        main._adopt_step_settings("m", view)
+        assert main.engine.solver_info_for("m")["MaximumStep"] is None
+        assert main.engine.solver_info_for("m")["rtol"] == 1e-8      # the workflow's
+    main._adopt_step_settings("m", "kinetics")
+    assert main.engine.solver_info_for("m")["MaximumStep"] == 1e-6   # the step's own cap
+    assert main.engine.solver_info_for("other")["MaximumStep"] == 0.001   # not a tab
+    # a solver without the key gets none
+    monkeypatch.setattr(ca_obs, "solver_info_keys", lambda solver: frozenset({"rtol"}))
+    main._adopt_step_settings("m", "target")
+    assert "MaximumStep" not in main.engine.model_settings["m"]["solver_info"]
 
 
 def test_model_settings_drop_only_that_models_builds():
