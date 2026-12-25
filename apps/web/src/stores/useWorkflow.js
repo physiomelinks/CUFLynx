@@ -448,7 +448,8 @@ export function useWorkflow(options = {}) {
       described.value = d
       selected.value = null
       view.value = null
-      offered.value = null
+      // kept while its workflow is the open one: how the study's model differs still holds
+      if (d.path !== offered.value?.path) offered.value = null
       updated.value = null
       unset.value = null
       resetJob()

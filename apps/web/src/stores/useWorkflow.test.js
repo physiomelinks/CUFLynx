@@ -374,6 +374,17 @@ describe('useWorkflow', () => {
     expect(wf.error.value).toContain('not in the working dir')
   })
 
+  it('keeps what an archive\'s workflow says of its model while it is the open one', async () => {
+    const wf = useWorkflow()
+    wf.offered.value = { path: '/up/wf.json', model_differs: { file: 'm.cellml' } }
+    loadWorkflow.mockResolvedValueOnce({ ...DESCRIBED, path: '/up/wf.json' })
+    await wf.open({ path: '/up/wf.json' })
+    expect(wf.offered.value.model_differs.file).toBe('m.cellml')
+    loadWorkflow.mockResolvedValueOnce({ ...DESCRIBED, path: '/w/other.json' })
+    await wf.open({ path: '/w/other.json' })
+    expect(wf.offered.value).toBe(null)
+  })
+
   it('says which workflow is opening while it opens, and nothing once it has', async () => {
     let answer
     loadWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))

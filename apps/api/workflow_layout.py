@@ -527,7 +527,7 @@ def _why_not_reader(step: dict, steps: list[dict], parts: list[str]) -> list[str
     name, why = step["id"], []
     sources = study_workflow.source_kinds()
     for key, source in study_workflow.references(step, parts, steps):
-        if "shared_fit" not in sources.get(key, ()):
+        if key != "inputs" and "shared_fit" not in sources.get(key, ()):  # inputs: below
             why.append(f"{name} takes {key} from {source}, which a shared fit does not give")
     for entry in study_workflow.fixed_from_entries(step, steps):
         if isinstance(entry, dict) and entry.get("parameters") \
@@ -608,8 +608,6 @@ def make_shared_fit(workflow_path: str, draft: str) -> str:
     for step in rest:
         for key, source in study_workflow.references(step, parts):
             study_workflow._replace_ref(step, key, source, draft)
-        for source in (step.get("inputs") or {}).values():
-            source.update({kind: draft for kind, of in source.items() if of in parts})
     # where the first of them was, so before every step that reads one
     at = min(steps.index(by_id[i]) for i in parts)
     raw["steps"] = steps[:at] + [made] + [s for s in steps[at:] if s["id"] not in parts]
