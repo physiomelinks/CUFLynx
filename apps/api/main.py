@@ -77,7 +77,7 @@ from aadc_check import aadc_status
 import editor_launch
 from version import __version__
 from compiler_check import compiler_status
-from engine import LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
+from engine import LiveRunStopped, SimulationError, default_solver_info, engine, _circulatory_autogen_src
 from examples import EXAMPLE_MODELS, media_type as example_media_type
 from local_sensitivity import local_gradient_sources
 import ca_imports
@@ -3031,15 +3031,19 @@ def _adopt_step_settings(model_id: str, view: str) -> None:
     the app's 0.01 s, and its operations are not the working dir's.
 
     A step that sets no ``MaximumStep`` runs with no cap on the step, so its tab does too
-    (``None``), rather than at the app's: a long warm-up at CVODE_myokit's 0.001 s took
-    half an hour where the step's own run takes seconds (#735)."""
+    (``None``) while the app's is the solver's declared default: a long warm-up at
+    CVODE_myokit's 0.001 s took half an hour where the step's own run takes seconds (#735).
+    A cap the user set in Settings (any other value) still applies."""
     _models[model_id].func_paths = FuncPaths(_workflow_http(workflow.func_paths, view))
     settings = _workflow_http(workflow.step_settings, view)
     solver_info = dict(settings.get("solver_info") or {})
     step_solver = solver_info.pop("solver", None) or settings.get("solver")
     adopted = step_solver in (None, engine.solver)
-    if adopted and "MaximumStep" in ca_obs.solver_info_keys(engine.solver):
-        solver_info.setdefault("MaximumStep", None)
+    if (adopted and "MaximumStep" not in solver_info
+            and "MaximumStep" in ca_obs.solver_info_keys(engine.solver)
+            and engine.solver_info.get("MaximumStep")
+            == default_solver_info(engine.solver).get("MaximumStep")):
+        solver_info["MaximumStep"] = None
     engine.set_model_settings(
         model_id, dt=settings.get("dt"), solver_info=solver_info if adopted else None)
 

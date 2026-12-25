@@ -114,15 +114,16 @@ def test_a_tab_runs_with_its_steps_output_step_and_solver_settings(open_workflow
 
 def test_a_tab_whose_step_sets_no_maximum_step_runs_uncapped_as_the_step_does(
         open_workflow, monkeypatch):
-    """CA runs a step that sets no MaximumStep with no cap on the step. At the app's 0.001 s
-    a target with a 3e5 s warm-up took over half an hour to open; the step's run took
-    seconds (#735)."""
+    """CA runs a step that sets no MaximumStep with no cap on the step. At the app's default
+    0.001 s a target with a 3e5 s warm-up took over half an hour to open; the step's run
+    took seconds (#735). A cap the user set in Settings still applies."""
     monkeypatch.setitem(main._models, "m", main._ModelRecord("m", LV_MODEL_PATH, None))
     monkeypatch.setattr(main.engine, "model_settings", {})
     monkeypatch.setattr(main.engine, "solver", "CVODE_myokit")
     monkeypatch.setattr(main.engine, "_solver_info", {"MaximumStep": 0.001, "rtol": 1e-6})
     monkeypatch.setattr(ca_obs, "solver_info_keys",
                         lambda solver: frozenset({"MaximumStep", "rtol", "atol"}))
+    monkeypatch.setattr(main, "default_solver_info", lambda solver: {"MaximumStep": 0.001})
     for view in ("target", "own"):
         main._adopt_step_settings("m", view)
         assert main.engine.solver_info_for("m")["MaximumStep"] is None
@@ -130,6 +131,10 @@ def test_a_tab_whose_step_sets_no_maximum_step_runs_uncapped_as_the_step_does(
     main._adopt_step_settings("m", "kinetics")
     assert main.engine.solver_info_for("m")["MaximumStep"] == 1e-6   # the step's own cap
     assert main.engine.solver_info_for("other")["MaximumStep"] == 0.001   # not a tab
+    # a cap the user set in Settings (not the solver's default) still reaches the tab
+    monkeypatch.setattr(main.engine, "_solver_info", {"MaximumStep": 10.0, "rtol": 1e-6})
+    main._adopt_step_settings("m", "target")
+    assert main.engine.solver_info_for("m")["MaximumStep"] == 10.0
     # a solver without the key gets none
     monkeypatch.setattr(ca_obs, "solver_info_keys", lambda solver: frozenset({"rtol"}))
     main._adopt_step_settings("m", "target")
