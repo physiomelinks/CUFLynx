@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A workflow step that a figure reads can be deleted: the figure goes with it, and the question before the delete names it. It was refused with "takes from unknown step". (#716)
+- Running a changed step again also draws the figures that read it again. (#716)
+
 ## 0.8.0 (2026-12-26)
 
 Requires libcuflynx 0.9.3 (libCellML 0.7.2 or later).
