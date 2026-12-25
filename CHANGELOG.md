@@ -125,6 +125,8 @@ Requires libcuflynx 0.9.3 (libCellML 0.7.2 or later).
 - The top bar shows the selected solver; hovering shows its settings and clicking opens Settings. (#420)
 - A newer live run stops a long one in flight, and the status bar has a Cancel button. (#421)
 - A protocol whose sub-experiments return a constant output plots it against the right times: sub-experiments are joined by libcuflynx's `join_segments`, so every output is as long as the time. (#453)
+- With the CasADi solver, a live plot after the first one starts from the model's initial state. Up to libcuflynx 0.9.2 it started from the last run's end state, with no warning. (needs libcuflynx 0.9.3, circulatory_autogen#1044)
+- A protocol plot runs the protocol's `offline_pre_time` warm-up, as calibration does, so it shows the model the calibration fitted. Up to libcuflynx 0.9.2 it started from the model's initial values, with no warning. (needs libcuflynx 0.9.3, circulatory_autogen#1048)
 
 ### Desktop app and packaging
 - The desktop bundle excludes the proprietary AADC and aadc-ode packages. (#392)
