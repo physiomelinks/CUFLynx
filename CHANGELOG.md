@@ -2,10 +2,10 @@
 
 ## 0.8.0 (unreleased)
 
-Requires libcuflynx 0.9.2 (libCellML 0.7.2 or later).
+Requires libcuflynx 0.9.3 (libCellML 0.7.2 or later).
 
 ### Breaking changes
-- libcuflynx 0.9.2 or later is required. Every calibrated model, and every model sent to PhLynx, is written by libcuflynx's writer; CUFLynx's own copy is gone. A circulatory_autogen folder chosen in Settings must be 0.9.2 or later too: before 0.9.0, some calibrated values are skipped or written to the wrong component, and 0.9.0 can stop a calibration on Windows with "Access is denied"; 0.9.1 cannot simulate a study returned from PhLynx. (#307)
+- libcuflynx 0.9.3 or later is required. Every calibrated model, and every model sent to PhLynx, is written by libcuflynx's writer; CUFLynx's own copy is gone. A circulatory_autogen folder chosen in Settings must be 0.9.3 or later too: before 0.9.0, some calibrated values are skipped or written to the wrong component, and 0.9.0 can stop a calibration on Windows with "Access is denied"; 0.9.1 cannot simulate a study returned from PhLynx; up to 0.9.2, some CasADi calibrations are wrong (see Analyses). (#307)
 - Only libcuflynx's current forms are read: `ParamID`/`MCMC`, `run_UQ` with `uq_options`, `do_uq`, and JSON `params_for_id`. The old names, the `mcmc_options` and `cellml_only` keys and the `bdf_tape`/`bdf_kernel` entries are gone. (#387)
 - An obs_data without `protocol_info`, or a bare list, is refused with libcuflynx's error; `cuflynx-upgrade obs-data` converts an old file. (#387)
 - An uploaded params_for_id CSV is converted to JSON on the way in. (#387)
@@ -117,6 +117,7 @@ Requires libcuflynx 0.9.2 (libCellML 0.7.2 or later).
 - The Analysis tab's error bars come from the error vectors libcuflynx writes, including for a stopped calibration. (#424)
 - Left-hand tabs show standard settings first and the rest under a collapsed Advanced settings section. (#419)
 - The calibration and UQ panels keep updating while the first result after a start is read. Before, that read could block them for tens of seconds on a fresh install. (#712)
+- A CasADi calibration with automatic differentiation fits the right model when one parameter row sets several parameters, or when `params_to_change` sets a state. Up to libcuflynx 0.9.2 the cost and the best fit of such a calibration were wrong, with no warning: **run those calibrations again**. (needs libcuflynx 0.9.3)
 
 ### Solvers and settings
 - `BE_batched_c` is offered, runs live, in protocols and in all analyses, and has its own step defaults. (#384)
@@ -124,6 +125,8 @@ Requires libcuflynx 0.9.2 (libCellML 0.7.2 or later).
 - The top bar shows the selected solver; hovering shows its settings and clicking opens Settings. (#420)
 - A newer live run stops a long one in flight, and the status bar has a Cancel button. (#421)
 - A protocol whose sub-experiments return a constant output plots it against the right times: sub-experiments are joined by libcuflynx's `join_segments`, so every output is as long as the time. (#453)
+- With the CasADi solver, a live plot after the first one starts from the model's initial state. Up to libcuflynx 0.9.2 it started from the last run's end state, with no warning. (needs libcuflynx 0.9.3, circulatory_autogen#1044)
+- A protocol plot runs the protocol's `offline_pre_time` warm-up, as calibration does, so it shows the model the calibration fitted. Up to libcuflynx 0.9.2 it started from the model's initial values, with no warning. (needs libcuflynx 0.9.3, circulatory_autogen#1048)
 
 ### Desktop app and packaging
 - The desktop bundle excludes the proprietary AADC and aadc-ode packages. (#392)
