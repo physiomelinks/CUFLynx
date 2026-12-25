@@ -370,6 +370,30 @@ export async function rejectInbox() {
   return data
 }
 
+// One-click review (apps/api/review_relay.py): what a review page asked to open, or null.
+// `showing` is the request the dialog has open. Each call tells the server a window is open.
+export async function peekReview(showing) {
+  const { data } = await axios.get(url('/api/review/pending'), { params: showing ? { showing } : {} })
+  return data.pending
+}
+
+/** The user's yes: returns {working_dir, workflow} to open, and releases the model to PhLynx. */
+export async function acceptReview(id) {
+  const { data } = await axios.post(url('/api/review/accept'), null, { params: { id } })
+  return data
+}
+
+export async function refuseReview(id) {
+  await axios.post(url('/api/review/refuse'), null, { params: { id } })
+}
+
+/** How opening it went: `state` is 'loaded' or 'failed'. */
+export async function reportReview(id, state, detail = '') {
+  await axios.post(url('/api/review/state'), detail, {
+    params: { id, state }, headers: { 'Content-Type': 'text/plain' },
+  })
+}
+
 // `save` (#215) asks the server to also write the dated copy where the study
 // lives — { workingDir, filename } — instead of the browser downloading it.
 // Omitted for a plain upload, which already has a file on disk.

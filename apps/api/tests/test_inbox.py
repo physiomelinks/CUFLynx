@@ -218,6 +218,7 @@ def test_phlynx_is_allowed_and_granted_private_network_access(client, origin):
             "access-control-request-private-network": "true",
         },
     )
+    assert resp.status_code == 200
     assert resp.headers.get("access-control-allow-origin") == origin
     # Chrome refuses the real request without this, however permissive CORS is.
     assert resp.headers.get("access-control-allow-private-network") == "true"

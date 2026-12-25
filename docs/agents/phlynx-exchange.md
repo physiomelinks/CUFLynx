@@ -121,15 +121,33 @@ things about it are load-bearing:
   has to behave exactly like a dropped one, and the way to guarantee that is for
   there to be one function on each side, not two that agree today.
 
+**One-click review** (`apps/api/review_relay.py`, `ReviewRequestDialog.vue`). A button on a review
+page (`REVIEW_ORIGINS`) opens its model in the CUFLynx and PhLynx windows already open, with the
+CUFLynx server between them:
+
+- `POST /api/review` (`{title, working_dir, workflow, phlynx}`, absolute paths) holds one request; a
+  new one replaces it. `GET /api/review?id=` says how each app got on.
+- CUFLynx's page polls `GET /api/review/pending` and **always asks** (Q-0638: no setting skips it).
+  Load opens the study as the working dir's Load does (`App.vue` `openReview`) and releases the
+  archive; Discard refuses both apps. PhLynx learns of a model only after the yes.
+- PhLynx's page (`PHLYNX_REVIEW_ORIGINS`) holds `GET /api/review/phlynx?wait=25` open, takes
+  `/archive` and reports to `/state`. `window` tells two PhLynx windows apart: the first has it.
+- Both pages must answer while hidden, when a page's timers run about once a minute: CUFLynx polls
+  from a worker's timer (`lib/ticker.js`), PhLynx with the held request. CUFLynx's page does not
+  hold one, since a browser allows six connections to a server and every tab would use one.
+- The state names, the ports and `review` in `/api/health` are a contract with PhLynx and the loop
+  app: raise `review_relay.PROTOCOL` when they change.
+
 `ALLOWED_ORIGINS` is an explicit list and never `*`: it is the only door into an
 API that is otherwise trusted because nothing off-machine can reach it. It only decides
 who may *read* an answer, so `_refuse_other_pages` (`main.py`) also refuses (403) every request
-another page sends, PhLynx's included, except `OTHER_PAGES_MAY`: `GET /api/health` and
-`POST /api/inbox`. So a page cannot accept its own delivery. `TrustedHostMiddleware`
+another page sends, PhLynx's included, except `OTHER_PAGES_MAY` (any page: `GET /api/health` and
+`POST /api/inbox`) and `ORIGIN_MAY` (the one-click review routes, each for its own origins). So a
+page cannot accept its own delivery. `TrustedHostMiddleware`
 refuses a Host other than `localhost` / `127.0.0.1` (DNS rebinding). Chrome
 additionally treats public→private as Private Network Access, so a small
 middleware answers its preflight with `Access-Control-Allow-Private-Network` —
-`CORSMiddleware` knows nothing about that header. That corner of the platform is
+and keeps the header from `CORSMiddleware`, which in recent Starlette versions answers 400 to it. That corner of the platform is
 moving (Local Network Access will likely add a browser permission prompt), so the
 flow's UX is not entirely ours.
 

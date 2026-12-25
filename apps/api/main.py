@@ -19,6 +19,7 @@ work (and are unit-tested) without Myokit installed.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import errno
@@ -32,6 +33,7 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 import zipfile
 from collections import OrderedDict
@@ -41,6 +43,7 @@ from typing import Literal
 import yaml
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -68,6 +71,7 @@ import myokit_import
 import easyml_import
 import omex_import
 import omex_export
+import review_relay
 import library_calibration
 import open_link
 from inbox import APP_NAME, MAX_DELIVERY_BYTES, RECEIVE_PORTS, inbox  # noqa: F401 - RECEIVE_PORTS is the contract
@@ -157,14 +161,32 @@ app = FastAPI(title="CUFLynx API", version=__version__)
 #: The Vite dev server's page, which is CUFLynx's own.
 DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
-#: Origins whose pages may read the API's answers: the dev server, and PhLynx, which finds a
-#: running CUFLynx and hands it a study through the inbox (#287). An explicit list, never ``*``.
-ALLOWED_ORIGINS = [*DEV_ORIGINS, "https://www.phlynx.com", "https://phlynx.com"]
+#: The page whose review pages open a model here in one click (:mod:`review_relay`).
+REVIEW_ORIGINS = ["https://finbarargus.github.io"]
+#: The PhLynx pages that may take the model of such a review.
+PHLYNX_REVIEW_ORIGINS = ["https://phlynx.com", "https://staging.phlynx.com", "http://localhost:5173"]
+
+#: Origins whose pages may read the API's answers: the dev server; PhLynx, which finds a
+#: running CUFLynx and hands it a study through the inbox (#287); and the review pages. An
+#: explicit list, never ``*``. What each may ask for is ``OTHER_PAGES_MAY`` and ``ORIGIN_MAY``.
+ALLOWED_ORIGINS = list(dict.fromkeys(
+    [*DEV_ORIGINS, "https://www.phlynx.com", "https://phlynx.com",
+     *PHLYNX_REVIEW_ORIGINS, *REVIEW_ORIGINS]))
 
 #: All that a page other than CUFLynx's own may ask for, whatever its origin: whether CUFLynx
 #: is running, and a delivery, which then waits for the user's answer in CUFLynx's dialog.
 #: A new route for PhLynx is added here, one reviewed line each.
 OTHER_PAGES_MAY = {("GET", "/api/health"), ("POST", "/api/inbox")}
+
+#: Routes only the pages of the listed origins may also ask for: a review page asks for a review
+#: and reads how it went, and PhLynx takes the model once the user said yes in CUFLynx's dialog.
+ORIGIN_MAY = {
+    ("POST", "/api/review"): REVIEW_ORIGINS,
+    ("GET", "/api/review"): REVIEW_ORIGINS,
+    ("GET", "/api/review/phlynx"): PHLYNX_REVIEW_ORIGINS,
+    ("GET", "/api/review/phlynx/archive"): PHLYNX_REVIEW_ORIGINS,
+    ("POST", "/api/review/phlynx/state"): PHLYNX_REVIEW_ORIGINS,
+}
 
 #: The names CUFLynx answers to. A site whose own name points at 127.0.0.1 (DNS rebinding)
 #: looks like CUFLynx's own page in every other way.
@@ -194,8 +216,9 @@ async def _allow_private_network(request: Request, call_next):
 
     A page on the public internet reaching 127.0.0.1 is a private-network request:
     Chrome sends ``Access-Control-Request-Private-Network: true`` on the preflight
-    and refuses the real request unless the response grants it. ``CORSMiddleware``
-    knows nothing about this header, so the grant has to be added here.
+    and refuses the real request unless the response grants it. The grant is added here
+    and the header kept from ``CORSMiddleware``, which in recent Starlette versions
+    answers 400 to it and in older ones ignores it.
 
     Only ever added for an origin already in ``ALLOWED_ORIGINS`` -- the CORS layer
     decides *who* may talk to us, and this only says "yes, I know I am local".
@@ -205,12 +228,14 @@ async def _allow_private_network(request: Request, call_next):
     requests. That would add a prompt rather than break this, but the flow's UX is
     not entirely ours.
     """
+    asked = (request.method == "OPTIONS"
+             and request.headers.get("access-control-request-private-network") == "true")
+    if asked:
+        request.scope["headers"] = [
+            (name, value) for name, value in request.scope["headers"]
+            if name != b"access-control-request-private-network"]
     response = await call_next(request)
-    if (
-        request.method == "OPTIONS"
-        and request.headers.get("access-control-request-private-network") == "true"
-        and request.headers.get("origin") in ALLOWED_ORIGINS
-    ):
+    if asked and request.headers.get("origin") in ALLOWED_ORIGINS:
         response.headers["Access-Control-Allow-Private-Network"] = "true"
     return response
 
@@ -227,14 +252,20 @@ def _from_other_page(request: Request) -> bool:
 
 @app.middleware("http")
 async def _refuse_other_pages(request: Request, call_next):
-    """Refuse other pages every API route but ``OTHER_PAGES_MAY``. CORS only stops them reading
-    an answer: the request itself would still be carried out."""
+    """Refuse other pages every API route but ``OTHER_PAGES_MAY`` and, for its own origins,
+    ``ORIGIN_MAY``. CORS only stops them reading an answer: the request itself would still be
+    carried out."""
     path, method = request.scope["path"], request.method
     if method == "OPTIONS":  # a preflight is answered as the request it asks about
         method = request.headers.get("access-control-request-method", method)
+    origin = request.headers.get("origin")
     if (path.startswith("/api/") and (method, path) not in OTHER_PAGES_MAY
+            and origin not in ORIGIN_MAY.get((method, path), ())
             and _from_other_page(request)):
-        return JSONResponse(status_code=403, content={
+        # refused before CORSMiddleware: a known page is told why here
+        headers = ({"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
+                   if origin in ALLOWED_ORIGINS else None)
+        return JSONResponse(status_code=403, headers=headers, content={
             "detail": "only CUFLynx's own page may use this route"})
     return await call_next(request)
 
@@ -717,9 +748,11 @@ def health() -> dict:
     ``app`` and ``version`` exist for PhLynx: it finds a running CUFLynx by
     probing a small range of ports (:data:`RECEIVE_PORTS`), and without a marker
     it could not tell us from anything else that answers ``/api/health`` on 8787 --
-    and would post a study at it.
+    and would post a study at it. ``review`` is the version of the one-click review
+    messages (:mod:`review_relay`).
     """
-    return {"status": "ok", "app": APP_NAME, "version": __version__}
+    return {"status": "ok", "app": APP_NAME, "version": __version__,
+            "review": review_relay.PROTOCOL}
 
 
 # The client id travels in the query rather than a body: `navigator.sendBeacon`,
@@ -2800,6 +2833,118 @@ def accept_inbox(output_dir: str | None = Query(default=None)) -> dict:
 def reject_inbox() -> dict:
     """Discard without importing."""
     return {"discarded": inbox.clear()}
+
+
+# ---------------------------------------------------------------------------
+# One-click review: a review page opens its model in CUFLynx and PhLynx (review_relay)
+# ---------------------------------------------------------------------------
+@contextlib.contextmanager
+def _review_http():
+    """The relay's errors as HTTP ones."""
+    try:
+        yield review_relay.relay
+    except review_relay.ReviewError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except review_relay.UnknownReview as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except review_relay.ReviewTaken as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+async def _state_report(request: Request, state: str, allowed) -> str:
+    """The detail a state report carries in its body; 422 for a state it may not report."""
+    if state not in allowed:
+        raise HTTPException(status_code=422, detail=f"state must be one of {', '.join(allowed)}")
+    return (await request.body())[:8000].decode("utf-8", "replace")
+
+
+@app.post("/api/review")
+async def request_review(request: Request) -> dict:
+    """Hold what a review page asks to open (``{title, working_dir, workflow, phlynx}``) until
+    the user answers in CUFLynx. A new request replaces one still waiting."""
+    try:
+        body = json.loads(await request.body())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="the body must be JSON") from exc
+    origin = request.headers.get("origin") or "A program on this computer"
+    with _review_http() as relay:
+        return {"id": await run_in_threadpool(relay.request, body, origin)}
+
+
+@app.get("/api/review")
+def review_status(id: str = Query(...)) -> dict:
+    """How each app got on with a review."""
+    with _review_http() as relay:
+        return relay.status(id)
+
+
+@app.get("/api/review/pending")
+def review_pending(showing: str | None = Query(default=None)) -> dict:
+    """What CUFLynx's page is to ask the user about; ``showing`` is the request its dialog has
+    open. Each call also says that a CUFLynx window is open."""
+    return {"pending": review_relay.relay.pending(showing)}
+
+
+@app.post("/api/review/accept")
+def review_accept(id: str = Query(...)) -> dict:
+    """The user's yes: returns what CUFLynx opens, and releases the archive to PhLynx."""
+    with _review_http() as relay:
+        return relay.accept(id)
+
+
+@app.post("/api/review/refuse")
+def review_refuse(id: str = Query(...)) -> dict:
+    """The user's no, for both apps."""
+    with _review_http() as relay:
+        relay.refuse(id)
+    return {"refused": True}
+
+
+@app.post("/api/review/state")
+async def review_state(request: Request, id: str = Query(...), state: str = Query(...)) -> dict:
+    """How opening the study in CUFLynx went."""
+    detail = await _state_report(request, state, ("loaded", "failed"))
+    with _review_http() as relay:
+        relay.report_cuflynx(id, state, detail)
+    return {"ok": True}
+
+
+#: How often a held poll looks for a released model.
+REVIEW_HOLD_STEP = 0.25
+
+
+@app.get("/api/review/phlynx")
+async def review_phlynx_pending(request: Request, wait: float = Query(default=0, ge=0)) -> dict:
+    """The model released to PhLynx, if any. Held open for up to ``wait`` seconds until there is
+    one: a timer in a hidden tab runs about once a minute, an answer arrives at once."""
+    deadline = time.monotonic() + min(wait, review_relay.MAX_WAIT_SECONDS)
+    while True:
+        # a PhLynx window that has gone is not one the model can be released to
+        if await request.is_disconnected():
+            return {"pending": None}
+        pending = review_relay.relay.phlynx_pending()
+        if pending or time.monotonic() >= deadline:
+            return {"pending": pending}
+        await asyncio.sleep(REVIEW_HOLD_STEP)
+
+
+@app.get("/api/review/phlynx/archive")
+def review_phlynx_archive(id: str = Query(...)) -> Response:
+    with _review_http() as relay:
+        name, data = relay.archive(id)
+    return Response(content=data, media_type="application/zip", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(name)}"})
+
+
+@app.post("/api/review/phlynx/state")
+async def review_phlynx_state(request: Request, id: str = Query(...), state: str = Query(...),
+                              window: str | None = Query(default=None, max_length=64)) -> dict:
+    """What a PhLynx window does with the model. ``window`` is a name the window gives itself,
+    which tells it from a second window: the first to report has the review, others get 409."""
+    detail = await _state_report(request, state, review_relay.REPORTED)
+    with _review_http() as relay:
+        relay.report_phlynx(id, state, detail, window)
+    return {"ok": True}
 
 
 @app.get("/api/models/{model_id}/variables")

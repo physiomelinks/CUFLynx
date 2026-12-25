@@ -5,7 +5,8 @@ from version import __version__
 def test_health(client):
     resp = client.get("/api/health")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok", "app": APP_NAME, "version": __version__}
+    assert resp.json() == {"status": "ok", "app": APP_NAME, "version": __version__,
+                           "review": 1}
 
 
 def test_health_says_which_app_is_answering(client):
