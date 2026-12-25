@@ -16,7 +16,7 @@ from . import config as config_mod
 from . import figures
 from .binding import ModelBinding
 from .build import (
-    _group_for, _reader_opts, _sweep_indices, prepare_sweep, resolve_channels,
+    Outcome, _group_for, _reader_opts, _sweep_indices, prepare_sweep, resolve_channels,
 )
 from .errors import ObsExtractError
 from .modifiers import check_references, load_modifiers
@@ -60,8 +60,9 @@ def preview(config: dict, case_name: str) -> dict:
     check_references(modifiers, roles)
     prep = config_mod.preprocess_settings(config)
 
-    indices = _sweep_indices(dataset, config, recording)
-    sweeps, notes, window = {}, [], None
+    outcome = Outcome()
+    indices = _sweep_indices(dataset, config, recording, outcome)
+    sweeps, notes, window = {}, [s["reason"] for s in outcome.skipped], None
     for i in indices:
         t, signals = recording.sweep(i)
         signals, w, mod_notes, _ = prepare_sweep(

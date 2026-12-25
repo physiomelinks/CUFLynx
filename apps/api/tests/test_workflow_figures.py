@@ -113,6 +113,30 @@ def test_an_arrow_into_a_figure_says_what_it_reads(tmp_path, monkeypatch):
     assert out["input"]["kind"] == "obs_data" and out["recorded"] and out["note"] == ""
 
 
+def test_deleting_a_step_a_figure_reads_deletes_the_figure(study_workflow_on, tmp_path):
+    """The plan names the figure, and CA accepts the file left (#716)."""
+    from ca_imports import ca_from, ca_import
+    for f in (LV_MODEL_PATH, LV_OBS_DATA_PATH):
+        shutil.copy(f, tmp_path)
+    script = ca_import("calibration_workflow.figures").write_standard_figures(
+        str(tmp_path / "wf" / "figures"))
+    wf = ca_from("calibration_workflow", "WorkflowBuilder")(
+        "figs", directory=str(tmp_path / "wf"), settings={"dt": 0.01},
+        target=ca_from("calibration_workflow", "cellml_model")(
+            str(tmp_path / LV_MODEL_PATH.name)))
+    for step in ("run", "other"):
+        wf.add_simulate(step, obs_data=str(tmp_path / LV_OBS_DATA_PATH.name),
+                        outputs=["Lotka_Volterra_module/x"])
+    wf.add_figure("traces", function=f"{script}:sweep_traces",
+                  inputs={"sweep": {"sweep": "run"}})
+    path = str(wf.write())
+
+    plan = study_workflow_on.delete_step(path, "run")
+    assert plan == {"deleted": ["run", "traces"], "dropped": [], "applied": False}
+    assert study_workflow_on.delete_step(path, "run", confirm=True)["applied"]
+    assert [s["id"] for s in study_workflow_on.read_raw(path)["steps"]] == ["other"]
+
+
 # ---------------------------------------------------------------------------
 # integration: a simulate step and a standard figure, run by CA
 # ---------------------------------------------------------------------------
