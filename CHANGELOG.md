@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0 (2026-12-23)
+## 0.8.0 (2026-12-26)
 
 Requires libcuflynx 0.9.3 (libCellML 0.7.2 or later).
 
@@ -80,7 +80,7 @@ Requires libcuflynx 0.9.3 (libCellML 0.7.2 or later).
 - The pipeline export uses libcuflynx's bundle writer, and MCMC results are read from the new run layout, falling back to the old one. (#409, #423)
 - On Linux, the process and its temporary files are removed when the last browser tab closes. (#379)
 - A study manifest dropped from the browser that records no `study_dir` opens the working dir when that holds it. (#599)
-- A model with Python derivations runs them wherever CUFLynx copies it: an uploaded folder or archive, the working dir, generated Python and CasADi, the Workflow view, a reopened run, an exported `.omex` and an exported pipeline. It ran with the stored values instead, without a warning. A model loaded without the files its derivations run from (`<prefix>_python_derivations.json` and `derivations/`) is refused with those files named. Needs libcuflynx 0.9.3. (circulatory_autogen#1036)
+- A model with Python derivations runs them wherever CUFLynx copies it: an uploaded folder or archive, the working dir, generated Python and CasADi, the Workflow view, a reopened run, an exported `.omex` and an exported pipeline. It ran with the stored values instead, without a warning. A model loaded without the files its derivations run from (`<prefix>_python_derivations.json` and `derivations/`) is refused with those files named. Needs libcuflynx 0.9.3. (#749, circulatory_autogen#1036)
 - A CellML model picked without the files it imports is refused with those files named, and the CellML box offers the folder picker or a fresh pick of the model with its files. (#214)
 - **Export .omex** in the Workflow view downloads the archive in one click, and carries the working dir's user funcs; it is greyed, with the reason, while a run goes, while the workflow has an error, or for an external Python target.
 - Browsing for a working dir starts in the one already set, or in the home folder when that folder does not exist yet.
@@ -97,7 +97,7 @@ Requires libcuflynx 0.9.3 (libCellML 0.7.2 or later).
 - A data item whose `operation_kwargs` name an item in another sub-experiment (a ratio to a reference mean, say) is scored by circulatory_autogen in the live cost, as the calibration scores it. Before, the live cost and the per-item model values were missing for such a study. (#521)
 - A data item whose operation's result isn't in its operand's units (a custom ratio, a period, a frequency) is plotted on a chart of its own, observed ± std beside the model value the cost scores, which the backend computes, custom operations included. Plain reductions (max, min, mean) stay over the trace, and take that model value too. (#519)
 - That chart is the plot_type `pooled`: every item of one label (`item_name_for_plotting`) on one chart, whatever its experiment, against the protocol input that varies between them (or the one `plot_vs` names), with one colour per value of any other input that varies, and no lines. An input an item leaves to the model is drawn at the model's value and marked so. `pooled_vs_exp_name` draws the same against the experiments. A constant with no plot_type is pooled when its unit isn't its trace's or another constant has its label, as in libcuflynx's own figures, and the obs_data editor names that default. (#528, #543, #557)
-- A null in `params_to_change` (the parameter's own value) is drawn on a pooled chart at the value the run had in that sub-experiment: a derived parameter was drawn at the one value stored in the model, and `global/<name>` lost its axis.
+- A null in `params_to_change` (the parameter's own value) is drawn on a pooled chart at the value the run had in that sub-experiment: a derived parameter was drawn at the one value stored in the model, and `global/<name>` lost its axis. (#748)
 - `plot_type` may be a list, so one item is drawn on its trace and on its pooled chart. (#557)
 - The plot_type `vertical_from_subexp_start` draws a time measured from its sub-experiment's start as a vertical line at that time. (#557)
 - In the obs_data editor, a user operation's kwarg set to another item, such as a ratio's denominator, shows that item's name, and constants share a row only when they are drawn pooled, so a pre and a post value have a row each (protocol-kit 0.6.6). The 3-compartment multi-sub-experiment fixture draws its post max pooled. (#604)
