@@ -115,7 +115,7 @@ import {
   timeUnit,
 } from './lib/plot'
 import { resolvePlotTypes } from '@physiomelinks/protocol-kit'
-import { keepsTimeCourse, pooledCells } from './lib/dataItemPlots'
+import { keepsTimeCourse, nullInputs, pooledCells } from './lib/dataItemPlots'
 import { metricCells } from './lib/metricBars'
 import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
@@ -2563,6 +2563,7 @@ function liveOutputs() {
     ...new Set([
       ...obs.plotVariables.value.map((v) => v.qname),
       ...extraOutputNames.value,
+      ...nullInputs(obs.obsData.value?.protocol_info),
     ]),
   ]
 }
@@ -4045,7 +4046,8 @@ const plotDataItems = computed(() => {
     d?.data_type === 'constant' ? { ...d, plot_type: itemPlotTypes.value[i] } : d)
 })
 
-// The pooled figures of a run: a null params_to_change entry is the model's value, the slider's when it has one.
+// The pooled figures of a run. A null params_to_change entry is drawn at the value the run had in that sub-experiment,
+// else at the model's: the slider's when it has one.
 const pooledCellsFor = (experiments) =>
   pooledCells(obs.obsData.value, plotDataItems.value, experiments, {
     units: modelUnits.value,
