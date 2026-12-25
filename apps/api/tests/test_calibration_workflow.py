@@ -10,6 +10,7 @@ import base64
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 import types
@@ -587,6 +588,36 @@ def test_a_step_s_own_obs_data_is_read_and_overwritten(client, step_workflow):
     assert json.loads(step_workflow.read_text())["steps"][0]["obs_data"] == "inputs/left_obs_data.json"
 
 
+def test_a_step_s_variables_are_its_own_model_s_whichever_tab_is_open(
+        client, step_workflow, monkeypatch):
+    """The editor of a step's obs_data offers that step's variables: a selection of one
+    instance in the target's names, a step on the target the target's."""
+    asked = []
+    named = {"A": "placed"}
+    monkeypatch.setattr(main.step_variables, "named_at",
+                        lambda variables, place: {**variables, "at": named[place]})
+    build = main._workflow_view
+    monkeypatch.setattr(main, "_workflow_view",
+                        lambda req, **kw: asked.append((req.view, req.inputs_from)) or build(req, **kw))
+    raw = json.loads(step_workflow.read_text())
+    raw["steps"] += [{"id": "module", "model": {"module_type": "m", "version": "v"}},
+                     {"id": "sweep", "kind": "sensitivity", "on_target": True}]
+    step_workflow.write_text(json.dumps(raw))
+
+    def variables(step_id):
+        r = client.get("/api/workflow/step_variables", params={"step_id": step_id})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    left = variables("left")
+    assert left["at"] == "placed" and "Lotka_Volterra_module/alpha" in left["all_names"]
+    # a library module's own obs_data names its model's variables as they are
+    assert "at" not in variables("module") and "at" not in variables("sweep")
+    assert asked == [("left", ""), ("module", ""), ("target", "sweep")]
+    r = client.get("/api/workflow/step_variables", params={"step_id": "nope"})
+    assert r.status_code == 422 and 'no step "nope"' in r.json()["detail"]
+
+
 def test_a_step_edit_of_a_workflow_stored_in_the_working_dir_is_a_new_version(
         client, monkeypatch, tmp_path):
     """An uploaded workflow is a version in inputs/workflows/<wf>/<stamp>/; editing a step's
@@ -986,6 +1017,28 @@ def test_the_runner_reports_ca_s_unset_parameters(monkeypatch, tmp_path, capsys)
     assert any(ln.startswith(workflow_runner.FAIL_MARKER) for ln in lines)
     # any other error is only the failure line
     assert workflow_runner.unset_parameters(ValueError("x")) is None
+
+
+def test_a_one_core_run_never_starts_mpi(tmp_path, requires_ca):
+    """Starting MPI can abort the process (a network card reporting speed 0), after the run
+    has saved its results. The mpi4py here aborts on import, as that one does."""
+    (tmp_path / "mpi4py").mkdir()
+    (tmp_path / "mpi4py" / "__init__.py").write_text("")
+    (tmp_path / "mpi4py" / "MPI.py").write_text("import os\nos._exit(143)\n")
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    api = Path(main.__file__).parent
+    code = ("import sys, ca_imports, workflow_runner\n"
+            "ca_imports.ensure_ca_path()\n"
+            "workflow_runner.run = lambda config: None\n"
+            "sys.exit(workflow_runner.main(['runner', sys.argv[1]]))\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PMI", "OMPI_", "MPI"))}
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(tmp_path), str(api), env.get("PYTHONPATH")]))
+    done = subprocess.run([sys.executable, "-c", code, str(config)], env=env, timeout=120,
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "__WORKFLOW_DONE__" in done.stdout
 
 
 @pytest.mark.parametrize("overlap", [None, "the target is given alpha by 'a' and 'b'"])

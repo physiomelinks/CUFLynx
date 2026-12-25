@@ -53,8 +53,16 @@ def _ca_run_history():
         pass
     try:
         return ca_import("param_id.run_history")
-    except ImportError:
+    except Exception:  # noqa: BLE001 - a broken install must not stop a job from ending
         return None
+
+
+def preload() -> None:
+    """Import now the CA modules that finding a run's directory needs. The first import
+    takes seconds (``paramID`` loads Matplotlib, which builds its font cache on a fresh
+    install), so a job calls this before it takes the lock its status requests wait on."""
+    _ca_run_history()
+    uq_case_method()
 
 
 #: CA's ``paramID.UQ_CASE_METHOD`` and ``MCMC_CHAIN_FILE``, for a CA that predates them.
@@ -258,7 +266,8 @@ def best_param_values(output_dir: str) -> dict:
 def modifiers(output_dir: str) -> list:
     """Modifier metadata for the frontend, from CA's ``param_modifiers.json``.
 
-    ``{name, anchor, targets, operation, baselines, affine, theta}`` per modifier. CA
+    ``{name, anchor, targets, operation, baselines, inputs, affine, theta}`` per modifier,
+    ``inputs`` as :func:`_input_values` gives them. CA
     writes the file twice -- once at parse time with baselines still None, then
     again once they are resolved -- so a finished run's copy carries the
     resolved values and the probed affine coefficients.
@@ -292,10 +301,33 @@ def modifiers(output_dir: str) -> list:
             "targets": targets,
             "operation": record.get("modifier") or record.get("operation"),
             "baselines": None if baselines is None else [float(b) for b in baselines],
+            "inputs": _input_values(record),
             "affine": record.get("affine"),
             "theta": theta,
         })
     return out
+
+
+def _input_values(record: dict) -> dict[str, float]:
+    """``{qname: value}`` the inputs of a ``param_modifiers.json`` record had in the model the
+    run started from."""
+    resolved = record.get("resolved_inputs") or {}
+    out = {}
+    for name, given in (record.get("inputs") or {}).items():
+        if name in resolved:
+            many = isinstance(given, list)
+            out.update(zip(given if many else [given],
+                           resolved[name] if many else [resolved[name]]))
+    return out
+
+
+def modifier_inputs(step_dir: str) -> list[dict]:
+    """``{name, targets, baselines, inputs}`` of every modifier the calibrations of a workflow
+    step resolved, a shared fit's parts included. ``step_result.json`` has no inputs."""
+    return [{"name": record.get("name"), "targets": record.get("targets"),
+             "baselines": record.get("baselines"), "inputs": _input_values(record)}
+            for path in sorted(Path(step_dir).rglob("param_modifiers.json"))
+            for record in _json(str(path.parent), path.name) or []]
 
 
 def physical_params(best: dict, mods: list | None) -> dict:

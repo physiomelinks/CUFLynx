@@ -170,6 +170,12 @@ async function swapChannels(d) {
   await onScan()
 }
 
+/** "1, 5, 13" -> the recording's own sweeps; no numbers means the group's. */
+function setSweeps(d, text) {
+  const sweeps = (text.match(/\d+/g) ?? []).map(Number)
+  d.sweep_indices = sweeps.length ? sweeps : null
+}
+
 const usedCount = computed(() => datasets.value.filter((d) => d.used).length)
 const usedGroups = computed(() => groups.value.filter(([, g]) => g.used).length)
 
@@ -368,6 +374,15 @@ function setBinding(role, value) {
   config.value.model_binding[role] = value || null
 }
 
+// obs_extract's own default (binding.py), shown so that its sign can be checked.
+const DEFAULT_CURRENT_SCALE = -0.001
+
+/** On leaving the field, so that a half-typed "-" is not replaced; empty goes back to the default. */
+function setCurrentScale(input) {
+  if (input.value === '') input.value = DEFAULT_CURRENT_SCALE
+  config.value.model_binding.current_command_scale = Number(input.value)
+}
+
 function toggleGroup(key) {
   expanded.value[key] = !expanded.value[key]
 }
@@ -563,6 +578,16 @@ function onBrowsed(path) {
               :options="kind === 'params' ? paramNames : allNames"
               :data-testid="`obsx-binding-${role}`"
               @update:model-value="setBinding(role, $event)"
+            />
+          </label>
+          <label title="The recorded current times this is the model's current: 0.001 for pA to nA, negative if a positive model current hyperpolarises.">
+            <span>Current command scale (recorded to model, with sign)</span>
+            <input
+              type="number"
+              step="any"
+              :value="config.model_binding.current_command_scale ?? DEFAULT_CURRENT_SCALE"
+              data-testid="obsx-current-scale"
+              @change="setCurrentScale($event.target)"
             />
           </label>
           </template>
@@ -771,6 +796,23 @@ function onBrowsed(path) {
                 data-testid="obsx-dataset-error"
                 :title="scanRowFor(d.case_name).error"
               >unreadable</span>
+              <select
+                :value="d.study_role ?? ''"
+                title="This recording's role; it wins over the group's"
+                data-testid="obsx-dataset-role"
+                @change="d.study_role = $event.target.value || null"
+              >
+                <option value="">group's role</option>
+                <option value="calibration">calibration</option>
+                <option value="validation">validation</option>
+              </select>
+              <input
+                type="text" class="obsx-sweeps" placeholder="group's sweeps"
+                title="Sweeps to extract, counted from 0, e.g. 1, 5, 13"
+                :value="(d.sweep_indices ?? []).join(', ')"
+                data-testid="obsx-dataset-sweeps"
+                @change="setSweeps(d, $event.target.value)"
+              />
               <Button label="Preview" size="small" text data-testid="obsx-preview"
                       :disabled="!scanRowFor(d.case_name)?.readable"
                       @click="onPreview(d.case_name)" />
@@ -836,11 +878,12 @@ function onBrowsed(path) {
 
     <FileBrowserDialog
       :visible="browserOpen"
-      mode="dir"
-      title="Folder of recordings"
+      mode="any"
+      title="Folder of recordings, or a saved config (.json)"
       :start-dir="root"
       @update:visible="browserOpen = $event"
       @select="onBrowsed"
+      @select-dir="onBrowsed"
     />
   </Dialog>
 </template>

@@ -281,7 +281,7 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
           MPI4PY_RC_INITIALIZE: "0"
-          UCX_TLS: "tcp,self"
+          UCX_TLS: "self,sm"
 
       # Deliberately NOT checked out and NOT pointed at. release.yml's smoke test
       # sets ca_dir to a checkout, which means it never exercises the libcuflynx

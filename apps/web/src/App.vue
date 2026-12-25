@@ -89,6 +89,7 @@ import {
   loadWorkingDir,
   openStudyFromOutputs,
   getWorkflowStepInput,
+  getWorkflowStepVariables,
   workflowReductionCandidates,
   adoptWorkflowReduction,
   workflowFigureFunctions,
@@ -114,7 +115,7 @@ import {
   timeUnit,
 } from './lib/plot'
 import { resolvePlotTypes } from '@physiomelinks/protocol-kit'
-import { keepsTimeCourse, pooledCells } from './lib/dataItemPlots'
+import { keepsTimeCourse, nullInputs, pooledCells } from './lib/dataItemPlots'
 import { metricCells } from './lib/metricBars'
 import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
@@ -1499,7 +1500,8 @@ function runOpenStep(settings, which) {
   onRunWorkflow({ ...which, numCores: settings?.num_cores || undefined }, settings)
 }
 
-// The protocol editor on a workflow step's own obs_data ({stepId, document, preselect}).
+// The protocol editor on a workflow step's own obs_data ({stepId, document, preselect,
+// variables}); it waits while its variables are null.
 const stepEditor = ref(null)
 
 /**
@@ -1509,11 +1511,23 @@ const stepEditor = ref(null)
 async function onEditStepInput({ stepId, preselect = [] }) {
   try {
     const { content } = await getWorkflowStepInput(stepId, 'obs_data')
-    stepEditor.value = { stepId, document: content ? JSON.parse(content) : null, preselect }
+    const editor = { stepId, document: content ? JSON.parse(content) : null, preselect, variables: null }
+    stepEditor.value = editor
     workflowOpen.value = true
+    loadStepVariables(editor)
   } catch (e) {
     sim.setError(errorMessage(e))
   }
+}
+
+/**
+ * Offer the step's own model's variables once they are known (its model may still have to
+ * be built). A step whose model cannot be built yet offers the names its document uses.
+ */
+async function loadStepVariables(editor) {
+  // the editor works without them
+  const variables = await getWorkflowStepVariables(editor.stepId).catch(() => ({}))
+  if (stepEditor.value?.stepId === editor.stepId) stepEditor.value = { ...stepEditor.value, variables }
 }
 
 /** Saving writes the step's obs_data and CA re-plans ... */
@@ -2549,6 +2563,7 @@ function liveOutputs() {
     ...new Set([
       ...obs.plotVariables.value.map((v) => v.qname),
       ...extraOutputNames.value,
+      ...nullInputs(obs.obsData.value?.protocol_info),
     ]),
   ]
 }
@@ -3525,7 +3540,8 @@ watch(
   () => calib.state.value,
   (state) => {
     if (state === 'done' && calib.bestParams.value) {
-      applyBestParams(sliders, paramsForId.paramSpecs.value, calib.bestParams.value)
+      applyBestParams(
+    sliders, paramsForId.paramSpecs.value, calib.bestParams.value, calib.bestModifiers.value)
       runSimulation()
     }
   },
@@ -3624,7 +3640,8 @@ function onResetInit() {
 // Reset all parameter values to the latest calibration best-fit.
 function onResetBest() {
   if (!calib.bestParams.value) return
-  applyBestParams(sliders, paramsForId.paramSpecs.value, calib.bestParams.value)
+  applyBestParams(
+    sliders, paramsForId.paramSpecs.value, calib.bestParams.value, calib.bestModifiers.value)
   runSimulation()
 }
 
@@ -4029,7 +4046,8 @@ const plotDataItems = computed(() => {
     d?.data_type === 'constant' ? { ...d, plot_type: itemPlotTypes.value[i] } : d)
 })
 
-// The pooled figures of a run: a null params_to_change entry is the model's value, the slider's when it has one.
+// The pooled figures of a run. A null params_to_change entry is drawn at the value the run had in that sub-experiment,
+// else at the model's: the slider's when it has one.
 const pooledCellsFor = (experiments) =>
   pooledCells(obs.obsData.value, plotDataItems.value, experiments, {
     units: modelUnits.value,
@@ -4440,8 +4458,8 @@ watch(() => obs.obsData.value, scheduleRun)
           <ControlPanel
             :sliders="sliders.sliders"
             :holding="!!loadingStudy"
-            :has-best-fit="hasBestFit"
-            :has-uq-median="hasUqMedian"
+            :has-best-fit="hasBestFit && !loadingStudy"
+            :has-uq-median="hasUqMedian && !loadingStudy"
             @update="onSliderUpdate"
             @remove="({ qname }) => sliders.removeSlider(qname)"
             @reset-init="onResetInit"
@@ -4696,7 +4714,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :document="stepEditor.document"
             :preselect="stepEditor.preselect"
             :save="saveStepObsData"
-            :model-variables="model.variables.value"
+            :model-variables="stepEditor.variables"
             :header="`obs_data of step ${stepEditor.stepId}`"
             hint="This step's own obs_data, naming the target's instances. Saving writes it and
               opens the step again; it and every step after it rerun."

@@ -40,12 +40,10 @@ on:
 #
 # The job dies at exit 143 before a single test runs, and only on the runners that
 # happen to have the device -- so it presents as an intermittent failure unrelated to
-# whatever was pushed. release.yml already pins the same variable for the same reason
-# (it lost 2 of 3 release builds to the sibling "invalid bandwidth 0.00" form); this is
-# that fix, in the workflow that actually runs MPI rather than just importing it.
-# Two ranks on one VM need no fabric, so nothing is given up by saying so.
+# whatever was pushed. `tcp` is left out too: it aborts with "invalid bandwidth 0.00" when
+# a network card reports speed 0. Ranks on one VM need only shared memory.
 env:
-  UCX_TLS: "tcp,self"
+  UCX_TLS: "self,sm"
 
 jobs:
   # ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import fs from 'node:fs'
+import PrimeVue from 'primevue/config'
 
 vi.mock('../lib/api', () => ({
   workflowExportUrl: (dir) => `/api/workflow/export.omex?output_dir=${encodeURIComponent(dir)}`,
@@ -170,6 +171,39 @@ describe('WorkflowPanel', () => {
     expect(text).not.toContain('changed in PhLynx')
     expect(panel.find('[data-testid="workflow-update-offered"]').exists()).toBe(false)
     expect(panel.find('[data-testid="workflow-open-offered"]').exists()).toBe(true)
+  })
+
+  it('says when the imported study and its workflow have different models, also once it is open', async () => {
+    const value = { name: 'parameters/R', study: 220, other: 110, units: 'Js_per_m6' }
+    const offered = { filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json',
+      model_differs: { file: 'heart.cellml', equations: false, values: [value] } }
+    const panel = mountPanel({ described, tabs, offered })
+    const text = () => panel.find('[data-testid="workflow-model-differs"]').text().replace(/\s+/g, ' ')
+    expect(text()).toContain('parameters/R is 220 Js_per_m6 in the study and 110 Js_per_m6 in the workflow.')
+    expect(text()).toContain('uses its own model (heart.cellml), not the study\'s')
+    await panel.setProps({ described: { ...described, path: offered.path } })
+    expect(panel.find('[data-testid="workflow-offered"]').exists()).toBe(false)
+    expect(text()).toContain('parameters/R')
+    // a long list is cut, and an edited equation is said
+    await panel.setProps({ offered: { ...offered, model_differs: {
+      file: 'heart.cellml', equations: true, values: Array(7).fill(value) } } })
+    expect(text()).toContain('2 more values differ; the equations differ.')
+    await panel.setProps({ offered: { ...offered, model_differs: undefined } })
+    expect(panel.find('[data-testid="workflow-model-differs"]').exists()).toBe(false)
+  })
+
+  it('shows the different-model notice again for a later import at the same path', async () => {
+    const offered = (study) => ({ filename: 'calibration_workflow.json', path: '/up/calibration_workflow.json',
+      model_differs: { file: 'heart.cellml', equations: false,
+        values: [{ name: 'parameters/R', study, other: 110, units: 'Js_per_m6' }] } })
+    const panel = mount(WorkflowPanel, { props: { described, tabs, offered: offered(220) },
+      global: { plugins: [PrimeVue], stubs: { ...stubs, Message: false } } })
+    const notice = () => panel.find('[data-testid="workflow-model-differs"]')
+    await notice().find('button').trigger('click')
+    await panel.setProps({ described: { ...described } })
+    expect(notice().text()).toBe('')
+    await panel.setProps({ offered: offered(330) })
+    expect(notice().text()).toContain('parameters/R is 330')
   })
 
   it('says what the update did, where the replaced files are, and what was changed here too', () => {
