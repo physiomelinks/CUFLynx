@@ -1455,6 +1455,14 @@ export async function getWorkflowStepInput(stepId, role) {
   return data
 }
 
+/** The variables a workflow step's obs_data can name, whichever tab is open. */
+export async function getWorkflowStepVariables(stepId) {
+  const { data } = await axios.get(url('/api/workflow/step_variables'), {
+    params: { step_id: stepId },
+  })
+  return data
+}
+
 /**
  * Write a workflow step's obs_data (an object) or params_for_id (JSON, or CSV text the
  * server converts to JSON); a step naming

@@ -336,7 +336,7 @@ _ANALYSIS_PKGS = ("matplotlib", "emcee", "corner", "SALib", "seaborn", "statsmod
                   "schwimmbad", "nevergrad", "numdifftools", "sklearn", "tqdm", "mpi4py")
 
 # The two features that are still "bring your own Python": surrogate emulators
-# (CA's do_emulation/use_emulator, and the Emulator tab's live prediction line) and the
+# (CA's do_emulation/use_emulator, and the Surrogate tab's live prediction line) and the
 # pyMC UQ backend. Off by default and built only for the extra Linux asset, because
 # autoemulate pulls torch/gpytorch/pyro-ppl/lightgbm -- roughly 350 MB, taking the binary
 # from 294 MB to 645 MB (measured, v0.4.1) -- and requires Python <3.13, which would pin
@@ -637,6 +637,7 @@ hiddenimports += [
     "uq",
     "export_pipeline",
     "model_codegen",
+    "model_derivations",
     "obs_options",
     "solver_options",
     # external_python: the AST-only model reader and the extra-figure store. The

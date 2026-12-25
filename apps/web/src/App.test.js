@@ -27,6 +27,7 @@ vi.mock('./lib/api', () => ({
   runWorkflow: vi.fn().mockResolvedValue({ job_id: 'w1' }),
   getWorkflowStatus: vi.fn().mockResolvedValue({ state: 'done', lines: [], next_offset: 0 }),
   cancelWorkflow: vi.fn().mockResolvedValue({ cancelled: true }),
+  getWorkflowStepVariables: vi.fn().mockResolvedValue({}),
   getWorkflowStepInput: vi.fn().mockResolvedValue({ path: null, content: null }),
   saveWorkflowStepInput: vi.fn().mockResolvedValue({ path: '/w/x.json', workflow: { loaded: true } }),
   unsetParameters: (e) => e?.response?.data?.detail?.unset_parameters ?? null,
@@ -110,6 +111,7 @@ import {
   followWorkingDir,
   getWorkflow,
   getWorkflowStepInput,
+  getWorkflowStepVariables,
   loadWorkflow,
   openWorkflowView,
   saveWorkflowStepInput,
@@ -1605,6 +1607,22 @@ describe('App.vue saved-run overlays (#126)', () => {
       )
       // ...and the algebraic variable, absent from the displayed run, is saved.
       expect(saveParams.mock.calls.at(-1)[4].experiments[0].outputs['m/y']).toEqual([3, 4])
+    })
+
+    // The pooled figures place a null input at the value it had in its own sub-experiment.
+    it('asks a live run for an input that is null in some sub-experiment', async () => {
+      const wrapper = await mountForSave()
+      runProtocol.mockClear()
+      wrapper.vm.obs.setObsData({
+        protocol_info: {
+          pre_times: [0], sim_times: [[1, 1]],
+          params_to_change: { 'global/G': [[12, null]], 'm/k': [[1, 2]] },
+        },
+        data_items: [],
+      })
+      await drainAutoRun()
+      expect(runProtocol.mock.calls.at(-1)[2].outputs).toContain('global/G')
+      expect(runProtocol.mock.calls.at(-1)[2].outputs).not.toContain('m/k')
     })
 
     // A solver failure while widening the outputs must not cost the save.
@@ -4236,6 +4254,32 @@ describe('App.vue: calibrating PhLynx selections (PhLynx #492)', () => {
     expect(saveWorkflowStepInput).not.toHaveBeenCalled()
   })
 
+  it("offers a step's own variables in its obs_data editor, never the open tab's", async () => {
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    const panel = await openView(wrapper)
+    const editor = () => wrapper.findComponent({ name: 'EditObsDataDialog' })
+    const edit = async (stepId) => {
+      panel.vm.$emit('edit-input', { stepId, role: 'obs_data', preselect: [] })
+      await flushPromises()
+    }
+    let answer
+    getWorkflowStepVariables.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    await edit('left')
+    // open at once, waiting for the step's names
+    expect(editor().props('modelVariables')).toBeNull()
+    const own = { params: ['Frog/K'], odes: [], algebraic: ['Frog/S_eq'], all_names: [] }
+    answer(own)
+    await flushPromises()
+    expect(getWorkflowStepVariables).toHaveBeenLastCalledWith('left')
+    expect(editor().props('modelVariables')).toEqual(own)
+
+    // a step whose model cannot be built yet is still edited
+    getWorkflowStepVariables.mockRejectedValueOnce(new Error('422'))
+    await edit('right')
+    expect(editor().props('modelVariables')).toEqual({})
+  })
+
   it("opens a step's protocol on its unset parameters, and the step again once saved", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const wrapper = shallowMount(App)
@@ -4940,6 +4984,10 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     for (let i = 0; i < 20 && !wrapper.vm.loadingStudy; i++) await nextTick()
     expect(wrapper.vm.loadingStudy).toBe('calib-1')
     await nextTick()
+    // the sliders are still the study left, so its best fit is not put on them meanwhile (#729)
+    wrapper.vm.calib.bestParams.value = { 'm/a': 1 }
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'ControlPanel' }).props('hasBestFit')).toBe(false)
     expect(wrapper.find('[data-testid="workflow-step-saved"]').text()).toContain('calib-1')
     expect(wrapper.find('[data-testid="workflow-step-simulate"]').attributes('disabled')).toBe('true')
     await flushPromises()

@@ -149,6 +149,18 @@ describe('EditObsDataDialog', () => {
     expect(editor(wrapper).props('getValue')('c/k')).toBe(2)
   })
 
+  it('waits for variables still loading, so their arrival clears no field being typed in', async () => {
+    const wrapper = mountDialog({ modelVariables: null })
+    await flushPromises()
+    expect(editor(wrapper).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="eo-loading-variables"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="eo-save"]').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ modelVariables: MODEL_VARIABLES })
+    expect(wrapper.find('[data-testid="eo-loading-variables"]').exists()).toBe(false)
+    expect(editor(wrapper).props('variables').map((v) => v.name)).toContain('m/k')
+    expect(wrapper.find('[data-testid="eo-save"]').attributes('disabled')).toBeUndefined()
+  })
+
   it('saves the edited document whole, as a dated copy, and says so', async () => {
     const wrapper = mountDialog()
     await flushPromises()
