@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Choosing another circulatory_autogen folder in Settings while a request is loading libcuflynx no longer fails now and then with a KeyError. (T-2193)
+
 ## 0.8.0 (2026-12-26)
 
 Requires libcuflynx 0.9.3 (libCellML 0.7.2 or later).
