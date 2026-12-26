@@ -249,6 +249,17 @@ def test_build_failure_hint_names_cmake(reason):
     assert "CMake" in hint and "CVODE_myokit" in hint
 
 
+def test_analyser_failure_hint_names_cvode_myokit_not_tolerances():
+    """#767: an algebraic model with an unused time fails in libCellML's analyser; a component named
+    "inflow" must not pick the non-finite-value hint, and no tolerance can help."""
+    hint = engine_mod._failure_hint(
+        "KernelIRError: libCellML analyser errors:\n  The type of variable 'time' in component "
+        "'inflow' is unknown."
+    )
+    assert "CVODE_myokit" in hint and "algebraic" in hint
+    assert "MaximumStep" not in hint and "non-finite" not in hint
+
+
 # ---------------------------------------------------------------------------
 # Packaging
 # ---------------------------------------------------------------------------
@@ -370,6 +381,24 @@ def test_live_simulation_matches_cvode_myokit(client, requires_batched_c, batche
         assert np.max(np.abs(got[key] - ref[key])) < 1e-3 * np.ptp(ref[key]), key
     # Built under the cache folder CUFLynx chose, not the system temp folder.
     assert list(batched_c_builds_in.glob("batched_c_*"))
+
+
+UNUSED_TIME_MODEL = Path(__file__).resolve().parent / "data" / "systemic_resistance_unused_time.cellml"
+
+
+@pytest.mark.integration
+def test_algebraic_model_with_an_unused_time_says_to_use_cvode_myokit(client, requires_batched_c):
+    """#767: the model preview's protocol run names the cause, not solver tolerances."""
+    model_id = upload_model(client, UNUSED_TIME_MODEL)["model_id"]
+    _configure(client, "BE_batched_c", {})
+    resp = client.post("/api/protocol/run", json={
+        "model_id": model_id, "params": {}, "outputs": ["derivation/R"],
+        "protocol_info": {"pre_times": [0.0], "sim_times": [[1.0]]},
+    })
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert "libCellML could not analyse the model" in detail and "CVODE_myokit" in detail
+    assert "Try a smaller MaximumStep" not in detail
 
 
 def _sn_protocol_v(client, model_id, protocol_info=None):

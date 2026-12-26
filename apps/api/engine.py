@@ -683,6 +683,18 @@ _HINTS = (
         "evaluates the model's outputs at every output time.",
     ),
     (
+        # The solvers that generate code from the CellML (BE_batched_c, the C++ ones)
+        # need libCellML to analyse it first. An algebraic model that still declares
+        # a time nothing uses fails there, before the check above can name it
+        # (#767): "The type of variable 'time' ... is unknown". Before the nan/inf
+        # entry, which a component name such as "inflow" would match.
+        ("libcellml analyser errors",),
+        "libCellML could not analyse the model, which this solver needs to generate "
+        "its code. If no state in the model has a derivative (it is algebraic), "
+        "switch the solver to CVODE_myokit, which evaluates its outputs; otherwise "
+        "give the variable named above an equation or a value.",
+    ),
+    (
         # A missing backend library is not a solver-settings problem, and the
         # generic "try a smaller MaximumStep" advice sent users to fiddle with
         # numbers that could never have helped. It matters *which* interpreter is
