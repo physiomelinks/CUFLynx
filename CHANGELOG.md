@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A local sensitivity run from the Sensitivity panel writes libcuflynx's two files with libcuflynx's meanings: `local_sensitivity_signed.csv` holds the signed (p / Y) dY/dp the heatmap shows, and `local_sensitivity_relative.csv` the unsigned |p| dY/dp / |Y|. The relative file held the signed values. A result from an earlier CUFLynx still opens with its heatmap's signs. (#746)
 - A Run only refused in a workflow step's view (its settings could not be written to the step) shows the reason in the step view; it was shown only in the Workflow view. (#734)
 - Add from dataset has fields for each feature's sd and weight, a parameter set for a group's recordings (such as a drug), the stimulus thresholds, and the source, species and tissue written into every item.
 - In Add from dataset, a recording's sweeps can be given as a range (`1-5`), a sweep named twice is extracted once, and a sweep the recording lacks is named beside the field.
