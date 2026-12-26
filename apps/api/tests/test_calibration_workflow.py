@@ -1629,10 +1629,15 @@ def test_a_real_workflow_uploaded_away_from_its_files_names_them(
     assert client.post("/api/config", json={"module_library_dirs": [paths["modules"]]}
                        ).status_code == 200
     source = Path(paths["chain_rest"])
-    r = client.post("/api/workflow/upload",
+    # Kept at work/inputs/workflows/<name>/<stamp>/, so the fixture's "../../../../.."
+    # library is tmp_path/"w", not a folder above the uploads directory (#770).
+    work = tmp_path / "w" / "work"
+    work.mkdir(parents=True)
+    r = client.post("/api/workflow/upload", params={"config_outputs_dir": str(work)},
                     files={"file": ("calibration_workflow.json", source.read_bytes(),
                                     "application/json")})
     assert r.status_code == 200, r.text
+    assert Path(main.workflow.path).is_relative_to(work)
     assert "Open it with Browse" in r.json()["upload_hint"]
     named = main.workflow.upload_missing
     assert named and all((source.parent / f).is_file() for f in named)

@@ -4,47 +4,83 @@
     "An entry is a test file (all its tests) or file::function (all its parametrizations).",
     "<suite>:rest is every test the command collected that no group of that suite names, so a new",
     "test file runs in the rest shard without being listed here.",
-    "simulation: the integration-simulation job of .github/workflows/integration.yml. Balanced on",
-    "Windows per-file times (the slowest runner), ~4-5 minutes of pytest each, so a 1.5x slower",
-    "runner still finishes under 10. Checked by tests/test_ci_shards.py.",
-    "integration: the integration job (installed libcuflynx). Balanced on the `full` leg's",
-    "per-file times, ~4 minutes of pytest each. Checked by tests/test_ci_shards.py."
+    "Groups are balanced on time, not topic: the heaviest files are spread so each shard runs ~5",
+    "minutes of pytest on its slowest leg, and the light files stay in rest. Every job must stay",
+    "under 10 minutes; when one passes ~6, move a file out of it.",
+    "simulation: the integration-simulation job of .github/workflows/integration.yml, balanced on",
+    "Windows per-file times (the slowest runner).",
+    "integration: the integration job (installed libcuflynx), balanced on the `full` leg.",
+    "test_calibration_workflow.py stays in integration:analysis (the job requires its PhLynx",
+    "send-back tests there). Checked by tests/test_ci_shards.py."
   ],
   "simulation": {
     "calibration": [
-      "tests/test_calibration_workflow.py",
-      "tests/test_calibration.py",
-      "tests/test_sensitivity_run.py"
+      "tests/test_calibration_workflow.py"
     ],
-    "round-trip": [
-      "tests/test_phlynx_round_trip.py",
-      "tests/test_be_batched_c.py",
+    "notebook": [
+      "tests/test_notebook_equivalence.py",
       "tests/test_modifier_equivalence.py",
-      "tests/test_3compartment.py"
-    ],
-    "import": [
-      "tests/test_myokit_import.py",
-      "tests/test_ad_gating.py",
-      "tests/test_workflow_omex.py",
-      "tests/test_prediction_features_integration.py",
       "tests/test_cost_sensitivity.py",
+      "tests/test_sn_protocol.py"
+    ],
+    "batch-1": [
+      "tests/test_calibration.py",
+      "tests/test_workflow_omex.py",
+      "tests/test_be_batched_c.py",
+      "tests/test_model_derivations.py",
+      "tests/test_omex_import.py",
+      "tests/test_best_fit_errors.py"
+    ],
+    "batch-2": [
+      "tests/test_modifier_best_fit_reopened.py",
+      "tests/test_myokit_import.py",
+      "tests/test_prediction_features_integration.py",
+      "tests/test_uq_predictive_integration.py",
+      "tests/test_run_matrix.py"
+    ],
+    "batch-3": [
+      "tests/test_progress_files.py",
+      "tests/test_ad_gating.py",
+      "tests/test_sensitivity_run.py",
+      "tests/test_3compartment.py",
       "tests/test_easyml_import.py",
-      "tests/test_omex_import.py"
+      "tests/test_obs_cost.py"
+    ],
+    "batch-4": [
+      "tests/test_workflow_editor.py",
+      "tests/test_uq.py",
+      "tests/test_study_workflow_integration.py",
+      "tests/test_phlynx_round_trip.py",
+      "tests/test_exported_plotting.py",
+      "tests/test_algebraic_model.py"
     ]
   },
   "integration": {
     "analysis": [
-      "tests/test_emulator.py",
-      "tests/test_calibration.py",
-      "tests/test_calibration_workflow.py"
+      "tests/test_calibration_workflow.py",
+      "tests/test_emulator.py"
     ],
-    "models": [
-      "tests/test_sensitivity_run.py",
+    "notebook": [
+      "tests/test_notebook_equivalence.py",
+      "tests/test_uq.py",
       "tests/test_run_matrix.py",
-      "tests/test_phlynx_round_trip.py",
-      "tests/test_myokit_import.py",
+      "tests/test_uq_predictive_integration.py",
+      "tests/test_prediction_features_integration.py"
+    ],
+    "batch-1": [
+      "tests/test_progress_files.py",
+      "tests/test_calibration.py",
       "tests/test_ad_gating.py",
-      "tests/test_exported_plotting.py",
+      "tests/test_myokit_import.py",
+      "tests/test_workflow_omex.py",
+      "tests/test_exported_plotting.py"
+    ],
+    "batch-2": [
+      "tests/test_modifier_best_fit_reopened.py",
+      "tests/test_workflow_editor.py",
+      "tests/test_study_workflow_integration.py",
+      "tests/test_sensitivity_run.py",
+      "tests/test_phlynx_round_trip.py",
       "tests/test_modifier_equivalence.py"
     ]
   }
