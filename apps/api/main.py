@@ -780,7 +780,7 @@ def presence_leave(client: str = Query(..., min_length=1, max_length=64)) -> dic
     """A tab is going away (``pagehide``) -- possibly only to reload. Its live run
     stops: nobody is left to see it, and a reload would otherwise wait for it (#735)."""
     presence.leave(client)
-    engine.page_left(client)
+    engine.cancel_live(page=client)
     return {"ok": True}
 
 
@@ -3052,25 +3052,27 @@ WARMUP_STEPS_WARN = 1e6
 
 
 def _warmup_warning(model_id: str) -> str | None:
-    """Why a workflow tab's plots will be slow, when its protocol's warm-up
-    (``protocol_info.pre_times``) takes more than :data:`WARMUP_STEPS_WARN` steps at the
+    """Why a workflow tab's plots will be slow, when its protocol's warm-ups
+    (``protocol_info.pre_times``, before what is plotted, and ``offline_pre_time``, once
+    before the first live run) take more than :data:`WARMUP_STEPS_WARN` steps at the
     MaximumStep its live runs use; None otherwise. Names where that cap comes from: the
     step's own solver_info, or Settings' Max step."""
     record = _models.get(model_id)
-    protocol_info = getattr(getattr(record, "obs_data", None), "protocol_info", None)
-    warm_up = sum(float(t or 0) for t in (protocol_info or {}).get("pre_times") or [])
-    if warm_up <= 0:
-        return None
+    protocol_info = getattr(getattr(record, "obs_data", None), "protocol_info", None) or {}
+    warm_up = sum(float(t or 0) for t in protocol_info.get("pre_times") or [])
     try:
+        offline = float(protocol_info.get("offline_pre_time") or 0)
         max_step = float(engine.run_solver_info(engine.solver, model_id).get("MaximumStep"))
     except (TypeError, ValueError):
         return None
-    if max_step <= 0 or warm_up / max_step <= WARMUP_STEPS_WARN:
+    if max_step <= 0 or (warm_up + offline) / max_step <= WARMUP_STEPS_WARN:
         return None
+    warm_ups = ([f"warms up for {warm_up:g} s before what is plotted"] if warm_up > 0 else []) + (
+        [f"warms up offline for {offline:g} s before its first run"] if offline > 0 else [])
     own = (engine.model_settings.get(model_id, {}).get("solver_info") or {}).get("MaximumStep")
     return (
-        f"The plots will be slow: the protocol warms up for {warm_up:g} s before what is "
-        f"plotted, about {warm_up / max_step:,.0f} solver steps at MaximumStep {max_step:g}, "
+        f"The plots will be slow: the protocol {' and '.join(warm_ups)}, about "
+        f"{(warm_up + offline) / max_step:,.0f} solver steps at MaximumStep {max_step:g}, "
         + ("set in this step's solver_info. " if own is not None else "from Settings → Max step. ")
         + "A larger step is faster, but safe only for a model with no short stimulus, which "
         "it can step over."

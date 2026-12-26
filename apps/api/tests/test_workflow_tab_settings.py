@@ -164,6 +164,17 @@ def test_a_tab_says_when_its_warm_up_is_millions_of_steps(monkeypatch):
     assert "Settings" not in warning
 
 
+def test_an_offline_warm_up_counts(monkeypatch):
+    """The first live run spends the offline warm-up too: 1e6 s at 1e-3 says so."""
+    _tab_with_warm_up(monkeypatch, [0.0])
+    main._models["m"].obs_data.protocol_info["offline_pre_time"] = 1e6
+    warning = main._warmup_warning("m")
+    assert warning.startswith("The plots will be slow: the protocol warms up offline for 1e+06 s "
+                              "before its first run, about 1,000,000,000 solver steps")
+    main._models["m"].obs_data.protocol_info["pre_times"] = [500.0]
+    assert "warms up for 500 s before what is plotted and warms up offline" in main._warmup_warning("m")
+
+
 def test_a_short_warm_up_or_no_cap_says_nothing(monkeypatch):
     _tab_with_warm_up(monkeypatch, [500.0])   # 500,000 steps: under a million
     assert main._warmup_warning("m") is None

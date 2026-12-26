@@ -18,8 +18,8 @@ from conftest import LV_MODEL_PATH, upload_model
 LONG_WARM_UP = 1e6  # s of model time: minutes of solving at MaximumStep 1e-3
 
 
-def _long_live_run(eng, run, **kwargs):
-    """Start ``run`` in a thread; return it and its outcome box once the run is in flight."""
+def _in_thread(run, **kwargs):
+    """Start ``run`` in a thread; return it and its outcome box."""
     box: dict = {}
 
     def go():
@@ -30,11 +30,42 @@ def _long_live_run(eng, run, **kwargs):
 
     t = threading.Thread(target=go, daemon=True)
     t.start()
-    deadline = time.monotonic() + 60
-    while eng._live_stop is None and t.is_alive() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert eng._live_stop is not None, box
     return t, box
+
+
+def _wait_for(cond, what):
+    deadline = time.monotonic() + 60
+    while not cond():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.02)
+
+
+def _live(eng, page, pre_time=LONG_WARM_UP):
+    return _in_thread(
+        eng.simulate, model_id="lv", model_path=str(LV_MODEL_PATH), params={},
+        sim_time=1.0, pre_time=pre_time, outputs=["Lotka_Volterra_module/x"],
+        live=True, page=page,
+    )
+
+
+def _solving(eng):
+    """True once the engine has taken its lock for a run (it then builds and solves)."""
+    return eng._lock.locked() and eng._live_requests
+
+
+def _stopped(t, box, within=10):
+    t.join(within)
+    assert not t.is_alive(), "the run went on"
+    assert isinstance(box.get("error"), engine_mod.LiveRunStopped), box
+    assert box["error"].reason == "cancelled"
+
+
+def _runs(eng, page="tab-a"):
+    result = eng.simulate(
+        model_id="lv", model_path=str(LV_MODEL_PATH), params={}, sim_time=1.0,
+        pre_time=0.0, outputs=["Lotka_Volterra_module/x"], live=page is not None, page=page,
+    )
+    assert len(result["time"]) > 1
 
 
 @pytest.fixture
@@ -46,29 +77,91 @@ def slow_engine(requires_simulation):
 
 def test_a_long_warm_up_stops_when_its_page_asks(slow_engine):
     eng = slow_engine
-    t, box = _long_live_run(
-        eng, eng.simulate, model_id="lv", model_path=str(LV_MODEL_PATH), params={},
-        sim_time=1.0, pre_time=LONG_WARM_UP, outputs=["Lotka_Volterra_module/x"],
-        live=True, page="tab-a",
-    )
+    _runs(eng)  # the model is built: the next run solves at once
+    t, box = _live(eng, "tab-a")
+    _wait_for(lambda: _solving(eng), "the run never started")
+    time.sleep(0.5)
     assert eng.cancel_live(page="tab-b") is False, "another page's leave must not stop it"
     time.sleep(0.2)
     assert t.is_alive()
 
     asked = time.monotonic()
     assert eng.cancel_live(page="tab-a") is True
-    t.join(10)
-    assert not t.is_alive() and time.monotonic() - asked < 10
-    assert isinstance(box.get("error"), engine_mod.LiveRunStopped), box
-    assert box["error"].reason == "cancelled"
-    assert eng._live_stop is None
+    _stopped(t, box)
+    assert time.monotonic() - asked < 10
+    assert eng._live_requests == []
 
     # The cached helper still runs normally afterwards.
-    result = eng.simulate(
-        model_id="lv", model_path=str(LV_MODEL_PATH), params={}, sim_time=1.0,
-        pre_time=0.0, outputs=["Lotka_Volterra_module/x"], live=True, page="tab-a",
+    _runs(eng)
+
+
+def test_a_run_still_waiting_when_its_page_leaves_never_starts(slow_engine):
+    """Queued behind another run when its page leaves, it would otherwise start afterwards
+    and hold the app for minutes. A page restored by the Back button keeps its id, so only
+    the runs in progress are stopped, not the page's later ones."""
+    eng = slow_engine
+    eng._lock.acquire()
+    try:
+        t, box = _live(eng, "tab-a")
+        _wait_for(lambda: eng._live_requests, "the run never arrived")
+        assert eng.cancel_live(page="tab-a") is True
+    finally:
+        eng._lock.release()
+    _stopped(t, box, within=30)
+    for page in ("tab-a", "tab-b", None):
+        _runs(eng, page)
+
+
+def test_a_run_whose_model_is_still_building_never_starts(slow_engine, monkeypatch):
+    eng = slow_engine
+    building = threading.Event()
+    build = eng.helper_factory
+
+    def slow_build(**kwargs):
+        building.set()
+        time.sleep(1.0)
+        return build(**kwargs)
+
+    monkeypatch.setattr(eng, "helper_factory", slow_build)
+    t, box = _live(eng, "tab-a")
+    assert building.wait(30)
+    assert eng.cancel_live(page="tab-a") is True
+    _stopped(t, box, within=30)
+
+
+def test_leaving_stops_a_pages_queued_runs_and_not_another_pages(slow_engine):
+    """Each slider move queues a run: the page's runs all stop; another page's queued run,
+    behind them, goes on."""
+    eng = slow_engine
+    _runs(eng)
+    first = _live(eng, "tab-a")
+    _wait_for(lambda: _solving(eng), "the first run never started")
+    second = _live(eng, "tab-a")
+    other = _live(eng, "tab-b", pre_time=0.0)
+    _wait_for(lambda: len(eng._live_requests) == 3, "the runs never queued")
+    assert eng.cancel_live(page="tab-a") is True
+    _stopped(*first)
+    _stopped(*second)
+    other[0].join(30)
+    assert len(other[1]["result"]["time"]) > 1, other[1]
+
+
+def test_an_offline_warm_up_stops_and_is_run_again_next_time(slow_engine):
+    """The protocol's offline warm-up runs through Myokit's pre(), not run(). Stopped part
+    way, libcuflynx holds no warm-up end state, so the next run warms up again."""
+    eng = slow_engine
+    protocol = {"sim_times": [[1.0]], "pre_times": [0.0], "offline_pre_time": LONG_WARM_UP}
+    t, box = _in_thread(
+        eng.run_protocol, model_id="lv", model_path=str(LV_MODEL_PATH), protocol_info=protocol,
+        params={}, outputs=["Lotka_Volterra_module/x"], live=True, page="tab-a",
     )
-    assert len(result["time"]) > 1
+    _wait_for(lambda: _solving(eng), "the run never started")
+    time.sleep(1.5)  # past the build, into the warm-up
+    assert t.is_alive(), box
+    assert eng.cancel_live(page="tab-a") is True
+    _stopped(t, box)
+    (runner,) = eng._runners.values()
+    assert not runner.sim_helper.has_offline_default_state()
 
 
 def test_a_run_that_is_not_live_is_never_stopped(slow_engine):
@@ -107,46 +200,3 @@ def test_a_page_leaving_stops_its_run_and_the_routes_pass_the_page(client, monke
               "protocol_info": {"sim_times": [[1.0]], "pre_times": [0.0]}},
     )
     assert resp.status_code == 409 and seen == {True: "tab-c"}
-
-
-def test_a_run_still_waiting_when_its_page_leaves_never_starts(slow_engine):
-    """A run queued behind another (or still building its model) when its page leaves
-    would otherwise start afterwards and hold the app for minutes."""
-    eng = slow_engine
-    eng._lock.acquire()
-    try:
-        t, box = _in_thread(
-            eng.simulate, model_id="lv", model_path=str(LV_MODEL_PATH), params={},
-            sim_time=1.0, pre_time=LONG_WARM_UP, outputs=["Lotka_Volterra_module/x"],
-            live=True, page="tab-a",
-        )
-        eng.page_left("tab-a")
-    finally:
-        eng._lock.release()
-    t.join(30)
-    assert not t.is_alive(), "the left page's run started"
-    assert isinstance(box.get("error"), engine_mod.LiveRunStopped), box
-    assert box["error"].reason == "cancelled"
-
-    # Another page's run, and the same page's run not marked live, still run.
-    for page in ("tab-b", None):
-        result = eng.simulate(
-            model_id="lv", model_path=str(LV_MODEL_PATH), params={}, sim_time=1.0,
-            pre_time=0.0, outputs=["Lotka_Volterra_module/x"], live=page is not None, page=page,
-        )
-        assert len(result["time"]) > 1
-
-
-def _in_thread(fn, **kwargs):
-    box: dict = {}
-
-    def go():
-        try:
-            box["result"] = fn(**kwargs)
-        except Exception as exc:  # noqa: BLE001 - the test reads it
-            box["error"] = exc
-
-    t = threading.Thread(target=go, daemon=True)
-    t.start()
-    time.sleep(0.3)  # let it reach the lock
-    return t, box

@@ -94,6 +94,8 @@ class SimWorker:
         # Whether the request in flight is a live run, which a newer live run or
         # the user may stop; None when the worker is idle.
         self._in_flight_live: bool | None = None
+        # The stop event of the live call in flight (see call()).
+        self._in_flight_stop: threading.Event | None = None
         self._interrupted: str | None = None
 
     # ------------------------------------------------------------------
@@ -218,7 +220,12 @@ class SimWorker:
         proc.kill()
         return True
 
-    def call(self, op: str, *, live: bool = False, cancelled=None, **payload) -> dict:
+    def interrupt_for(self, stop: threading.Event, reason: str) -> bool:
+        """Stop the live call in flight only if it is the one ``stop`` belongs to."""
+        return self._in_flight_stop is stop and self.interrupt(reason)
+
+    def call(self, op: str, *, live: bool = False, stop: threading.Event | None = None,
+             **payload) -> dict:
         """Send one request and return the worker's reply.
 
         Serialised: one worker, one model cache, one request at a time. That
@@ -227,8 +234,9 @@ class SimWorker:
 
         A ``live`` run (the plots' own run) that waits more than
         ``SUPERSEDE_AFTER`` seconds behind another live run stops it: the plots
-        only ever show the newest run, so the older one is wasted work. ``cancelled()``,
-        asked once the call's turn comes, stops it before it starts (its page has gone).
+        only ever show the newest run, so the older one is wasted work. A call whose
+        ``stop`` is set when its turn comes is never sent (``WorkerSkipped``); once sent,
+        :meth:`interrupt_for` stops it.
         """
         if live and not self._lock.acquire(timeout=SUPERSEDE_AFTER):
             self.interrupt("superseded")
@@ -236,13 +244,14 @@ class SimWorker:
         elif not live:
             self._lock.acquire()
         try:
-            if cancelled is not None and cancelled():
+            if stop is not None and stop.is_set():
                 raise WorkerSkipped("cancelled")
-            return self._call_locked(op, live, payload)
+            return self._call_locked(op, live, payload, stop)
         finally:
             self._lock.release()
 
-    def _call_locked(self, op: str, live: bool, payload: dict) -> dict:
+    def _call_locked(self, op: str, live: bool, payload: dict,
+                     stop: threading.Event | None = None) -> dict:
         proc = self._proc
         if proc is None or proc.poll() is not None:
             if self._interrupted:
@@ -257,8 +266,10 @@ class SimWorker:
         except (BrokenPipeError, OSError, ValueError) as exc:
             raise WorkerError(self._died_message()) from exc
 
-        self._in_flight_live = live
+        self._in_flight_live, self._in_flight_stop = live, stop
         try:
+            if stop is not None and stop.is_set():  # set as the call went out
+                self.interrupt("cancelled")
             line = self._replies.get(timeout=self.timeout)
         except queue.Empty:
             # Hung rather than dead. Kill it: its state is unknown, and the
@@ -273,7 +284,7 @@ class SimWorker:
                 f"something is stuck." + (f"\n{tail}" if tail else "")
             ) from None
         finally:
-            self._in_flight_live = None
+            self._in_flight_live = self._in_flight_stop = None
         if line is _EOF:
             if self._interrupted:
                 self.stop()

@@ -158,6 +158,7 @@ def engine_with_worker(sleepy_worker, monkeypatch):
     monkeypatch.setattr(engine_mod, "_interpreter_prefix", lambda p: "/pretend/venv")
     engine_mod.engine.worker_python = sys.executable
     yield engine_mod.engine
+    engine_mod.engine._live_requests.clear()  # those _register() made
     engine_mod.engine.worker_python = None
     engine_mod.engine.reset()
 
@@ -177,8 +178,8 @@ def test_the_engine_restarts_the_worker_for_the_newer_run(engine_with_worker):
 def test_cancel_live_stops_the_run_in_flight(engine_with_worker):
     eng = engine_with_worker
     assert eng.cancel_live() is False
-    t, box = _in_thread(eng._worker_call, "run_protocol", {}, live=True, model_id="a", sleep=20,
-                        ready=_live_in_flight(lambda: eng._worker))
+    t, box = _in_thread(eng._worker_call, "run_protocol", {}, live=True, req=_register(eng, None),
+                        model_id="a", sleep=20, ready=_live_in_flight(lambda: eng._worker))
     assert eng.cancel_live() is True
     t.join(5)
     assert box["error"].reason == "cancelled"
@@ -208,17 +209,42 @@ def test_cancel_with_no_run_in_flight_says_so(client):
     assert "No stoppable live run" in body["reason"]
 
 
+def _register(eng, page):
+    req = engine_mod._LiveRequest(page)
+    eng._live_requests.append(req)
+    return req
+
+
 def test_a_queued_live_run_of_a_page_that_left_is_never_sent(engine_with_worker):
     eng = engine_with_worker
     busy, _ = _in_thread(eng._worker_call, "run_protocol", {}, model_id="analysis", sleep=1,
                          ready=lambda: eng._worker is not None and eng._worker._lock.locked())
     worker = eng._worker
-    t, box = _in_thread(eng._worker_call, "run_protocol", {}, live=True, page="tab-a",
-                        model_id="whole_cell", sleep=20)
-    eng.page_left("tab-a")
+    t, box = _in_thread(eng._worker_call, "run_protocol", {}, live=True,
+                        req=_register(eng, "tab-a"), model_id="whole_cell", sleep=20)
+    assert eng.cancel_live(page="tab-a") is True
     busy.join(5)
     t.join(5)
     assert not t.is_alive(), "the left page's run was sent"
     assert isinstance(box.get("error"), engine_mod.LiveRunStopped)
     assert box["error"].reason == "cancelled"
     assert eng._worker is worker and worker.alive, "the worker is kept"
+
+
+def test_a_page_stops_its_own_worker_run_not_the_one_ahead(engine_with_worker, monkeypatch):
+    """B queued behind A: B leaving does not stop A's run, and A leaving does."""
+    monkeypatch.setattr(sim_worker, "SUPERSEDE_AFTER", 30)
+    eng = engine_with_worker
+    a, a_box = _in_thread(eng._worker_call, "run_protocol", {}, live=True,
+                          req=_register(eng, "tab-a"), model_id="a", sleep=20,
+                          ready=_live_in_flight(lambda: eng._worker))
+    b, b_box = _in_thread(eng._worker_call, "run_protocol", {}, live=True,
+                          req=_register(eng, "tab-b"), model_id="b", sleep=0)
+    assert eng.cancel_live(page="tab-b") is True
+    time.sleep(0.3)
+    assert a.is_alive(), a_box
+    assert eng.cancel_live(page="tab-a") is True
+    a.join(5)
+    b.join(5)
+    assert a_box["error"].reason == "cancelled"
+    assert b_box["error"].reason == "cancelled"
