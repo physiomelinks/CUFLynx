@@ -18,7 +18,6 @@ from pathlib import Path
 import pytest
 
 import mmt_protocol
-import myokit_import
 from conftest import RESOURCES_DIR, all_mmt_fixtures
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "mmt_to_obs_data.py"
@@ -37,20 +36,6 @@ def requires_protocol_shapes(requires_simulation, requires_myokit_parser):
     if not any((src / pkg / "utilities" / "protocol_shapes.py").is_file()
                for pkg in ("libcuflynx", ".")):
         pytest.skip("this circulatory_autogen has no protocol_shapes support yet")
-
-def _requires_engine_reader():
-    """Myokit, and a circulatory_autogen new enough to carry the reader.
-
-    The conversion lives in ``libcuflynx.parsers.MyokitParsers`` and this app
-    delegates to it with no local fallback, so a CA predating it cannot convert
-    anything. That is a skip, not a failure: CI pins the unit tier at a commit
-    on purpose, and the integration tier tracks CA's master, so both trail this
-    app by however long the engine side takes to land.
-    """
-    myokit = pytest.importorskip("myokit")
-    if myokit_import._ca_parser() is None:
-        pytest.skip("this circulatory_autogen has no libcuflynx.parsers.MyokitParsers")
-    return myokit
 
 
 # A model whose only purpose is to carry a binding and a protocol.
@@ -81,11 +66,10 @@ def _convert(data: bytes, **kw):
 # ---------------------------------------------------------------------------
 # The schedule
 # ---------------------------------------------------------------------------
-def test_the_events_cross_over_verbatim():
+def test_the_events_cross_over_verbatim(requires_myokit_parser):
     """The five numbers in the .mmt appear as the five numbers in the file. The
     alternative -- expanding them into durations and levels -- describes the same
     stimulus in a form nobody can read back as "1 Hz"."""
-    _requires_engine_reader()
     info, _ = _convert(PACED)
     (shape,) = info["protocol_shapes"].values()
     assert shape["events"] == [
@@ -93,25 +77,22 @@ def test_the_events_cross_over_verbatim():
     ]
 
 
-def test_it_is_one_sub_experiment_named_by_the_shape():
-    _requires_engine_reader()
+def test_it_is_one_sub_experiment_named_by_the_shape(requires_myokit_parser):
     info, _ = _convert(PACED)
     assert info["sim_times"] == [[2000.0]]
     (rows,) = info["params_to_change"].values()
     assert rows == [[next(iter(info["protocol_shapes"]))]]
 
 
-def test_the_shape_name_is_the_parameter_it_drives():
+def test_the_shape_name_is_the_parameter_it_drives(requires_myokit_parser):
     """So a file with several controlled parameters stays readable."""
-    _requires_engine_reader()
     info, _ = _convert(PACED)
     assert list(info["protocol_shapes"]) == ["engine_pace"]
 
 
-def test_beats_controls_how_much_of_an_endless_protocol_is_taken():
+def test_beats_controls_how_much_of_an_endless_protocol_is_taken(requires_myokit_parser):
     """The events are unchanged -- multiplier stays 0 -- so it is the length of
     the sub-experiment that decides how many stimuli land."""
-    _requires_engine_reader()
     one, _ = _convert(PACED, beats=1)
     three, _ = _convert(PACED, beats=3)
     assert one["sim_times"] == [[1000.0]]
@@ -119,29 +100,25 @@ def test_beats_controls_how_much_of_an_endless_protocol_is_taken():
     assert one["protocol_shapes"] == three["protocol_shapes"]
 
 
-def test_an_explicit_duration_wins_over_beats():
-    _requires_engine_reader()
+def test_an_explicit_duration_wins_over_beats(requires_myokit_parser):
     info, _ = _convert(PACED, beats=10, duration=1500)
     assert info["sim_times"] == [[1500.0]]
 
 
-def test_the_cut_is_reported_rather_than_left_to_be_inferred():
+def test_the_cut_is_reported_rather_than_left_to_be_inferred(requires_myokit_parser):
     """Truncating an indefinite protocol is a choice, not a conversion, so the
     caller has to be told it was made."""
-    _requires_engine_reader()
     _, notes = _convert(PACED)
     assert any("repeats indefinitely" in n and "2 beat" in n for n in notes)
 
 
-def test_pre_time_is_carried_through():
-    _requires_engine_reader()
+def test_pre_time_is_carried_through(requires_myokit_parser):
     info, _ = _convert(PACED, pre_time=5000)
     assert info["pre_times"] == [5000.0]
 
 
-def test_the_parameter_is_named_the_way_ca_names_parameters():
+def test_the_parameter_is_named_the_way_ca_names_parameters(requires_myokit_parser):
     """Myokit says engine.pace; CA and params_for_id say engine/pace."""
-    _requires_engine_reader()
     info, _ = _convert(PACED)
     assert list(info["params_to_change"]) == ["engine/pace"]
 
@@ -149,36 +126,31 @@ def test_the_parameter_is_named_the_way_ca_names_parameters():
 # ---------------------------------------------------------------------------
 # Refusals -- each has to say what is wrong with the file
 # ---------------------------------------------------------------------------
-def test_a_model_with_no_pace_binding_is_refused():
-    _requires_engine_reader()
+def test_a_model_with_no_pace_binding_is_refused(requires_myokit_parser):
     with pytest.raises(mmt_protocol.MmtProtocolError, match="bound to `pace`"):
         _convert(UNPACED)
 
 
-def test_a_file_with_no_protocol_section_is_refused():
-    _requires_engine_reader()
+def test_a_file_with_no_protocol_section_is_refused(requires_myokit_parser):
     with pytest.raises(mmt_protocol.MmtProtocolError, match="no \\[\\[protocol\\]\\] events"):
         _convert(NO_PROTOCOL)
 
 
-def test_a_zero_amplitude_stimulus_is_refused_rather_than_converted():
+def test_a_zero_amplitude_stimulus_is_refused_rather_than_converted(requires_myokit_parser):
     """dn-1985-if-gna.mmt declares `0 10 0.5 1000 0` -- a stimulus of amplitude
     zero, because that example is about the model's own currents. Converting it
     yields a protocol_info that looks like pacing and applies none."""
-    _requires_engine_reader()
     flat = PACED.replace(b"1.0      100      2        1000     0", b"0 100 2 1000 0")
     with pytest.raises(mmt_protocol.MmtProtocolError, match="amplitude 0"):
         _convert(flat)
 
 
-def test_unreadable_input_is_refused_with_the_parser_reason():
-    _requires_engine_reader()
+def test_unreadable_input_is_refused_with_the_parser_reason(requires_myokit_parser):
     with pytest.raises(mmt_protocol.MmtProtocolError, match="could not read"):
         _convert(b"this is not a myokit file at all")
 
 
-def test_a_nonsense_duration_is_refused():
-    _requires_engine_reader()
+def test_a_nonsense_duration_is_refused(requires_myokit_parser):
     with pytest.raises(mmt_protocol.MmtProtocolError, match="greater than zero"):
         _convert(PACED, duration=0)
 
@@ -284,7 +256,7 @@ def test_the_converted_protocol_paces_at_the_same_instants_as_the_mmt(path, requ
     why it is worth checking: `duration()` is the .mmt's `Length` column, and a
     field read from the wrong accessor still produces a plausible protocol.
     """
-    myokit = _requires_engine_reader()
+    import myokit  # noqa: PLC0415
 
     try:
         info, _ = mmt_protocol.protocol_info_from_mmt(path.read_bytes(), filename=path.name)
