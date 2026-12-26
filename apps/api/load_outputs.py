@@ -269,6 +269,7 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
 
     return {
         "model": model,
+        "no_model": None,  # filled by _with_stored_model
         "model_is_calibrated": bool(model) and model.endswith(
             ca_run_history.CALIBRATED_SUFFIX),
         "obs_data": obs,
@@ -276,6 +277,60 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
         "user_inputs": user_inputs,
         "file_prefix": prefix,
     }
+
+
+def _holds_only_stored_inputs(output_dir):
+    """True when ``output_dir`` holds nothing but what uploading inputs writes: ``inputs/``
+    with only its index and the upload kinds' folders (``working_dir.UPLOAD_KINDS``), and
+    hidden files; also the ``inputs/`` of the one-copy working dir it is in, where its
+    inputs and workflows are stored. Anything else (a run's folders, a workflow, a manifest,
+    a workflow run in ``inputs/workflows/``, a file not known here) may be a run, whose
+    model is never replaced by a stored one (#742)."""
+    def only(directory, names):
+        return not os.path.isdir(directory) or all(
+            entry.name in names or entry.name.startswith(".") for entry in os.scandir(directory))
+
+    stored = {working_dir.INDEX, *working_dir.UPLOAD_KINDS}
+    root = working_dir.one_copy(output_dir)
+    return (only(output_dir, {working_dir.INPUTS})
+            and only(os.path.join(output_dir, working_dir.INPUTS), stored)
+            and (root is None or only(os.path.join(root, working_dir.INPUTS), stored)))
+
+
+def _with_stored_model(output_dir, result, no_run):
+    """A folder with no run at all (``no_run``: it holds only stored inputs, see
+    :func:`_holds_only_stored_inputs`) whose working dir stores models of one name opens
+    that model, also over another open model, as a folder with a run opens its own study
+    (#742). Any other folder opens only the model its results name, never one stored
+    beside them. Else ``study.no_model`` says why no model opened."""
+    study = result.get("study")
+    if study is None or study.get("model"):
+        return
+    files = working_dir.stored_models(output_dir)
+    names = sorted({os.path.splitext(name)[0] for name in files})
+    if no_run and len(names) == 1:
+        model = working_dir.latest(output_dir, "model", f"{names[0]}.cellml")
+        if model is not None:
+            study.update(model=str(model), file_prefix=names[0], model_is_calibrated=False)
+            return
+    study["no_model"] = _why_no_model(study.get("file_prefix"), files, names, no_run)
+
+
+def _why_no_model(prefix, files, names, no_run):
+    """Why a folder opened no model, in words for the load's message."""
+    if no_run and len(names) > 1:
+        return ("the working dir stores models of several names (%s), so none was chosen"
+                % ", ".join(names))
+    if no_run and names:
+        return "the working dir stores only %s, and Load opens a CellML model" % ", ".join(files)
+    if names and prefix not in names:
+        # the open model's name (``prefix``) is not one the folder stores
+        return ("the folder holds more than a stored model, obs_data and params_for_id (a run, "
+                "a workflow or other files) and names no model, so the stored %s was not "
+                "opened beside them" % ", ".join(files))
+    if prefix:
+        return f"no CellML model named {prefix} is in the folder"
+    return "the folder holds no model"
 
 
 def _stored_input(output_dir, kind):
@@ -482,8 +537,9 @@ def step_outputs(step_result: dict | None) -> dict | None:
     """The results of a calibration workflow step that are not a calibration, from CA's
     ``step_result.json`` (``workflow_model``'s ``result``), in :func:`load_outputs`' shape:
     a sensitivity step's indices (``sensitivity_dir``), an emulation step's emulator
-    (``emulator_dir``) and an identifiability step's Laplace posterior (``laplace``, as
-    ``uq`` with method ``laplace``) or profile likelihoods (``profile_likelihood_dir``, as
+    (``emulator_dir``), a uq step's posterior and predictive check (as ``uq``) and an
+    identifiability step's Laplace posterior (``laplace``, as ``uq`` with method
+    ``laplace``) or profile likelihoods (``profile_likelihood_dir``, as
     ``identifiability.profiles``). None when the step has none of them; a calibration
     step's results are read from its ``param_id_output_dir`` by :func:`load_outputs`.
     """
@@ -492,10 +548,12 @@ def step_outputs(step_result: dict | None) -> dict | None:
     emulator = result.get("emulator_dir")
     laplace = result.get("laplace") or {}
     profile_dir = result.get("profile_likelihood_dir")
-    if not (sensitivity_dir or emulator or laplace or profile_dir):
+    is_uq = _step_panel(result) == "uq"
+    if not (sensitivity_dir or emulator or laplace or profile_dir or is_uq):
         return None
     missing: list[str] = []
-    out: dict = {"dir": sensitivity_dir or emulator or laplace.get("mean_path") or profile_dir,
+    out: dict = {"dir": (sensitivity_dir or emulator or laplace.get("mean_path") or profile_dir
+                         or result.get("uq_output_dir")),
                  "run_dir": None, "found": [], "missing": missing}
     if profile_dir:
         profiles = _safely("profile likelihoods", lambda: ca_run_history.profile_likelihood(
@@ -531,6 +589,10 @@ def step_outputs(step_result: dict | None) -> dict | None:
                      "progress": None, "run_dir": os.path.dirname(laplace.get("mean_path") or "")}
         if params:
             out["found"].append("Laplace posterior")
+    if is_uq:
+        out["uq"] = _study_step_uq(result, missing)
+        if out["uq"]["params"]:
+            out["found"].append("uq")
     return out
 
 
@@ -590,6 +652,60 @@ def latest_study_steps(output_dir: str) -> dict:
         if panel not in latest or finished >= latest[panel][0]:
             latest[panel] = (finished, result)
     return {panel: result for panel, (_, result) in latest.items()}
+
+
+def modifier_runs(run_dir: str | None, steps: set[str] | None = None) -> list[dict]:
+    """The modifiers of every finished calibration of the workflow run directory
+    ``run_dir`` (of those in ``steps``, when given), the latest first: ``{operation, baselines,
+    inputs, values, theta}`` each, theta applying to those baselines and input values and giving
+    the values (``{qname: value}``). A shared fit step's parts count as calibrations."""
+    if not run_dir or not os.path.isdir(run_dir):
+        return []
+    found = []
+    for entry in os.listdir(run_dir):
+        if steps is not None and entry not in steps:
+            continue
+        result = ca_run_history.step_result(os.path.join(run_dir, entry))
+        if not result or result.get("status") != "done":
+            continue
+        mods = [mod for part in [result, *(result.get("parts") or {}).values()]
+                for mod in part.get("modifiers") or []]
+        resolved = ca_run_history.modifier_inputs(os.path.join(run_dir, entry)) if mods else []
+        for mod in mods:
+            found.append((str(result.get("finished") or ""), _modifier_run(
+                mod.get("modifier"), mod["targets"], mod["baselines"], mod["theta"],
+                next((r["inputs"] for r in resolved if r["name"] == mod.get("name")
+                      and r["targets"] == mod["targets"]
+                      and r["baselines"] == mod["baselines"]), {}),
+                mod.get("values"))))
+    return [run for _, run in sorted(found, key=lambda f: f[0], reverse=True)]
+
+
+def study_modifier_runs(output_dir: str | None) -> list[dict]:
+    """:func:`modifier_runs` of the working dir's study workflow, then of a calibration run
+    directly in ``output_dir``."""
+    if not output_dir or not os.path.isdir(output_dir):
+        return []
+    return modifier_runs(_study_run_dir(output_dir)) + _direct_modifier_runs(output_dir)
+
+
+def _direct_modifier_runs(output_dir: str) -> list[dict]:
+    return [_modifier_run(m["operation"], m["targets"], m["baselines"], m["theta"], m["inputs"],
+                          _affine_values(m))
+            for m in ca_run_history.modifiers(output_dir)
+            if m["baselines"] is not None and m["theta"] is not None]
+
+
+def _affine_values(mod: dict) -> list[float]:
+    """The value each target of ``mod`` (:func:`ca_run_history.modifiers`) was fitted to."""
+    fitted = ca_run_history.physical_params({mod["anchor"]: mod["theta"]}, [mod])
+    return [fitted.get(t) for t in mod["targets"]]
+
+
+def _modifier_run(operation, targets, baselines, theta, inputs, values) -> dict:
+    return {"operation": operation or "scale", "theta": float(theta), "inputs": inputs,
+            "baselines": {t: float(b) for t, b in zip(targets, baselines)},
+            "values": dict(zip(targets, values or []))}
 
 
 def _study_step_uq(result: dict, missing: list) -> dict:
@@ -894,13 +1010,17 @@ def load_outputs(output_dir: str, file_prefix: str | None = None,
         found.append("sensitivity")
     if (result["uq"] or {}).get("params"):
         found.append("uq")
+    emulator = bool((result["emulator"] or {}).get("metadata"))
+    no_run = (not (runs or found or emulator or "study_steps" in result)
+              and _holds_only_stored_inputs(output_dir))
+    _safely("stored model", lambda: _with_stored_model(output_dir, result, no_run), missing)
     # Reported separately from the result panels: a directory can hold the inputs a run was
     # made from without holding the run's results, and vice versa, and "what can be reopened"
     # is a different question from "what can be shown".
     study = result["study"] or {}
     if any(study.get(k) for k in ("model", "obs_data", "params_for_id", "user_inputs")):
         found.append("study inputs")
-    if (result["emulator"] or {}).get("metadata"):
+    if emulator:
         found.append("emulator")
 
     result["found"] = found

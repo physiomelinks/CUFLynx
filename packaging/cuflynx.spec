@@ -143,6 +143,12 @@ import examples  # noqa: E402 - needs API_DIR on sys.path
 
 datas += examples.example_datas()
 
+# The physiome-modules release libcuflynx pins, packed: the app puts it in libcuflynx's cache.
+import bundled_library  # noqa: E402
+
+datas.append((str(bundled_library.build_archive(ROOT / "build" / "module_library")),
+              bundled_library.FOLDER))
+
 # UCUM's definitions and table of common units, read by unit_options (the plot's unit menu).
 datas.append((str(API_DIR / "ucum"), "ucum"))
 
@@ -637,6 +643,7 @@ hiddenimports += [
     "uq",
     "export_pipeline",
     "model_codegen",
+    "model_derivations",
     "obs_options",
     "solver_options",
     # external_python: the AST-only model reader and the extra-figure store. The

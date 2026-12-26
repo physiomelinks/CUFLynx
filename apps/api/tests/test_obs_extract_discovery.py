@@ -184,5 +184,8 @@ def test_probe_files_false_skips_decoding(tmp_path):
 
 
 def test_a_missing_root_is_the_users_error(tmp_path):
-    with pytest.raises(ObsExtractError, match="not a directory"):
+    with pytest.raises(ObsExtractError, match="nope: does not exist"):
         discover(str(tmp_path / "nope"))
+    (tmp_path / "file.txt").write_text("x")
+    with pytest.raises(ObsExtractError, match="file.txt: not a directory"):
+        discover(str(tmp_path / "file.txt"))

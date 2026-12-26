@@ -18,7 +18,7 @@ import WorkflowView from './components/WorkflowView.vue'
 import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
-import { PANEL_KINDS, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
+import { PANEL_KINDS, changedKeys, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { useLate } from './lib/late'
 import { createStepRuns } from './lib/stepRuns'
 import { workflowFigures } from './lib/workflowFigures'
@@ -62,6 +62,7 @@ import {
 import {
   getVariables,
   getUnitOptions,
+  getWarmupWarning,
   // No `simulate`: a run is a protocol run now, because the run window is the
   // protocol's and a single run has no other way to say how long it lasts.
   runProtocol,
@@ -115,7 +116,7 @@ import {
   timeUnit,
 } from './lib/plot'
 import { resolvePlotTypes } from '@physiomelinks/protocol-kit'
-import { keepsTimeCourse, pooledCells } from './lib/dataItemPlots'
+import { keepsTimeCourse, nullInputs, pooledCells } from './lib/dataItemPlots'
 import { metricCells } from './lib/metricBars'
 import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
@@ -304,13 +305,18 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
     const opened = study?.opened
       ? `. Opened ${study.name || 'the study'}${study.calibrated ? ' (calibrated model)' : ''}`
       : ''
+    // inputs found but no model: say why, or the load looks like it opened the study
+    const noModel = !found.study?.model && found.study?.no_model
+      && (found.study.obs_data || found.study.params_for_id)
+      ? `. Opened no model: ${found.study.no_model}` : ''
     const studyFailed = study?.error
       ? `. Could not open ${study.opened ? 'part of ' : ''}the study: ${study.error}`
       : ''
     // what opening it changed (the solver settings it carries): said, not reported as a failure
     const studyNotes = study?.notes?.length ? `. ${study.notes.join(' ').replace(/\.$/, '')}` : ''
     const workflowPart = workflowNote ? `. ${workflowNote}` : ''
-    loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + studyNotes
+    loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + noModel
+      + studyNotes
       + studyFailed
       + workflowPart
     if (!found.found.length) sim.setError(loadedOutputsSummary.value)
@@ -410,20 +416,21 @@ function applyLoadedOutputs(found) {
     calib.applyProgress(found.progress)
   }
 
+  // A posterior and its predictive check arrive together: a step with no posterior of its
+  // own leaves both as they are.
   if (found.uq?.params?.length) {
     uq.params.value = found.uq.params
     uq.method.value = found.uq.method ?? 'mcmc'
+    // null is "not scored", which the panel says out loud.
+    uq.coverage.value = found.uq.coverage ?? null
+    // The predictive band the run saved (a reopened direct run's, or a study workflow uq
+    // step's), or null when it saved none.
+    uq.posteriorPredictive.value = found.uq.posterior_predictive ?? null
   }
   // The chain behind those distributions -- the trace, cumulative-mean and
   // autocorrelation views. Same rule the live poll uses: a payload with no steps
   // in it is not a chain, and must not replace one already on screen.
   if (found.uq?.progress?.steps) uq.progress.value = found.uq.progress
-  // null is "not scored", which the panel says out loud -- so it is assigned
-  // either way rather than only when present.
-  uq.coverage.value = found.uq?.coverage ?? null
-  // The predictive band the run saved (a reopened direct run's, or a study workflow uq
-  // step's), or null when it saved none.
-  uq.posteriorPredictive.value = found.uq?.posterior_predictive ?? null
 
   // A profile-likelihood run's profiles (a workflow identifiability step's), shown as a
   // finished identifiability run's are; never over a run in progress.
@@ -572,6 +579,8 @@ const phlynxUrl = ref('')
 // Module libraries a calibration workflow's library modules are found in (Settings).
 // Persisted server-side via /api/config.
 const moduleLibraryDirs = ref([])
+// The library libcuflynx looks in after those: {tag, downloaded, path}.
+const pinnedModuleLibrary = ref(null)
 const libraryBrowserOpen = ref(false)
 // The LaTeX symbols of the model's variables (Variables panel -> "LaTeX symbols").
 const variableMappingOpen = ref(false)
@@ -611,6 +620,7 @@ function applyConfigPayload(c) {
   phlynxUrl.value = c.phlynx_url ?? ''
   serverPhlynxUrl = phlynxUrl.value
   moduleLibraryDirs.value = [...(c.module_library_dirs ?? [])]
+  pinnedModuleLibrary.value = c.pinned_module_library ?? null
   packaged.value = c.packaged ?? false
   mpiexecAvailable.value = c.mpiexec_available ?? true
   mpiexecKnown.value = c.mpiexec_available !== undefined
@@ -1111,9 +1121,13 @@ async function writeStepSettings(form, settings, where) {
     configure_only: true }
   const made = await start(model.modelId.value, runPayload(kind, settings, target),
     slidersToo ? { ...sliders.analysisDict.value } : null)
+  stepNotices = made?.notices ?? []
   await wf.refresh()
   return made?.configured ?? []
 }
+
+/** What the last writeStepSettings left out of the step, for the user (`notices`). */
+let stepNotices = []
 
 /**
  * Run `save` with the study's params_for_id cut to the entries `keep` names (a new stored
@@ -1332,6 +1346,9 @@ let openTab = null
 const studyParams = () => JSON.stringify(sliders.paramDict.value)
 // The workflow box whose study is loading, named in Imports until it arrives.
 const loadingStudy = ref('')
+// Why the open workflow tab's plots will be slow (a long warm-up at the step cap, #735), as
+// `{modelId, text}`: shown while that tab's model is the one loaded.
+const warmupWarning = ref(null)
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
@@ -1349,6 +1366,8 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       if (wf.error.value) sim.setError(wf.error.value)
       return false
     }
+    warmupWarning.value = opened.warmup_warning
+      ? { modelId: opened.model_id, text: opened.warmup_warning } : null
     await onModelLoaded({ ...opened, filename: opened.model_filename })
     if (opened.obs_data && !opened.obs_data.error) {
       onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
@@ -1377,7 +1396,7 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       /* the step's results are a bonus; the model is what the tab is for */
     }
   }
-  // A sensitivity, emulation or identifiability step's own results (read with the tab).
+  // A sensitivity, emulation, identifiability or uq step's own results (read with the tab).
   const stepOutputs = opened.workflow_view?.step_outputs
   if (stepOutputs) applyLoadedOutputs(stepOutputs)
   return true
@@ -1470,17 +1489,21 @@ watch(() => wf.stepProgress.value, (p) => {
  * step open for editing, its panel's settings are written to it first when they changed
  * since the panel was filled, or always when that panel's own Run started this (`settings`,
  * its settings then): so the step runs what its panel shows, or the run is refused saying so.
+ * Only the settings the user changed are written (`edited`), and a panel's own Run also
+ * writes the app's solver settings where they differ from the step's (`app_solver`).
  */
 async function onRunWorkflow(which, settings = null) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
   const step = editingStep.value
-  const now = settings ?? (step && filledSettings?.step === step.id ? panelSettingsNow(step) : null)
+  const filled = step && filledSettings?.step === step.id ? filledSettings : null
+  const now = settings ?? (filled ? panelSettingsNow(step) : null)
   let run = which
-  if (step && now && (settings || JSON.stringify(now) !== filledSettings.json)) {
+  if (step && now && (settings || JSON.stringify(now) !== filled.json)) {
     let steps
     try {
       steps = await writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], now,
-        { mode: 'edit', step: step.id })
+        { mode: 'edit', step: step.id, app_solver: !!settings,
+          ...(filled ? { edited: changedKeys(JSON.parse(filled.json), now) } : {}) })
     } catch (e) {
       wf.jobState.value = 'error'
       wf.jobError.value = `Not run: the settings changed in the ${stepPanel(step.kind)} tab were `
@@ -1490,6 +1513,7 @@ async function onRunWorkflow(which, settings = null) {
     await noteFilled(step)
     // a run that also made the calibration it starts from wrote two steps: run both
     if (run.only && steps.length > 1) run = { ...run, only: '', toStep: steps.at(-1) }
+    run = { ...run, notices: stepNotices }
   }
   wf.run(run)
 }
@@ -1804,8 +1828,21 @@ watch(settingsOpen, (open) => {
   if (!open && solverConfigDirty.value) {
     solverConfigDirty.value = false
     scheduleRun()
+    refreshWarmupWarning()
   }
 })
+
+// The open workflow tab's warm-up warning again, for a Max step changed in Settings.
+async function refreshWarmupWarning() {
+  const modelId = model.modelId.value
+  if (!openTab || !modelId) return
+  try {
+    const text = await getWarmupWarning(modelId)
+    if (model.modelId.value === modelId) warmupWarning.value = text ? { modelId, text } : null
+  } catch {
+    /* keep what is shown */
+  }
+}
 
 // Colour scheme: toggles the `.cellml-dark` class PrimeVue keys off. Persisted.
 const themeOptions = [
@@ -2568,6 +2605,7 @@ function liveOutputs() {
     ...new Set([
       ...obs.plotVariables.value.map((v) => v.qname),
       ...extraOutputNames.value,
+      ...nullInputs(obs.obsData.value?.protocol_info),
     ]),
   ]
 }
@@ -3144,6 +3182,9 @@ const errorScored = computed(() => {
   return items.map((item) => Number(item?.weight ?? 1) !== 0)
 })
 
+const observableItems = computed(() => Object.fromEntries(
+  (obs.obsData.value?.data_items ?? []).map((item) => [item.data_item_name, item])))
+
 // Live calibration settings, mirrored from the Calibration panel so the
 // sensitivity tab's "run calibration first" can reuse the same configuration.
 const calibSettings = ref({})
@@ -3544,7 +3585,8 @@ watch(
   () => calib.state.value,
   (state) => {
     if (state === 'done' && calib.bestParams.value) {
-      applyBestParams(sliders, paramsForId.paramSpecs.value, calib.bestParams.value)
+      applyBestParams(
+    sliders, paramsForId.paramSpecs.value, calib.bestParams.value, calib.bestModifiers.value)
       runSimulation()
     }
   },
@@ -3643,7 +3685,8 @@ function onResetInit() {
 // Reset all parameter values to the latest calibration best-fit.
 function onResetBest() {
   if (!calib.bestParams.value) return
-  applyBestParams(sliders, paramsForId.paramSpecs.value, calib.bestParams.value)
+  applyBestParams(
+    sliders, paramsForId.paramSpecs.value, calib.bestParams.value, calib.bestModifiers.value)
   runSimulation()
 }
 
@@ -4048,7 +4091,8 @@ const plotDataItems = computed(() => {
     d?.data_type === 'constant' ? { ...d, plot_type: itemPlotTypes.value[i] } : d)
 })
 
-// The pooled figures of a run: a null params_to_change entry is the model's value, the slider's when it has one.
+// The pooled figures of a run. A null params_to_change entry is drawn at the value the run had in that sub-experiment,
+// else at the model's: the slider's when it has one.
 const pooledCellsFor = (experiments) =>
   pooledCells(obs.obsData.value, plotDataItems.value, experiments, {
     units: modelUnits.value,
@@ -4459,8 +4503,8 @@ watch(() => obs.obsData.value, scheduleRun)
           <ControlPanel
             :sliders="sliders.sliders"
             :holding="!!loadingStudy"
-            :has-best-fit="hasBestFit"
-            :has-uq-median="hasUqMedian"
+            :has-best-fit="hasBestFit && !loadingStudy"
+            :has-uq-median="hasUqMedian && !loadingStudy"
             @update="onSliderUpdate"
             @remove="({ qname }) => sliders.removeSlider(qname)"
             @reset-init="onResetInit"
@@ -4605,6 +4649,16 @@ watch(() => obs.obsData.value, scheduleRun)
           :layout="wf.described.value?.layout ?? null"
           @open="onOpenWorkflowStep"
         />
+        <!-- a refused or failed run started here: the Workflow view shows the same message -->
+        <Message
+          v-if="workflowLevel === 'step' && wf.jobError.value"
+          severity="error"
+          :closable="false"
+          class="warn-banner"
+          data-testid="step-view-job-error"
+        >
+          {{ wf.jobError.value }}
+        </Message>
         <WorkflowView
           v-if="workflowLevel === 'chart'"
           :inspect="workflowInspect"
@@ -4657,6 +4711,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :current-step="wf.currentStep.value"
           :job-states="wf.jobStates.value"
           :job-error="wf.jobError.value"
+          :job-notices="wf.jobNotices.value"
           :lines="wf.lines.value"
           :error="wf.error.value"
           :offered="wf.offered.value"
@@ -4665,6 +4720,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :warm-up="wf.warmUp.value"
           :working-dir="workingDir"
           :module-library-dirs="moduleLibraryDirs"
+          :pinned-module-library="pinnedModuleLibrary"
           :mpiexec-available="mpiexecAvailable"
           :global-cores="numCores || 1"
           :provenance="wf.provenance.value"
@@ -4797,6 +4853,16 @@ watch(() => obs.obsData.value, scheduleRun)
             data-testid="point-notice-plots"
             @click="centerTab = 'plots'"
           />
+        </Message>
+
+        <Message
+          v-if="warmupWarning && warmupWarning.modelId === model.modelId.value"
+          severity="warn"
+          :closable="false"
+          class="warn-banner"
+          data-testid="warmup-warning"
+        >
+          {{ warmupWarning.text }}
         </Message>
 
         <Message
@@ -5001,7 +5067,21 @@ watch(() => obs.obsData.value, scheduleRun)
               />
             </div>
           </section>
-          <p v-if="plotGroups.length === 0" class="empty-hint">
+          <div
+            v-if="plotGroups.length === 0 && sim.status.value === 'cancelled' && model.modelId.value"
+            class="saved-view"
+            data-testid="run-cancelled"
+          >
+            <p>The run was cancelled before it gave a result. Simulate to run the model at these values.</p>
+            <Button
+              label="Simulate"
+              icon="pi pi-play"
+              size="small"
+              data-testid="run-cancelled-simulate"
+              @click="runSimulation"
+            />
+          </div>
+          <p v-else-if="plotGroups.length === 0" class="empty-hint">
             Upload a CellML model and run a simulation.
           </p>
           </template>
@@ -5061,6 +5141,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :uq-outside-bounds="uq.outsideBounds.value"
             :coverage="uq.coverage.value"
             :posterior-predictive="uq.posteriorPredictive.value"
+            :observable-items="observableItems"
             :emulator-metadata="emu.metadata.value"
             :emulator-error-points="emu.errorPoints.value"
             :emulator-in-use="emu.useEmulator.value"
@@ -5083,6 +5164,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :notice="backendFallbackNotice"
           :info="loadedOutputsSummary"
           :activity="workflowActivityLabel"
+          :has-plots="plotGroups.length > 0"
           @cancel="cancelSimulation"
         />
       </section>
@@ -5223,7 +5305,10 @@ watch(() => obs.obsData.value, scheduleRun)
             Module libraries
           </span>
           <span class="settings-input settings-list">
-            <span v-if="!moduleLibraryDirs.length" class="settings-hint">none</span>
+            <span
+              v-if="!moduleLibraryDirs.length && !pinnedModuleLibrary"
+              class="settings-hint"
+            >none</span>
             <span v-for="dir in moduleLibraryDirs" :key="dir" class="settings-list-item">
               <code class="ca-path" :title="dir">{{ dir }}</code>
               <Button
@@ -5243,6 +5328,16 @@ watch(() => obs.obsData.value, scheduleRun)
               data-testid="module-library-add"
               @click="libraryBrowserOpen = true"
             />
+            <span
+              v-if="pinnedModuleLibrary"
+              class="settings-hint"
+              data-testid="module-library-pinned"
+              :title="pinnedModuleLibrary.path ?? ''"
+            >
+              physiome-modules {{ pinnedModuleLibrary.tag }}{{
+                pinnedModuleLibrary.downloaded ? ', included' : ' (downloaded when first used)'
+              }}
+            </span>
           </span>
         </div>
         <p class="settings-hint">

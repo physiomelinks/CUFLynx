@@ -224,7 +224,7 @@ def test_a_stale_file_from_an_earlier_run_is_not_this_runs(new_ca, tmp_path):
     run = _run_dir(tmp_path)
     stale = run / crh.VALIDATION_RESULTS_FILE
     stale.write_text(json.dumps({"items": [{"rmse": 9.0}]}))
-    old = time.time() - 600
+    old = calibration_runner._STARTED - 600
     os.utime(stale, (old, old))
 
     class Silent(_FakeParamID):

@@ -421,7 +421,9 @@ def _classify(
     calibration_workflow = [n for n in jsons if CALIBRATION_WORKFLOW_RE.search(Path(n).name)]
 
     spoken_for = (set(module_config) | set(params_json) | set(parameters)
-                  | set(calibration_workflow))
+                  | set(calibration_workflow)
+                  # what a model's derivations are, and what it runs its Python ones from
+                  | {n for n in jsons if n.endswith("_derivations.json")})
     # Held-out data (`<name>_validation_obs_data.json`) is never what to fit, by
     # any of the three rules below: taking it whenever nothing else turned up
     # would calibrate on the very data kept back to check the calibration.

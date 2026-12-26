@@ -98,6 +98,8 @@ function onKey(event) {
     const pick = highlight.value >= 0 ? list[highlight.value] : list.length === 1 ? list[0] : null
     if (pick !== null && pick !== undefined) choose(pick)
   } else if (event.key === 'Escape') {
+    // Closes the list only: a dialog around it closes on an Escape that reaches the document.
+    event.stopPropagation()
     open.value = false
     query.value = ''
   }

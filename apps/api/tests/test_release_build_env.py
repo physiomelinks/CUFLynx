@@ -113,5 +113,6 @@ def test_each_macos_build_also_ships_a_disk_image():
     assert by_dmg[1]["with"]["path"] == "${{ matrix.dmg }}"
     publish = next(s for s in workflow["jobs"]["release"]["steps"] if "files" in s.get("with", {}))
     assert publish["with"]["files"] == "CUFLynx-*"
+    notes = (WORKFLOW.parents[2] / "packaging" / "release-body.md").read_text(encoding="utf-8")
     for entry in macs:
-        assert f"`{entry['dmg']}`" in publish["with"]["body"]
+        assert f"`{entry['dmg']}`" in notes

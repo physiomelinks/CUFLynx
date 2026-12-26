@@ -277,6 +277,18 @@ def test_a_step_that_cannot_be_without_its_source_goes_too(study_workflow_on):
                                 "from": "calibration-2"}]
 
 
+def test_a_figure_goes_with_any_step_it_reads(study_workflow_on):
+    """Its function takes exactly its inputs, so it cannot be drawn without one of them."""
+    raw = _raw({"id": "calibration-1"}, {"id": "calibration-2"},
+               {"id": "fits", "kind": "figure", "function": "f.py:draw", "inputs": {
+                   "a": {"best_fit": "calibration-1"}, "b": {"values": "calibration-1"},
+                   "c": {"best_fit": "calibration-2"}}})
+    assert study_workflow.delete_plan(raw, "calibration-1") == {
+        "deleted": ["calibration-1", "fits"], "dropped": []}
+    assert study_workflow.delete_plan(raw, "fits") == {"deleted": ["fits"], "dropped": []}
+    assert study_workflow.descendants(raw, "calibration-2") == {"fits"}
+
+
 def test_a_combine_step_goes_only_with_its_last_input(study_workflow_on):
     raw = _raw({"id": "calibration-1"}, {"id": "calibration-2"},
                {"id": "best-1", "kind": "combine",
@@ -365,6 +377,47 @@ def test_a_run_from_a_step_opened_as_the_study_changes_that_step(
     assert list(steps) == ["calibration-1"]
     assert steps["calibration-1"]["settings"]["optimiser_options"]["num_calls_to_function"] == 33
     assert workflow_manager.workflow.loaded
+
+
+def test_a_step_whose_obs_data_is_not_json_names_the_file(
+        client, fake_runs, described, tmp_path):
+    """Opening a step, or the editor's variables for it, whose obs_data is cut short names the
+    file and the step, not only Python's parse error (#783)."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    folder = work / "workflow" / "study"
+    # the fake runner records only status; CA's view also reads the step's values
+    (folder / "output" / "calibration-1" / "step_result.json").write_text(json.dumps({
+        "step": "calibration-1", "kind": "calibration", "status": "done",
+        "calibrated": [], "fixed": [], "finished": "2026-11-18T12:00:00"}))
+    named = json.loads((folder / "calibration_workflow.json").read_text())["steps"][0]["obs_data"]
+    (folder / named).write_text("{\n")
+    detail = f'step "calibration-1": its obs_data {named} is not valid JSON: Expecting property'
+    r = client.post("/api/workflow/view", json={"view": "calibration-1",
+                                                "config_outputs_dir": str(work)})
+    assert r.status_code == 422 and r.json()["detail"].startswith(detail), r.text
+    r = client.get("/api/workflow/step_variables", params={"step_id": "calibration-1"})
+    assert r.status_code == 422 and r.json()["detail"].startswith(detail), r.text
+
+
+def test_the_target_view_names_a_step_obs_data_that_is_not_json(
+        client, fake_runs, described, tmp_path):
+    """circulatory_autogen reads the steps' obs_data to build the target view: "target" is
+    no step, so the error still names the broken file and its step (#783)."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    folder = work / "workflow" / "study"
+    (folder / "output" / "calibration-1" / "step_result.json").write_text(json.dumps({
+        "step": "calibration-1", "kind": "calibration", "status": "done",
+        "calibrated": [], "fixed": [], "finished": "2026-11-18T12:00:00"}))
+    named = json.loads((folder / "calibration_workflow.json").read_text())["steps"][0]["obs_data"]
+    (folder / named).write_text("{\n")
+    r = client.post("/api/workflow/view", json={"view": "target",
+                                                "config_outputs_dir": str(work)})
+    detail = f'step "calibration-1": its obs_data {named} is not valid JSON: Expecting property'
+    assert r.status_code == 422 and r.json()["detail"].startswith(detail), r.text
 
 
 def test_a_view_opened_for_a_new_step_has_its_model_only(

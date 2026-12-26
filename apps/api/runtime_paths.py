@@ -255,7 +255,17 @@ def runner_launch_env(python: Optional[str]) -> dict:
     re-invoked in runner mode (``python is None`` and frozen -- see
     :func:`runner_command`), also resets PyInstaller's parent state (below).
 
-    **The MPI environment is left alone.** A previous version set
+    **On Linux, MPI's UCX transports are kept to shared memory** (``UCX_TLS=self,sm``)
+    unless the user has set ``UCX_TLS``. Every analysis CUFLynx launches runs on one
+    machine, and UCX's ``tcp`` transport refuses to start on a network card that
+    reports a link speed of 0, which aborts ``MPI_Init`` (CUFLynx #714)::
+
+        UCX  ERROR failed to unpack address, invalid bandwidth 0.00
+
+    The bundled MPICH and a user's own Open MPI both read ``UCX_TLS``; an MPI
+    without UCX ignores it.
+
+    **Otherwise the MPI environment is left alone.** A previous version set
     ``FI_PROVIDER=tcp`` and ``FI_TCP_IFACE=lo0``/``lo`` to keep libfabric on
     loopback, on the reasoning that every analysis CUFLynx launches is
     single-node and a real interface can vanish mid-run -- which is what aborted
@@ -277,6 +287,8 @@ def runner_launch_env(python: Optional[str]) -> dict:
     provider setting we guessed at. See CUFLynx #229 and the v0.2.0 release build.
     """
     env = subprocess_env()
+    if sys.platform.startswith("linux"):
+        env.setdefault("UCX_TLS", "self,sm")
     if python is None and is_frozen():
         # The ranks are children of mpiexec, not of this process, so the parent
         # state PyInstaller puts in the environment describes an executable they

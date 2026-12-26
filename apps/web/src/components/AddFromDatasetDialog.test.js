@@ -261,6 +261,33 @@ describe('AddFromDatasetDialog', () => {
     expect(wrapper.find('[data-testid="obsx-root"]').element.value).toBe('/data/other')
   })
 
+  it('names the sweeps a recording lacks once a saved config is open, keeping the config', async () => {
+    const wrapper = await scanned()
+    const saved = (sweeps) => ({
+      source: { root: '/data/Wistar' }, model_binding: {},
+      subprotocols: { '4AP|Kv-90': { used: true, input: 'current', features: [] } },
+      datasets: [{ case_name: '4AP_a.1.Kv-90.1.wcp', protocol: '4AP', subprotocol: 'Kv-90',
+        used: true, sweep_indices: sweeps }],
+    })
+    loadObsExtractConfig.mockResolvedValue({ config: saved([1, 40]), path: '/w/rat.json' })
+    let finish
+    scanDatasets.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    wrapper.findComponent({ name: 'FileBrowserDialog' }).vm.$emit('select', '/w/rat.json')
+    await flushPromises()
+    // a run started now would be marked idle by the end of the scan
+    expect(wrapper.find('[data-testid="obsx-extract"]').attributes('disabled')).toBeDefined()
+    finish(SCAN)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="obsx-extract"]').attributes('disabled')).toBeUndefined()
+    await wrapper.find('.obsx-group-name').trigger('click')
+    expect(wrapper.find('[data-testid="obsx-dataset-sweeps-missing"]').text())
+      .toContain('no sweep 40')
+    saveObsExtractConfig.mockResolvedValue({ path: '/out/c.json' })
+    await wrapper.find('[data-testid="obsx-save-config"]').trigger('click')
+    await flushPromises()
+    expect(saveObsExtractConfig.mock.lastCall[0].datasets).toHaveLength(1)
+  })
+
   it('shows the current scale the extraction uses, and saves a changed one', async () => {
     saveObsExtractConfig.mockResolvedValue({ path: '/out/c.json' })
     const wrapper = await scanned()
@@ -292,6 +319,19 @@ describe('AddFromDatasetDialog', () => {
     await row.find('[data-testid="obsx-dataset-role"]').setValue('')
     await row.find('[data-testid="obsx-dataset-sweeps"]').setValue('')
     expect([first.study_role, first.sweep_indices]).toEqual([null, null])
+  })
+
+  it('reads a range of sweeps, takes each once, and names those the recording lacks', async () => {
+    const wrapper = await openGroup()
+    const row = wrapper.find('[data-testid="obsx-dataset-row"]')
+    const sweeps = row.find('[data-testid="obsx-dataset-sweeps"]')
+    await sweeps.setValue('1-3, 2, 2, 0')
+    expect(sweeps.element.value).toBe('0, 1, 2, 3')
+    expect(row.find('[data-testid="obsx-dataset-sweeps-missing"]').exists()).toBe(false)
+    await sweeps.setValue('3 - 5')
+    expect(sweeps.element.value).toBe('3, 4, 5')
+    expect(row.find('[data-testid="obsx-dataset-sweeps-missing"]').text())
+      .toContain('no sweep 4, 5')
   })
 
   it('shows the reason a save was refused', async () => {
@@ -413,6 +453,149 @@ describe('AddFromDatasetDialog', () => {
       .findAll('option').map((o) => o.text())
     expect(options('clamp_mode_param')).toEqual(['parameters/set_V_soma', 'soma/set_V'])
     expect(options('measured_voltage_variable')).toContain('soma/V_sensed')
+  })
+
+  // A feature's spread and weight, the parameter a group's recordings were made
+  // with, the stimulus threshold, and where the data came from.
+
+  async function withFeature(props = {}) {
+    saveObsExtractConfig.mockResolvedValue({ path: '/out/c.json' })
+    const wrapper = await mounted(props)
+    await wrapper.find('[data-testid="obsx-root"]').setValue('/data/Wistar')
+    await wrapper.find('[data-testid="obsx-scan"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="obsx-group-used"]').setValue(true)
+    await wrapper.find('.obsx-group-name').trigger('click')
+    await wrapper.find('[data-testid="obsx-feature-add"]').trigger('click')
+    return wrapper
+  }
+
+  async function savedConfig(wrapper) {
+    await wrapper.find('[data-testid="obsx-save-config"]').trigger('click')
+    await flushPromises()
+    return saveObsExtractConfig.mock.lastCall[0]
+  }
+
+  it("keeps a feature's spread in its own unit, and its weight", async () => {
+    const wrapper = await withFeature()
+    const mode = wrapper.find('[data-testid="obsx-feature-std-mode"]')
+    expect(mode.element.value).toBe('fraction')
+    await mode.setValue('absolute')
+    const std = wrapper.find('[data-testid="obsx-feature-std"]')
+    std.element.value = '5'
+    await std.trigger('change')
+    const weight = wrapper.find('[data-testid="obsx-feature-weight"]')
+    weight.element.value = '0'
+    await weight.trigger('change')
+
+    const [feature] = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90'].features
+    expect(feature.std).toEqual({ mode: 'absolute', value: 5 })
+    expect(feature.weight).toBe(0)
+  })
+
+  it('does not take a negative weight, which would reward a bad fit', async () => {
+    const wrapper = await withFeature()
+    const weight = wrapper.find('[data-testid="obsx-feature-weight"]')
+    weight.element.value = '-2'
+    await weight.trigger('change')
+    expect(weight.element.value).toBe('1')
+    const [feature] = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90'].features
+    expect(feature.weight).toBe(1)
+  })
+
+  it('a spread left empty goes back to the default for its mode', async () => {
+    const wrapper = await withFeature()
+    const std = wrapper.find('[data-testid="obsx-feature-std"]')
+    expect(std.element.value).toBe('0.1')
+    await wrapper.find('[data-testid="obsx-feature-std-mode"]').setValue('absolute')
+    std.element.value = ''
+    await std.trigger('change')
+    expect(std.element.value).toBe('1')
+  })
+
+  it("does not carry a spread's value into the other mode, nor accept zero", async () => {
+    const wrapper = await withFeature()
+    const mode = wrapper.find('[data-testid="obsx-feature-std-mode"]')
+    const std = wrapper.find('[data-testid="obsx-feature-std"]')
+    await mode.setValue('absolute')
+    std.element.value = '5'
+    await std.trigger('change')
+    await mode.setValue('fraction')
+    expect(std.element.value).toBe('0.1')
+    std.element.value = '0'
+    await std.trigger('change')
+    const [feature] = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90'].features
+    expect(feature.std).toEqual({ mode: 'fraction', value: 0.1 })
+  })
+
+  it("sets the parameter a group's recordings were all made with", async () => {
+    const wrapper = await withFeature({
+      modelVariables: {
+        all_names: ['soma_SN/I_in', 'soma_SN/alpha_PTX3'],
+        params: ['soma_SN/I_in', 'soma_SN/alpha_PTX3'],
+      },
+    })
+    expect(wrapper.find('[data-testid="obsx-group-param-pre"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="obsx-group-modulated"]').setValue('soma_SN/alpha_PTX3')
+    // Held at the drug's value throughout, which is what a recording made in a
+    // drug is: the same before the step and during it.
+    const pre = wrapper.find('[data-testid="obsx-group-param-pre"]')
+    pre.element.value = '0.3'
+    await pre.trigger('change')
+    const stim = wrapper.find('[data-testid="obsx-group-param-stim"]')
+    stim.element.value = '0.3'
+    await stim.trigger('change')
+
+    const group = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90']
+    expect(group.modulated_parameter).toBe('soma_SN/alpha_PTX3')
+    expect([group.param_pre_value, group.param_stim_value]).toEqual([0.3, 0.3])
+  })
+
+  it("does not give another parameter the last one's values", async () => {
+    const wrapper = await withFeature({
+      modelVariables: { all_names: ['soma_SN/g_Kv1_5', 'soma_SN/g_Na'],
+        params: ['soma_SN/g_Kv1_5', 'soma_SN/g_Na'] },
+    })
+    const picker = wrapper.find('[data-testid="obsx-group-modulated"]')
+    await picker.setValue('soma_SN/g_Kv1_5')
+    const pre = wrapper.find('[data-testid="obsx-group-param-pre"]')
+    pre.element.value = '0.02'
+    await pre.trigger('change')
+    await picker.setValue('soma_SN/g_Kv1_5')
+    expect(pre.element.value).toBe('0.02')
+    await picker.setValue('soma_SN/g_Na')
+    expect(wrapper.find('[data-testid="obsx-group-param-pre"]').element.value).toBe('')
+    const group = (await savedConfig(wrapper)).subprotocols['4AP|Kv-90']
+    expect([group.param_pre_value, group.param_stim_value]).toEqual(['auto', 'auto'])
+  })
+
+  it('shows the stimulus thresholds at their defaults and keeps a lower one', async () => {
+    const wrapper = await withFeature()
+    const current = wrapper.find('[data-testid="obsx-stim-current"]')
+    expect(current.element.value).toBe('10')
+    expect(wrapper.find('[data-testid="obsx-stim-voltage"]').element.value).toBe('5')
+    // Below the smallest step, or that step is never found.
+    current.element.value = '7'
+    await current.trigger('change')
+    expect((await savedConfig(wrapper)).preprocess.stim_detect)
+      .toEqual({ current_threshold: 7, voltage_threshold: 5 })
+  })
+
+  it('says when nothing records where the data came from, and keeps what is typed', async () => {
+    const wrapper = await withFeature()
+    expect(wrapper.find('[data-testid="obsx-provenance-missing"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="obsx-provenance-source"]')
+      .setValue('Smith (2020), Wistar patch-clamp recordings')
+    await wrapper.find('[data-testid="obsx-provenance-species"]').setValue('rat (Wistar)')
+    expect(wrapper.find('[data-testid="obsx-provenance-missing"]').exists()).toBe(false)
+    // Not a bar to extracting: unpublished recordings are a user's own.
+    expect(wrapper.find('[data-testid="obsx-extract"]').attributes('disabled')).toBeDefined()
+    await wrapper.find('[data-testid="obsx-feature-unit-confirm"]').setValue(true)
+    expect(wrapper.find('[data-testid="obsx-extract"]').attributes('disabled')).toBeUndefined()
+
+    const provenance = (await savedConfig(wrapper)).provenance
+    expect(provenance.source_text).toBe('Smith (2020), Wistar patch-clamp recordings')
+    expect(provenance.species).toBe('rat (Wistar)')
   })
 })
 

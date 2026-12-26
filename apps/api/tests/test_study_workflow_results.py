@@ -140,6 +140,15 @@ def test_a_reopened_local_step_is_signed_too(tmp_path):
 
 # -- the uq step's posterior predictive check ---------------------------------------------
 
+def test_opening_a_uq_step_reads_its_posterior_and_predictive_check(tmp_path):
+    step = _uq_step(tmp_path)
+    found = load_outputs.step_outputs(ca_run_history.step_result(str(step)))
+    assert found["found"] == ["uq"]
+    assert [p["qname"] for p in found["uq"]["params"]] == QNAMES
+    assert found["uq"]["posterior_predictive"]["available"]
+    assert found["uq"]["posterior_predictive"]["outputs"]
+
+
 def _finished_uq_job(step: Path) -> uq_mod.UQJob:
     from uq_runner import DONE_MARKER  # noqa: PLC0415
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { keepsTimeCourse, pooledCells, pooledGroups, pooledLayout } from './dataItemPlots'
+import { keepsTimeCourse, nullInputs, pooledCells, pooledGroups, pooledLayout } from './dataItemPlots'
 import { buildFeatureChartData } from './plot'
 
 const P = (exp, sub = 0) => ({ exp, sub })
@@ -103,6 +103,38 @@ describe('pooledCells', () => {
     const items = study.data_items.map((it, i) => (i === 1 ? { ...it, plot_vs: 'membrane/ATP' } : it))
     const [cell] = pooledCells(study, items, experiments, { modelValue: () => 3 })
     expect(cell).toMatchObject({ xLabel: 'membrane/ATP', featureLayout: { xs: [3, 5, 9], fromModel: [true, false, false] } })
+  })
+
+  // One experiment of two sub-experiments, a peak in each, and an input null in one or both.
+  const twoStep = (input, trace) => {
+    const study = { protocol_info: { sim_times: [[1, 1]], params_to_change: input } }
+    const items = [peak(0, 1, { subexperiment_idx: 0 }), peak(0, 2)]
+    const run = { time: [0, 0.5, 1, 1.5, 2], outputs: { ...trace, 'membrane/i_Na': [0, 0, 0, 0, 0] } }
+    return pooledCells(study, items, [run], { modelValue: (key) => (key === 'global/G' ? null : 1) })[0]
+  }
+
+  it('draws a null input at the value the run had in its own sub-experiment', () => {
+    // A derivation's output, set anew in each; the sample at t = 1 is the end of the first.
+    const derived = twoStep({ 'parameters/q_C': [[null, null]] }, { 'parameters/q_C': [0.5, 0.5, 0.5, 2, 2] })
+    expect(derived).toMatchObject({ xLabel: 'parameters/q_C', featureLayout: { xs: [0.5, 2], fromModel: [true, true] } })
+    // A name the model's own list spells another way: only the run knows its value.
+    const global = twoStep({ 'global/G': [[12, null]] }, { 'global/G': [12, 12, 12, 3, 3] })
+    expect(global).toMatchObject({ xLabel: 'global/G', featureLayout: { xs: [12, 3], note: '' } })
+  })
+
+  it("keeps the model's value of a null input that moves in the run, or that the run did not return", () => {
+    const state = twoStep({ 'cell/V': [[5, null]] }, { 'cell/V': [5, 4, 3, 2.5, 2] })
+    expect(state.featureLayout.xs).toEqual([5, 1])
+    expect(twoStep({ 'cell/V': [[5, null]] }, {}).featureLayout.xs).toEqual([5, 1])
+  })
+})
+
+describe('nullInputs', () => {
+  it('names the inputs with a null or absent value in some sub-experiment', () => {
+    const params_to_change = { a: [[1, 2], [3]], b: [[1, null], [3]], c: [[1, 2]], d: [['trace', 2], [3]] }
+    expect(nullInputs({ sim_times: [[1, 1], [1]], params_to_change })).toEqual(['b', 'c'])
+    expect(nullInputs({ sim_times: [[1]] })).toEqual([])
+    expect(nullInputs(undefined)).toEqual([])
   })
 })
 

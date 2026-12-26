@@ -154,9 +154,10 @@ def reset_cache(repoint: bool = False) -> None:
     if repoint:
         ensure_ca_path()
     roots = _ca_module_roots()
+    # pop, not del: another thread's failed import can drop a name after the snapshot.
     for name in list(sys.modules):
         if name.split(".", 1)[0] in roots:
-            del sys.modules[name]
+            sys.modules.pop(name, None)
     # A new directory means new files; the per-directory listings importlib
     # caches predate them.
     importlib.invalidate_caches()

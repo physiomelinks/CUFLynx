@@ -42,9 +42,16 @@ export function expandBestFitParams(bestParams, modifiers) {
   return out
 }
 
-export function applyBestParams(slidersStore, paramSpecs, bestParams) {
-  for (const [qname, value] of Object.entries(bestParams || {})) {
+/**
+ * Put a best fit on the sliders. `modifiers` are its run's: their theta goes only to a
+ * modifier's slider, and a parameter with a slider of its own, or none, gets its fitted value.
+ */
+export function applyBestParams(slidersStore, paramSpecs, bestParams, modifiers = []) {
+  const physical = expandBestFitParams(bestParams, modifiers)
+  for (const [qname, raw] of Object.entries(bestParams || {})) {
     const spec = paramSpecs?.[qname]
+    const value = spec?.kind === 'modifier' ? raw : physical[qname]
+    if (value == null) continue
     const target = spec?.primary ?? qname
     if (slidersStore.sliders[target]) {
       slidersStore.setValue(target, value)

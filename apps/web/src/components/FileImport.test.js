@@ -496,6 +496,15 @@ describe('FileImport', () => {
     )
   })
 
+  it('sends the JSON and Python files dropped with a CellML model', async () => {
+    uploadCellML.mockResolvedValue({ model_id: 'm1', params: [] })
+    const wrapper = mount(FileImport, { global: { stubs } })
+    const files = ['toy.cellml', 'toy_python_derivations.json', 'f.py'].map((n) => new File(['x'], n))
+    await wrapper.find('[data-testid="cellml-drop"]').trigger('drop', { dataTransfer: { files } })
+    await flushPromises()
+    expect(uploadCellML.mock.calls[0][0].map((f) => f.name)).toEqual(files.map((f) => f.name))
+  })
+
   it('rejects a bundle if any file is not .cellml/.xml', async () => {
     const wrapper = mount(FileImport, { global: { stubs } })
     const files = [

@@ -32,9 +32,8 @@ export function useParamsForId(slidersStore) {
       slidersStore.addSlider(p.qname, {
         min: p.min,
         max: p.max,
-        // For a modifier this is the operation's identity θ (the backend sets
-        // initial_value to it), so a fresh slider leaves every target at its
-        // baseline.
+        // For a modifier the backend gives the θ at which every target has its value in
+        // the model: the operation's identity, or the fitted θ of an opened finished step.
         value: initial,
         name_for_plotting: p.name_for_plotting ?? p.name ?? p.qname,
         qnames,

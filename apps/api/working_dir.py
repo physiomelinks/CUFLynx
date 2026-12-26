@@ -51,10 +51,16 @@ from ca_imports import CaImportError, ca_from
 
 INPUTS = "inputs"
 
+INDEX = "index.json"
+
+#: The kinds an upload stores; a run never writes into their folders.
+UPLOAD_KINDS = ("model", "obs_data", "params_for_id")
+
 #: Kinds of input, each a folder of ``inputs/``. ``workflows`` and ``generated_models``
-#: take a subfolder (``workflows/<wf>``).
-KINDS = ("model", "obs_data", "params_for_id", "user_inputs", "funcs", "system", "emulator",
-         "workflows", "generated_models", "variable_mapping", "obs_extraction")
+#: take a subfolder (``workflows/<wf>``); a workflow opened from an archive or upload runs
+#: in ``workflows/<wf>/<stamp>/output``.
+KINDS = UPLOAD_KINDS + ("user_inputs", "funcs", "system", "emulator", "workflows",
+                        "generated_models", "variable_mapping", "obs_extraction")
 
 #: Where each kind lived in a folder written before the dated layout, relative to the
 #: working dir. ``""`` is the working dir itself.
@@ -152,12 +158,37 @@ def latest(working_dir: str | os.PathLike, kind: str, name: str | None = None) -
     return Path(found) if found else None
 
 
+MODEL_SUFFIXES = (".cellml", ".omex")
+
+
+def stored_models(working_dir: str | os.PathLike) -> list[str]:
+    """The file names of the models (``.cellml``, ``.omex``) the working dir stores and still
+    holds, sorted and each once, from the index :func:`latest` reads (that of the one-copy
+    working dir it is in, else its own). Left out: the ``<name>_baselines`` copies a run keeps
+    of its input, and the other files stored as kind ``model`` (a view's parameters). []
+    when the configured CA predates working dirs."""
+    try:
+        read_index = _ca("read_index")
+    except WorkingDirUnavailable:
+        return []
+    root = Path(one_copy(working_dir) or working_dir)
+    names = set()
+    for v in read_index(str(root)):
+        file = os.path.basename(str(v.get("file") or ""))
+        stem, suffix = os.path.splitext(file)
+        if (v.get("kind") == "model" and v.get("folder") and suffix in MODEL_SUFFIXES
+                and not stem.endswith("_baselines")
+                and (root / str(v["folder"]) / file).exists()):
+            names.add(file)
+    return sorted(names)
+
+
 def stored_version(path: str | os.PathLike) -> tuple[Path, str, Path] | None:
     """``(working dir, kind, folder)`` of the stored version holding ``path``, or None when
     ``path`` is not in one (``inputs/index.json`` of the working dir it is in)."""
     target = Path(path).resolve()
     for parent in target.parents:
-        if parent.name == INPUTS and (parent / "index.json").is_file():
+        if parent.name == INPUTS and (parent / INDEX).is_file():
             try:
                 read_index = _ca("read_index")
             except WorkingDirUnavailable:

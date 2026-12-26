@@ -99,8 +99,8 @@ function direction(value) {
         class="cost-sens-slow"
         data-testid="cost-sens-differenced"
         :title="
-          `This backend cannot produce sensitivities from the solve, so the ` +
-          `gradient is differenced: ${result.n_simulations ?? '2M+1'} simulations, ` +
+          `The gradient does not come from the solve here, so it is ` +
+          `differenced: ${result.n_simulations ?? '2M+1'} simulations, ` +
           `and a parameter the cost barely depends on may come back with an ` +
           `arbitrary sign.` + (result.fallback_reason ? ` (${result.fallback_reason})` : '')
         "

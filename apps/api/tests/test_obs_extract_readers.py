@@ -22,6 +22,7 @@ from obs_extract import (
     open_recording,
     probe,
 )
+from obs_extract import readers
 from obs_extract.readers import ChannelInfo, resolve_roles
 from obs_extract_fixtures import ramp, write_csv, write_npy, write_wcp
 
@@ -168,6 +169,17 @@ def test_wcp_channel_order_does_not_decide_the_role(tmp_path):
 
     _, signals = rec.sweep(0)
     assert np.max(np.abs(signals["Vm0"] - data[0][0])) < WCP_QUANTISATION
+
+
+def test_myokit_sweeps_count_their_time_from_their_own_start(tmp_path):
+    """As neo's do: Myokit's times run on from one sweep to the next."""
+    _skip_without_myokit()
+    path = write_wcp(tmp_path / "a.1.Currentsteps.1.wcp", _sweeps(n_sweeps=3, n=64),
+                     record_times=[0.25, 1.4375, 2.84375])
+    rec = readers._read_wcp_myokit(path, {})
+    for index in range(3):
+        t, _signals = rec.sweep(index)
+        np.testing.assert_allclose(t, np.arange(64) * 1e-4, atol=1e-6)
 
 
 def test_roles_fall_through_unit_then_name_then_position():
