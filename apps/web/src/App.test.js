@@ -36,6 +36,7 @@ vi.mock('./lib/api', () => ({
   saveVariableMapping: vi.fn().mockResolvedValue({ path: '', exists: true, rows: [] }),
   getVariables: vi.fn().mockResolvedValue({}),
   getUnitOptions: vi.fn().mockResolvedValue({ options: {} }),
+  getWarmupWarning: vi.fn().mockResolvedValue(null),
   simulate: vi.fn().mockResolvedValue({ time: [], outputs: {} }),
   runProtocol: vi.fn().mockResolvedValue({ experiments: [] }),
   // As the real one: every failed live run asks it why, so a mock without it turns
@@ -137,6 +138,7 @@ import {
   getParamReductionStatus,
   startParamReduction,
   getUnitOptions,
+  getWarmupWarning,
 } from './lib/api'
 
 describe('common units for the plot unit converter (#136)', () => {
@@ -531,7 +533,7 @@ describe('App.vue', () => {
     // #735, Q-0775: a long warm-up at the step cap says why its plots are slow.
     it('shows the tab\'s warm-up warning while its model is the one loaded', async () => {
       openWorkflowView.mockResolvedValue({ model_id: 'm', model_filename: 'm.cellml',
-        workflow_view: {}, warmup_warning: 'The plots will be slow: Settings → Max step.' })
+        workflow_view: {}, warmup_warning: 'Slow plots: Settings → Max step.' })
       localStorage.setItem('cuflynx-working-dir', '/repo')
       loadWorkingDir.mockResolvedValueOnce({
         found: [], missing: [], warnings: [], study_workflow: opened })
@@ -544,6 +546,21 @@ describe('App.vue', () => {
       expect(banner.exists()).toBe(true)
       expect(banner.props('severity')).toBe('warn')
       expect(banner.text()).toContain('Settings → Max step')
+      // A Max step changed in Settings: closing it asks again, both ways.
+      const changeSettings = async () => {
+        wrapper.vm.settingsOpen = true
+        await flushPromises()
+        wrapper.vm.solverConfigDirty = true
+        wrapper.vm.settingsOpen = false
+        await flushPromises()
+      }
+      getWarmupWarning.mockResolvedValueOnce(null)
+      await changeSettings()
+      expect(getWarmupWarning).toHaveBeenLastCalledWith('m')
+      expect(wrapper.find('[data-testid="warmup-warning"]').exists()).toBe(false)
+      getWarmupWarning.mockResolvedValueOnce('Slow plots: MaximumStep 0.001.')
+      await changeSettings()
+      expect(wrapper.find('[data-testid="warmup-warning"]').text()).toContain('MaximumStep 0.001')
       wrapper.vm.model.modelId.value = 'another'
       await flushPromises()
       expect(wrapper.find('[data-testid="warmup-warning"]').exists()).toBe(false)
@@ -2376,6 +2393,22 @@ describe('App.vue a live run that answers without a result', () => {
 
   it('says a cancelled run was cancelled', async () => {
     expect((await runFailing(stopped('cancelled'))).status.value).toBe('cancelled')
+  })
+
+  it('offers Simulate, not an upload, when the first run of a loaded model is cancelled', async () => {
+    const wrapper = shallowMount(App, { global: { stubs: { Button: false } } })
+    await flushPromises()
+    wrapper.vm.model.modelId.value = 'stopped-run-model'
+    wrapper.vm.obs.setObsData({ has_protocol: true, data_items: [] })
+    runProtocol.mockRejectedValueOnce(stopped('cancelled'))
+    await wrapper.vm.runSimulation()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="run-cancelled"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Upload a CellML model')
+    runProtocol.mockClear()
+    await wrapper.find('[data-testid="run-cancelled-simulate"]').trigger('click')
+    expect(runProtocol).toHaveBeenCalledWith('stopped-run-model', expect.anything(), expect.anything())
+    wrapper.unmount()
   })
 
   it('leaves the status to the newer run that superseded it', async () => {

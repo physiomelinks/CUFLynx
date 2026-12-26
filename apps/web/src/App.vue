@@ -62,6 +62,7 @@ import {
 import {
   getVariables,
   getUnitOptions,
+  getWarmupWarning,
   // No `simulate`: a run is a protocol run now, because the run window is the
   // protocol's and a single run has no other way to say how long it lasts.
   runProtocol,
@@ -1808,8 +1809,21 @@ watch(settingsOpen, (open) => {
   if (!open && solverConfigDirty.value) {
     solverConfigDirty.value = false
     scheduleRun()
+    refreshWarmupWarning()
   }
 })
+
+// The open workflow tab's warm-up warning again, for a Max step changed in Settings.
+async function refreshWarmupWarning() {
+  const modelId = model.modelId.value
+  if (!openTab || !modelId) return
+  try {
+    const text = await getWarmupWarning(modelId)
+    if (model.modelId.value === modelId) warmupWarning.value = text ? { modelId, text } : null
+  } catch {
+    /* keep what is shown */
+  }
+}
 
 // Colour scheme: toggles the `.cellml-dark` class PrimeVue keys off. Persisted.
 const themeOptions = [
@@ -5023,7 +5037,21 @@ watch(() => obs.obsData.value, scheduleRun)
               />
             </div>
           </section>
-          <p v-if="plotGroups.length === 0" class="empty-hint">
+          <div
+            v-if="plotGroups.length === 0 && sim.status.value === 'cancelled' && model.modelId.value"
+            class="saved-view"
+            data-testid="run-cancelled"
+          >
+            <p>The run was cancelled before it gave a result. Simulate to run the model at these values.</p>
+            <Button
+              label="Simulate"
+              icon="pi pi-play"
+              size="small"
+              data-testid="run-cancelled-simulate"
+              @click="runSimulation"
+            />
+          </div>
+          <p v-else-if="plotGroups.length === 0" class="empty-hint">
             Upload a CellML model and run a simulation.
           </p>
           </template>

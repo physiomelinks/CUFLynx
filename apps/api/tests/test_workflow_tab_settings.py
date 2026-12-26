@@ -155,12 +155,13 @@ def test_a_tab_says_when_its_warm_up_is_millions_of_steps(monkeypatch):
     _tab_with_warm_up(monkeypatch, [600_000.0, 400_000.0])
     warning = main._warmup_warning("m")
     assert "1,000,000,000 solver steps at MaximumStep 0.001" in warning
-    assert "from Settings → Max step." in warning
-    assert "short stimulus" in warning
+    assert warning == ("Slow plots: the protocol's warm-up of 1e+06 s takes about 1,000,000,000 "
+                       "solver steps at MaximumStep 0.001 (Settings → Max step). A larger step "
+                       "is faster but can step over a short stimulus.")
 
     main.engine.set_model_settings("m", solver_info={"MaximumStep": 1e-2})
     warning = main._warmup_warning("m")
-    assert "MaximumStep 0.01, set in this step's solver_info" in warning
+    assert "MaximumStep 0.01 (this step's solver_info)" in warning
     assert "Settings" not in warning
 
 
@@ -169,10 +170,10 @@ def test_an_offline_warm_up_counts(monkeypatch):
     _tab_with_warm_up(monkeypatch, [0.0])
     main._models["m"].obs_data.protocol_info["offline_pre_time"] = 1e6
     warning = main._warmup_warning("m")
-    assert warning.startswith("The plots will be slow: the protocol warms up offline for 1e+06 s "
-                              "before its first run, about 1,000,000,000 solver steps")
+    assert warning.startswith("Slow plots: the protocol's offline warm-up of 1e+06 s takes about "
+                              "1,000,000,000 solver steps")
     main._models["m"].obs_data.protocol_info["pre_times"] = [500.0]
-    assert "warms up for 500 s before what is plotted and warms up offline" in main._warmup_warning("m")
+    assert "warm-up of 500 s and offline warm-up of 1e+06 s take" in main._warmup_warning("m")
 
 
 def test_a_short_warm_up_or_no_cap_says_nothing(monkeypatch):
@@ -193,3 +194,13 @@ def test_the_tab_route_returns_the_warning_each_time(monkeypatch):
     monkeypatch.setattr(main, "_drop_superseded", lambda model_id: None)
     monkeypatch.setattr(main, "_warmup_warning", lambda model_id: f"slow {model_id}")
     assert main.workflow_view(main.WorkflowViewRequest(view="kinetics"))["warmup_warning"] == "slow m"
+
+
+def test_the_warning_route_follows_a_max_step_change(monkeypatch):
+    """A page asks again after Settings change: the answer follows Max step both ways."""
+    _tab_with_warm_up(monkeypatch, [1e6])
+    assert "MaximumStep 0.001" in main.get_warmup_warning("m")["warmup_warning"]
+    monkeypatch.setattr(main.engine, "_solver_info", {"MaximumStep": 1.0})
+    assert main.get_warmup_warning("m") == {"warmup_warning": None}
+    monkeypatch.setattr(main.engine, "_solver_info", {"MaximumStep": 1e-3})
+    assert main.get_warmup_warning("m")["warmup_warning"] is not None

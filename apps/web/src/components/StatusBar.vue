@@ -99,7 +99,7 @@ const slow = computed(() => props.status === 'running' && elapsedMs.value >= SLO
       {{ message }}
     </Message>
     <span v-else-if="shown === 'cancelled'" class="idle" data-testid="status-cancelled">
-      Cancelled. The plots show the last finished run.
+      Cancelled. Plots on screen are from the last run that finished.
     </span>
     <span v-else-if="shown !== 'running'" class="idle">Ready</span>
     <span v-if="info && shown !== 'error'" class="idle status-info" data-testid="status-info">

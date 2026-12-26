@@ -102,6 +102,8 @@ describe('StatusBar slow runs', () => {
   })
 
   it('says a cancelled run was cancelled', () => {
-    expect(mountBar({ status: 'cancelled' }).find('[data-testid="status-cancelled"]').exists()).toBe(true)
+    const said = mountBar({ status: 'cancelled' }).find('[data-testid="status-cancelled"]')
+    // a first run cancelled has no plots: the line does not claim there are some
+    expect(said.text()).toBe('Cancelled. Plots on screen are from the last run that finished.')
   })
 })

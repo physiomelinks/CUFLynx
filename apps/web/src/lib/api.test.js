@@ -6,6 +6,7 @@ vi.mock('axios', () => ({
 
 import axios from 'axios'
 import {
+  getWarmupWarning,
   runWorkflow,
   checkHealth,
   uploadCellML,
@@ -267,6 +268,16 @@ describe('errorMessage', () => {
   // No response at all: the server is down / the request never left.
   it('falls back to the error text when there was no response', () => {
     expect(errorMessage(new Error('Network Error'))).toBe('Network Error')
+  })
+})
+
+describe('getWarmupWarning', () => {
+  it("asks for the model's warning and answers null when there is none", async () => {
+    axios.get.mockResolvedValue({ data: { warmup_warning: 'Slow plots.' } })
+    expect(await getWarmupWarning('m')).toBe('Slow plots.')
+    expect(axios.get.mock.calls[0][0]).toMatch(/\/api\/models\/m\/warmup_warning$/)
+    axios.get.mockResolvedValue({ data: { warmup_warning: null } })
+    expect(await getWarmupWarning('m')).toBe(null)
   })
 })
 

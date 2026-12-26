@@ -217,6 +217,12 @@ export async function getUnitOptions(modelId) {
   return data
 }
 
+/** Why the model's plots will be slow (a long warm-up at the step cap, #735), or null. */
+export async function getWarmupWarning(modelId) {
+  const { data } = await axios.get(url(`/api/models/${modelId}/warmup_warning`))
+  return data.warmup_warning ?? null
+}
+
 // Live runs name their page, so the server stops one whose page has gone (#735).
 export async function simulate(modelId, params, options = {}) {
   const body = { model_id: modelId, params, page: PAGE_ID }

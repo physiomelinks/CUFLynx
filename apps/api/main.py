@@ -3067,16 +3067,24 @@ def _warmup_warning(model_id: str) -> str | None:
         return None
     if max_step <= 0 or (warm_up + offline) / max_step <= WARMUP_STEPS_WARN:
         return None
-    warm_ups = ([f"warms up for {warm_up:g} s before what is plotted"] if warm_up > 0 else []) + (
-        [f"warms up offline for {offline:g} s before its first run"] if offline > 0 else [])
+    warm_ups = ([f"warm-up of {warm_up:g} s"] if warm_up > 0 else []) + (
+        [f"offline warm-up of {offline:g} s"] if offline > 0 else [])
     own = (engine.model_settings.get(model_id, {}).get("solver_info") or {}).get("MaximumStep")
     return (
-        f"The plots will be slow: the protocol {' and '.join(warm_ups)}, about "
-        f"{(warm_up + offline) / max_step:,.0f} solver steps at MaximumStep {max_step:g}, "
-        + ("set in this step's solver_info. " if own is not None else "from Settings → Max step. ")
-        + "A larger step is faster, but safe only for a model with no short stimulus, which "
-        "it can step over."
+        f"Slow plots: the protocol's {' and '.join(warm_ups)} "
+        f"{'take' if len(warm_ups) > 1 else 'takes'} about "
+        f"{(warm_up + offline) / max_step:,.0f} solver steps at MaximumStep {max_step:g} ("
+        + ("this step's solver_info). " if own is not None else "Settings → Max step). ")
+        + "A larger step is faster but can step over a short stimulus."
     )
+
+
+@app.get("/api/models/{model_id}/warmup_warning")
+def get_warmup_warning(model_id: str) -> dict:
+    """``{"warmup_warning": str | None}``: :func:`_warmup_warning` now, for a page whose
+    Settings' Max step has changed since it opened the tab."""
+    _get_model(model_id)
+    return {"warmup_warning": _warmup_warning(model_id)}
 
 
 def _funcs_source(record, output_dir: str | None):
