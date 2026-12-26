@@ -347,12 +347,29 @@ def _derivative(deriv_map, entry_label, pname, row, failed):
     return deriv
 
 
+def empty_cell_lines(failed):
+    """One log line per parameter in ``failed`` ({parameter: [row, ...]}) naming the rows
+    whose cell for it is empty, and why (#745)."""
+    return [f"Local sensitivity: no value for {param} on {', '.join(items)}: "
+            "the model did not converge, or gave no finite value, at a stepped "
+            "value of the parameter, so those cells are empty." for param, items in failed.items()]
+
+
+def empty_cells(table, param_names):
+    """The empty (None) cells of a ``{row: {parameter: value}}`` table, as
+    ``{parameter: [row, ...]}`` in ``param_names`` order, for :func:`empty_cell_lines`."""
+    failed = {}
+    for pname in param_names:
+        rows = [row for row, values in table.items() if pname in values and values[pname] is None]
+        if rows:
+            failed[pname] = rows
+    return failed
+
+
 def _log_empty_cells(failed):
     """Say in the run's log which cells :func:`_derivative` left empty, and why."""
-    for param, items in failed.items():
-        print(f"Local sensitivity: no value for {param} on {', '.join(items)}: "
-              "the model did not converge, or gave no finite value, at a stepped "
-              "value of the parameter, so those cells are empty.", flush=True)
+    for line in empty_cell_lines(failed):
+        print(line, flush=True)
 
 
 def _data_row_names(pid) -> list:

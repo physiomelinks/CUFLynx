@@ -132,6 +132,41 @@ def test_the_sensitivity_panel_shows_a_local_steps_signed_coefficients(tmp_path)
     assert job.nominal == [2.0, 0.4, 0.3, 1.5]
 
 
+def test_a_local_steps_failed_cells_are_named_in_its_log(tmp_path):
+    """libcuflynx's step log names no empty cell; the job's log does, as the direct runner's
+    (#745), for data and prediction rows. Only a failed derivative (empty in the absolute
+    file) is named, not a coefficient undefined at Y = 0 (delta's NaN in the signed file)."""
+    step = _local_step(tmp_path)
+    _csv(step / "sensitivity" / "local_sensitivity_absolute.csv", ["output", *QNAMES],
+         [["x_{max} (max)", 0.1, 0.2, 0.3, ""], ["y_{max} (max)", 0.1, 0.2, 0.3, 0.4],
+          ["x_peak", 0.1, 0.2, 0.3, "nan"]])
+    job = sensitivity_mod.SensitivityJob("j", str(step / "sensitivity"))
+    job.study_step = {"step_dir": str(step)}
+    job.meta = {"method": "local", "gradient_method": "FD"}
+    from sensitivity_runner import DONE_MARKER  # noqa: PLC0415
+    job.lines = [DONE_MARKER]
+
+    sensitivity_mod.SensitivityManager()._finalize(job, 0)
+
+    assert job.state == "done", job.error
+    assert job.lines[1:] == [
+        f"Local sensitivity: no value for {LV}/gamma on x_{{max}} (max), x_peak: the model "
+        "did not converge, or gave no finite value, at a stepped value of the parameter, so "
+        "those cells are empty."]
+
+
+def test_a_local_step_with_no_failed_cell_adds_nothing_to_its_log(tmp_path):
+    step = _local_step(tmp_path)
+    job = sensitivity_mod.SensitivityJob("j", str(step / "sensitivity"))
+    job.study_step = {"step_dir": str(step)}
+    job.meta = {"method": "local", "gradient_method": "FD"}
+    from sensitivity_runner import DONE_MARKER  # noqa: PLC0415
+    job.lines = [DONE_MARKER]
+    sensitivity_mod.SensitivityManager()._finalize(job, 0)
+    assert job.state == "done", job.error
+    assert job.lines == [DONE_MARKER]
+
+
 def test_a_reopened_local_step_is_signed_too(tmp_path):
     step = _local_step(tmp_path)
     found = load_outputs.step_outputs(ca_run_history.step_result(str(step)))

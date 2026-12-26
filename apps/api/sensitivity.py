@@ -92,6 +92,19 @@ def _failure_reason(lines: list[str], fail_marker: str) -> str | None:
     return None
 
 
+def _step_empty_cell_lines(result: dict | None) -> list:
+    """The log lines naming a local-SA workflow step's empty cells, as the direct runner
+    prints them (#745): libcuflynx's step log names none. Read from its absolute
+    sensitivities, where only a failed derivative is empty (a relative cell is also empty
+    where Y = 0)."""
+    from local_sensitivity import empty_cell_lines, empty_cells  # noqa: PLC0415
+
+    absolute = ca_run_history.local_sensitivity((result or {}).get("sensitivity_dir"), "absolute")
+    if not absolute:
+        return []
+    return empty_cell_lines(empty_cells(absolute["indices"]["local"], absolute["param_names"]))
+
+
 class SensitivityManager:
     def __init__(self):
         self.runner_path = RUNNER_PATH
@@ -238,8 +251,9 @@ class SensitivityManager:
             elif finished:
                 if meta.get("method") == "local" and job.study_step:
                     # libcuflynx's signed d ln Y / d ln p, labelled as its Sobol indices
-                    data = ca_run_history.step_local_sensitivity(
-                        ca_run_history.step_result(job.study_step["step_dir"]))
+                    result = ca_run_history.step_result(job.study_step["step_dir"])
+                    data = ca_run_history.step_local_sensitivity(result)
+                    job.lines.extend(_step_empty_cell_lines(result))
                 elif meta.get("method") == "local":
                     data = ca_run_history.local_sensitivity(job.output_dir)
                 else:
