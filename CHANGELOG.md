@@ -11,6 +11,7 @@
 - Running a changed step again also draws the figures that read it again. (#716)
 - Choosing another circulatory_autogen folder in Settings while a request is loading libcuflynx no longer fails now and then with a KeyError. (#752)
 - Escape closes only the topmost dialog: with Add from dataset open over the obs_data editor, one Escape closed both and the editor's unsaved changes were lost.
+- Escape on a closed list (such as Settings' Colour scheme) closes the dialog; it did nothing. An open list still closes first and keeps the dialog.
 - Scanning a dataset folder that no longer exists says it does not exist; it said "not a directory".
 - A release's page lists what changed in it, taken from this file's section for the tag; a tag with no section fails in seconds, before the build. A pre-release tag needs its own section too (`## 0.9.0rc1` for v0.9.0rc1). A failed upload of the downloads is tried once more.
 - The posterior predictive is drawn as violin plots with box plots, one per condition, each beside the measurement drawn as the Gaussian its mean and SD imply, with a selector for the output. (#339)
