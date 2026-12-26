@@ -131,6 +131,18 @@ describe('WorkflowPanel', () => {
     expect(panel.emitted('open')).toEqual([[{ path: '/w/calibration_workflow.json' }]])
   })
 
+  it.each([
+    ['no library at all', [], null, true],
+    ['a folder set in Settings', ['/lib'], null, false],
+    ['only the release libcuflynx pins', [], { tag: 'v2026.12.2', downloaded: false, path: null }, false],
+  ])('says no module library is set only with %s', (_, moduleLibraryDirs, pinnedModuleLibrary, shown) => {
+    const panel = mount(WorkflowPanel, {
+      props: { described: { loaded: false }, moduleLibraryDirs, pinnedModuleLibrary },
+      global: { stubs },
+    })
+    expect(panel.find('[data-testid="workflow-open-settings"]').exists()).toBe(shown)
+  })
+
   it('offers the workflow an imported archive carried', async () => {
     const panel = mountPanel({
       described: { loaded: false }, moduleLibraryDirs: ['/lib'],

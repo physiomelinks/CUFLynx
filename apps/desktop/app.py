@@ -144,6 +144,17 @@ def _receive_ports():
     return RECEIVE_PORTS
 
 
+def install_module_library() -> None:
+    """Give libcuflynx the module library the app ships (bundled_library), before anything
+    looks a module up. The app starts without it: libcuflynx then downloads it when needed."""
+    try:
+        import bundled_library  # noqa: PLC0415
+
+        bundled_library.install()
+    except Exception as exc:  # noqa: BLE001
+        print(f"warning: the shipped module library was not installed: {exc}", file=sys.stderr)
+
+
 def warn_if_no_compiler() -> None:
     """Print the compiler hint to the console at startup.
 
@@ -314,6 +325,8 @@ def main() -> int:
             file=sys.stderr,
             flush=True,
         )
+    if getattr(sys, "frozen", False):
+        install_module_library()
     server = start_server(port)
     if not wait_for_health(url):
         print(f"error: {APP_NAME} server did not start on {url}", file=sys.stderr)
