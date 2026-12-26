@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A workflow step whose obs_data or params_for_id is not valid JSON names the file and the step, when the step is opened or run; the error gave only the parse error's line and column. (#783)
 - A Run only refused in a workflow step's view (its settings could not be written to the step) shows the reason in the step view; it was shown only in the Workflow view. (#734)
 - Add from dataset has fields for each feature's sd and weight, a parameter set for a group's recordings (such as a drug), the stimulus thresholds, and the source, species and tissue written into every item.
 - In Add from dataset, a recording's sweeps can be given as a range (`1-5`), a sweep named twice is extracted once, and a sweep the recording lacks is named beside the field.
