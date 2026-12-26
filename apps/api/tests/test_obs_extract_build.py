@@ -114,6 +114,16 @@ def test_current_clamp_carries_a_settling_subexperiment(tmp_path):
     assert all(item["subexperiment_idx"] == 1 for item in doc["data_items"])
 
 
+@pytest.mark.parametrize("stimulus, start", [("current", 1.0), ("voltage", 0.0)])
+def test_a_feature_that_is_a_time_is_on_the_model_s_clock(tmp_path, stimulus, start):
+    """libcuflynx's time runs on from one sub-experiment to the next, after the warm-up, and
+    the stimulus sub-experiment starts at the window (0.01 s into these sweeps)."""
+    doc, _ = _build(_config(_corpus(tmp_path), stimulus=stimulus, features=[{
+        "operation": "first_time", "unit": "second", "unit_confirmed": True,
+        "operation_kwargs": {}, "name_suffix": "t"}]))
+    assert [item["value"] for item in doc["data_items"]] == pytest.approx([start] * 3)
+
+
 def test_voltage_clamp_has_one_subexperiment_and_no_pre_time(tmp_path):
     """A voltage clamp pins the membrane from the first sample, so there is
     nothing to settle."""
@@ -164,10 +174,66 @@ def test_a_modulated_parameter_is_applied_only_during_the_stimulus(tmp_path):
     assert doc["protocol_info"]["params_to_change"]["soma/alpha"][0] == [1.0, 0.5]
 
 
+def test_a_sweep_named_twice_counts_once_and_one_that_is_missing_is_reported(tmp_path):
+    cfg = _config(_corpus(tmp_path))
+    cfg["datasets"][0]["sweep_indices"] = [2, 2, 7]
+    doc, outcome = _build(cfg)
+    assert outcome.sweeps_used == len(doc["protocol_info"]["sim_times"]) == 1
+    assert [s["sweep"] for s in outcome.skipped] == [7]
+
+
 def test_auto_means_leave_the_models_own_value_alone(tmp_path):
+    cfg = _config(_corpus(tmp_path), modulated_parameter="soma/alpha",
+                  param_stim_value=0.5)
+    doc, outcome = build_obs_data(cfg, operation_funcs=_ops(), variables={
+        **VARIABLES, "initial_values": {"soma/alpha": 0.02}})
+    assert doc["protocol_info"]["params_to_change"]["soma/alpha"][0] == [0.02, 0.5]
+    assert not any("own value" in w for w in outcome.warnings)
+
+
+def test_auto_finds_the_value_under_a_connected_name(tmp_path):
     cfg = _config(_corpus(tmp_path), modulated_parameter="soma/alpha")
-    doc, _ = _build(cfg)
+    doc, _ = build_obs_data(cfg, operation_funcs=_ops(), variables={
+        **VARIABLES, "aliases": {"soma/alpha": "parameters/alpha_soma"},
+        "initial_values": {"parameters/alpha_soma": 0.02}})
+    assert doc["protocol_info"]["params_to_change"]["soma/alpha"][0] == [0.02, 0.02]
+
+
+def test_auto_without_a_known_value_is_one_and_says_so(tmp_path):
+    cfg = _config(_corpus(tmp_path), modulated_parameter="soma/alpha")
+    doc, outcome = _build(cfg)
     assert doc["protocol_info"]["params_to_change"]["soma/alpha"][0] == [1.0, 1.0]
+    assert any("soma/alpha" in w and "1.0" in w for w in outcome.warnings)
+
+
+def test_recordings_that_do_not_set_a_parameter_keep_the_models_value():
+    from obs_extract.build import Outcome, _finalise_params_to_change
+    doc = {"protocol_info": {"sim_times": [[1, 1], [1, 1]],
+                             "params_to_change": {"soma/g": {0: [0.3, 0.3]},
+                                                  "soma/I_in": {0: [0.0, "trace"]}}}}
+    outcome = Outcome()
+    _finalise_params_to_change(doc, outcome, {"initial_values": {"soma/g": 0.02}})
+    assert doc["protocol_info"]["params_to_change"] == {
+        "soma/g": [[0.3, 0.3], [0.02, 0.02]], "soma/I_in": [[0.0, "trace"], [0.0, 0.0]]}
+    assert outcome.warnings == [
+        "soma/g is fixed at 0.02 where the recordings do not set it, "
+        "so calibrating it has no effect there."]
+
+
+def test_a_recording_made_in_a_drug_holds_the_parameter_there_throughout(tmp_path):
+    """Equal pre and stimulus values, which is not the same as ``auto``.
+
+    ``auto`` leaves the model's own value in place; a recording made in a drug
+    needs the drug's value before the step as well as during it, since the cell
+    was in the drug the whole time. Other groups keep the model's value, so
+    baseline and drug recordings calibrate the other parameters together; this
+    one is fixed in both.
+    """
+    cfg = _config(_corpus(tmp_path), modulated_parameter="soma/alpha",
+                  param_pre_value=0.3, param_stim_value=0.3)
+    doc, outcome = _build(cfg)
+    assert doc["protocol_info"]["params_to_change"]["soma/alpha"][0] == [0.3, 0.3]
+    assert not any("is fixed at" in w for w in outcome.warnings)
 
 
 def test_params_to_change_is_dense_and_rectangular(tmp_path):

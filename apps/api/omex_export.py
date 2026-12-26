@@ -44,6 +44,7 @@ import zipfile
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
+import model_derivations
 import omex_import
 import study_manifest
 import calibrated_cellml
@@ -254,6 +255,7 @@ def build_archive(
     params_bytes: bytes | None = None,
     params_name: str = "params_for_id.json",
     model_name: str = DEFAULT_MODEL_NAME,
+    model_path: str | Path | None = None,
     study: dict | None = None,
     funcs: dict[str, tuple[str, bytes]] | None = None,
     workflow_files: dict[str, bytes] | None = None,
@@ -263,6 +265,9 @@ def build_archive(
 
     ``report`` carries the substitution outcome (``updated`` / ``unresolved`` /
     ``outside_parameters``) and ``members``, the names written.
+
+    ``model_path`` is the file ``cellml_text`` was read from: the files its Python derivations
+    run from go beside the model, unless the source archive has them there.
 
     ``study`` (``file_prefix``, ``study_name``, ``solver_info``, ...) and ``funcs``
     (``{kind: (filename, bytes)}``) are the two things a study needs that no other member
@@ -342,6 +347,15 @@ def build_archive(
             entry["master"] = Path(_relative(entry["location"])).name.lower() == Path(
                 model_out
             ).name.lower()
+
+    if model_path is not None:
+        folder = model_out.rpartition("/")[0]
+        beside = [n for n in members if n.rpartition("/")[0] == folder]
+        if not any(n.endswith(model_derivations.SUFFIX) for n in beside):
+            for name, blob in model_derivations.members(model_path, Path(model_out).name).items():
+                name = f"{folder}/{name}" if folder else name
+                members[name] = blob
+                entries.append(_entry_for(name))
 
     # params_for_id: refreshed from the study, because range and selection edits
     # made in CUFLynx are edits to the study and belong in what goes back.

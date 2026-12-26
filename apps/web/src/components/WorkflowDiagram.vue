@@ -1131,7 +1131,7 @@ const pan = ref(null)
 const panning = ref(null) // {x, y, left, top, id} while the chart is held
 
 function onPanStart(event) {
-  if (event.button !== 0 || event.target.closest('.wf-node, .wf-hit, .wf-figure, .wf-origin, .wf-port, .wf-summary, .wf-fold')) return
+  if (event.button !== 0 || event.target.closest('.wf-node, .wf-hit, .wf-figure, .wf-origin, .wf-port, .wf-summary, .wf-fold, .wf-box.target')) return
   selectedArrow.value = null
   const el = pan.value
   panning.value = { x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop,

@@ -63,16 +63,17 @@ def test_a_model_without_phlynx_ids_is_read_by_name():
     assert phlynx_components.actual_names(meta.component_ids) == {}
 
 
-#: without the plain C, aortic_root/C is only found under its bare name C_aortic_root
+#: only the instance's own name, C_aortic_root, and only the plain C
 WITHOUT_C = re.sub(r'\s*<variable name="C" [^>]*/>', "", CLASH)
+ONLY_C = re.sub(r'\s*<variable name="C_aortic_root" [^>]*/>', "", CLASH)
 
 
-@pytest.mark.parametrize("model, expected", [(CLASH, 20.0), (WITHOUT_C, 2.0)],
-                         ids=["ca-candidate", "bare-name"])
+@pytest.mark.parametrize("model, expected", [(CLASH, 2.0), (WITHOUT_C, 2.0), (ONLY_C, 20.0)],
+                         ids=["both-names", "instance-s-name", "plain-name"])
 def test_a_value_resolves_into_phlynx_s_component_not_the_modeller_s(model, expected):
-    """Both ways of finding aortic_root/C land in PhLynx's instance_parameters_1:
-    circulatory_autogen's candidate ``instance_parameters/C`` (a PhLynx name, so PhLynx's
-    component), and, without a C, the bare name C_aortic_root that both components have."""
+    """Both names circulatory_autogen looks for aortic_root/C under in instance_parameters are
+    read from PhLynx's component, instance_parameters_1: C_aortic_root first, then the plain C,
+    which may be another instance's."""
     meta = parse_cellml(model)
     (entry,) = parse_params_for_id(_params("aortic_root/C"), meta.initial_values, meta.component_ids)
     assert entry.initial_value == expected
@@ -81,15 +82,18 @@ def test_a_value_resolves_into_phlynx_s_component_not_the_modeller_s(model, expe
 def test_without_ids_the_name_still_decides():
     meta = parse_cellml(NO_IDS)
     (entry,) = parse_params_for_id(_params("aortic_root/C"), meta.initial_values, meta.component_ids)
-    assert entry.initial_value == 10.0
+    assert entry.initial_value == 1.0
 
 
-def test_a_calibrated_value_is_written_into_phlynx_s_component():
-    text, report = substitute_values(WITHOUT_C, {"aortic_root/C": 5.0})
-    assert report["resolved"] == {"aortic_root/C": "instance_parameters_1/C_aortic_root"}
-    meta = parse_cellml(text)
-    assert meta.initial_values["instance_parameters_1/C_aortic_root"] == 5.0
-    assert meta.initial_values["instance_parameters/C_aortic_root"] == 1.0
+@pytest.mark.parametrize("model, name", [
+    (CLASH, "C_aortic_root"), (WITHOUT_C, "C_aortic_root"), (ONLY_C, "C")],
+    ids=["both-names", "instance-s-name", "plain-name"])
+def test_a_calibrated_value_is_written_into_phlynx_s_component(model, name):
+    """The variable the value was read from, and no other."""
+    before = parse_cellml(model).initial_values
+    text, report = substitute_values(model, {"aortic_root/C": 5.0})
+    assert report["resolved"] == {"aortic_root/C": f"instance_parameters_1/{name}"}
+    assert parse_cellml(text).initial_values == {**before, f"instance_parameters_1/{name}": 5.0}
 
 
 def test_sending_back_warns_about_a_value_in_the_modeller_s_component():

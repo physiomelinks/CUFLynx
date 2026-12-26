@@ -87,6 +87,16 @@ puts a value for a PhLynx model into PhLynx's own component). The report names t
 parameter, which is how the send warns about a value written outside
 `parameters` / `parameters_global`: per #287 PhLynx will not read those back.
 
+**A returned study whose workflow runs another model** (`workflow_origin.model_differs`,
+`model_difference.py`). PhLynx can return the study's CellML edited and leave the packed
+workflow's CellML target as sent, so an import compares the two and adds
+`calibration_workflow.model_differs` (`{file, equations, values}`), which the Workflow panel
+shows (`workflow-model-differs`), also once that workflow is open. The models are compared as
+flattened equations over connected variables in SI units, never as text: PhLynx splits the
+file, renames components and starts states from a named constant. The study's step (by
+`study_name`) gives the model to compare, else the target, with its parameters file's values; a
+value a step gives is left out. A module array is not compared: `offer` reports its changed files.
+
 **Receiving a study from PhLynx** (`apps/api/inbox.py`, #287). PhLynx hands a study
 to a *running* CUFLynx by posting the archive to `/api/inbox` on localhost. Four
 things about it are load-bearing:

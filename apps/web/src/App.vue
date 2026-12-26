@@ -89,6 +89,7 @@ import {
   loadWorkingDir,
   openStudyFromOutputs,
   getWorkflowStepInput,
+  getWorkflowStepVariables,
   workflowReductionCandidates,
   adoptWorkflowReduction,
   workflowFigureFunctions,
@@ -114,7 +115,7 @@ import {
   timeUnit,
 } from './lib/plot'
 import { resolvePlotTypes } from '@physiomelinks/protocol-kit'
-import { keepsTimeCourse, pooledCells } from './lib/dataItemPlots'
+import { keepsTimeCourse, nullInputs, pooledCells } from './lib/dataItemPlots'
 import { metricCells } from './lib/metricBars'
 import { predictionFeatureItems, hasHeldOutData } from './lib/obsDataJson'
 import SearchableSelect from './components/SearchableSelect.vue'
@@ -409,20 +410,21 @@ function applyLoadedOutputs(found) {
     calib.applyProgress(found.progress)
   }
 
+  // A posterior and its predictive check arrive together: a step with no posterior of its
+  // own leaves both as they are.
   if (found.uq?.params?.length) {
     uq.params.value = found.uq.params
     uq.method.value = found.uq.method ?? 'mcmc'
+    // null is "not scored", which the panel says out loud.
+    uq.coverage.value = found.uq.coverage ?? null
+    // The predictive band the run saved (a reopened direct run's, or a study workflow uq
+    // step's), or null when it saved none.
+    uq.posteriorPredictive.value = found.uq.posterior_predictive ?? null
   }
   // The chain behind those distributions -- the trace, cumulative-mean and
   // autocorrelation views. Same rule the live poll uses: a payload with no steps
   // in it is not a chain, and must not replace one already on screen.
   if (found.uq?.progress?.steps) uq.progress.value = found.uq.progress
-  // null is "not scored", which the panel says out loud -- so it is assigned
-  // either way rather than only when present.
-  uq.coverage.value = found.uq?.coverage ?? null
-  // The predictive band the run saved (a reopened direct run's, or a study workflow uq
-  // step's), or null when it saved none.
-  uq.posteriorPredictive.value = found.uq?.posterior_predictive ?? null
 
   // A profile-likelihood run's profiles (a workflow identifiability step's), shown as a
   // finished identifiability run's are; never over a run in progress.
@@ -1379,7 +1381,7 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       /* the step's results are a bonus; the model is what the tab is for */
     }
   }
-  // A sensitivity, emulation or identifiability step's own results (read with the tab).
+  // A sensitivity, emulation, identifiability or uq step's own results (read with the tab).
   const stepOutputs = opened.workflow_view?.step_outputs
   if (stepOutputs) applyLoadedOutputs(stepOutputs)
   return true
@@ -1502,7 +1504,8 @@ function runOpenStep(settings, which) {
   onRunWorkflow({ ...which, numCores: settings?.num_cores || undefined }, settings)
 }
 
-// The protocol editor on a workflow step's own obs_data ({stepId, document, preselect}).
+// The protocol editor on a workflow step's own obs_data ({stepId, document, preselect,
+// variables}); it waits while its variables are null.
 const stepEditor = ref(null)
 
 /**
@@ -1512,11 +1515,23 @@ const stepEditor = ref(null)
 async function onEditStepInput({ stepId, preselect = [] }) {
   try {
     const { content } = await getWorkflowStepInput(stepId, 'obs_data')
-    stepEditor.value = { stepId, document: content ? JSON.parse(content) : null, preselect }
+    const editor = { stepId, document: content ? JSON.parse(content) : null, preselect, variables: null }
+    stepEditor.value = editor
     workflowOpen.value = true
+    loadStepVariables(editor)
   } catch (e) {
     sim.setError(errorMessage(e))
   }
+}
+
+/**
+ * Offer the step's own model's variables once they are known (its model may still have to
+ * be built). A step whose model cannot be built yet offers the names its document uses.
+ */
+async function loadStepVariables(editor) {
+  // the editor works without them
+  const variables = await getWorkflowStepVariables(editor.stepId).catch(() => ({}))
+  if (stepEditor.value?.stepId === editor.stepId) stepEditor.value = { ...stepEditor.value, variables }
 }
 
 /** Saving writes the step's obs_data and CA re-plans ... */
@@ -2552,6 +2567,7 @@ function liveOutputs() {
     ...new Set([
       ...obs.plotVariables.value.map((v) => v.qname),
       ...extraOutputNames.value,
+      ...nullInputs(obs.obsData.value?.protocol_info),
     ]),
   ]
 }
@@ -3128,6 +3144,9 @@ const errorScored = computed(() => {
   return items.map((item) => Number(item?.weight ?? 1) !== 0)
 })
 
+const observableItems = computed(() => Object.fromEntries(
+  (obs.obsData.value?.data_items ?? []).map((item) => [item.data_item_name, item])))
+
 // Live calibration settings, mirrored from the Calibration panel so the
 // sensitivity tab's "run calibration first" can reuse the same configuration.
 const calibSettings = ref({})
@@ -3528,7 +3547,8 @@ watch(
   () => calib.state.value,
   (state) => {
     if (state === 'done' && calib.bestParams.value) {
-      applyBestParams(sliders, paramsForId.paramSpecs.value, calib.bestParams.value)
+      applyBestParams(
+    sliders, paramsForId.paramSpecs.value, calib.bestParams.value, calib.bestModifiers.value)
       runSimulation()
     }
   },
@@ -3627,7 +3647,8 @@ function onResetInit() {
 // Reset all parameter values to the latest calibration best-fit.
 function onResetBest() {
   if (!calib.bestParams.value) return
-  applyBestParams(sliders, paramsForId.paramSpecs.value, calib.bestParams.value)
+  applyBestParams(
+    sliders, paramsForId.paramSpecs.value, calib.bestParams.value, calib.bestModifiers.value)
   runSimulation()
 }
 
@@ -4032,7 +4053,8 @@ const plotDataItems = computed(() => {
     d?.data_type === 'constant' ? { ...d, plot_type: itemPlotTypes.value[i] } : d)
 })
 
-// The pooled figures of a run: a null params_to_change entry is the model's value, the slider's when it has one.
+// The pooled figures of a run. A null params_to_change entry is drawn at the value the run had in that sub-experiment,
+// else at the model's: the slider's when it has one.
 const pooledCellsFor = (experiments) =>
   pooledCells(obs.obsData.value, plotDataItems.value, experiments, {
     units: modelUnits.value,
@@ -4443,8 +4465,8 @@ watch(() => obs.obsData.value, scheduleRun)
           <ControlPanel
             :sliders="sliders.sliders"
             :holding="!!loadingStudy"
-            :has-best-fit="hasBestFit"
-            :has-uq-median="hasUqMedian"
+            :has-best-fit="hasBestFit && !loadingStudy"
+            :has-uq-median="hasUqMedian && !loadingStudy"
             @update="onSliderUpdate"
             @remove="({ qname }) => sliders.removeSlider(qname)"
             @reset-init="onResetInit"
@@ -4699,7 +4721,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :document="stepEditor.document"
             :preselect="stepEditor.preselect"
             :save="saveStepObsData"
-            :model-variables="model.variables.value"
+            :model-variables="stepEditor.variables"
             :header="`obs_data of step ${stepEditor.stepId}`"
             hint="This step's own obs_data, naming the target's instances. Saving writes it and
               opens the step again; it and every step after it rerun."
@@ -5045,6 +5067,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :uq-outside-bounds="uq.outsideBounds.value"
             :coverage="uq.coverage.value"
             :posterior-predictive="uq.posteriorPredictive.value"
+            :observable-items="observableItems"
             :emulator-metadata="emu.metadata.value"
             :emulator-error-points="emu.errorPoints.value"
             :emulator-in-use="emu.useEmulator.value"

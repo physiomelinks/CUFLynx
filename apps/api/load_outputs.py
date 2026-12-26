@@ -482,8 +482,9 @@ def step_outputs(step_result: dict | None) -> dict | None:
     """The results of a calibration workflow step that are not a calibration, from CA's
     ``step_result.json`` (``workflow_model``'s ``result``), in :func:`load_outputs`' shape:
     a sensitivity step's indices (``sensitivity_dir``), an emulation step's emulator
-    (``emulator_dir``) and an identifiability step's Laplace posterior (``laplace``, as
-    ``uq`` with method ``laplace``) or profile likelihoods (``profile_likelihood_dir``, as
+    (``emulator_dir``), a uq step's posterior and predictive check (as ``uq``) and an
+    identifiability step's Laplace posterior (``laplace``, as ``uq`` with method
+    ``laplace``) or profile likelihoods (``profile_likelihood_dir``, as
     ``identifiability.profiles``). None when the step has none of them; a calibration
     step's results are read from its ``param_id_output_dir`` by :func:`load_outputs`.
     """
@@ -492,10 +493,12 @@ def step_outputs(step_result: dict | None) -> dict | None:
     emulator = result.get("emulator_dir")
     laplace = result.get("laplace") or {}
     profile_dir = result.get("profile_likelihood_dir")
-    if not (sensitivity_dir or emulator or laplace or profile_dir):
+    is_uq = _step_panel(result) == "uq"
+    if not (sensitivity_dir or emulator or laplace or profile_dir or is_uq):
         return None
     missing: list[str] = []
-    out: dict = {"dir": sensitivity_dir or emulator or laplace.get("mean_path") or profile_dir,
+    out: dict = {"dir": (sensitivity_dir or emulator or laplace.get("mean_path") or profile_dir
+                         or result.get("uq_output_dir")),
                  "run_dir": None, "found": [], "missing": missing}
     if profile_dir:
         profiles = _safely("profile likelihoods", lambda: ca_run_history.profile_likelihood(
@@ -531,6 +534,10 @@ def step_outputs(step_result: dict | None) -> dict | None:
                      "progress": None, "run_dir": os.path.dirname(laplace.get("mean_path") or "")}
         if params:
             out["found"].append("Laplace posterior")
+    if is_uq:
+        out["uq"] = _study_step_uq(result, missing)
+        if out["uq"]["params"]:
+            out["found"].append("uq")
     return out
 
 
@@ -590,6 +597,60 @@ def latest_study_steps(output_dir: str) -> dict:
         if panel not in latest or finished >= latest[panel][0]:
             latest[panel] = (finished, result)
     return {panel: result for panel, (_, result) in latest.items()}
+
+
+def modifier_runs(run_dir: str | None, steps: set[str] | None = None) -> list[dict]:
+    """The modifiers of every finished calibration of the workflow run directory
+    ``run_dir`` (of those in ``steps``, when given), the latest first: ``{operation, baselines,
+    inputs, values, theta}`` each, theta applying to those baselines and input values and giving
+    the values (``{qname: value}``). A shared fit step's parts count as calibrations."""
+    if not run_dir or not os.path.isdir(run_dir):
+        return []
+    found = []
+    for entry in os.listdir(run_dir):
+        if steps is not None and entry not in steps:
+            continue
+        result = ca_run_history.step_result(os.path.join(run_dir, entry))
+        if not result or result.get("status") != "done":
+            continue
+        mods = [mod for part in [result, *(result.get("parts") or {}).values()]
+                for mod in part.get("modifiers") or []]
+        resolved = ca_run_history.modifier_inputs(os.path.join(run_dir, entry)) if mods else []
+        for mod in mods:
+            found.append((str(result.get("finished") or ""), _modifier_run(
+                mod.get("modifier"), mod["targets"], mod["baselines"], mod["theta"],
+                next((r["inputs"] for r in resolved if r["name"] == mod.get("name")
+                      and r["targets"] == mod["targets"]
+                      and r["baselines"] == mod["baselines"]), {}),
+                mod.get("values"))))
+    return [run for _, run in sorted(found, key=lambda f: f[0], reverse=True)]
+
+
+def study_modifier_runs(output_dir: str | None) -> list[dict]:
+    """:func:`modifier_runs` of the working dir's study workflow, then of a calibration run
+    directly in ``output_dir``."""
+    if not output_dir or not os.path.isdir(output_dir):
+        return []
+    return modifier_runs(_study_run_dir(output_dir)) + _direct_modifier_runs(output_dir)
+
+
+def _direct_modifier_runs(output_dir: str) -> list[dict]:
+    return [_modifier_run(m["operation"], m["targets"], m["baselines"], m["theta"], m["inputs"],
+                          _affine_values(m))
+            for m in ca_run_history.modifiers(output_dir)
+            if m["baselines"] is not None and m["theta"] is not None]
+
+
+def _affine_values(mod: dict) -> list[float]:
+    """The value each target of ``mod`` (:func:`ca_run_history.modifiers`) was fitted to."""
+    fitted = ca_run_history.physical_params({mod["anchor"]: mod["theta"]}, [mod])
+    return [fitted.get(t) for t in mod["targets"]]
+
+
+def _modifier_run(operation, targets, baselines, theta, inputs, values) -> dict:
+    return {"operation": operation or "scale", "theta": float(theta), "inputs": inputs,
+            "baselines": {t: float(b) for t, b in zip(targets, baselines)},
+            "values": dict(zip(targets, values or []))}
 
 
 def _study_step_uq(result: dict, missing: list) -> dict:

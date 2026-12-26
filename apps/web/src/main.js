@@ -4,6 +4,7 @@ import Aura from '@primevue/themes/aura'
 import 'primeicons/primeicons.css'
 
 import App from './App.vue'
+import { installDialogEscape } from './lib/dialogEscape.js'
 import { startPresence } from './lib/presence.js'
 import './style.css'
 
@@ -20,4 +21,5 @@ app.use(PrimeVue, {
 })
 
 app.mount('#app')
+installDialogEscape()
 startPresence()

@@ -9,7 +9,7 @@
  * (a workflow step's obs_data, say), and `preselect` parameters the protocol must set:
  * each gets a lane with no value yet, which the editor reports until it is filled in.
  */
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
 import { useLate } from '../lib/late'
 import Dialog from 'primevue/dialog'
 import Button from 'primevue/button'
@@ -34,6 +34,7 @@ const props = defineProps({
   visible: { type: Boolean, default: false },
   modelId: { type: String, default: null },
   // Model variables store slice: {params, odes, algebraic, all_names, initial_values, units}.
+  // Null while they load: the editor waits, since new variables redraw the field being typed in.
   modelVariables: { type: Object, default: () => ({}) },
   // The study's file_prefix: what a saved copy is named after when no file was loaded (#595).
   filePrefix: { type: String, default: null },
@@ -68,6 +69,9 @@ const opFuncsOpen = ref(false)
 const fromDatasetOpen = ref(false)
 // The last extraction, held until the user says what to do with it.
 const extracted = ref(null)
+// What the last extraction warned about, shown until it is discarded or the editor reopens.
+const extractWarnings = ref([])
+const extractionNotes = ref(null)
 
 // Fetch the CA-sourced vocabulary (refresh=true re-introspects CA after a custom
 // func is added, so it is offered).
@@ -86,6 +90,7 @@ watch(
   async (visible) => {
     if (!visible) return
     error.value = ''
+    extractWarnings.value = []
     loading.value = true
     try {
       await loadOptions()
@@ -183,7 +188,7 @@ const dataItemCount = computed(() =>
 )
 
 const canSave = computed(
-  () => !saving.value && !loading.value && !!doc.value && problems.value.length === 0,
+  () => !saving.value && !loading.value && props.modelVariables !== null && !!doc.value && problems.value.length === 0,
 )
 
 /** Whether adopting an extraction would discard work already in the editor. */
@@ -192,12 +197,23 @@ const hasExistingWork = computed(() => {
   return (parts?.dataItems?.length ?? 0) > 0 || (parts?.predictionItems?.length ?? 0) > 0
 })
 
-function onExtracted(payload) {
+async function onExtracted(payload) {
   extracted.value = payload
+  extractWarnings.value = [...new Set(payload.warnings ?? [])]
   fromDatasetOpen.value = false
   // Nothing to lose: adopt straight away rather than asking a question with one
   // sensible answer.
   if (!hasExistingWork.value) adoptExtracted()
+  // The editor may be scrolled down to its data items, where the extraction started.
+  // overflow-anchor (on the dialog's content) keeps the browser from scrolling back down
+  // by the height of what was added.
+  await nextTick()
+  extractionNotes.value?.scrollIntoView?.({ block: 'nearest' })
+}
+
+function discardExtracted() {
+  extracted.value = null
+  extractWarnings.value = []
 }
 
 function adoptExtracted() {
@@ -243,6 +259,7 @@ async function onSave() {
     modal
     :header="header"
     :style="{ width: '64rem' }"
+    :content-style="{ overflowAnchor: 'none' }"
     data-testid="edit-obs"
     @update:visible="emit('update:visible', $event)"
   >
@@ -260,13 +277,44 @@ async function onSave() {
       </template>
     </p>
 
+    <!--
+      Extraction produces a whole obs_data -- a protocol_info plus items whose
+      experiment_idx only mean anything against it -- so it is offered rather
+      than appended when there is work to lose.
+    -->
+    <div ref="extractionNotes">
+      <Message v-if="extracted" severity="info" :closable="false" data-testid="obs-extract-offer">
+        Extracted {{ extracted.obsData?.data_items?.length ?? 0 }} data item(s).
+        <template v-if="extracted.texPath">
+          Report: {{ extracted.pdfPath || extracted.texPath }}.
+        </template>
+        <div class="eo-extract-actions">
+          <Button
+            :label="hasExistingWork ? 'Replace what is loaded' : 'Use these'"
+            size="small"
+            data-testid="obs-extract-adopt"
+            @click="adoptExtracted"
+          />
+          <Button label="Keep mine" size="small" text data-testid="obs-extract-discard"
+                  @click="discardExtracted" />
+        </div>
+      </Message>
+      <Message v-for="w in extractWarnings" :key="w" severity="warn" :closable="false"
+               data-testid="obs-extract-warning">
+        {{ w }}
+      </Message>
+    </div>
+
     <Message v-if="error" severity="error" data-testid="eo-error" :closable="false">
       {{ error }}
     </Message>
 
     <div data-testid="eo-protocol">
+      <p v-if="modelVariables === null" class="eo-hint" data-testid="eo-loading-variables">
+        <i class="pi pi-spin pi-spinner" aria-hidden="true" /> Loading the model's variables…
+      </p>
       <ObsDataEditor
-        v-if="doc"
+        v-else-if="doc"
         v-model:document="doc"
         :variables="variables"
         :get-value="getValue"
@@ -296,28 +344,6 @@ async function onSave() {
         </template>
       </ObsDataEditor>
     </div>
-
-    <!--
-      Extraction produces a whole obs_data -- a protocol_info plus items whose
-      experiment_idx only mean anything against it -- so it is offered rather
-      than appended when there is work to lose.
-    -->
-    <Message v-if="extracted" severity="info" :closable="false" data-testid="obs-extract-offer">
-      Extracted {{ extracted.obsData?.data_items?.length ?? 0 }} data item(s).
-      <template v-if="extracted.texPath">
-        Report: {{ extracted.pdfPath || extracted.texPath }}.
-      </template>
-      <div class="eo-extract-actions">
-        <Button
-          :label="hasExistingWork ? 'Replace what is loaded' : 'Use these'"
-          size="small"
-          data-testid="obs-extract-adopt"
-          @click="adoptExtracted"
-        />
-        <Button label="Keep mine" size="small" text data-testid="obs-extract-discard"
-                @click="extracted = null" />
-      </div>
-    </Message>
 
     <template #footer>
       <span class="eo-count">{{ dataItemCount }} data item(s)</span>

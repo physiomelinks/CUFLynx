@@ -27,9 +27,34 @@ env:
   UCX_TLS: "self,sm"
 
 jobs:
+  notes:
+    name: Release notes
+    # The release page's body: the download notes, then the tag's CHANGELOG section. Runs
+    # first, so a tag with no section in CHANGELOG.md fails in seconds, not after the build.
+    # A pre-release tag needs its own section too (v0.9.0rc1: `## 0.9.0rc1`). A run that is
+    # not a tag writes the newest released section, so every job but `release` runs on it:
+    # a skipped job here would skip build and analysis-e2e after it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Write the release notes
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            python3 scripts/release_notes.py "${GITHUB_REF_NAME}" > release-body.md
+          else
+            python3 scripts/release_notes.py --newest > release-body.md
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-body
+          path: release-body.md
+
   build:
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # Waits for the release notes (seconds), so a tag with no CHANGELOG section builds nothing.
+    needs: notes
     # The slowest healthy build is macos-15-intel at ~12 minutes (v0.3.0, the last release
     # that got all the way through). This is deliberately ~3x that rather than snug: the
     # thing it has to survive is a slow apt/brew mirror, not a slow build. What it exists to
@@ -267,6 +292,13 @@ jobs:
         working-directory: apps/web
         run: yarn install --frozen-lockfile
 
+      # PyInstaller's own bootloader is a binary antivirus signatures match (#73); see
+      # packaging/README.md. Fails if the result has the stock one's code.
+      - name: Compile the bootloader (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python scripts/windows_bootloader.py build
+
       - name: Build the app and its download
         shell: bash
         run: python scripts/package.py --archive "${ASSET%%.*}"
@@ -323,6 +355,11 @@ jobs:
           # which makes both platforms safe either way — but the pin here is
           # `libcuflynx>=0.4.0`, so the build must not depend on that landing.
           MPI4PY_RC_INITIALIZE: ${{ runner.os == 'Windows' && '1' || '0' }}
+
+      - name: The app has the compiled bootloader (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python scripts/windows_bootloader.py check "${{ matrix.binary }}"
 
       # circulatory_autogen isn't bundled (it's picked at runtime), but the smoke
       # test needs it to run a real simulation — see below.
@@ -620,41 +657,28 @@ jobs:
   release:
     name: Publish release
     # Gate on the analysis e2e too: don't publish a build that can't run SA/calibration.
-    needs: [build, analysis-e2e]
-    # Downloads and re-uploads four ~420 MB binaries; ~30 seconds when the network behaves.
-    timeout-minutes: 15
+    needs: [notes, build, analysis-e2e]
+    # Downloads and re-uploads the ~420 MB binaries, twice if the first publish fails;
+    # ~30 seconds each when the network behaves.
+    timeout-minutes: 30
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - name: Publish release
+        id: publish
+        # One retry: an upload of the large binaries can fail on a network blip, and a
+        # failed publish otherwise means re-running the whole release.
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
         with:
           files: CUFLynx-*
-          body: |
-            Download the file for your OS and unpack it: the app is a folder (on macOS,
-            `CUFLynx.app`). Start CUFLynx from inside it; the README's "Run it" says how
-            on each OS. On macOS the `.dmg` is the same app: open it and drag
-            `CUFLynx.app` onto Applications.
-
-            | Download | For |
-            |---|---|
-            | `CUFLynx-linux-x86_64.tar.gz` | Linux |
-            | `CUFLynx-linux-x86_64-full.tar.gz` | Linux, **plus surrogate emulators and the pyMC UQ backend**. Larger, because those pull in torch. Take this one only if you want the Surrogate tab or pyMC sampling without installing your own Python. |
-            | `CUFLynx-macos-arm64.zip` | macOS, Apple silicon |
-            | `CUFLynx-macos-x86_64.zip` | macOS, Intel |
-            | `CUFLynx-macos-arm64.dmg` | macOS, Apple silicon, as a disk image |
-            | `CUFLynx-macos-x86_64.dmg` | macOS, Intel, as a disk image |
-            | `CUFLynx-windows-x86_64.zip` | Windows |
-
-            The modelling engine (`libcuflynx`) is bundled, so there is nothing to
-            install and no directory to set. **Settings -> CA dir** is still there
-            for developers who want to point the app at their own
-            `circulatory_autogen` checkout instead.
-
-            **Optional:** a C compiler — only the `CVODE_myokit` backend needs one
-            (Myokit compiles each model to a native extension at run time, which
-            can't be bundled away). Without it the app shows a warning and you use
-            the `python` (scipy `solve_ivp`) or `casadi_python` backends, which
-            need no compiler. Sundials/CVODE and the Python headers *are* bundled.
+          body_path: release-body.md
+      - name: Publish release (retry)
+        if: steps.publish.outcome == 'failure'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: CUFLynx-*
+          body_path: release-body.md

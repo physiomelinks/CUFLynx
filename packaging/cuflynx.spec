@@ -643,6 +643,7 @@ hiddenimports += [
     "uq",
     "export_pipeline",
     "model_codegen",
+    "model_derivations",
     "obs_options",
     "solver_options",
     # external_python: the AST-only model reader and the extra-figure store. The

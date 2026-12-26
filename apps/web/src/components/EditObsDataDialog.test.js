@@ -149,6 +149,18 @@ describe('EditObsDataDialog', () => {
     expect(editor(wrapper).props('getValue')('c/k')).toBe(2)
   })
 
+  it('waits for variables still loading, so their arrival clears no field being typed in', async () => {
+    const wrapper = mountDialog({ modelVariables: null })
+    await flushPromises()
+    expect(editor(wrapper).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="eo-loading-variables"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="eo-save"]').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ modelVariables: MODEL_VARIABLES })
+    expect(wrapper.find('[data-testid="eo-loading-variables"]').exists()).toBe(false)
+    expect(editor(wrapper).props('variables').map((v) => v.name)).toContain('m/k')
+    expect(wrapper.find('[data-testid="eo-save"]').attributes('disabled')).toBeUndefined()
+  })
+
   it('saves the edited document whole, as a dated copy, and says so', async () => {
     const wrapper = mountDialog()
     await flushPromises()
@@ -353,6 +365,43 @@ describe('EditObsDataDialog add-from-dataset', () => {
     await wrapper.find('[data-testid="obs-extract-discard"]').trigger('click')
     expect(wrapper.find('[data-testid="obs-extract-offer"]').exists()).toBe(false)
     expect(editor(wrapper).props('document').data_items[0].data_item_name).toBe('x_max')
+  })
+
+  it("shows the extraction's warnings, after adopting it too, until it is discarded", async () => {
+    const wrapper = mountDialog()
+    await flushPromises()
+    const warning = 'm/k is fixed at 2 where the recordings do not set it, so calibrating it has no effect there.'
+    const shown = () => wrapper.findAll('[data-testid="obs-extract-warning"]').map((w) => w.text())
+    wrapper.vm.onExtracted({ obsData: structuredClone(EXTRACTION), warnings: [warning, warning] })
+    await flushPromises()
+    expect(shown()).toEqual([warning])
+    await wrapper.find('[data-testid="obs-extract-adopt"]').trigger('click')
+    expect(shown()).toEqual([warning])
+
+    wrapper.vm.onExtracted({ obsData: structuredClone(EXTRACTION), warnings: [warning] })
+    await flushPromises()
+    await wrapper.find('[data-testid="obs-extract-discard"]').trigger('click')
+    expect(shown()).toEqual([])
+  })
+
+  it('puts the offer and the warnings above the editor, and scrolls to them', async () => {
+    const wrapper = mountDialog()
+    await flushPromises()
+    const scrolled = vi.fn()
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function () { scrolled(this) }
+    try {
+      wrapper.vm.onExtracted({ obsData: structuredClone(EXTRACTION), warnings: ['a warning'] })
+      await flushPromises()
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
+    const protocol = wrapper.find('[data-testid="eo-protocol"]').element
+    for (const id of ['obs-extract-offer', 'obs-extract-warning']) {
+      const note = wrapper.find(`[data-testid="${id}"]`).element
+      expect(note.compareDocumentPosition(protocol) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(scrolled.mock.calls[0][0].contains(note)).toBe(true)
+    }
   })
 
   it('the offer names where the report went', async () => {

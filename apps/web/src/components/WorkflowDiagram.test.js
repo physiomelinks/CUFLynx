@@ -659,6 +659,19 @@ describe('WorkflowDiagram', () => {
     expect(c.emitted('edge')).toEqual([[{ source: 'model', target: 'sliders-1', key: 'model', files: null }]])
   })
 
+  it('a press on the Target box is a click on it, not a pan', async () => {
+    // a captured pointer sends the browser's click to the chart, so the box never gets it
+    const c = chart()
+    const captured = []
+    const pan = c.find('[data-testid="workflow-pan"]')
+    pan.element.setPointerCapture = (id) => captured.push(id)
+    const target = c.find('[data-testid="workflow-node-target"]')
+    await target.find('.wf-id').trigger('pointerdown', { button: 0, pointerId: 1 })
+    expect(captured).toEqual([])
+    await pan.trigger('pointerdown', { button: 0, pointerId: 2 })
+    expect(captured).toEqual([2])
+  })
+
   it('shows where a dragged new step can go, and drops it there', async () => {
     const c = chart()
     const pan = c.find('[data-testid="workflow-pan"]')

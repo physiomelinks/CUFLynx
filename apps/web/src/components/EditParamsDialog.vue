@@ -345,8 +345,8 @@ const canSave = computed(
  * are handed to the app, which points the calibrated parameters' sliders at them
  * and gives the rest to the solver as fixed values.
  *
- * Modifier rows are skipped: their initial_value is the operation's identity
- * theta, not a value any model variable takes.
+ * Modifier rows are skipped: their initial_value is a theta, not a
+ * value any model variable takes.
  */
 function baselineValues() {
   const out = {}
@@ -431,7 +431,7 @@ async function onSave() {
 
     <!-- Multi-select actions (#208). Select rows with the ○ column, then either
          group them (one value written to all — the override) or create a scale
-         modifier (one θ slider multiplying each target's model default). -->
+         modifier (one θ slider multiplying each target's baseline). -->
     <div class="ep-toolbar">
       <Button
         label="Group (override)"
@@ -555,8 +555,8 @@ async function onSave() {
         <!--
           Deliberately NOT gated on row.included: a parameter you are not
           calibrating still has a value, and changing it is what #350 asks for.
-          A modifier row is the exception -- its initial_value is the operation's
-          identity theta, not a model quantity, so it is not a value to type over.
+          A modifier row is the exception -- its initial_value is a theta, not
+          a model quantity, so it is not a value to type over.
         -->
         <input
           type="number"
@@ -717,8 +717,8 @@ async function onSave() {
         >
           <p class="ep-group-hint">
             {{ (row.operation ?? 'scale') === 'scale'
-              ? "θ multiplies each target's model default"
-              : `${row.operation} sets each target from θ` }} (θ = {{ row.initial_value ?? 1 }} leaves
+              ? "θ multiplies each target's baseline"
+              : `${row.operation} sets each target from θ` }} (θ = {{ row.identity ?? 1 }} leaves
             them at their baselines). Bounds above are θ's, not a target's.
           </p>
           <div class="ep-group-list">
