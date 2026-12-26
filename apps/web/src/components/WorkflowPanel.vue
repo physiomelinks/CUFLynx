@@ -48,6 +48,8 @@ const props = defineProps({
   warmUp: { type: Object, default: null },
   workingDir: { type: String, default: '' },
   moduleLibraryDirs: { type: Array, default: () => [] },
+  // the physiome-modules release libcuflynx pins (GET /api/config pinned_module_library), or null
+  pinnedModuleLibrary: { type: Object, default: null },
   mpiexecAvailable: { type: Boolean, default: true },
   // The top bar's Cores, which a workflow run uses.
   globalCores: { type: Number, default: 1 },
@@ -578,7 +580,7 @@ const progressText = computed(() => {
         model is a module array, a module of a module library or an external Python model
         (a <code>.py</code>).
       </p>
-      <Message v-if="showDetails && !moduleLibraryDirs.length" severity="info" :closable="false">
+      <Message v-if="showDetails && !moduleLibraryDirs.length && !pinnedModuleLibrary" severity="info" :closable="false">
         No module library is set.
         <a href="#" data-testid="workflow-open-settings" @click.prevent="emit('open-settings')">
           Add one in Settings

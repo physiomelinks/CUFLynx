@@ -4671,6 +4671,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :warm-up="wf.warmUp.value"
           :working-dir="workingDir"
           :module-library-dirs="moduleLibraryDirs"
+          :pinned-module-library="pinnedModuleLibrary"
           :mpiexec-available="mpiexecAvailable"
           :global-cores="numCores || 1"
           :provenance="wf.provenance.value"
