@@ -77,8 +77,9 @@ def error_reason(exc: BaseException, workflow_path: str | None,
     """The message for a CA failure: ``str(exc)``, but for a JSON parse error in a step's
     obs_data or params_for_id (CA reads them with a bare ``json.load``) it names the file, as
     the workflow names it, and the step: the file whose text is the one that failed. Given
-    ``step_id`` (the step being opened or run, or ``step/part``), only that step's files and
-    its parts' are looked at, as two steps' broken files can have the same text."""
+    ``step_id`` (the step being opened or run, or ``step/part``), that step's files and
+    its parts' are looked at first, as two steps' broken files can have the same text; then
+    the others', as the target's model reads a step's obs_data."""
     if not isinstance(exc, json.JSONDecodeError) or not workflow_path:
         return str(exc)
     try:
@@ -91,8 +92,7 @@ def error_reason(exc: BaseException, workflow_path: str | None,
         owners += [(f"{step.get('id')}/{part.get('id')}", part)
                    for part in step.get("parts") or [] if isinstance(part, dict)]
     if step_id:
-        owners = [(name, owner) for name, owner in owners
-                  if step_id in (name, name.partition("/")[0])]
+        owners.sort(key=lambda o: step_id not in (o[0], o[0].partition("/")[0]))
     folder = os.path.dirname(workflow_path)
     for name, owner in owners:
         for role in ("obs_data", "params_for_id"):

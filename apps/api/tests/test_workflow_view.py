@@ -401,6 +401,25 @@ def test_a_step_whose_obs_data_is_not_json_names_the_file(
     assert r.status_code == 422 and r.json()["detail"].startswith(detail), r.text
 
 
+def test_the_target_view_names_a_step_obs_data_that_is_not_json(
+        client, fake_runs, described, tmp_path):
+    """circulatory_autogen reads the steps' obs_data to build the target view: "target" is
+    no step, so the error still names the broken file and its step (#783)."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    folder = work / "workflow" / "study"
+    (folder / "output" / "calibration-1" / "step_result.json").write_text(json.dumps({
+        "step": "calibration-1", "kind": "calibration", "status": "done",
+        "calibrated": [], "fixed": [], "finished": "2026-11-18T12:00:00"}))
+    named = json.loads((folder / "calibration_workflow.json").read_text())["steps"][0]["obs_data"]
+    (folder / named).write_text("{\n")
+    r = client.post("/api/workflow/view", json={"view": "target",
+                                                "config_outputs_dir": str(work)})
+    detail = f'step "calibration-1": its obs_data {named} is not valid JSON: Expecting property'
+    assert r.status_code == 422 and r.json()["detail"].startswith(detail), r.text
+
+
 def test_a_view_opened_for_a_new_step_has_its_model_only(
         client, fake_runs, described, tmp_path):
     """A model box's Calibrate opens a step's model as the study without that step's
