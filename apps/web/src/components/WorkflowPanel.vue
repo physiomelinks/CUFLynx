@@ -1187,6 +1187,13 @@ const progressText = computed(() => {
   flex-direction: column;
   gap: 0.3rem;
 }
+.wf-set-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
 .wf-desc-error {
   color: var(--p-red-500, #e84a5f);
   font-size: 0.75rem;
