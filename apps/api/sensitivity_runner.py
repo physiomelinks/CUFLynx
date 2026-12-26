@@ -467,8 +467,8 @@ def _run(config: dict) -> dict:
 
 def _record_local_run(sa, sa_dir: str, cuflynx_version, gradient_method) -> None:
     """Declare a direct local analysis in the study manifest, as libcuflynx declares its own
-    analyses, with the CUFLynx and libcuflynx versions that computed it: a reopened result
-    is judged by them (``load_outputs.local_may_be_wrong``). libcuflynx writes the file."""
+    analyses, with the CUFLynx and libcuflynx versions that computed it: a reopened result is
+    judged by them (``load_outputs.direct_local_may_be_wrong``). libcuflynx writes the file."""
     study_inp = getattr(sa, "_study_inp", None)
     if study_inp is None:
         return

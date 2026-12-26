@@ -363,8 +363,8 @@ def _analyses(entry: dict) -> list:
     return list(entry.get("analyses") or [entry.get("method")])
 
 
-#: The first releases whose local sensitivities are right for data in several experiments
-#: or sub-experiments (#741): CUFLynx for a direct run, libcuflynx for a workflow step and
+#: The first releases whose local sensitivities are right for data outside experiment 0's
+#: first sub-experiment (#741): CUFLynx for a direct run, libcuflynx for a workflow step and
 #: for a direct run with AD (circulatory_autogen #974).
 LOCAL_SA_FIXED_IN = {"cuflynx": (0, 8, 0), "libcuflynx": (0, 9, 3)}
 #: When libcuflynx 0.9.3 reached PyPI: a workflow step that finished before it ran an
@@ -382,21 +382,22 @@ def _before_fix(version, package: str) -> bool:
     return match is None or tuple(map(int, match.groups())) < LOCAL_SA_FIXED_IN[package]
 
 
-def _several_subexperiments(local: dict) -> bool:
-    """Whether a local result's rows span more than one (experiment, sub-experiment), read
-    from their labels; True when no label says."""
-    pairs = {tuple(g for g in match.groups() if g is not None)
+def _outside_first_subexperiment(local: dict) -> bool:
+    """Whether any of a local result's rows is outside experiment 0's first sub-experiment,
+    read from their labels; True when no label says. Before the fix of #741 every item was
+    divided by its value there, so only rows all in (0, 0) were right."""
+    pairs = [tuple(g for g in match.groups() if g is not None)
              for match in map(_SUBEXPERIMENT_LABEL.search,
-                              map(str, local.get("output_names") or [])) if match}
-    return len(pairs) != 1
+                              map(str, local.get("output_names") or [])) if match]
+    return not pairs or any(pair != ("0", "0") for pair in pairs)
 
 
 def direct_local_may_be_wrong(local: dict, entry: dict | None) -> bool:
-    """Whether a reopened direct local result can be wrong (#747): its rows span several
-    sub-experiments, and the study manifest's entry for its directory (``entry``, which
+    """Whether a reopened direct local result can be wrong (#747): a row is outside
+    experiment 0's first sub-experiment, and the study manifest's entry for its directory (``entry``, which
     ``sensitivity_runner`` records) names no CUFLynx since the fix, or ``AD`` with a
     libcuflynx before it. A result without an entry predates the record, so counts as old."""
-    if not _several_subexperiments(local):
+    if not _outside_first_subexperiment(local):
         return False
     entry = entry or {}
     return _before_fix(entry.get("cuflynx_version"), "cuflynx") or (
@@ -405,12 +406,12 @@ def direct_local_may_be_wrong(local: dict, entry: dict | None) -> bool:
 
 
 def step_local_may_be_wrong(local: dict, step_result: dict) -> bool:
-    """Whether a workflow step's local result can be wrong (#747): its rows span several
-    sub-experiments, and the step finished before libcuflynx 0.9.3 was released or its
+    """Whether a workflow step's local result can be wrong (#747): a row is outside
+    experiment 0's first sub-experiment, and the step finished before libcuflynx 0.9.3 was released or its
     run directory's latest run (``workflow_result.json``) used an older libcuflynx. A step
     records no version of its own; the latest run's stands for it, which holds unless
     libcuflynx was downgraded."""
-    if not _several_subexperiments(local):
+    if not _outside_first_subexperiment(local):
         return False
     finished = _iso_time(step_result.get("finished"))
     if finished is None or finished < LIBCUFLYNX_FIXED_RELEASED:

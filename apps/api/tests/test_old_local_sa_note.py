@@ -1,7 +1,8 @@
 """A reopened local sensitivity result from before the fix of #741 says it can be wrong
 (#747): a workflow step from a libcuflynx before 0.9.3, or a direct run that the study
 manifest does not record with a CUFLynx since 0.8.0 (or with AD and an older libcuflynx).
-A result whose rows are all in one sub-experiment was right, so says nothing."""
+A result whose rows are all in experiment 0's first sub-experiment was right, so says nothing:
+before the fix every item was divided by its value there."""
 
 from __future__ import annotations
 
@@ -19,8 +20,10 @@ LV = "Lotka_Volterra_module"
 QNAMES = [f"{LV}/{p}" for p in ("alpha", "beta")]
 STEP_SEVERAL = ["x (Exp0, Sub0)", "x (Exp0, Sub1)", "x (Exp1, Sub0)"]
 STEP_ONE = ["x (Exp0, Sub0)", "y (Exp0, Sub0)"]
+STEP_ONE_LATER = ["x (Exp0, Sub1)", "y (Exp0, Sub1)"]
 DIRECT_SEVERAL = ["x^{0,0} [min]", "x^{0,1} [min]", "z^{1,0} [min]"]
 DIRECT_ONE = ["x^{0,0} [min]", "z^{0,0} [min]"]
+DIRECT_ONE_LATER = ["x^{1,0} [min]", "z^{1,0} [min]"]
 BEFORE_RELEASE = "2026-12-20T10:00:00"
 AFTER_RELEASE = "2026-12-27T10:00:00"
 
@@ -69,7 +72,12 @@ def test_a_new_step_says_nothing(tmp_path):
     assert not _step_note(_step(tmp_path, STEP_SEVERAL, AFTER_RELEASE, "0.10.0"))
 
 
-def test_an_old_step_in_one_subexperiment_says_nothing(tmp_path):
+def test_an_old_step_all_in_a_later_subexperiment_can_be_wrong(tmp_path):
+    # divided by the items' values in experiment 0's first sub-experiment, not their own
+    assert _step_note(_step(tmp_path, STEP_ONE_LATER, BEFORE_RELEASE, "0.9.2"))
+
+
+def test_an_old_step_in_the_first_subexperiment_says_nothing(tmp_path):
     assert not _step_note(_step(tmp_path, STEP_ONE, BEFORE_RELEASE, "0.9.2"))
 
 
@@ -116,7 +124,11 @@ def test_a_new_direct_result_says_nothing(tmp_path):
                                                   "libcuflynx_version": "0.9.2"})
 
 
-def test_an_old_direct_result_in_one_subexperiment_says_nothing(tmp_path):
+def test_an_old_direct_result_all_in_another_experiment_can_be_wrong(tmp_path):
+    assert _direct(tmp_path, DIRECT_ONE_LATER)
+
+
+def test_an_old_direct_result_in_the_first_subexperiment_says_nothing(tmp_path):
     assert not _direct(tmp_path, DIRECT_ONE)
 
 

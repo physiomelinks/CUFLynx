@@ -1072,8 +1072,8 @@ function sectionOpen(key) {
         </div>
 
         <p v-if="mayBeWrong" class="may-be-wrong" role="note" data-testid="sa-may-be-wrong">
-          These numbers can be wrong: they were computed before a fix for data in several
-          experiments or sub-experiments. Run the analysis again.
+          These numbers can be wrong: they were computed before a fix for data outside the
+          first sub-experiment of experiment 0. Run the analysis again.
         </p>
 
         <div class="table-wrap">
