@@ -865,6 +865,20 @@ describe('AnalysisPanel — posterior predictive', () => {
     expect(wrapper.findAll('.predictive-median')).toHaveLength(2)
   })
 
+  it('draws the outputs as violins when the run describes them', async () => {
+    const condition = {
+      item: 'max V', condition: 'Experiment 0', name: '', measured: 2, std: 1, n: 9,
+      min: 0, q25: 1, median: 2, q75: 3, max: 4, density: { y: [0, 4], width: [1, 1] },
+    }
+    const props = { uqParams: UQ_PARAMS, uqMethod: 'mcmc', coverage: coverageStub(),
+      posteriorPredictive: predictiveStub(), observableItems: { 'max V': { unit: 'mV' } } }
+    const wrapper = mount(AnalysisPanel, { props })
+    expect(wrapper.find('[data-testid="predictive-violins"]').exists()).toBe(false)
+    await wrapper.setProps({ posteriorPredictive: {
+      ...predictiveStub(), outputs: [{ label: 'max V', conditions: [condition] }] } })
+    expect(wrapper.find('[data-testid="violin-unit"]').text()).toBe('mV')
+  })
+
   it('does not draw the chart when the run was not scored', () => {
     const wrapper = mount(AnalysisPanel, {
       props: {

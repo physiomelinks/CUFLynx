@@ -482,8 +482,9 @@ def step_outputs(step_result: dict | None) -> dict | None:
     """The results of a calibration workflow step that are not a calibration, from CA's
     ``step_result.json`` (``workflow_model``'s ``result``), in :func:`load_outputs`' shape:
     a sensitivity step's indices (``sensitivity_dir``), an emulation step's emulator
-    (``emulator_dir``) and an identifiability step's Laplace posterior (``laplace``, as
-    ``uq`` with method ``laplace``) or profile likelihoods (``profile_likelihood_dir``, as
+    (``emulator_dir``), a uq step's posterior and predictive check (as ``uq``) and an
+    identifiability step's Laplace posterior (``laplace``, as ``uq`` with method
+    ``laplace``) or profile likelihoods (``profile_likelihood_dir``, as
     ``identifiability.profiles``). None when the step has none of them; a calibration
     step's results are read from its ``param_id_output_dir`` by :func:`load_outputs`.
     """
@@ -492,10 +493,12 @@ def step_outputs(step_result: dict | None) -> dict | None:
     emulator = result.get("emulator_dir")
     laplace = result.get("laplace") or {}
     profile_dir = result.get("profile_likelihood_dir")
-    if not (sensitivity_dir or emulator or laplace or profile_dir):
+    is_uq = _step_panel(result) == "uq"
+    if not (sensitivity_dir or emulator or laplace or profile_dir or is_uq):
         return None
     missing: list[str] = []
-    out: dict = {"dir": sensitivity_dir or emulator or laplace.get("mean_path") or profile_dir,
+    out: dict = {"dir": (sensitivity_dir or emulator or laplace.get("mean_path") or profile_dir
+                         or result.get("uq_output_dir")),
                  "run_dir": None, "found": [], "missing": missing}
     if profile_dir:
         profiles = _safely("profile likelihoods", lambda: ca_run_history.profile_likelihood(
@@ -531,6 +534,10 @@ def step_outputs(step_result: dict | None) -> dict | None:
                      "progress": None, "run_dir": os.path.dirname(laplace.get("mean_path") or "")}
         if params:
             out["found"].append("Laplace posterior")
+    if is_uq:
+        out["uq"] = _study_step_uq(result, missing)
+        if out["uq"]["params"]:
+            out["found"].append("uq")
     return out
 
 
