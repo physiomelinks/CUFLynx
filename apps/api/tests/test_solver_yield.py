@@ -1,5 +1,6 @@
 """An in-process Myokit solve pauses between its chunks while another request is served (#780)."""
 
+import contextlib
 import os
 import sys
 import threading
@@ -30,6 +31,11 @@ def fake_myokit(monkeypatch):
         def run(self, duration, log=None, log_interval=None, log_times=None, sensitivities=None,
                 apd_variable=None, apd_threshold=None, progress=None, msg="Running simulation"):
             seen.append({"progress": progress, "others_waiting": solver_yield.others_waiting()})
+            return duration
+
+        def pre(self, duration, progress=None, msg="Pre-pacing simulation"):
+            seen.append({"progress": progress, "others_waiting": solver_yield.others_waiting(),
+                         "pre": True})
             return duration
 
     fake = types.SimpleNamespace(ProgressReporter=ProgressReporter, Simulation=Simulation)
@@ -79,6 +85,56 @@ def test_install_gives_each_run_a_reporter_once(fake_myokit):
     assert isinstance(reporter, solver_yield.Pause) and isinstance(reporter, fake.ProgressReporter)
     assert reporter.update(0.5) is True
     assert fake.Simulation.run.__wrapped__.__name__ == "run"  # wrapped once
+
+
+def test_an_offline_warm_up_shares_the_server_too(fake_myokit):
+    """A protocol's offline_pre_time warms up through Simulation.pre, not run."""
+    fake, seen = fake_myokit
+    solver_yield.install()
+
+    class Stop:
+        def update(self, progress):
+            return False
+
+    for pre in (lambda sim, stop: sim.pre(1.0, progress=stop),
+                lambda sim, stop: sim.pre(1.0, stop, "msg")):
+        with solver_yield.request():  # the warm-up's own request is not another one
+            assert pre(fake.Simulation(), Stop()) == 1.0
+        assert seen[-1]["pre"] and seen[-1]["others_waiting"] is False
+        reporter = seen[-1]["progress"]
+        assert isinstance(reporter, solver_yield.Pause)
+        assert reporter.update(0.5) is False  # the caller's stop still stops it
+    assert fake.Simulation.pre.__wrapped__.__name__ == "pre"
+
+
+def test_a_solve_calling_another_is_counted_once(fake_myokit, monkeypatch):
+    """A Simulation whose pre calls run (a subclass might) is one solve: one reporter, counted
+    once, so it still sees another request being served."""
+    fake, seen = fake_myokit
+    counts = []
+    monkeypatch.setattr(fake.Simulation, "pre",
+                        lambda self, duration, progress=None, msg="": (
+                            counts.append(solver_yield._solving), self.run(duration))[1])
+    solver_yield.install()
+    held, done = threading.Event(), threading.Event()
+
+    def another_request():
+        with solver_yield.request():
+            held.set()
+            done.wait(5)
+
+    other = threading.Thread(target=another_request)
+    other.start()
+    held.wait(5)
+    try:
+        with solver_yield.request():
+            fake.Simulation().pre(1.0)
+    finally:
+        done.set()
+        other.join()
+    assert counts == [1]
+    assert seen[-1]["progress"] is None  # run, inside pre, gets no second reporter
+    assert seen[-1]["others_waiting"] is True
 
 
 def test_a_reporter_the_caller_gave_still_hears_every_call(fake_myokit):
@@ -231,7 +287,7 @@ def test_file_calls_answer_at_once_while_an_in_process_solve_runs(requires_simul
     """The blocking calls of a request (stats here; GET /api/workflow makes thousands) each
     waited a whole Myokit chunk of the solve another request runs: a few a second here, minutes
     for a describe on a large model. Counted over one second of the solve, without the reporter
-    (Myokit's own run, unwrapped) and with it."""
+    (Myokit's own run, unwrapped), with it, and during an offline warm-up (pre)."""
     import myokit
 
     solver_yield.install()
@@ -251,25 +307,47 @@ def test_file_calls_answer_at_once_while_an_in_process_solve_runs(requires_simul
     sim = myokit.Simulation(model)
     sim.set_max_step_size(1e-4)
 
-    def stats_during_solve(run):
+    def stats_during_solve(solve):
+        """os.stat calls another request makes over one second of ``solve``, which runs until
+        they are counted, however fast the machine, then is stopped by its reporter."""
         sim.reset()
+        counted, deadline = threading.Event(), time.monotonic() + 60.0
+
+        class StopWhenCounted(myokit.ProgressReporter):
+            def enter(self, msg=None):
+                pass
+
+            def exit(self):
+                pass
+
+            def update(self, progress):  # stops after 60 s too, so a test that fails ends
+                return not counted.is_set() and time.monotonic() < deadline
 
         def serve_a_live_run():
             with solver_yield.request():
-                run(sim, 1.0, log=myokit.LOG_NONE)
+                with contextlib.suppress(myokit.SimulationCancelledError):
+                    solve(sim, 1000.0, StopWhenCounted())
 
-        solve = threading.Thread(target=serve_a_live_run)
-        solve.start()
+        thread = threading.Thread(target=serve_a_live_run)
+        thread.start()
         time.sleep(0.5)
         with solver_yield.request():
             done, end = 0, time.monotonic() + 1.0
             while time.monotonic() < end:
                 os.stat(os.path.dirname(__file__))
                 done += 1
-        assert solve.is_alive(), "the solve ended before the calls were timed"
-        solve.join()
+        assert thread.is_alive(), "the solve ended before the calls were timed"
+        counted.set()
+        thread.join()
         return done
 
-    unshared = stats_during_solve(myokit.Simulation.run.__wrapped__)
-    shared = stats_during_solve(myokit.Simulation.run)
+    def run(solve):
+        return lambda sim, duration, stop: solve(sim, duration, log=myokit.LOG_NONE,
+                                                 progress=stop)
+
+    unshared = stats_during_solve(run(myokit.Simulation.run.__wrapped__))
+    shared = stats_during_solve(run(myokit.Simulation.run))
+    warm_up = stats_during_solve(  # a protocol's offline warm-up
+        lambda sim, duration, stop: myokit.Simulation.pre(sim, duration, progress=stop))
     assert shared > 4 * unshared, (shared, unshared)
+    assert warm_up > 4 * unshared, (warm_up, unshared)

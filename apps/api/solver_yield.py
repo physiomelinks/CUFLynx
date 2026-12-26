@@ -6,12 +6,13 @@ file read, a stat) gives the GIL up and then waits a whole chunk, or CPython's 5
 interval, to get it back: a request that reads many files (``GET /api/workflow``) waited for the
 whole solve.
 
-:func:`install` gives every in-process ``myokit.Simulation.run`` a progress reporter (around
-any the caller gave, such as the engine's stop of a live run), which Myokit calls between
-chunks. While another request is being served (:func:`request` counts them, leaving out those
-waiting for the engine's lock, :func:`holding`), it pauses the solve for as long as the solve
-last ran, so each gets about half the time; with no other request the solve runs as before. The
-results do not change: Myokit takes the same steps whether or not a reporter watches them.
+:func:`install` gives every in-process ``myokit.Simulation.run`` and ``.pre`` (a protocol's
+offline warm-up) a progress reporter, around any the caller gave, such as the engine's stop of a
+live run. Myokit calls it between chunks. While another request is being served
+(:func:`request` counts them, leaving out those waiting for the engine's lock,
+:func:`holding`), it pauses the solve for as long as the solve last ran, so each gets about half
+the time; with no other request the solve runs as before. The results do not change: Myokit
+takes the same steps whether or not a reporter watches them.
 """
 
 from __future__ import annotations
@@ -27,15 +28,20 @@ import time
 RUN_S = 0.005
 PAUSE_MAX_S = 0.1
 
-# where progress comes in Simulation.run(duration, log, log_interval, log_times, sensitivities,
-# apd_variable, apd_threshold, progress, msg), counting duration as 0
-_PROGRESS_POSITION = 7
+# the Simulation methods that solve, and where progress comes in their positional arguments
+# (counting duration as 0): run(duration, log, log_interval, log_times, sensitivities,
+# apd_variable, apd_threshold, progress, msg) and pre(duration, progress, msg), the offline
+# warm-up of a protocol's offline_pre_time
+_PROGRESS_POSITIONS = {"run": 7, "pre": 1}
 
 _lock = threading.Lock()
 _in_flight = 0  # HTTP requests being served
 _solving = 0  # of those, the ones inside a Myokit run
 # set while a request is served; the endpoint's thread sees it (a copy of the request's context)
 _serving = contextvars.ContextVar("serving", default=False)
+# set inside a wrapped solve, so a solve that calls another (a subclass's pre calling run) is
+# given one reporter and counted once
+_in_solve = contextvars.ContextVar("in_solve", default=False)
 
 
 @contextlib.contextmanager
@@ -108,31 +114,37 @@ class Pause:
 
 
 def install() -> None:
-    """Wrap ``myokit.Simulation.run`` (once) so every run's reporter is a :class:`Pause` (around
-    the caller's own, if it gave one)."""
+    """Wrap ``myokit.Simulation.run`` and ``.pre`` (once) so every solve's reporter is a
+    :class:`Pause` (around the caller's own, if it gave one)."""
     try:
         import myokit  # noqa: PLC0415
     except ImportError:  # nothing to share with: no Myokit solve can run here
         return
 
-    run = myokit.Simulation.run
-    if getattr(run, "shares_gil", False):
-        return
     reporter = type("PauseReporter", (Pause, myokit.ProgressReporter), {})
+    for name, position in _PROGRESS_POSITIONS.items():
+        solve = getattr(myokit.Simulation, name)
+        if not getattr(solve, "shares_gil", False):
+            setattr(myokit.Simulation, name, _shared(solve, position, reporter))
 
-    @functools.wraps(run)
+
+def _shared(solve, position, reporter):
+    @functools.wraps(solve)
     def shared(self, *args, **kwargs):
-        if len(args) > _PROGRESS_POSITION:
-            args = (*args[:_PROGRESS_POSITION], reporter(args[_PROGRESS_POSITION]),
-                    *args[_PROGRESS_POSITION + 1:])
+        if _in_solve.get():
+            return solve(self, *args, **kwargs)
+        if len(args) > position:
+            args = (*args[:position], reporter(args[position]), *args[position + 1:])
         else:
             kwargs["progress"] = reporter(kwargs.get("progress"))
         step = int(_serving.get())  # a solve serving no request leaves the count alone
         _count("_solving", step)
+        token = _in_solve.set(True)
         try:
-            return run(self, *args, **kwargs)
+            return solve(self, *args, **kwargs)
         finally:
+            _in_solve.reset(token)
             _count("_solving", -step)
 
     shared.shares_gil = True
-    myokit.Simulation.run = shared
+    return shared
