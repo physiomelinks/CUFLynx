@@ -409,14 +409,18 @@ def step_local_may_be_wrong(local: dict, step_result: dict) -> bool:
     """Whether a workflow step's local result can be wrong (#747): a row is outside
     experiment 0's first sub-experiment, and the step finished before libcuflynx 0.9.3 was released or its
     run directory's latest run (``workflow_result.json``) used an older libcuflynx. A step
-    records no version of its own; the latest run's stands for it, which holds unless
-    libcuflynx was downgraded."""
+    records no version of its own; the latest run's stands for it, so a wrong step loses its
+    note once another step of the run is run on a libcuflynx since the fix (or a right one
+    gains it after a downgrade). The run directory is the one above ``step_dir``, or above
+    ``sensitivity_dir`` for a libcuflynx before 0.9.0, which writes no ``step_dir``."""
     if not _outside_first_subexperiment(local):
         return False
     finished = _iso_time(step_result.get("finished"))
     if finished is None or finished < LIBCUFLYNX_FIXED_RELEASED:
         return True
-    step_dir = step_result.get("step_dir")
+    sensitivity_dir = step_result.get("sensitivity_dir")
+    step_dir = step_result.get("step_dir") or (
+        os.path.dirname(os.path.normpath(sensitivity_dir)) if sensitivity_dir else None)
     run = ca_run_history.workflow_result(os.path.dirname(step_dir)) if step_dir else None
     return run is not None and _before_fix(run.get("libcuflynx_version"), "libcuflynx")
 

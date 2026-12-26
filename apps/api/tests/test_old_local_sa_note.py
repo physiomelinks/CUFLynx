@@ -34,12 +34,15 @@ def _csv(path: Path, rows: list) -> None:
         csv.writer(fh).writerows([["output", *QNAMES], *[[r, 0.5, -0.5] for r in rows]])
 
 
-def _step(run: Path, rows: list, finished: str, run_libcuflynx: str | None = None) -> dict:
+def _step(run: Path, rows: list, finished: str, run_libcuflynx: str | None = None,
+          with_step_dir: bool = True) -> dict:
     step_dir = run / "local-sa-1"
     signed = step_dir / "sensitivity" / ca_run_history.LOCAL_SIGNED_FILE
     _csv(signed, rows)
+    # libcuflynx before 0.9.0 writes no step_dir
     (step_dir / "step_result.json").write_text(json.dumps({
-        "step": "local-sa-1", "step_dir": str(step_dir), "status": "done",
+        **({"step_dir": str(step_dir)} if with_step_dir else {}),
+        "step": "local-sa-1", "status": "done",
         "finished": finished, "kind": "sensitivity", "method": "local",
         "sensitivity_dir": str(signed.parent), "local_sensitivity_signed": str(signed)}))
     if run_libcuflynx:
@@ -65,6 +68,11 @@ def test_a_step_finished_before_the_release_can_be_wrong_whatever_ran_last(tmp_p
 
 def test_a_step_whose_run_used_an_older_libcuflynx_can_be_wrong(tmp_path):
     assert _step_note(_step(tmp_path, STEP_SEVERAL, AFTER_RELEASE, "0.9.2"))
+
+
+def test_a_step_from_a_libcuflynx_without_step_dir_finds_its_run(tmp_path):
+    # libcuflynx 0.8.0 names no step_dir: the run is the folder above sensitivity_dir's step
+    assert _step_note(_step(tmp_path, STEP_SEVERAL, AFTER_RELEASE, "0.8.0", with_step_dir=False))
 
 
 def test_a_new_step_says_nothing(tmp_path):
