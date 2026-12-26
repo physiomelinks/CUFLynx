@@ -1061,7 +1061,7 @@ def _truncated_input(tmp_path):
     folder = tmp_path / "wf"
     (folder / "inputs").mkdir(parents=True)
     (folder / "inputs" / "obs.json").write_text("{\n")
-    (folder / "inputs" / "params.json").write_text('\ufeff{"params": [')
+    (folder / "inputs" / "params.json").write_text('\ufeff{"params": [', encoding="utf-8")
     (folder / "inputs" / "good.json").write_text("{}")
     path = folder / "calibration_workflow.json"
     path.write_text(json.dumps({"steps": [
