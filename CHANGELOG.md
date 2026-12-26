@@ -17,6 +17,7 @@
 - Opening a finished uq step of a workflow shows its posterior and predictive check. Its tab said the run was not scored against its data, or showed no result.
 - Opening another step of a workflow keeps the predictive check beside the posterior it belongs to; only the posterior stayed.
 - The Windows app is built with a PyInstaller bootloader compiled in the release build, not the stock one antivirus signatures match. (#73)
+- Opening an uploaded workflow that names its module library folder relative to its own folder (`"../../../../.."`, say) no longer searches the folder that path happens to reach from the uploads folder, often the home folder, which could take minutes. The folder is named in the upload's hint, and library modules come from the libraries set in Settings. (#770)
 
 ## 0.8.0 (2026-12-26)
 

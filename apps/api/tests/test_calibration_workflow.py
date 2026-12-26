@@ -255,6 +255,39 @@ def test_an_uploaded_workflow_naming_files_by_relative_path_says_to_open_it_with
     assert "upload_hint" not in r.json()
 
 
+@pytest.mark.parametrize("named", [["../../../../..", "modules"], "../../../../.."])
+def test_an_uploaded_workflow_s_relative_library_folders_are_named_not_searched(
+        client, monkeypatch, tmp_path, named):
+    """A module library folder an upload names relative to its own folder would be the folder
+    a "../" climbs to from the uploads folder (the home folder): it is taken out of the kept
+    copy, so CA never searches it, and named; absolute ones stay (#770)."""
+    calls = _fake_ca(monkeypatch)
+    absolute = str(tmp_path / "lib")
+    libraries = named + [absolute] if isinstance(named, list) else named
+    steps = [{**s, **{k: str(tmp_path / s[k]) for k in ("model", "obs_data", "params_for_id")
+                      if isinstance(s.get(k), str)}} for s in WORKFLOW["steps"]]
+    for s in steps:
+        for k in ("obs_data", "params_for_id"):
+            Path(s[k]).write_text("{}")
+    uploaded = {**WORKFLOW, "module_library_dirs": libraries, "steps": steps}
+    r = client.post("/api/workflow/upload",
+                    files={"file": ("calibration_workflow.json", json.dumps(uploaded),
+                                    "application/json")})
+    assert r.status_code == 200, r.text
+    kept = json.loads(Path(r.json()["path"]).read_text())
+    assert kept["module_library_dirs"] == ([absolute] if isinstance(named, list) else [])
+    assert kept["steps"] == steps
+    assert calls[0] == ("load", r.json()["path"], [])
+    dropped = ", ".join(named) if isinstance(named, list) else named
+    assert r.json()["upload_hint"] == (
+        f"Its module library folders, named relative to its own folder, are not searched "
+        f"({dropped}): library modules come from the libraries set in Settings. Open it with "
+        "Browse (the folder icon next to Open), or upload an OMEX that packs its files.")
+    assert client.get("/api/workflow").json()["upload_hint"] == r.json()["upload_hint"]
+    r = client.post("/api/workflow/load", json={"path": r.json()["path"]})
+    assert "upload_hint" not in r.json()
+
+
 def test_a_file_given_for_a_step_naming_one_outside_the_upload_goes_beside_it(
         client, monkeypatch, tmp_path):
     """An uploaded workflow is a stored version: a step's "../" file is not overwritten
@@ -1458,6 +1491,36 @@ def test_a_real_workflow_uploaded_away_from_its_files_names_them(
     assert named and all((source.parent / f).is_file() for f in named)
     raw = json.loads(source.read_text())
     assert {s["obs_data"] for s in raw["steps"] if "obs_data" in s} <= set(named)
+
+
+@pytest.mark.integration
+def test_a_real_uploaded_workflow_climbing_to_its_library_searches_nothing_above_it(
+        client, requires_simulation, tmp_path, monkeypatch):
+    """CA's chain_rest names its library "../../../../..": uploaded with no working dir,
+    that is the folder five levels above the uploads folder, which CA must not walk (#770)."""
+    try:
+        from ca_imports import ca_from
+
+        build = ca_from("external_testing.workflow_library", "build_workflow_library")
+    except ImportError:
+        pytest.skip("this circulatory_autogen has no calibration workflows (CA #541)")
+    paths = build(str(tmp_path / "library"))
+    assert client.post("/api/config", json={"module_library_dirs": [paths["modules"]]}
+                       ).status_code == 200
+    source = Path(paths["chain_rest"])
+    climb = json.loads(source.read_text())["module_library_dirs"]
+    assert any(".." in d for d in climb)
+    walked, walk = [], os.walk
+    monkeypatch.setattr(os, "walk", lambda top, *a, **k: walked.append(
+        os.path.abspath(top)) or walk(top, *a, **k))
+    r = client.post("/api/workflow/upload",
+                    files={"file": ("calibration_workflow.json", source.read_bytes(),
+                                    "application/json")})
+    assert r.status_code == 200, r.text
+    folder = Path(r.json()["path"]).parent
+    above = [w for w in walked if folder.is_relative_to(w)]
+    assert not above, above
+    assert all(d in r.json()["upload_hint"] for d in climb)
 
 
 @pytest.mark.integration
