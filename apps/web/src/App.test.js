@@ -257,6 +257,24 @@ describe('App.vue', () => {
     expect(wrapper.vm.$.setupState.settingsOpen).toBe(true)
   })
 
+  it.each([
+    [true, 'physiome-modules v2026.12.2, included'],
+    [false, 'physiome-modules v2026.12.2 (downloaded when first used)'],
+  ])('names the module library that comes with it in Settings (downloaded: %s)', async (downloaded, text) => {
+    getConfig.mockResolvedValueOnce({
+      ca_dir: '', ca_exists: true, module_library_dirs: [],
+      pinned_module_library: { tag: 'v2026.12.2', downloaded, path: downloaded ? '/cache/modules' : null },
+    })
+    const wrapper = shallowMount(App, {
+      global: { stubs: { Dialog: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    const row = wrapper.find('[data-testid="module-libraries"]')
+    expect(row.find('[data-testid="module-library-pinned"]').text()).toBe(text)
+    expect(row.text()).not.toContain('none')
+    expect(row.find('[data-testid="module-library-remove"]').exists()).toBe(false)
+  })
+
   // Myokit JIT-compiles every model, so a missing C toolchain breaks all
   // simulation. The packaged desktop app can't ship a compiler, making this the
   // most likely first-run failure — warn instead of letting sims 500.

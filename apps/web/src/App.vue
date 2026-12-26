@@ -573,6 +573,8 @@ const phlynxUrl = ref('')
 // Module libraries a calibration workflow's library modules are found in (Settings).
 // Persisted server-side via /api/config.
 const moduleLibraryDirs = ref([])
+// The library libcuflynx looks in after those: {tag, downloaded, path}.
+const pinnedModuleLibrary = ref(null)
 const libraryBrowserOpen = ref(false)
 // The LaTeX symbols of the model's variables (Variables panel -> "LaTeX symbols").
 const variableMappingOpen = ref(false)
@@ -612,6 +614,7 @@ function applyConfigPayload(c) {
   phlynxUrl.value = c.phlynx_url ?? ''
   serverPhlynxUrl = phlynxUrl.value
   moduleLibraryDirs.value = [...(c.module_library_dirs ?? [])]
+  pinnedModuleLibrary.value = c.pinned_module_library ?? null
   packaged.value = c.packaged ?? false
   mpiexecAvailable.value = c.mpiexec_available ?? true
   mpiexecKnown.value = c.mpiexec_available !== undefined
@@ -4668,6 +4671,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :warm-up="wf.warmUp.value"
           :working-dir="workingDir"
           :module-library-dirs="moduleLibraryDirs"
+          :pinned-module-library="pinnedModuleLibrary"
           :mpiexec-available="mpiexecAvailable"
           :global-cores="numCores || 1"
           :provenance="wf.provenance.value"
@@ -5227,7 +5231,10 @@ watch(() => obs.obsData.value, scheduleRun)
             Module libraries
           </span>
           <span class="settings-input settings-list">
-            <span v-if="!moduleLibraryDirs.length" class="settings-hint">none</span>
+            <span
+              v-if="!moduleLibraryDirs.length && !pinnedModuleLibrary"
+              class="settings-hint"
+            >none</span>
             <span v-for="dir in moduleLibraryDirs" :key="dir" class="settings-list-item">
               <code class="ca-path" :title="dir">{{ dir }}</code>
               <Button
@@ -5247,6 +5254,16 @@ watch(() => obs.obsData.value, scheduleRun)
               data-testid="module-library-add"
               @click="libraryBrowserOpen = true"
             />
+            <span
+              v-if="pinnedModuleLibrary"
+              class="settings-hint"
+              data-testid="module-library-pinned"
+              :title="pinnedModuleLibrary.path ?? ''"
+            >
+              physiome-modules {{ pinnedModuleLibrary.tag }}{{
+                pinnedModuleLibrary.downloaded ? ', included' : ' (downloaded when first used)'
+              }}
+            </span>
           </span>
         </div>
         <p class="settings-hint">

@@ -69,6 +69,7 @@ import myokit_import
 import easyml_import
 import omex_import
 import omex_export
+import bundled_library
 import library_calibration
 import open_link
 from inbox import APP_NAME, MAX_DELIVERY_BYTES, RECEIVE_PORTS, inbox  # noqa: F401 - RECEIVE_PORTS is the contract
@@ -994,6 +995,8 @@ def _config_payload(output_dir: str = "") -> dict:
         "phlynx_url": _phlynx_url,
         # Where calibration workflows find their library modules.
         "module_library_dirs": list(_module_library_dirs),
+        # The library libcuflynx looks in after those (bundled_library.status).
+        "pinned_module_library": bundled_library.status(),
         # Current backend solver selection (engine is the source of truth). dt is
         # carried in solver_info for the UI but stored separately on the engine.
         "generated_model_format": engine.model_type,

@@ -22,13 +22,27 @@ export function topmostDialog(root = document) {
   return dialogs.reduce((top, d) => (top === null || z(d) >= z(top) ? d : top), null)
 }
 
+// PrimeVue's Select stops every Escape, even with its list closed (select/index.mjs onEscapeKey),
+// so an Escape on a focused closed Select would reach no dialog. That Escape is caught on its way
+// down, before the Select, and closes the topmost dialog here. An open list still closes first.
+const onClosedSelect = (el) => !!el?.closest?.('.p-select') && el.getAttribute('aria-expanded') === 'false'
+
 export function installDialogEscape(body = document.body) {
-  const onKey = (event) => {
-    if (event.key !== 'Escape' || event.isComposing) return
-    if (body.ownerDocument.querySelectorAll('.p-dialog').length < 2) return
+  const isEscape = (event) => event.key === 'Escape' && !event.isComposing
+  const closeTopmost = (event) => {
     event.stopPropagation()
     topmostDialog(body.ownerDocument)?.querySelector('.p-dialog-close-button')?.click()
   }
+  const onKey = (event) => {
+    if (isEscape(event) && body.ownerDocument.querySelectorAll('.p-dialog').length > 1) closeTopmost(event)
+  }
+  const onKeyDown = (event) => {
+    if (isEscape(event) && onClosedSelect(event.target)) closeTopmost(event)
+  }
   body.addEventListener('keydown', onKey)
-  return () => body.removeEventListener('keydown', onKey)
+  body.addEventListener('keydown', onKeyDown, true)
+  return () => {
+    body.removeEventListener('keydown', onKey)
+    body.removeEventListener('keydown', onKeyDown, true)
+  }
 }
