@@ -72,6 +72,55 @@ def unset_parameters(exc: BaseException) -> dict | None:
     return {"step_id": step_id, "names": [str(n) for n in names]}
 
 
+def error_reason(exc: BaseException, workflow_path: str | None,
+                 step_id: str | None = None) -> str:
+    """The message for a CA failure: ``str(exc)``, but for a JSON parse error in a step's
+    obs_data or params_for_id (CA reads them with a bare ``json.load``) it names the file, as
+    the workflow names it, and the step: the file whose text is the one that failed. Given
+    ``step_id`` (the step being opened or run, or ``step/part``), that step's files and
+    its parts' are looked at first, as two steps' broken files can have the same text; then
+    the others', as the target's model reads a step's obs_data."""
+    if not isinstance(exc, json.JSONDecodeError) or not workflow_path:
+        return str(exc)
+    try:
+        raw = json.loads(Path(workflow_path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return str(exc)
+    owners = []
+    for step in raw.get("steps") or []:
+        owners.append((str(step.get("id")), step))
+        owners += [(f"{step.get('id')}/{part.get('id')}", part)
+                   for part in step.get("parts") or [] if isinstance(part, dict)]
+    if step_id:
+        owners.sort(key=lambda o: step_id not in (o[0], o[0].partition("/")[0]))
+    folder = os.path.dirname(workflow_path)
+    for name, owner in owners:
+        for role in ("obs_data", "params_for_id"):
+            named = owner.get(role)
+            if not isinstance(named, str) or not named:
+                continue
+            try:
+                text = Path(folder, named).read_text(encoding="utf-8-sig")
+            except (OSError, ValueError):
+                continue
+            if text == exc.doc.lstrip("\ufeff"):
+                return f'step "{name}": its {role} {named} is not valid JSON: {exc}'
+    return str(exc)
+
+
+def _named_failure(event: dict, config: dict) -> dict:
+    """A ``step_failed`` event with its error as :func:`error_reason` gives it. CA emits it
+    while handling the step's exception, with ``str(exc)`` as the error, so the exception
+    is the one being handled. The event names its step, so the error does not; the step is
+    kept on the exception for the runner's fail line."""
+    exc = sys.exc_info()[1]
+    if event.get("event") != "step_failed" or exc is None or event.get("error") != str(exc):
+        return event
+    exc.failed_step = event.get("step")
+    reason = error_reason(exc, config.get("workflow"), exc.failed_step)
+    return {**event, "error": reason.removeprefix(f'step "{event.get("step")}": ')}
+
+
 def _rank() -> int:
     """This process's MPI rank, by CA's function: it leaves MPI unstarted in a one-core run,
     where a network card MPI cannot use would abort a run whose results are saved."""
@@ -117,7 +166,8 @@ def run(config: dict) -> dict:
         extra = {}
     common = dict(output_dir=config.get("workflow_output_dir") or config["output_dir"],
                   module_library_dirs=config.get("module_library_dirs") or [],
-                  progress=lambda event: print(event_line(event), flush=True))
+                  progress=lambda event: print(event_line(_named_failure(event, config)),
+                                               flush=True))
     # The app draws the fits itself, so CA saves no figure for a calibration step (a study of
     # many runs held thousands). An older libcuflynx has no such option.
     if "trace_plots" in inspect.signature(run_workflow).parameters:
@@ -161,7 +211,9 @@ def main(argv: list[str]) -> int:
                               "names": unset["names"]}), flush=True)
         for marker in (markers.get("fail"), FAIL_MARKER):
             if marker:
-                print(f"{marker} {exc}", flush=True)
+                reason = error_reason(exc, config.get("workflow"),
+                                      getattr(exc, "failed_step", None))
+                print(f"{marker} {reason}", flush=True)
         traceback.print_exc()
         _abort_mpi()
         return 1
