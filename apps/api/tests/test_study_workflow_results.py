@@ -151,8 +151,25 @@ def test_a_local_steps_failed_cells_are_named_in_its_log(tmp_path):
     assert job.state == "done", job.error
     assert job.lines[1:] == [
         f"Local sensitivity: no value for {LV}/gamma on x_{{max}} (max), x_peak: the model "
-        "did not converge, or gave no finite value, at a stepped value of the parameter, so "
+        "did not converge, or gave no finite value or derivative, for this parameter, so "
         "those cells are empty."]
+
+
+def test_a_local_steps_failed_cells_carry_the_heatmaps_row_names(tmp_path):
+    """The absolute file names rows by the param-id engine's labels; the log names them as
+    the heatmap does, by the signed file's labels in the same order."""
+    step = _local_step(tmp_path)
+    _csv(step / "sensitivity" / "local_sensitivity_absolute.csv", ["output", *QNAMES],
+         [["x_{max} (max)", 0.1, 0.2, 0.3, 0.4], ["y_{max} (max)", 0.1, "nan", 0.3, 0.4]])
+    job = sensitivity_mod.SensitivityJob("j", str(step / "sensitivity"))
+    job.study_step = {"step_dir": str(step)}
+    job.meta = {"method": "local", "gradient_method": "FSA"}
+    from sensitivity_runner import DONE_MARKER  # noqa: PLC0415
+    job.lines = [DONE_MARKER]
+
+    sensitivity_mod.SensitivityManager()._finalize(job, 0)
+
+    assert job.lines[1].startswith(f"Local sensitivity: no value for {LV}/beta on {OUTPUTS[1]}: ")
 
 
 def test_a_local_step_with_no_failed_cell_adds_nothing_to_its_log(tmp_path):

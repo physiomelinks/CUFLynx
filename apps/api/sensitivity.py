@@ -96,13 +96,19 @@ def _step_empty_cell_lines(result: dict | None) -> list:
     """The log lines naming a local-SA workflow step's empty cells, as the direct runner
     prints them (#745): libcuflynx's step log names none. Read from its absolute
     sensitivities, where only a failed derivative is empty (a relative cell is also empty
-    where Y = 0)."""
+    where Y = 0). Rows are named as the heatmap names them: by the signed file's labels,
+    which libcuflynx writes in the same order."""
     from local_sensitivity import empty_cell_lines, empty_cells  # noqa: PLC0415
 
-    absolute = ca_run_history.local_sensitivity((result or {}).get("sensitivity_dir"), "absolute")
+    sens_dir = (result or {}).get("sensitivity_dir")
+    absolute = ca_run_history.local_sensitivity(sens_dir, "absolute")
     if not absolute:
         return []
-    return empty_cell_lines(empty_cells(absolute["indices"]["local"], absolute["param_names"]))
+    table = absolute["indices"]["local"]
+    signed = ca_run_history.local_sensitivity_signed(sens_dir)
+    if signed and len(signed["output_names"]) == len(table):
+        table = dict(zip(signed["output_names"], table.values()))
+    return empty_cell_lines(empty_cells(table, absolute["param_names"]))
 
 
 class SensitivityManager:
