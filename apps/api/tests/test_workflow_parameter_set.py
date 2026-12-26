@@ -16,7 +16,7 @@ import workflow_manager as workflow_mod
 from conftest import ca_module_spellings
 from test_calibration_workflow import WORKFLOW, _fake_ca, library, workflow_file  # noqa: F401 (fixtures)
 
-STALE = ["default has no default_calibration.json: it was not written by the workflow"]
+STALE = ["the parameter set default has no default_calibration.json: it was not written by the workflow"]
 
 
 def _ca_module():
@@ -189,7 +189,7 @@ def test_the_real_libcuflynx_reports_a_set_it_did_not_write(set_workflow):
         pytest.skip("this libcuflynx has no default-set writer (CA #1135)")
     found = workflow_mod.model_parameter_set(str(set_workflow))
     assert found["parameterisation"] == "default"
-    assert found["stale"] == ["default has no default_calibration.json: it was not written by the workflow"]
+    assert found["stale"] == ["the parameter set default has no default_calibration.json: it was not written by the workflow"]
 
 
 def test_moving_a_box_on_the_chart_leaves_the_set_current(set_workflow):

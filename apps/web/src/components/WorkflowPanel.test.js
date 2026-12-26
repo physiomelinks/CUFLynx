@@ -753,7 +753,7 @@ describe('WorkflowPanel: the model parameter set a workflow writes', () => {
     },
   })
   const find = (w, id) => w.find(`[data-testid="workflow-parameter-set${id}"]`)
-  const NO_RECORD = 'default has no default_calibration.json: it was not written by the workflow'
+  const NO_RECORD = 'the parameter set default has no default_calibration.json: it was not written by the workflow'
 
   it("says why the default set is not the workflow's result, and saves a complete run as it", async () => {
     const save = vi.fn(async () => '')
