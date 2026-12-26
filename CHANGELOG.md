@@ -18,6 +18,7 @@
 - Opening a finished uq step of a workflow shows its posterior and predictive check. Its tab said the run was not scored against its data, or showed no result.
 - Opening another step of a workflow keeps the predictive check beside the posterior it belongs to; only the posterior stayed.
 - The Windows app is built with a PyInstaller bootloader compiled in the release build, not the stock one antivirus signatures match. (#73)
+- The desktop app comes with the physiome-modules release libcuflynx uses, so library modules work without a network, also in a workflow with no module library folder set. Settings names that release under Module libraries, and the Workflow tab no longer says no module library is set when it is there. (#390)
 
 ## 0.8.0 (2026-12-26)
 

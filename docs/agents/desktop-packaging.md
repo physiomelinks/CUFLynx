@@ -57,6 +57,11 @@ does not breach the no-JS-bridge rule above — the frontend stays untouched.
 → CA dir). When CA becomes pip-installable, add it to the build env and it gets
 collected like any other package; no change to this split. (Issue #18.)
 
+**The module library** (`bundled_library.py`): the bundle carries the archive of the
+physiome-modules release that libcuflynx pins, so its pin is the only one. The packaged app
+puts it in libcuflynx's cache at launch through `library_download.fetch`; never build a path
+into that cache here. A libcuflynx that pins another release downloads its own.
+
 **The split is the app's biggest structural flaw, and we want it gone.** The two
 tiers do not merely have different *dependencies* — they run in **different Python
 interpreters**, and only the subprocess tier honours the one the user picks in
