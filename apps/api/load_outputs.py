@@ -431,8 +431,8 @@ def direct_local_may_be_wrong(local: dict, entry: dict | None) -> bool:
 
 def step_local_may_be_wrong(local: dict, step_result: dict) -> bool:
     """Whether a workflow step's local result can be wrong (#747): its rows can be wrong
-    (:func:`_rows_can_be_wrong`, :func:`_step_may_be_ad`), and the step finished before libcuflynx 0.9.3 was released or its
-    run directory's latest run (``workflow_result.json``) used an older libcuflynx. A step
+    (:func:`_rows_can_be_wrong`, :func:`_step_may_be_ad`), and the step finished before
+    libcuflynx 0.9.3 was released or its run directory's latest run (``workflow_result.json``) used an older libcuflynx. A step
     records no version of its own; the latest run's stands for it, so a wrong step loses its
     note once another step of the run is run on a libcuflynx since the fix (or a right one
     gains it after a downgrade). The run directory is the one above ``step_dir``, or above

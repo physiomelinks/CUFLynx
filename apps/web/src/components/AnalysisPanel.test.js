@@ -1062,7 +1062,7 @@ describe('AnalysisPanel: a reopened local result that can be wrong (#747)', () =
     const wrapper = mount(AnalysisPanel, { props: { ...SENS, mayBeWrong: true } })
     const note = wrapper.find('[data-testid="sa-may-be-wrong"]')
     expect(note.exists()).toBe(true)
-    expect(note.text()).toContain('can be wrong')
+    expect(note.text()).toBe('These numbers can be wrong: they were computed before a fix to local sensitivity. Run the analysis again.')
     expect(note.text()).toContain('Run the analysis again')
   })
 
