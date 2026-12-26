@@ -315,10 +315,42 @@ def ca_workflow(name: str):
         raise WorkflowUnavailable(NEEDS_CA) from exc
 
 
-#: Shown on an uploaded workflow whose files, named relative to its own folder, are not there.
-UPLOAD_HINT = ("This workflow names its files relative to its own folder, which an upload "
-               "does not carry, so these are not found: {files}. Open it with Browse (the "
-               "folder icon next to Open), or upload an OMEX that packs its files.")
+def upload_hint(missing: list[str], libraries: list[str]) -> str | None:
+    """Shown on an uploaded workflow naming files (``missing``) or module library folders
+    (``libraries``, taken out of it by :func:`drop_relative_libraries`) relative to its own
+    folder; None when it names neither."""
+    if not (missing or libraries):
+        return None
+    hint = []
+    if missing:
+        hint.append("This workflow names its files relative to its own folder, which an upload "
+                    f"does not carry, so these are not found: {', '.join(missing)}.")
+    if libraries:
+        hint.append("Its module library folders, named relative to its own folder, are not "
+                    f"searched ({', '.join(libraries)}): library modules come from the "
+                    "libraries set in Settings.")
+    hint.append("Open it with Browse (the folder icon next to Open), or upload an OMEX that "
+                "packs its files.")
+    return " ".join(hint)
+
+
+def drop_relative_libraries(raw) -> list[str]:
+    """Take the module library folders an uploaded workflow ``raw`` names relative to its own
+    folder out of it, and return them. In an upload's folder they name nothing, or whatever
+    folder a ``../`` climbs to (the home folder, say), which CA would search for modules.
+    Relative as CA reads an entry (``resolve_library_entry``): stripped, with ``~`` expanded.
+    A blank entry stays as it is: CA reads one of spaces or a tab as the upload's own folder,
+    and refuses an empty one, as it would without CUFLynx."""
+    dirs = raw.get("module_library_dirs") if isinstance(raw, dict) else None
+    if isinstance(dirs, str):
+        dirs = [dirs]
+    if not isinstance(dirs, list):
+        return []
+    dropped = [d for d in dirs if isinstance(d, str) and d.strip()
+               and not os.path.isabs(os.path.expanduser(d.strip()))]
+    if dropped:
+        raw["module_library_dirs"] = [d for d in dirs if d not in dropped]
+    return dropped
 
 
 def missing_relative_files(path: str, module_library_dirs: list[str]) -> list[str]:
@@ -506,8 +538,10 @@ class WorkflowManager:
         self.view_models: dict[str, str] = {}
         # a library module's tab (module_view) -> its model {module_type, version, parameterisation}
         self.module_views: dict[str, dict] = {}
-        # an uploaded workflow's files named relative to its folder and not there (UPLOAD_HINT)
+        # an uploaded workflow's files named relative to its folder and not there (upload_hint)
         self.upload_missing: list[str] = []
+        # its module library folders named relative to its folder, taken out of it on upload
+        self.upload_libraries: list[str] = []
         # the copy of a stored version ``_edit`` is writing into, while it does
         self._edit_root: str | None = None
         # the Draw figures form's last Plot: its folder and {name: path} of the files drawn
@@ -525,6 +559,7 @@ class WorkflowManager:
             self.view_models = {}
             self.module_views = {}
             self.upload_missing = []
+            self.upload_libraries = []
         if job and job.proc and job.proc.poll() is None:
             job.proc.terminate()
 
@@ -569,6 +604,7 @@ class WorkflowManager:
         self.output_dir = os.path.abspath(output_dir) if output_dir else None
         self.module_library_dirs = list(module_library_dirs)
         self.upload_missing = []
+        self.upload_libraries = []
         return {"name": name}
 
     def load_run(self, run_dir: str, module_library_dirs: list[str]) -> dict:
@@ -611,8 +647,9 @@ class WorkflowManager:
         # an edit of a step's file writes it into the workflow's folder: rechecked each time
         folder = os.path.dirname(path)
         missing = [f for f in self.upload_missing if not os.path.exists(os.path.join(folder, f))]
-        if missing:
-            out["upload_hint"] = UPLOAD_HINT.format(files=", ".join(missing))
+        hint = upload_hint(missing, self.upload_libraries)
+        if hint:
+            out["upload_hint"] = hint
         try:
             with open(path) as fh:
                 out["workflow"] = json.load(fh)

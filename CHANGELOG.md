@@ -18,6 +18,7 @@
 - Opening a finished uq step of a workflow shows its posterior and predictive check. Its tab said the run was not scored against its data, or showed no result.
 - Opening another step of a workflow keeps the predictive check beside the posterior it belongs to; only the posterior stayed.
 - The Windows app is built with a PyInstaller bootloader compiled in the release build, not the stock one antivirus signatures match. (#73)
+- Opening an uploaded workflow that names its module library folder relative to its own folder (`"../../../../.."`, say) no longer searches the folder that path happens to reach from the uploads folder, often the home folder, which could take minutes. The folder is named in the upload's hint, and library modules come from the libraries set in Settings. (#770)
 - The desktop app comes with the physiome-modules release libcuflynx uses, so library modules work without a network, also in a workflow with no module library folder set. Settings names that release under Module libraries, and the Workflow tab no longer says no module library is set when it is there. (#390)
 - Reloading or closing a page stops its live simulation, so a reloaded workflow picker no longer waits minutes for a slow run the page will never show. Stop now also works for live runs in the app's own interpreter (Myokit). A workflow tab whose protocol warms up for over a million solver steps at its MaximumStep says so, and names where that step comes from. (#735)
 
