@@ -18,6 +18,7 @@ config.json (same shape as the calibration runner):
 {
   "model_path": "...cellml", "obs_path": "...json", "params_path": "...csv",
   "output_dir": "...", "sa_output_dir": "<output_dir>/sensitivity", "file_prefix": "model", "num_cores": 1, "python": null,
+  "cuflynx_version": "<recorded with a local result in the study manifest>",
   "settings": { "method": "sobol", "sample_type": "saltelli",
                 "num_samples": 256, "dt": 0.01, "solver": "CVODE_myokit",
                 "DEBUG": false }
@@ -418,6 +419,7 @@ def _run(config: dict) -> dict:
         ca_run_history.write_local_sensitivity(
             sa_dir, "relative", payload["indices"]["local"], payload["output_names"]
         )
+        _record_local_run(sa, sa_dir, config.get("cuflynx_version"), payload["gradient_method"])
         # The linearisation point and how it was chosen are CUFLynx's own run
         # metadata, not a result: a few hundred bytes over the pipe the manager
         # already reads, rather than another file beside the outputs. Kept small
@@ -461,6 +463,26 @@ def _run(config: dict) -> dict:
             _reduce(config, settings, sa_dir)
         print(META_MARKER + json.dumps({"method": sa_options["method"]}), flush=True)
     return result
+
+
+def _record_local_run(sa, sa_dir: str, cuflynx_version, gradient_method) -> None:
+    """Declare a direct local analysis in the study manifest, as libcuflynx declares its own
+    analyses, with the CUFLynx and libcuflynx versions that computed it: a reopened result is
+    judged by them (``load_outputs.direct_local_may_be_wrong``). libcuflynx writes the file."""
+    study_inp = getattr(sa, "_study_inp", None)
+    if study_inp is None:
+        return
+    from importlib.metadata import PackageNotFoundError, version  # noqa: E402
+
+    from ca_imports import ca_from  # noqa: E402 (shipped into runners/ too)
+
+    try:
+        libcuflynx_version = version("libcuflynx")
+    except PackageNotFoundError:
+        libcuflynx_version = None
+    ca_from("utilities.cuflynx_study", "update_study")(study_inp, "sensitivity", {
+        "dir": sa_dir, "method": "local", "gradient_method": gradient_method,
+        "cuflynx_version": cuflynx_version, "libcuflynx_version": libcuflynx_version})
 
 
 SA_PLOTS_DIRNAME = "SA_plots"

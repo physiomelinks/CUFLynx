@@ -328,26 +328,125 @@ def _sensitivity(output_dir, missing, declared=None):
 
     The working dir's are in ``sensitivity/`` (at its top level in an older folder). CA
     writes sensitivity results to ``sa_options.output_dir``; the study manifest records
-    where each analysis actually went, newest first.
+    where each analysis actually went, newest first. A local result says whether it can be
+    wrong (``may_be_wrong``, :func:`direct_local_may_be_wrong`).
     """
     def first(reader, method):
         for directory in (os.path.join(output_dir, working_dir.SENSITIVITY), output_dir):
             found = reader(directory) if os.path.isdir(directory) else None
             if found:
-                return found
+                return found, directory
         for entry in declared or []:
             if entry.get("method") in (method, None):
                 found = reader(entry["dir"])
                 if found:
-                    return found
-        return None
+                    return found, entry["dir"]
+        return None, None
+
+    def local():
+        found, directory = first(ca_run_history.local_sensitivity, "local")
+        if found:
+            entry = next((e for e in declared or [] if "local" in _analyses(e)
+                          and os.path.realpath(e["dir"]) == os.path.realpath(directory)), None)
+            found["may_be_wrong"] = direct_local_may_be_wrong(found, entry)
+        return found
 
     return {
-        "local": _safely("local sensitivity",
-                         lambda: first(ca_run_history.local_sensitivity, "local"), missing),
+        "local": _safely("local sensitivity", local, missing),
         "sobol": _safely("Sobol indices",
-                         lambda: first(ca_run_history.sobol_indices, "sobol"), missing),
+                         lambda: first(ca_run_history.sobol_indices, "sobol")[0], missing),
     }
+
+
+def _analyses(entry: dict) -> list:
+    """The methods a manifest entry's directory holds (``analyses``, else its ``method``)."""
+    return list(entry.get("analyses") or [entry.get("method")])
+
+
+#: The first releases whose local sensitivities are right for data outside experiment 0's
+#: first sub-experiment (#741): CUFLynx for a direct run, libcuflynx for a workflow step and
+#: for a direct run with AD (circulatory_autogen #974).
+LOCAL_SA_FIXED_IN = {"cuflynx": (0, 8, 0), "libcuflynx": (0, 9, 3)}
+#: When libcuflynx 0.9.3 reached PyPI: a workflow step that finished before it ran an
+#: older libcuflynx (a step's ``finished`` is local time, so this is good to a time zone).
+LIBCUFLYNX_FIXED_RELEASED = 1798196521.0  # 2026-12-25T11:02:01Z
+#: An output row's (experiment, sub-experiment): ``var^{e,s} [op]`` (a direct run) or
+#: ``item (Exp<e>, Sub<s>)`` (libcuflynx).
+_SUBEXPERIMENT_LABEL = re.compile(r"\^\{(\d+),(\d+)\}|\(Exp(\d+), Sub(\d+)\)")
+
+
+def _before_fix(version, package: str) -> bool:
+    """True when ``version`` is a ``package`` release before :data:`LOCAL_SA_FIXED_IN`, or
+    is not a release at all (none was recorded)."""
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)", str(version or ""))
+    return match is None or tuple(map(int, match.groups())) < LOCAL_SA_FIXED_IN[package]
+
+
+def _outside_first_subexperiment(local: dict) -> bool:
+    """Whether any of a local result's rows is outside experiment 0's first sub-experiment,
+    read from their labels; True when no label says. Before the fix of #741 every item was
+    divided by its value there, so only rows all in (0, 0) were right."""
+    pairs = [tuple(g for g in match.groups() if g is not None)
+             for match in map(_SUBEXPERIMENT_LABEL.search,
+                              map(str, local.get("output_names") or [])) if match]
+    return not pairs or any(pair != ("0", "0") for pair in pairs)
+
+
+def _rows_can_be_wrong(local: dict, may_be_ad: bool) -> bool:
+    """Whether a result from before the fix of #741 can have wrong rows: one outside experiment
+    0's first sub-experiment, or any row of an AD result. Before the fix, CasADi gave every
+    row the protocol's last sub-experiment's sensitivities (circulatory_autogen #970), so
+    rows in (0, 0) were wrong too when the protocol had more sub-experiments, which the rows
+    cannot show."""
+    return may_be_ad or _outside_first_subexperiment(local)
+
+
+def _step_may_be_ad(step_result: dict) -> bool:
+    """Whether a workflow step's local result may be CasADi's: its ``sa_options`` say AD, or
+    name no method (the backend's analytic arm) on a CasADi solver; True when the step
+    records no settings."""
+    settings = step_result.get("settings")
+    if not isinstance(settings, dict):
+        return True
+    method = str((settings.get("sa_options") or {}).get("gradient_method") or "auto").upper()
+    if method != "AUTO":
+        return method == "AD"
+    return "casadi" in json.dumps([step_result.get("solver_info"), settings.get("solver_info"),
+                                   settings.get("model_type")], default=str).lower()
+
+
+def direct_local_may_be_wrong(local: dict, entry: dict | None) -> bool:
+    """Whether a reopened direct local result can be wrong (#747): its rows can be wrong
+    (:func:`_rows_can_be_wrong`; AD unless the entry names another method), and the study
+    manifest's entry for its directory (``entry``, which ``sensitivity_runner`` records) names
+    no CUFLynx since the fix, or ``AD`` with a libcuflynx before it. A result without an entry
+    predates the record, so counts as old."""
+    entry = entry or {}
+    if not _rows_can_be_wrong(local, entry.get("gradient_method") in (None, "AD")):
+        return False
+    return _before_fix(entry.get("cuflynx_version"), "cuflynx") or (
+        entry.get("gradient_method") == "AD"
+        and _before_fix(entry.get("libcuflynx_version"), "libcuflynx"))
+
+
+def step_local_may_be_wrong(local: dict, step_result: dict) -> bool:
+    """Whether a workflow step's local result can be wrong (#747): its rows can be wrong
+    (:func:`_rows_can_be_wrong`, :func:`_step_may_be_ad`), and the step finished before
+    libcuflynx 0.9.3 was released or its run directory's latest run (``workflow_result.json``) used an older libcuflynx. A step
+    records no version of its own; the latest run's stands for it, so a wrong step loses its
+    note once another step of the run is run on a libcuflynx since the fix (or a right one
+    gains it after a downgrade). The run directory is the one above ``step_dir``, or above
+    ``sensitivity_dir`` for a libcuflynx before 0.9.0, which writes no ``step_dir``."""
+    if not _rows_can_be_wrong(local, _step_may_be_ad(step_result)):
+        return False
+    finished = _iso_time(step_result.get("finished"))
+    if finished is None or finished < LIBCUFLYNX_FIXED_RELEASED:
+        return True
+    sensitivity_dir = step_result.get("sensitivity_dir")
+    step_dir = step_result.get("step_dir") or (
+        os.path.dirname(os.path.normpath(sensitivity_dir)) if sensitivity_dir else None)
+    run = ca_run_history.workflow_result(os.path.dirname(step_dir)) if step_dir else None
+    return run is not None and _before_fix(run.get("libcuflynx_version"), "libcuflynx")
 
 
 def _uq(output_dir, run_dir, missing):
@@ -507,9 +606,14 @@ def step_outputs(step_result: dict | None) -> dict | None:
         if profiles:
             out["found"].append("profile likelihood")
     if sensitivity_dir:
+        def local():
+            found = ca_run_history.step_local_sensitivity(result)
+            if found:
+                found["may_be_wrong"] = step_local_may_be_wrong(found, result)
+            return found
+
         out["sensitivity"] = {
-            "local": _safely("local sensitivity",
-                             lambda: ca_run_history.step_local_sensitivity(result), missing),
+            "local": _safely("local sensitivity", local, missing),
             "sobol": _safely("Sobol indices",
                              lambda: ca_run_history.sobol_indices(sensitivity_dir), missing),
         }

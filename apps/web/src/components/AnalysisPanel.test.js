@@ -1056,3 +1056,18 @@ describe('AnalysisPanel error bars of observables the cost does not score', () =
     expect(w.find('[data-testid="error-unscored"]').exists()).toBe(false)
   })
 })
+
+describe('AnalysisPanel: a reopened local result that can be wrong (#747)', () => {
+  it('says so above the heatmap', () => {
+    const wrapper = mount(AnalysisPanel, { props: { ...SENS, mayBeWrong: true } })
+    const note = wrapper.find('[data-testid="sa-may-be-wrong"]')
+    expect(note.exists()).toBe(true)
+    expect(note.text()).toBe('These numbers can be wrong: they were computed before a fix to local sensitivity. Run the analysis again.')
+    expect(note.text()).toContain('Run the analysis again')
+  })
+
+  it('says nothing for a result that is right', () => {
+    const wrapper = mount(AnalysisPanel, { props: { ...SENS } })
+    expect(wrapper.find('[data-testid="sa-may-be-wrong"]').exists()).toBe(false)
+  })
+})

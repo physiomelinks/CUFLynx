@@ -7732,6 +7732,8 @@ def _sensitivity_config(req: SensitivityRequest, study: bool = False) -> dict:
         "current_params": req.current_params,
         # Global random seed (Settings popup); None => non-deterministic run.
         "seed": _analysis_seed,
+        # recorded with a direct local result, which is judged by it when reopened
+        "cuflynx_version": __version__,
         # Evaluate the trained emulator instead of the solver when the Emulator
         # tab's tick box is on (CA #333).
         **_emulator_run_config(req.model_id, req.settings),

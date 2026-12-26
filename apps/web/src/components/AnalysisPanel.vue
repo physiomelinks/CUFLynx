@@ -25,6 +25,8 @@ const props = defineProps({
   // paramNames) and a short description of where it came from.
   nominal: { type: Array, default: null },
   nominalSource: { type: String, default: null },
+  // A reopened local result from before the fix of #741 that can be wrong (#747).
+  mayBeWrong: { type: Boolean, default: false },
   // The outputs that are prediction features (include_prediction_items) -- named by
   // libcuflynx (Sobol's sobol_output_features.json, local SA's rows), never guessed
   // from the label. Tagged in the heatmap.
@@ -1069,6 +1071,11 @@ function sectionOpen(key) {
           </div>
         </div>
 
+        <p v-if="mayBeWrong" class="may-be-wrong" role="note" data-testid="sa-may-be-wrong">
+          These numbers can be wrong: they were computed before a fix to local sensitivity.
+          Run the analysis again.
+        </p>
+
         <div class="table-wrap">
           <table class="heatmap" data-testid="heatmap-table">
             <thead>
@@ -1809,6 +1816,11 @@ function sectionOpen(key) {
 .nominal-source {
   font-size: 0.72rem;
   opacity: 0.55;
+}
+.may-be-wrong {
+  margin: 0.4rem 0;
+  font-size: 0.8rem;
+  color: var(--p-orange-400, #d97706);
 }
 .run-chips {
   display: flex;

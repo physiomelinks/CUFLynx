@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A reopened local sensitivity result that can be wrong says so above its heatmap and asks for the analysis to be run again: one from before the fix for data outside the first sub-experiment of experiment 0 (a workflow step with libcuflynx before 0.9.3, or a direct run with CUFLynx before 0.8.0). A result that may have used AD (CasADi) gets the note even with all its data there: before the fix CasADi gave every data item the last sub-experiment's sensitivities. A direct local run now records the CUFLynx and libcuflynx versions in the study manifest; a result from before that record counts as old. (#747)
 - A local sensitivity run whose model fails at a stepped value of one parameter keeps every other result: that parameter's cells are empty and the run's log names the parameter and data items, and says the model did not converge or gave no finite value there. The run stopped with a TypeError. (#745)
 - A workflow step whose obs_data or params_for_id is not valid JSON names the file and the step, when the step is opened or run; the error gave only the parse error's line and column. (#783)
 - A Run only refused in a workflow step's view (its settings could not be written to the step) shows the reason in the step view; it was shown only in the Workflow view. (#734)
