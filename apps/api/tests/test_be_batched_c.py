@@ -388,7 +388,9 @@ UNUSED_TIME_MODEL = Path(__file__).resolve().parent / "data" / "systemic_resista
 
 @pytest.mark.integration
 def test_algebraic_model_with_an_unused_time_says_to_use_cvode_myokit(client, requires_batched_c):
-    """#767: the model preview's protocol run names the cause, not solver tolerances."""
+    """#767: the model preview's protocol run names the cause, not solver tolerances. libcuflynx 0.9.3
+    fails in libCellML's analyser (this app's analyser hint); 0.9.4 (CA #1123) says the model has no
+    variable of integration (the algebraic hint). Both send the user to CVODE_myokit."""
     model_id = upload_model(client, UNUSED_TIME_MODEL)["model_id"]
     _configure(client, "BE_batched_c", {})
     resp = client.post("/api/protocol/run", json={
@@ -397,7 +399,7 @@ def test_algebraic_model_with_an_unused_time_says_to_use_cvode_myokit(client, re
     })
     assert resp.status_code == 500
     detail = resp.json()["detail"]
-    assert "libCellML could not analyse the model" in detail and "CVODE_myokit" in detail
+    assert "CVODE_myokit" in detail
     assert "Try a smaller MaximumStep" not in detail
 
 
