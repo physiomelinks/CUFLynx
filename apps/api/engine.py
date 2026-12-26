@@ -23,6 +23,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 import ca_imports
+import solver_yield
 from ca_imports import ca_from
 from compiler_check import compiler_hint
 from runtime_paths import is_frozen, solver_build_cache_dir
@@ -828,6 +829,7 @@ def _default_helper_factory(
 ):
     _ensure_ca_on_path()
     get_simulation_helper = ca_from("solver_wrappers", "get_simulation_helper")
+    solver_yield.install()
 
     return get_simulation_helper(
         model_path=str(model_path),
@@ -845,6 +847,7 @@ def _default_runner_factory(
 ):
     _ensure_ca_on_path()
     ProtocolRunner = ca_from("protocol_runners", "ProtocolRunner")
+    solver_yield.install()
 
     return ProtocolRunner(
         str(model_path),

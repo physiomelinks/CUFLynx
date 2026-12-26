@@ -1,0 +1,205 @@
+"""An in-process Myokit solve pauses between its chunks while another request is served (#780)."""
+
+import os
+import sys
+import threading
+import time
+import types
+
+import pytest
+
+import solver_yield
+
+
+@pytest.fixture(autouse=True)
+def no_requests(monkeypatch):
+    monkeypatch.setattr(solver_yield, "_in_flight", 0)
+    monkeypatch.setattr(solver_yield, "_solving", 0)
+
+
+@pytest.fixture
+def fake_myokit(monkeypatch):
+    """A myokit whose Simulation.run records the reporter it is given and whether another
+    request was waiting while it ran."""
+    seen = []
+
+    class ProgressReporter:
+        pass
+
+    class Simulation:
+        def run(self, duration, log=None, log_interval=None, log_times=None, sensitivities=None,
+                apd_variable=None, apd_threshold=None, progress=None, msg="Running simulation"):
+            seen.append({"progress": progress, "others_waiting": solver_yield.others_waiting()})
+            return duration
+
+    fake = types.SimpleNamespace(ProgressReporter=ProgressReporter, Simulation=Simulation)
+    monkeypatch.setitem(sys.modules, "myokit", fake)
+    return fake, seen
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """solver_yield's clock, moved by hand, and the pauses it asks for."""
+    now, pauses = [100.0], []
+    monkeypatch.setattr(solver_yield.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(solver_yield.time, "sleep", pauses.append)
+    return now, pauses
+
+
+def test_a_request_is_counted_while_it_is_served():
+    assert not solver_yield.others_waiting()
+    with solver_yield.request():
+        assert solver_yield.others_waiting()
+    assert not solver_yield.others_waiting()
+
+
+def test_the_solve_pauses_only_while_another_request_waits(clock):
+    now, pauses = clock
+    pause = solver_yield.Pause()
+    now[0] += 1.0
+    assert pause.update(0.5) is True and pauses == []  # nobody waiting: no pause, however long
+    with solver_yield.request():
+        now[0] += solver_yield.RUN_S / 2
+        pause.update(0.6)
+        assert pauses == []  # ran less than RUN_S since the last pause
+        now[0] += 0.02
+        pause.update(0.7)
+        assert pauses == [pytest.approx(0.02 + solver_yield.RUN_S / 2)]  # as long as it ran
+        now[0] += 5.0
+        pause.update(0.8)
+        assert pauses[-1] == solver_yield.PAUSE_MAX_S
+
+
+def test_install_gives_each_run_a_reporter_once(fake_myokit):
+    fake, seen = fake_myokit
+    solver_yield.install()
+    solver_yield.install()
+    assert fake.Simulation().run(2.0, log="log") == 2.0
+    reporter = seen[-1]["progress"]
+    assert isinstance(reporter, solver_yield.Pause) and isinstance(reporter, fake.ProgressReporter)
+    assert reporter.update(0.5) is True
+    assert fake.Simulation.run.__wrapped__.__name__ == "run"  # wrapped once
+
+
+def test_a_reporter_the_caller_gave_still_hears_every_call(fake_myokit):
+    """The engine stops a live run with a reporter of its own (#735): it is kept, inside."""
+    fake, seen = fake_myokit
+    solver_yield.install()
+    calls = []
+
+    class Stop:
+        def enter(self, msg=None):
+            calls.append(("enter", msg))
+
+        def exit(self):
+            calls.append(("exit",))
+
+        def update(self, progress):
+            calls.append(("update", progress))
+            return False  # stop the run
+
+    for run in (lambda sim, stop: sim.run(1.0, progress=stop),
+                lambda sim, stop: sim.run(1.0, None, None, None, None, None, None, stop, "msg")):
+        calls.clear()
+        run(fake.Simulation(), Stop())
+        reporter = seen[-1]["progress"]
+        assert isinstance(reporter, solver_yield.Pause)
+        reporter.enter("job")
+        assert reporter.update(0.5) is False
+        reporter.exit()
+        assert calls == [("enter", "job"), ("update", 0.5), ("exit",)]
+
+
+def test_a_solve_waits_for_other_requests_only(fake_myokit):
+    fake, seen = fake_myokit
+    solver_yield.install()
+    with solver_yield.request():  # the request the solve serves is not another one
+        fake.Simulation().run(1.0)
+    assert seen[-1]["others_waiting"] is False
+
+    held, done = threading.Event(), threading.Event()
+
+    def another_request():
+        with solver_yield.request():
+            held.set()
+            done.wait(5)
+
+    other = threading.Thread(target=another_request)
+    other.start()
+    held.wait(5)
+    try:
+        with solver_yield.request():  # a solve serving a request, another being served
+            fake.Simulation().run(1.0)
+        assert seen[-1]["others_waiting"] is True
+        # a solve serving no request (a background thread) never hides one being served
+        background = threading.Thread(target=lambda: fake.Simulation().run(1.0))
+        background.start()
+        background.join()
+        assert seen[-1]["others_waiting"] is True
+    finally:
+        done.set()
+        other.join()
+
+
+def test_every_request_is_counted_while_served(client, monkeypatch):
+    counted = []
+
+    class Recording:
+        def __enter__(self):
+            counted.append(solver_yield._in_flight)
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(solver_yield, "request", Recording)
+    assert client.get("/api/health").status_code == 200
+    assert counted == [0]
+
+
+@pytest.mark.integration
+def test_file_calls_answer_at_once_while_an_in_process_solve_runs(requires_simulation):
+    """The blocking calls of a request (stats here; GET /api/workflow makes thousands) each
+    waited a whole Myokit chunk of the solve another request runs: a few a second here, minutes
+    for a describe on a large model. Counted over one second of the solve, without the reporter
+    (Myokit's own run, unwrapped) and with it."""
+    import myokit
+
+    solver_yield.install()
+    model = myokit.Model()
+    comp = model.add_component("c")
+    t = comp.add_variable("t")
+    t.set_rhs(0)
+    t.set_binding("time")
+    # one state whose right-hand side costs ~20000 sines, so each 100-step chunk is long
+    groups = 200
+    for g in range(groups):
+        comp.add_variable(f"s{g}").set_rhs(" + ".join(
+            f"sin({n} * t) / {n * n}" for n in range(g * 100 + 1, g * 100 + 101)))
+    x = comp.add_variable("x")
+    x.promote(0.0)
+    x.set_rhs("-x + " + " + ".join(f"s{g}" for g in range(groups)))
+    sim = myokit.Simulation(model)
+    sim.set_max_step_size(1e-4)
+
+    def stats_during_solve(run):
+        sim.reset()
+
+        def serve_a_live_run():
+            with solver_yield.request():
+                run(sim, 1.0, log=myokit.LOG_NONE)
+
+        solve = threading.Thread(target=serve_a_live_run)
+        solve.start()
+        time.sleep(0.5)
+        with solver_yield.request():
+            done, end = 0, time.monotonic() + 1.0
+            while time.monotonic() < end:
+                os.stat(os.path.dirname(__file__))
+                done += 1
+        assert solve.is_alive(), "the solve ended before the calls were timed"
+        solve.join()
+        return done
+
+    unshared = stats_during_solve(myokit.Simulation.run.__wrapped__)
+    shared = stats_during_solve(myokit.Simulation.run)
+    assert shared > 4 * unshared, (shared, unshared)
