@@ -6,6 +6,7 @@ vi.mock('axios', () => ({
 
 import axios from 'axios'
 import {
+  getWarmupWarning,
   runWorkflow,
   checkHealth,
   uploadCellML,
@@ -24,7 +25,9 @@ import {
   liveRunStopped,
   cancelLiveRun,
   openWorkflowView,
+  runProtocol,
 } from './api'
+import { PAGE_ID } from './presence.js'
 
 beforeEach(() => {
   axios.get.mockReset()
@@ -268,6 +271,16 @@ describe('errorMessage', () => {
   })
 })
 
+describe('getWarmupWarning', () => {
+  it("asks for the model's warning and answers null when there is none", async () => {
+    axios.get.mockResolvedValue({ data: { warmup_warning: 'Slow plots.' } })
+    expect(await getWarmupWarning('m')).toBe('Slow plots.')
+    expect(axios.get.mock.calls[0][0]).toMatch(/\/api\/models\/m\/warmup_warning$/)
+    axios.get.mockResolvedValue({ data: { warmup_warning: null } })
+    expect(await getWarmupWarning('m')).toBe(null)
+  })
+})
+
 describe('peekInbox', () => {
   it('returns what is pending', async () => {
     axios.get.mockResolvedValue({ data: { pending: { origin: 'x' }, error: null } })
@@ -310,6 +323,16 @@ describe('stopped live runs', () => {
     axios.post.mockResolvedValue({ data: { cancelled: true } })
     expect(await cancelLiveRun()).toEqual({ cancelled: true })
     expect(axios.post.mock.calls[0][0]).toMatch(/\/api\/simulate\/cancel$/)
+    expect(axios.post.mock.calls[0][2]).toEqual({ params: { page: PAGE_ID } })
+  })
+
+  // #735: the server stops a page's live run when that page leaves or reloads.
+  it('names this page in every live run, the id its presence reports use', async () => {
+    axios.post.mockResolvedValue({ data: {} })
+    await simulate('mid', {})
+    await runProtocol('mid', {})
+    expect(PAGE_ID).toBeTruthy()
+    expect(axios.post.mock.calls.map(([, body]) => body.page)).toEqual([PAGE_ID, PAGE_ID])
   })
 
   it('fetches a picked model as a File with its server path, a folder as a zip', async () => {

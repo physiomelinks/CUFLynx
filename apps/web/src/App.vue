@@ -62,6 +62,7 @@ import {
 import {
   getVariables,
   getUnitOptions,
+  getWarmupWarning,
   // No `simulate`: a run is a protocol run now, because the run window is the
   // protocol's and a single run has no other way to say how long it lasts.
   runProtocol,
@@ -1336,6 +1337,9 @@ let openTab = null
 const studyParams = () => JSON.stringify(sliders.paramDict.value)
 // The workflow box whose study is loading, named in Imports until it arrives.
 const loadingStudy = ref('')
+// Why the open workflow tab's plots will be slow (a long warm-up at the step cap, #735), as
+// `{modelId, text}`: shown while that tab's model is the one loaded.
+const warmupWarning = ref(null)
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
@@ -1353,6 +1357,8 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       if (wf.error.value) sim.setError(wf.error.value)
       return false
     }
+    warmupWarning.value = opened.warmup_warning
+      ? { modelId: opened.model_id, text: opened.warmup_warning } : null
     await onModelLoaded({ ...opened, filename: opened.model_filename })
     if (opened.obs_data && !opened.obs_data.error) {
       onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
@@ -1803,8 +1809,21 @@ watch(settingsOpen, (open) => {
   if (!open && solverConfigDirty.value) {
     solverConfigDirty.value = false
     scheduleRun()
+    refreshWarmupWarning()
   }
 })
+
+// The open workflow tab's warm-up warning again, for a Max step changed in Settings.
+async function refreshWarmupWarning() {
+  const modelId = model.modelId.value
+  if (!openTab || !modelId) return
+  try {
+    const text = await getWarmupWarning(modelId)
+    if (model.modelId.value === modelId) warmupWarning.value = text ? { modelId, text } : null
+  } catch {
+    /* keep what is shown */
+  }
+}
 
 // Colour scheme: toggles the `.cellml-dark` class PrimeVue keys off. Persisted.
 const themeOptions = [
@@ -4807,6 +4826,16 @@ watch(() => obs.obsData.value, scheduleRun)
         </Message>
 
         <Message
+          v-if="warmupWarning && warmupWarning.modelId === model.modelId.value"
+          severity="warn"
+          :closable="false"
+          class="warn-banner"
+          data-testid="warmup-warning"
+        >
+          {{ warmupWarning.text }}
+        </Message>
+
+        <Message
           v-if="loadedOutputsWarnings.length"
           severity="warn"
           :closable="false"
@@ -5008,7 +5037,21 @@ watch(() => obs.obsData.value, scheduleRun)
               />
             </div>
           </section>
-          <p v-if="plotGroups.length === 0" class="empty-hint">
+          <div
+            v-if="plotGroups.length === 0 && sim.status.value === 'cancelled' && model.modelId.value"
+            class="saved-view"
+            data-testid="run-cancelled"
+          >
+            <p>The run was cancelled before it gave a result. Simulate to run the model at these values.</p>
+            <Button
+              label="Simulate"
+              icon="pi pi-play"
+              size="small"
+              data-testid="run-cancelled-simulate"
+              @click="runSimulation"
+            />
+          </div>
+          <p v-else-if="plotGroups.length === 0" class="empty-hint">
             Upload a CellML model and run a simulation.
           </p>
           </template>
@@ -5091,6 +5134,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :notice="backendFallbackNotice"
           :info="loadedOutputsSummary"
           :activity="workflowActivityLabel"
+          :has-plots="plotGroups.length > 0"
           @cancel="cancelSimulation"
         />
       </section>

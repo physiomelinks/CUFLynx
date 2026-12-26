@@ -101,7 +101,13 @@ describe('StatusBar slow runs', () => {
     expect(bar.find('[data-testid="status-cancel-note"]').text()).toContain('cannot be stopped')
   })
 
-  it('says a cancelled run was cancelled', () => {
-    expect(mountBar({ status: 'cancelled' }).find('[data-testid="status-cancelled"]').exists()).toBe(true)
+  it('says a cancelled run was cancelled, the plots on screen being from the last finished run', () => {
+    const said = mountBar({ status: 'cancelled' }).find('[data-testid="status-cancelled"]')
+    expect(said.text()).toBe('Cancelled. Plots on screen are from the last run that finished.')
+  })
+
+  it('claims no plots for a run cancelled before any result', () => {
+    const said = mountBar({ status: 'cancelled', hasPlots: false }).find('[data-testid="status-cancelled"]')
+    expect(said.text()).toBe('Cancelled before a result.')
   })
 })
