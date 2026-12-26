@@ -136,11 +136,34 @@ describe('WorkflowSweepForm', () => {
     expect(f.find('[data-testid="workflow-sweep-error"]').text()).toBe(
       'Group A moves m/alpha, m/gamma together, so each needs the same number of values (now 5, 3).')
     expect(save).not.toHaveBeenCalled()
+    // no run count while the group cannot run: the reason instead
+    expect(f.find('[data-testid="workflow-sweep-runs"]').text()).toContain('the same number of values')
     await f.find('[data-testid="workflow-sweep-factors"]').setValue('0.5, 0.75, 1, 1.5, 2')
     expect(f.find('[data-testid="workflow-sweep-runs"]').text()).toBe('5 runs')
     await f.find('[data-testid="workflow-sweep-save"]').trigger('click')
     await flushPromises()
     expect(save).toHaveBeenCalledOnce()
+  })
+
+  it('a group left with one parameter is cleared, so it does not come back with a new row', async () => {
+    const f = form()
+    await flushPromises()
+    await name(f, 0, 'm/alpha')
+    await f.find('[data-testid="workflow-sweep-add"]').trigger('click')
+    await name(f, 1, 'm/beta')
+    for (const g of f.findAll('[data-testid="workflow-sweep-group"]')) await g.setValue('A')
+    await f.findAll('.sw-row')[1].find('button').trigger('click')
+    await f.find('[data-testid="workflow-sweep-add"]').trigger('click')
+    await name(f, 1, 'm/gamma')
+    expect(f.findAll('[data-testid="workflow-sweep-group"]').map((g) => g.element.value)).toEqual(['', ''])
+    expect(f.find('[data-testid="workflow-sweep-runs"]').text()).toBe('15 runs')
+  })
+
+  it('shows the full parameter name on hover', async () => {
+    const f = form()
+    await flushPromises()
+    await name(f, 0, 'Lotka_Volterra_module/alpha')
+    expect(f.find('[data-testid="workflow-sweep-name"]').attributes('title')).toBe('Lotka_Volterra_module/alpha')
   })
 
   describe('editing a simulate or sweep step', () => {

@@ -125,6 +125,26 @@ const groups = computed(() => {
   for (const r of filled.value) if (r.group) (out[r.group] ??= []).push(r)
   return out
 })
+// with fewer than two parameters there is nothing to group: a group left over would come back
+// unseen when a row is added
+watch(() => filled.value.length, (n) => {
+  if (n < 2) for (const r of rows.value) r.group = ''
+})
+/** Why the groups cannot be saved, or ''. */
+const groupProblem = computed(() => {
+  for (const [g, members] of Object.entries(groups.value)) {
+    const names = members.map((r) => r.parameter.trim())
+    if (members.length < 2) {
+      return `Group ${g} has only ${names[0]}: give it a second parameter, or set it on its own.`
+    }
+    const counts = members.map(pointsOf)
+    if (new Set(counts).size > 1) {
+      return `Group ${g} moves ${names.join(', ')} together, so each needs the same `
+        + `number of values (now ${counts.join(', ')}).`
+    }
+  }
+  return ''
+})
 /** The sweep's axes: a group counts once, where its first member is. */
 const axes = computed(() => filled.value.filter((r) => !r.group || !groups.value[r.group]
   || groups.value[r.group][0] === r))
@@ -165,17 +185,7 @@ function parameters() {
       out[name] = { factors }
     }
   }
-  for (const [g, members] of Object.entries(groups.value)) {
-    const names = members.map((r) => r.parameter.trim())
-    if (members.length < 2) {
-      return [null, `Group ${g} has only ${names[0]}: give it a second parameter, or set it on its own.`]
-    }
-    const counts = members.map(pointsOf)
-    if (new Set(counts).size > 1) {
-      return [null, `Group ${g} moves ${names.join(', ')} together, so each needs the same `
-        + `number of values (now ${counts.join(', ')}).`]
-    }
-  }
+  if (groupProblem.value) return [null, groupProblem.value]
   return [out, '']
 }
 
@@ -251,6 +261,7 @@ async function onSave() {
           v-model="r.parameter"
           list="sw-params"
           class="sw-name"
+          :title="r.parameter"
           placeholder="component/parameter"
           data-testid="workflow-sweep-name"
           @change="onName(r)"
@@ -308,7 +319,8 @@ async function onSave() {
           one parameter{{ Object.keys(groups).length ? ' or group' : '' }} at a time</label>
       </div>
       <p class="sw-runs" data-testid="workflow-sweep-runs">
-        {{ runs }} run{{ runs === 1 ? '' : 's' }}
+        <template v-if="groupProblem">{{ groupProblem }}</template>
+        <template v-else>{{ runs }} run{{ runs === 1 ? '' : 's' }}</template>
       </p>
       <p v-if="why" class="sw-error" data-testid="workflow-sweep-error">{{ why }}</p>
     </template>
@@ -355,12 +367,14 @@ input[type='radio'] {
 }
 .sw-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.4rem;
   align-items: center;
   margin-bottom: 0.3rem;
 }
 .sw-name {
-  width: 13rem;
+  flex: 2 1 13rem;
+  min-width: 13rem;
 }
 .sw-num {
   width: 7.5rem;
@@ -373,7 +387,8 @@ input[type='radio'] {
   opacity: 0.75;
 }
 .sw-factors {
-  flex: 1;
+  flex: 1 1 8rem;
+  min-width: 8rem;
 }
 .sw-group {
   width: 8.5rem;
