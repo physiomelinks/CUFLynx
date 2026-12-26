@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -162,6 +163,22 @@ def test_the_log_is_streamed_by_offset(client, tmp_path, requires_ca):
     body = _wait(client, resp.json()["job_id"])
     assert any("[info]" in line for line in body["lines"])
     assert body["next_offset"] == len(body["lines"])
+
+
+def test_a_run_knows_the_models_own_values(client, tmp_path, monkeypatch):
+    """What `auto` writes for a parameter, so it has to reach the extraction."""
+    import main
+    from cellml_meta import CellMLModel
+
+    seen = {}
+    monkeypatch.setattr(main.obs_extract_jobs, "start",
+                        lambda _config, **kw: seen.update(kw) or "job")
+    monkeypatch.setattr(main, "_get_model", lambda _id: SimpleNamespace(
+        meta=CellMLModel(name="m", initial_values={"soma/alpha": 0.02})))
+    resp = client.post("/api/obs_extract/run", json={
+        "config": {}, "output_dir": str(tmp_path), "model_id": "m"})
+    assert resp.status_code == 200, resp.text
+    assert seen["variables"]["initial_values"] == {"soma/alpha": 0.02}
 
 
 def test_a_second_run_while_one_is_going_is_refused(client, tmp_path, monkeypatch):
