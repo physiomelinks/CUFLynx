@@ -1609,6 +1609,22 @@ describe('App.vue saved-run overlays (#126)', () => {
       expect(saveParams.mock.calls.at(-1)[4].experiments[0].outputs['m/y']).toEqual([3, 4])
     })
 
+    // The pooled figures place a null input at the value it had in its own sub-experiment.
+    it('asks a live run for an input that is null in some sub-experiment', async () => {
+      const wrapper = await mountForSave()
+      runProtocol.mockClear()
+      wrapper.vm.obs.setObsData({
+        protocol_info: {
+          pre_times: [0], sim_times: [[1, 1]],
+          params_to_change: { 'global/G': [[12, null]], 'm/k': [[1, 2]] },
+        },
+        data_items: [],
+      })
+      await drainAutoRun()
+      expect(runProtocol.mock.calls.at(-1)[2].outputs).toContain('global/G')
+      expect(runProtocol.mock.calls.at(-1)[2].outputs).not.toContain('m/k')
+    })
+
     // A solver failure while widening the outputs must not cost the save.
     it('falls back to the displayed run when the wider run fails', async () => {
       const wrapper = await mountForSave()
@@ -3953,6 +3969,21 @@ describe('App.vue reopening a working dir', () => {
     expect(wrapper.vm.loadedOutputsSummary).toContain(
       'From study workflow steps: calibration calibration-2, sobol sobol-1, local local-sa-1, '
       + 'uq laplace-1')
+  })
+
+  it('a step with no posterior leaves the posterior and its predictive check as they were', async () => {
+    const band = { available: true, labels: ['a/x'], lo: [-1], median: [0], hi: [1] }
+    const coverage = { coverage: { levels: {} } }
+    const wrapper = await load(FOUND({
+      uq: { params: [{ qname: 'a/alpha', mean: 1 }], method: 'mcmc', coverage,
+        posterior_predictive: band, progress: null },
+    }))
+    loadWorkingDir.mockResolvedValue(FOUND({ uq: undefined }))
+    await wrapper.vm.loadOutputsFromDirectory()
+    await flushPromises()
+    expect(wrapper.vm.uq.params.value).toHaveLength(1)
+    expect(wrapper.vm.uq.coverage.value).toEqual(coverage)
+    expect(wrapper.vm.uq.posteriorPredictive.value).toEqual(band)
   })
 
   it('a directory with no chain leaves the trace plots as they were', async () => {

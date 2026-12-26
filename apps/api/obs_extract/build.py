@@ -193,7 +193,7 @@ def build_obs_data(
             f"selection.")
         log("[warning] " + outcome.warnings[-1])
 
-    _finalise_params_to_change(doc, outcome)
+    _finalise_params_to_change(doc, outcome, variables)
     _validate_with_ca(doc, outcome, log)
     outcome.n_experiments = len(doc["protocol_info"]["sim_times"])
     outcome.n_data_items = len(doc["data_items"])
@@ -221,9 +221,16 @@ def _reader_opts(config: dict, dataset: dict) -> dict:
     return opts
 
 
-def _sweep_indices(dataset: dict, config: dict, recording) -> list[int]:
+def _sweep_indices(dataset: dict, config: dict, recording, outcome: Outcome) -> list[int]:
+    """The sweeps to extract, each once: a repeated one would count twice in the cost."""
     if dataset.get("sweep_indices"):
-        return [i for i in dataset["sweep_indices"] if 0 <= i < recording.sweep_count]
+        chosen = list(dict.fromkeys(dataset["sweep_indices"]))
+        for i in chosen:
+            if not 0 <= i < recording.sweep_count:
+                outcome.skip(dataset.get("case_name"),
+                             f"sweep {i}: the recording has {recording.sweep_count} "
+                             f"sweep(s), counted from 0", sweep=i)
+        return [i for i in chosen if 0 <= i < recording.sweep_count]
     limit = config_mod.sweep_limit_for(config, dataset)
     n = recording.sweep_count if limit is None else min(limit, recording.sweep_count)
     return list(range(n))
@@ -254,7 +261,7 @@ def _extract_dataset(doc, config, dataset, group, features, recording, binding,
     held_out = config_mod.study_role_for(config, dataset) == config_mod.VALIDATION
     used_any = False
     median_noted = False
-    for sweep_index in _sweep_indices(dataset, config, recording):
+    for sweep_index in _sweep_indices(dataset, config, recording, outcome):
         if cancelled():
             return used_any
         try:
@@ -442,10 +449,11 @@ def _append_experiment(doc, config, dataset, group, timeline, binding, stimulus,
     info["experiment_ids"].append(f"{dataset.get('case_name')}_sw{sweep_index}")
 
 
-def _auto(value, default: float = 1.0) -> float:
-    """``"auto"`` and absent both mean "leave the model's own value alone"."""
+def _auto(value) -> float | None:
+    """``"auto"`` and absent both mean "leave the model's own value alone": None,
+    which :func:`_finalise_params_to_change` replaces with that value."""
     if value is None or (isinstance(value, str) and value.strip().lower() == "auto"):
-        return default
+        return None
     try:
         return float(value)
     except (TypeError, ValueError) as exc:
@@ -789,29 +797,54 @@ def _std_for(feature: dict, value: float) -> float | None:
 
 
 # ---------------------------------------------------------------------------
-def _finalise_params_to_change(doc: dict, outcome: Outcome) -> None:
+def _own_value(name: str, variables: dict | None, outcome: Outcome) -> float:
+    """The model's own value of a parameter, under any of its connected names.
+
+    Without one (no model given), 1.0: the neutral value of a scale factor.
+    """
+    variables = variables or {}
+    values = variables.get("initial_values") or {}
+    value = values.get(name, values.get((variables.get("aliases") or {}).get(name)))
+    if value is None:
+        value = 1.0
+        outcome.warnings.append(
+            f"{name}: the model's own value is not known, so 1.0 is used where the "
+            f"recordings do not set it.")
+    return float(value)
+
+
+def _finalise_params_to_change(doc: dict, outcome: Outcome,
+                               variables: dict | None = None) -> None:
     """Turn the per-experiment maps into CA's dense lists.
 
     Every key must carry one row per experiment with one value per
-    sub-experiment. A key only some experiments drive is back-filled with the
-    neutral value, because a ragged ``params_to_change`` is the one way this
-    pipeline can silently corrupt a run -- CA indexes it positionally.
+    sub-experiment. A key only some experiments drive is back-filled (a command
+    with zero, any other parameter with the model's own value), because a ragged
+    ``params_to_change`` is the one way this pipeline can silently corrupt a run
+    -- CA indexes it positionally.
     """
     info = doc["protocol_info"]
     n_exp = len(info["sim_times"])
     dense: dict[str, list] = {}
     for key, by_exp in (info["params_to_change"] or {}).items():
         rows = []
+        given = [by_exp.get(exp) for exp in range(n_exp)]
+        neutral = 0.0
+        if any(row is None or None in row for row in given) and not _is_command_row(by_exp):
+            neutral = _own_value(key, variables, outcome)
+            outcome.warnings.append(
+                f"{key} is fixed at {neutral:g} where the recordings do not set it, "
+                f"so calibrating it has no effect there.")
         for exp in range(n_exp):
             n_sub = len(info["sim_times"][exp])
-            row = by_exp.get(exp)
+            row = given[exp]
             if row is None:
-                row = [0.0 if _is_command_row(by_exp) else 1.0] * n_sub
+                row = [neutral] * n_sub
             elif len(row) != n_sub:
                 raise ObsExtractError(
                     f"params_to_change[{key!r}] experiment {exp} has {len(row)} "
                     f"values for {n_sub} sub-experiments")
-            rows.append(list(row))
+            rows.append([neutral if v is None else v for v in row])
         dense[key] = rows
     info["params_to_change"] = dense
 
@@ -822,12 +855,8 @@ def _finalise_params_to_change(doc: dict, outcome: Outcome) -> None:
 
 
 def _is_command_row(by_exp: dict) -> bool:
-    """A command row back-fills with 0.0; a modulated parameter with 1.0.
-
-    Zero is "no stimulus" for a command; one is "unmodulated" for a scalar. Using
-    the wrong neutral would either inject current into an experiment that had
-    none, or scale a conductance to nothing.
-    """
+    """Whether a key is a command, driven by a trace somewhere: its neutral value
+    is zero, "no stimulus", where any other parameter's is the model's own."""
     for row in by_exp.values():
         if any(isinstance(v, str) for v in row):
             return True

@@ -848,7 +848,9 @@ async function onCellmlDrop(event) {
   // rather than a model description CUFLynx generates a solver from. It travels
   // the same upload route, and the server answers with model_format:
   // "external_python" so the app can lock the backend to it.
-  const bad = files.find((f) => !extOk(f.name, ['.cellml', '.xml', '.mmt', '.py', '.model']))
+  // A model's JSON files come with it: the server says which it needs beside it.
+  const withModel = files.some((f) => extOk(f.name, ['.cellml'])) ? ['.json'] : []
+  const bad = files.find((f) => !extOk(f.name, ['.cellml', '.xml', '.mmt', '.py', '.model', ...withModel]))
   if (bad) {
     error.value = `Expected a .cellml, .mmt, .model, .py or .omex file, got "${bad.name}"`
     return
@@ -1013,7 +1015,7 @@ async function onParamsDrop(event) {
         <input
           ref="cellmlInput"
           type="file"
-          accept=".cellml,.xml,.mmt,.model,.py,.omex,.zip"
+          accept=".cellml,.xml,.mmt,.model,.py,.json,.omex,.zip"
           multiple
           @change="onCellmlDrop"
         />

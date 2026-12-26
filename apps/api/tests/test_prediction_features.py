@@ -213,13 +213,15 @@ def test_local_rows_come_from_libcuflynx_at_this_nominal(supported, monkeypatch)
     import local_sensitivity as ls
 
     monkeypatch.setattr(ls.ca_obs, "param_row_labels", lambda info: ["a", "b"])
-    sa, local, names = _FakeSA(), {"x^{0,0} [max]": {}}, ["x^{0,0} [max]"]
+    monkeypatch.setattr(ls, "_data_row_names", lambda pid: ["x^{0,0} [max]"])
+    sa = _FakeSA()
     rows = ls._prediction_rows(sa, _FakePid(), {KEY: True}, ["m/a", "m/b"],
-                               np.array([3.0, 1.0]), np.zeros(2), np.ones(2) * 10, local, names)
-    assert rows == ["v_max"] and names == ["x^{0,0} [max]", "v_max"]
+                               np.array([3.0, 1.0]), np.zeros(2), np.ones(2) * 10)
+    assert list(rows) == ["v_max"]
+    assert sa.calls[0][2] == ["x^{0,0} [max]"], "told the data rows' names, to avoid a clash"
     assert sa.calls[0][1] == [3.0, 1.0], "linearised about CUFLynx's nominal"
-    assert local["v_max"]["m/a"] == pytest.approx(2.0 * 3.0 / 4.0)  # d ln Y / d ln P, signed
-    assert local["v_max"]["m/b"] is None
+    assert rows["v_max"]["m/a"] == pytest.approx(2.0 * 3.0 / 4.0)  # d ln Y / d ln P, signed
+    assert rows["v_max"]["m/b"] is None
 
 
 def test_no_local_rows_without_the_option(supported):
@@ -229,7 +231,7 @@ def test_no_local_rows_without_the_option(supported):
 
     sa = _FakeSA()
     assert ls._prediction_rows(sa, _FakePid(), {}, ["m/a"], np.ones(1), np.zeros(1),
-                               np.ones(1), {}, []) == []
+                               np.ones(1)) == {}
     assert sa.calls == []
 
 

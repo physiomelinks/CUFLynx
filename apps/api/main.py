@@ -64,6 +64,7 @@ from cellml_meta import CellMLModel, CellMLParseError, parse_cellml
 from py_model_meta import PyModelParseError, looks_like_py_filename, parse_py_model
 import solver_plots
 import mmt_protocol
+import model_derivations
 import myokit_import
 import easyml_import
 import omex_import
@@ -177,6 +178,12 @@ app.add_middleware(WorkingDirAliases)
 @app.exception_handler(working_dir.WorkingDirUnavailable)
 async def _working_dir_unavailable(_request: Request, exc: Exception) -> JSONResponse:
     """A CA too old to store a working dir's inputs: say which CA is needed, from any route."""
+    return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+
+@app.exception_handler(model_derivations.ModelDerivationsError)
+async def _model_derivations_missing(_request: Request, exc: Exception) -> JSONResponse:
+    """A model that would run without its Python derivations: refused, from any route."""
     return JSONResponse(status_code=422, content={"detail": str(exc)})
 
 app.add_middleware(
@@ -344,6 +351,29 @@ class _ModelRecord:
 _models: dict[str, _ModelRecord] = {}
 
 
+def _uploaded_model_dir(model_id: str) -> Path:
+    """The folder of an uploaded model that came with other files it runs from."""
+    return UPLOAD_DIR / model_id / "model"
+
+
+def _save_uploaded_model(model_id: str, raw: bytes, filename: str,
+                         archive: dict[str, bytes] | None = None,
+                         member: str | None = None) -> tuple[Path, str]:
+    """Keep an uploaded CellML model, called ``filename`` by the user; its path and the study's
+    prefix. One with Python derivations goes in a folder of its own, with the files of
+    ``archive`` (beside ``member``) they run from."""
+    name = f"{_display_stem(Path(filename).stem, 'model')}.cellml"
+    files = model_derivations.members_from_archive(archive or {}, member or filename, raw, name)
+    path = UPLOAD_DIR / f"{model_id}.cellml"
+    if files:
+        path = _uploaded_model_dir(model_id) / name
+        for relative, blob in files.items():
+            (path.parent / relative).parent.mkdir(parents=True, exist_ok=True)
+            (path.parent / relative).write_bytes(blob)
+    path.write_bytes(raw)
+    return path, _remember_prefix(model_id, filename)
+
+
 def _get_model(model_id: str) -> _ModelRecord:
     record = _models.get(model_id)
     if record is None:
@@ -361,6 +391,8 @@ def _get_model(model_id: str) -> _ModelRecord:
             (".py", parse_py_model, PyModelParseError),
         ):
             path = UPLOAD_DIR / f"{model_id}{suffix}"
+            if not path.is_file() and suffix == ".cellml":
+                path = next(_uploaded_model_dir(model_id).glob("*.cellml"), path)
             if not path.is_file():
                 continue
             try:
@@ -557,7 +589,7 @@ def _run_model_file(record: "_ModelRecord") -> str:
         raise HTTPException(status_code=422, detail=(
             f"the model has no constant for {', '.join(report['unresolved'])}, so the "
             f"modifier's baselines of its calibration cannot be set for this run"))
-    return _keep_run_input(record, text.encode("utf-8"), "baselines.cellml")
+    return _keep_run_input(record, text.encode("utf-8"), "baselines.cellml", model=source)
 
 
 def _opened_model_point(record: "_ModelRecord") -> dict[str, float] | None:
@@ -569,14 +601,20 @@ def _opened_model_point(record: "_ModelRecord") -> dict[str, float] | None:
     return {e.qname: e.initial_value for e in entries if e.initial_value is not None}
 
 
-def _keep_run_input(record: "_ModelRecord", data: bytes, suffix: str) -> str:
-    """Keep a model input made for a run beside the study's model; its path."""
+def _keep_run_input(record: "_ModelRecord", data: bytes, suffix: str,
+                    model: Path | None = None) -> str:
+    """Keep a model input made for a run beside the study's model; its path. ``model`` is the
+    model ``data`` is a copy of, whose Python derivation files go with it."""
     name = f"{_record_prefix(record)}_{suffix}"
+    if record.working_dir and model:
+        return str(model_derivations.store(record.working_dir, model, name, data))
     if record.working_dir:
         return str(working_dir.store(record.working_dir, "model", data, name))
     kept = UPLOAD_DIR / "run_inputs" / record.model_id / name
     kept.parent.mkdir(parents=True, exist_ok=True)
     kept.write_bytes(data)
+    if model:
+        model_derivations.copy(model, kept)
     return str(kept)
 
 
@@ -618,8 +656,8 @@ def _bind_working_dir(record: "_ModelRecord", directory: str | None) -> None:
     prefix = _record_prefix(record)
     try:
         if record.path.suffix == ".cellml":
-            record.working_model = working_dir.store(
-                directory, "model", record.path, f"{prefix}.cellml")
+            record.working_model = model_derivations.store(
+                directory, record.path, f"{prefix}.cellml")
         elif record.path.suffix == ".py":
             # An external_python model is the study's user_model.py (inputs/funcs/),
             # which is what runs once it exists.
@@ -1345,6 +1383,8 @@ def export_pipeline_route(req: ExportPipelineRequest) -> dict:
             if model_source.name != wanted:
                 model_path = Path(staging) / wanted
                 shutil.copyfile(model_source, model_path)
+                if not external_model:
+                    model_derivations.copy(model_source, model_path)
             inp = export_pipeline.build_user_inputs(
                 file_prefix=file_prefix,
                 model_type=engine.model_type,
@@ -1367,6 +1407,11 @@ def export_pipeline_route(req: ExportPipelineRequest) -> dict:
                 **_export_emulator(req),
             )
             files = export_pipeline.write_bundle(inp, str(export_dir))
+            if not external_model:
+                # CA's bundle copies the model file alone.
+                bundled = next(name for name in files if name.endswith(model_path.name))
+                files += [path.relative_to(export_dir).as_posix() for path in
+                          model_derivations.copy(model_path, export_dir / bundled)]
     except export_pipeline.ExportPipelineError as exc:
         # A malformed setting is the client's to fix: report it rather than a bare
         # 500 with no detail (issue #133).
@@ -1827,15 +1872,14 @@ async def upload_model(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     model_id = uuid.uuid4().hex
-    path = UPLOAD_DIR / f"{model_id}.cellml"
-    path.write_bytes(raw)
+    path, prefix = _save_uploaded_model(model_id, raw, converted_from or only_name)
     if source_bytes is not None and source_suffix is not None:
         _save_model_source(model_id, source_suffix, source_bytes)
     # The file the user dropped names the study, whatever the CellML calls itself
     # inside. A .mmt converted at the door keeps its own stem for the same reason:
     # the study is the thing the user has a name for.
     _models[model_id] = _ModelRecord(
-        model_id, path, meta, _remember_prefix(model_id, converted_from or only_name))
+        model_id, path, meta, prefix)
     _bind_working_dir(_models[model_id], _working_dir_arg(output_dir or ""))
 
     return {
@@ -2161,12 +2205,11 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     model_id = uuid.uuid4().hex
-    path = UPLOAD_DIR / f"{model_id}.cellml"
-    path.write_bytes(raw)
+    path, prefix = _save_uploaded_model(
+        model_id, raw, converted_from or parts["master"], parts["members"], parts["master"])
     if source_bytes is not None and source_suffix is not None:
         _save_model_source(model_id, source_suffix, source_bytes)
-    _models[model_id] = _ModelRecord(
-        model_id, path, meta, _remember_prefix(model_id, converted_from or parts["master"]))
+    _models[model_id] = _ModelRecord(model_id, path, meta, prefix)
     # The archive itself, whole. Everything CUFLynx does not understand -- the
     # manifest, SED-ML, `simulation.json`, PhLynx's `flow.json` -- has to come
     # back untouched when the study is sent on (#287), and it cannot come back
@@ -2508,6 +2551,7 @@ def phlynx_send(req: PhlynxSendRequest):
             cellml_text=record.path.read_bytes().decode("utf-8"),
             values=values,
             source_archive=archive,
+            model_path=record.path,
             obs_bytes=record.obs_path.read_bytes() if record.obs_path else None,
             obs_name=f"{stem}_obs_data.json",
             params_bytes=record.params_path.read_bytes() if record.params_path else None,
@@ -2649,15 +2693,16 @@ def workflow_export(output_dir: str = "") -> Response:
                 "the target is an external Python model, and an exported archive carries a "
                 "CellML model: share the workflow's folder (the workflow file, the model's "
                 ".py and the files its steps name) instead"))
-        cellml = Path(target.get("flat_model_path") or target["model_path"]).read_text(
-            encoding="utf-8")
+        model_path = Path(target.get("flat_model_path") or target["model_path"])
+        cellml = model_path.read_text(encoding="utf-8")
         name = _workflow_http(workflow.describe).get("workflow", {}).get("workflow_name") \
             or "workflow"
         funcs, study = _study_for_archive(name, output_dir)
         workflow_files = _packed_workflow()
         study["workflow_origin"] = _workflow_origin(workflow_files)
         blob, _report = omex_export.build_archive(
-            cellml_text=cellml, values={}, model_name=f"{name}.cellml", study=study,
+            cellml_text=cellml, values={}, model_name=f"{name}.cellml",
+            model_path=model_path, study=study,
             funcs=funcs, workflow_files=workflow_files)
     except omex_export.OmexExportError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -3698,7 +3743,8 @@ def obs_extract_run(req: ObsExtractRunRequest) -> dict:
         meta = _get_model(req.model_id).meta
         variables = {"params": meta.params, "odes": meta.odes,
                      "algebraic": meta.algebraic, "all_names": meta.all_names,
-                     "aliases": meta.aliases, "units": meta.units}
+                     "aliases": meta.aliases, "units": meta.units,
+                     "initial_values": meta.initial_values}
     output_dir = _obs_extract_dir(req.output_dir)
     try:
         job_id = obs_extract_jobs.start(
@@ -4579,6 +4625,8 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
     model_path = study.get("model")
     if model_path:
         take(model_path, os.path.basename(model_path))
+        if os.path.isfile(model_path):
+            members.update(model_derivations.members(model_path, os.path.basename(model_path)))
     take(study.get("obs_data"), "study_obs_data.json")
     take(study.get("params_for_id"), "study_params_for_id.json")
 
@@ -7155,7 +7203,9 @@ def _load_cellml_view(view: dict, prefix: str) -> dict:
     """A CellML view, packed with its inputs and loaded as an archive."""
     members: dict[str, bytes] = {}
     # The flat model: the generated one imports its _modules / _units files.
-    members[f"{prefix}.cellml"] = Path(view.get("flat_model_path") or view["model_path"]).read_bytes()
+    model_path = Path(view.get("flat_model_path") or view["model_path"])
+    members[f"{prefix}.cellml"] = model_path.read_bytes()
+    members.update(model_derivations.members(model_path, f"{prefix}.cellml"))
     for part in _view_inputs(view, prefix):
         if part:
             members[part[0]] = part[1]
