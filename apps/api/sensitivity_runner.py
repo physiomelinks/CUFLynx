@@ -413,7 +413,7 @@ def _run(config: dict) -> dict:
             current_params=config.get("current_params"),
         )
         # Results in libcuflynx's own local-sensitivity files and meanings (signed and
-        # unsigned relative), so the working dir holds one format whichever arm produced
+        # relative |p| dY/dp / |Y|), so the working dir holds one format whichever arm produced
         # them and the manager reads libcuflynx's file rather than a CUFLynx summary (#210).
         local = payload["indices"]["local"]
         ca_run_history.write_local_sensitivity(sa_dir, "signed", local, payload["output_names"])

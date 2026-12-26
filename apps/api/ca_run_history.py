@@ -522,7 +522,7 @@ LOCAL_SA_FILES = {
 
 
 def local_relative_from_signed(local: dict, param_names, nominal, features: dict) -> dict:
-    """libcuflynx's unsigned relative sensitivity |p| dY/dp / |Y| from CUFLynx's signed
+    """libcuflynx's relative sensitivity |p| dY/dp / |Y| (the sign of dY/dp) from CUFLynx's signed
     ``{output: {param: value}}``: each value times sign(p) sign(Y), with ``nominal`` in
     ``param_names`` order and ``features`` each output's nominal Y. Zero where p = 0, as
     libcuflynx writes it; a missing value (undefined at Y = 0, or a failed step) stays
@@ -614,7 +614,7 @@ def local_sensitivity(output_dir: str) -> dict | None:
 def step_local_sensitivity(result: dict | None) -> dict | None:
     """A workflow local-SA step's sensitivities, from its ``step_result.json``: the signed
     file it names (``local_sensitivity_signed``), else, from a libcuflynx that predates it,
-    the unsigned ``local_sensitivity_relative.csv`` in its ``sensitivity_dir``."""
+    ``local_sensitivity_relative.csv`` (|p| dY/dp / |Y|) in its ``sensitivity_dir``."""
     result = result or {}
     signed = result.get("local_sensitivity_signed")
     found = signed and _local_matrix(signed)
