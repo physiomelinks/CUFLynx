@@ -304,3 +304,27 @@ def test_running_from_source_needs_no_reset(monkeypatch):
     monkeypatch.setattr(runtime_paths, "is_frozen", lambda: False)
     env = runtime_paths.runner_launch_env(None)
     assert runtime_paths._PYI_RESET_VAR not in env
+
+
+# --- UCX on a network card reporting speed 0 (#714) ------------------------------------
+
+@pytest.mark.parametrize("python", [None, "/opt/ca-venv/bin/python"])
+def test_linux_runners_keep_ucx_to_shared_memory(monkeypatch, python):
+    """UCX's tcp transport aborts MPI_Init on a card reporting link speed 0; every run
+    the app starts is on one machine, so shared memory is all MPI needs."""
+    monkeypatch.setattr(runtime_paths.sys, "platform", "linux")
+    monkeypatch.delenv("UCX_TLS", raising=False)
+    assert runtime_paths.runner_launch_env(python)["UCX_TLS"] == "self,sm"
+
+
+def test_a_users_own_ucx_tls_is_kept(monkeypatch):
+    monkeypatch.setattr(runtime_paths.sys, "platform", "linux")
+    monkeypatch.setenv("UCX_TLS", "rc,sm,self")
+    assert runtime_paths.runner_launch_env(None)["UCX_TLS"] == "rc,sm,self"
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_ucx_tls_is_set_only_on_linux(monkeypatch, platform):
+    monkeypatch.setattr(runtime_paths.sys, "platform", platform)
+    monkeypatch.delenv("UCX_TLS", raising=False)
+    assert "UCX_TLS" not in runtime_paths.runner_launch_env(None)
