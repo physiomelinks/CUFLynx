@@ -1394,14 +1394,16 @@ async function onSelectWorkflowTab(tabId, options = {}) {
 
 // A workflow run has finished steps since the open tab was opened, so the values fixed in it
 // and what it says is not yet calibrated may be out of date. On the chart the tab is opened
-// again, as a click on its box would; inside a step that waits for the return to the chart. A
+// again, as a click on its box would; inside a step that waits for the return to the chart,
+// unless the open step is one the run finished, so its Analysis shows the new result (#789). A
 // study the user has changed since (a slider, its obs_data) is left until they click a box.
 const tabBehind = ref(false)
 watch(() => wf.jobState.value, (state, before) => {
   if (before === 'running' && state !== 'running'
     && Object.values(wf.jobStates.value).includes('done')) tabBehind.value = true
 })
-watch(() => tabBehind.value && workflowLevel.value === 'chart', (reopen) => {
+watch(() => tabBehind.value && (workflowLevel.value === 'chart'
+  || (!!openTab && wf.jobStates.value[openTab.tabId] === 'done')), (reopen) => {
   if (!reopen || !openTab || openTab.options.inputs === false) return
   if (wf.selected.value !== openTab.tabId) return
   if (openTab.params !== studyParams() || openTab.obs !== obs.obsData.value) return

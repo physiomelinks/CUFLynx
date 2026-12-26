@@ -4868,6 +4868,29 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
       await flushPromises()
       expect(openWorkflowView).toHaveBeenCalledTimes(1)
     })
+
+    // #789: Run only from a step's own tab shows its new result there
+    it('inside the step the run finished, opens it again at once', async () => {
+      const { getWorkflowStatus } = await import('./lib/api')
+      const wrapper = await atChart()
+      const outputs = (label) => ({ ...study('calib-1'), workflow_view: { view: 'calib-1',
+        step_outputs: { found: [], missing: [], sensitivity: { local: {
+          indices: [[label]], param_names: ['m/a'], output_names: ['y'] } } } } })
+      openWorkflowView.mockResolvedValueOnce(outputs('before'))
+      await wrapper.vm.onSelectWorkflowTab('calib-1')
+      await flushPromises()
+      wrapper.vm.workflowLevel = 'step'
+      openWorkflowView.mockClear()
+      openWorkflowView.mockResolvedValue(outputs('after'))
+      getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+        step_states: { 'calib-1': 'done' } })
+      await wrapper.vm.wf.run({ only: 'calib-1' })
+      await flushPromises()
+      expect(openWorkflowView).toHaveBeenCalledTimes(1)
+      expect(openWorkflowView).toHaveBeenCalledWith('calib-1', expect.anything(), {})
+      expect(wrapper.vm.sa.results.value.map((r) => r.indices)).toEqual([[['after']]])
+      expect(wrapper.vm.workflowLevel).toBe('step')
+    })
   })
 
   // T-1052: the left column is Parameters and the Step tab
