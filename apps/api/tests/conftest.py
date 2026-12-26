@@ -706,8 +706,8 @@ def mark_simulator_tests(items) -> None:
             item.add_marker(pytest.mark.integration)
 
 
-# tryfirst: the marks must be on before pytest's own hook applies `-m`.
-@pytest.hookimpl(tryfirst=True)
+# A conftest hook runs before pytest's own, which applies `-m`, so the marks are on in time
+# (test_simulator_marks checks it).
 def pytest_collection_modifyitems(config, items):
     mark_simulator_tests(items)
     select_ci_shard(config, items)
