@@ -144,11 +144,13 @@ def test_an_archive_keeps_the_files_beside_its_model(client, derivations):
     assert not (main.UPLOAD_DIR.parent / "evil.py").exists()
 
 
+@pytest.mark.integration
 def test_the_derivations_files_are_not_reported_as_unread_observations(client, derivations):
     files = {**_files(), "toy_derivations.json": b'{"derivations": []}'}
     assert _upload(client, files).json()["warnings"] == []
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("drop, named", [
     (["toy_python_derivations.json", "derivations/tau_of_k/f.py"], "toy_python_derivations.json"),
     (["derivations/tau_of_k/f.py"], "derivations/tau_of_k/f.py")])
