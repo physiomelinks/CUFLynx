@@ -5142,8 +5142,9 @@ describe('App.vue runs of the step open for editing', () => {
     },
   }
 
-  const openStep = async () => {
-    const wrapper = shallowMount(App, { global: { stubs: { CalibrationPanel: CalibrationPanelStub } } })
+  const openStep = async (stubs = {}) => {
+    const wrapper = shallowMount(App,
+      { global: { stubs: { CalibrationPanel: CalibrationPanelStub, ...stubs } } })
     await flushPromises()
     wrapper.vm.model.modelId.value = 'abc'
     wrapper.vm.workingDir = '/w'
@@ -5227,5 +5228,25 @@ describe('App.vue runs of the step open for editing', () => {
     expect(wrapper.vm.wf.jobState.value).toBe('error')
     expect(wrapper.vm.wf.jobError.value).toBe('Not run: the settings changed in the calibration '
       + 'tab were not written to calibration-1: bad option')
+  })
+
+  it("shows a refused Run only in the step view, where it was pressed (#734)", async () => {
+    // Message rendered for real: a stub drops the slot that holds the message
+    const { wrapper, api } = await openStep({ Message: false })
+    wrapper.vm.workflowLevel = 'step'
+    await flushPromises()
+    const shown = () => wrapper.find('[data-testid="step-view-job-error"]')
+    expect(shown().exists()).toBe(false)
+    api.startCalibration.mockRejectedValueOnce(new Error('cannot be set up as a workflow step'))
+    wrapper.vm.onRunCalibration({ param_id_method: 'gradient_descent', num_cores: null },
+      { only: 'calibration-1', writeCalibrated: false })
+    await flushPromises()
+    expect(api.runWorkflow).not.toHaveBeenCalled()
+    expect(shown().text()).toBe('Not run: the settings changed in the calibration tab were not '
+      + 'written to calibration-1: cannot be set up as a workflow step')
+    // the chart has its own (the Workflow view's)
+    wrapper.vm.workflowLevel = 'chart'
+    await flushPromises()
+    expect(shown().exists()).toBe(false)
   })
 })
