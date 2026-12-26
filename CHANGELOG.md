@@ -12,6 +12,7 @@
 - The posterior predictive is drawn as violin plots with box plots, one per condition, each beside the measurement drawn as the Gaussian its mean and SD imply, with a selector for the output. (#339)
 - Opening a finished uq step of a workflow shows its posterior and predictive check. Its tab said the run was not scored against its data, or showed no result.
 - Opening another step of a workflow keeps the predictive check beside the posterior it belongs to; only the posterior stayed.
+- Run only a step (from its tab or the Workflow view) writes into the workflow file only the settings changed in the tab, and the solver settings chosen in Settings. It wrote every setting the tab showed, so the tab's defaults (such as cost convergence 1e-4) replaced the workflow's own (1e-12), and it rewrote the file's indent and the other steps' paths. The tab now shows the settings the step inherits from its workflow.
 
 ## 0.8.0 (2026-12-26)
 
