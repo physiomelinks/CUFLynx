@@ -225,10 +225,19 @@ export function effectiveSettings(step, described) {
   return out
 }
 
-/** The keys of panel settings `now` whose value differs from `before`'s (either missing counts). */
+/**
+ * The keys of panel settings `now` whose value differs from `before`'s (either missing counts).
+ * A block of options on both sides (`ia_options`) gives `block.key` for each key that differs.
+ */
 export function changedKeys(before, now) {
-  const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(now ?? {})])
-  return [...keys].filter((k) => JSON.stringify(before?.[k]) !== JSON.stringify(now?.[k])).sort()
+  const isDict = (v) => v && typeof v === 'object' && !Array.isArray(v)
+  const differ = (a, b) => {
+    const keys = new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])
+    return [...keys].filter((k) => JSON.stringify(a?.[k]) !== JSON.stringify(b?.[k]))
+  }
+  return differ(before, now).flatMap((k) => (isDict(before?.[k]) && isDict(now?.[k])
+    ? differ(before[k], now[k]).map((sub) => `${k}.${sub}`)
+    : [k])).sort()
 }
 
 /**

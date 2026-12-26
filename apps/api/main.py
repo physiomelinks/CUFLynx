@@ -77,7 +77,7 @@ from aadc_check import aadc_status
 import editor_launch
 from version import __version__
 from compiler_check import compiler_status
-from engine import LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
+from engine import DEFAULT_SOLVER, LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
 from examples import EXAMPLE_MODELS, media_type as example_media_type
 from local_sensitivity import local_gradient_sources
 import ca_imports
@@ -5093,8 +5093,15 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
         if isinstance(wanted.get("edited"), list):
             # the panel says what the user changed: the step's file changes only by that
             plan.edited = set(wanted["edited"])
-            # the app's Settings write only the solver tuning the user set there, not CA's defaults
+            # the app's Settings write only the solver tuning the user set there, not CA's
+            # defaults, and only to a step on their solver
             plan.app_solver = _chosen_solver_info() if wanted.get("app_solver") else {}
+            solver = plan.runs_with().get("solver") or DEFAULT_SOLVER
+            if plan.app_solver and solver != engine.solver:
+                plan.app_solver = {}
+                notes.append(_study_note(
+                    f"step {edit} runs with solver {solver}, so the solver settings chosen in "
+                    f"Settings (for {engine.solver}) are not written to it."))
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:

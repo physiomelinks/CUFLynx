@@ -7,6 +7,7 @@ the run would take from the previous best fit is the arrow drawn to the box inst
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -394,7 +395,8 @@ def test_kept_settings():
         "UQ_options": {"method": "laplace"}}
 
 
-def _run_only(client, model_id, work, path, edited, app_solver=False, **settings):
+def _run_only(client, model_id, work, path, edited, app_solver=False, configure_only=True,
+              **settings):
     """The Calibration panel's Run only <step>, saying which of its settings the user changed."""
     return client.post("/api/calibration/run", json={
         "model_id": model_id, "current_params": SLIDERS,
@@ -402,7 +404,8 @@ def _run_only(client, model_id, work, path, edited, app_solver=False, **settings
                      "num_calls_to_function": 70, "cost_convergence": 1e-4, "dt": 0.01,
                      **settings,
                      "workflow_target": {"mode": "edit", "step": "calibration-1",
-                                         "workflow": str(path), "configure_only": True,
+                                         "workflow": str(path),
+                                         "configure_only": configure_only,
                                          "edited": edited, "app_solver": app_solver}}})
 
 
@@ -484,6 +487,101 @@ def test_a_run_only_writes_only_what_the_user_changed(client, fake_runs, tmp_pat
     assert "cost_convergence" not in _steps(work)["calibration-1"]["settings"]["optimiser_options"]
 
 
+def test_the_apps_solver_settings_skip_a_step_on_another_solver(client, fake_runs, tmp_path):
+    """Settings' solver options belong to their solver: a step on another one keeps its
+    solver_info (which that solver might refuse), and the run's log says so (T-2224)."""
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    raw = json.loads(path.read_text())
+    step = next(s for s in raw["steps"] if s["id"] == "calibration-1")
+    step["settings"]["solver"] = "casadi_integrator"
+    path.write_text(json.dumps(raw, indent=2) + "\n")
+    before, runs = path.read_bytes(), len(fake_runs())
+    main.engine.solver_info = {**main.engine.solver_info, "rtol": 1e-3}
+    r = _run_only(client, model_id, work, path, [], app_solver=True, configure_only=False)
+    assert r.status_code == 200, r.text
+    assert path.read_bytes() == before
+    deadline = time.time() + 60
+    while len(fake_runs()) == runs and time.time() < deadline:
+        time.sleep(0.05)
+    log = " ".join(fake_runs()[-1]["log_preamble"])
+    assert "runs with solver casadi_integrator" in log
+    assert f"(for {main.engine.solver})" in log
+
+
+def _uq_step(client, tmp_path):
+    """A workflow with a calibration and an MCMC step at its best fit, whose cost type is the
+    workflow's (``gaussian_MLE_robust``), as is that of every item of its obs_data."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    _new_workflow(client, model_id, work)
+    assert _configure(client, "calibration", model_id, work, _box(_draft(client)),
+                      **CALIBRATION).status_code == 200
+    box = _draft(client)
+    _link(client, "calibration-1", box, "result_from")
+    assert _configure(client, "uq", model_id, work, _box(box), method="mcmc",
+                      num_steps=10).status_code == 200
+    path = work / "workflow" / "study" / "calibration_workflow.json"
+    raw = json.loads(path.read_text())
+    raw.setdefault("settings", {})["UQ_options"] = {"method": "mcmc",
+                                                     "cost_type": "gaussian_MLE_robust"}
+    uq = next(s for s in raw["steps"] if s.get("kind") == "uq")
+    uq["settings"]["UQ_options"].pop("cost_type", None)
+    path.write_text(json.dumps(raw, indent=2) + "\n")
+    obs_path = path.parent / uq["obs_data"]
+    obs = json.loads(obs_path.read_text())
+    for item in obs["data_items"]:
+        item["cost_type"] = "gaussian_MLE_robust"
+    obs_path.write_text(json.dumps(obs))
+    return model_id, work, path, uq
+
+
+def _run_only_uq(client, model_id, work, path, uq, edited, **settings):
+    return _configure(client, "uq", model_id, work,
+                      {"mode": "edit", "step": uq["id"], "workflow": str(path),
+                       "edited": edited}, method="mcmc", num_steps=10, **settings)
+
+
+def test_an_unchanged_run_only_of_a_uq_step_keeps_its_workflows_cost(client, fake_runs, tmp_path):
+    """The UQ panel does not show the cost type: the step's, inherited from the workflow,
+    stays, and so does its obs_data, which already names it (T-2224)."""
+    model_id, work, path, uq = _uq_step(client, tmp_path)
+    before = path.read_bytes()
+    r = _run_only_uq(client, model_id, work, path, uq, [])
+    assert r.status_code == 200, r.text
+    assert path.read_bytes() == before
+
+
+def test_an_unchanged_run_only_keeps_a_uq_obs_data_without_cost_types(client, fake_runs, tmp_path):
+    """Items without a cost type get the step's from libcuflynx: the obs_data stays."""
+    model_id, work, path, uq = _uq_step(client, tmp_path)
+    obs_path = path.parent / uq["obs_data"]
+    obs = json.loads(obs_path.read_text())
+    for item in obs["data_items"]:
+        item.pop("cost_type")
+    obs_path.write_text(json.dumps(obs))
+    before = path.read_bytes()
+    r = _run_only_uq(client, model_id, work, path, uq, [])
+    assert r.status_code == 200, r.text
+    assert path.read_bytes() == before
+
+
+def test_kept_obs_data():
+    new = {"data_items": [{"variable": "x", "cost_type": "gaussian_MLE"},
+                          {"variable": "y", "cost_type": "gaussian_MLE"}]}
+    old = {"data_items": [{"variable": "x"}, {"variable": "y", "cost_type": "gaussian_MLE"}]}
+    assert study_workflow.kept_obs_data(old, new, {})
+    # the items take the first cost type the step's options name
+    assert not study_workflow.kept_obs_data(old, new, {"UQ_options": {"cost_type": "MSE"}})
+    robust = {"UQ_options": {"cost_type": "gaussian_MLE_robust"}}
+    assert not study_workflow.kept_obs_data(old, new, robust)
+    assert study_workflow.kept_obs_data(old, new, {"DEBUG": True, **robust,
+                                                   "debug_UQ_options": {"cost_type": "gaussian_MLE"}})
+    # an item of another cost type, or another item, is another obs_data
+    assert not study_workflow.kept_obs_data({"data_items": [{"variable": "x", "cost_type": "MSE"},
+                                                            {"variable": "y"}]}, new, {})
+    assert not study_workflow.kept_obs_data({"data_items": [{"variable": "x"}]}, new, {})
+
+
 def test_the_apps_chosen_solver_settings_are_those_off_cas_defaults():
     from engine import default_solver_info
     defaults = default_solver_info(main.engine.solver)
@@ -524,9 +622,44 @@ INHERITED = {"optimiser_options": {"cost_convergence": 1e-12, "num_calls_to_func
      {"DEBUG": True, "optimiser_options": {"seed": 2}, "debug_optimiser_options": {"seed": 2}},
      ["seed"], {"DEBUG": True, "optimiser_options": {"seed": 2},
                 "debug_optimiser_options": {"seed": 2}}),
+    # a block's option named with its block is changed there only
+    ({"ia_options": {"method": "Laplace", "own": 1}},
+     {"ia_options": {"method": "Laplace", "sub_method": "b", "gradient_source": "fd"},
+      "optimiser_options": {"sub_method": "c"}},
+     ["ia_options.sub_method"], {"ia_options": {"method": "Laplace", "own": 1, "sub_method": "b"}}),
 ])
 def test_own_settings(own, new, edited, expected):
     assert study_workflow.own_settings(INHERITED, own, new, edited) == expected
+
+
+DEBUG_INHERITED = {**INHERITED, "DEBUG": True,
+                   "debug_optimiser_options": {"num_calls_to_function": 24}}
+DEBUG_RUN = {"DEBUG": True, "optimiser_options": {"num_calls_to_function": 60},
+             "debug_optimiser_options": {"num_calls_to_function": 60}}
+
+
+@pytest.mark.parametrize("inherited, own, new, edited, expected", [
+    # DEBUG and its options in the workflow: the edited budget goes where DEBUG reads it
+    (DEBUG_INHERITED, {}, DEBUG_RUN, ["num_calls_to_function"],
+     {"optimiser_options": {"num_calls_to_function": 60},
+      "debug_optimiser_options": {"num_calls_to_function": 60}}),
+    # nothing edited: the step's own debug options stay, DEBUG its own or the workflow's
+    (INHERITED, {"DEBUG": True, "debug_optimiser_options": {"num_calls_to_function": 5}},
+     {**DEBUG_RUN, "optimiser_options": {"num_calls_to_function": 70},
+      "debug_optimiser_options": {"num_calls_to_function": 70}}, [],
+     {"DEBUG": True, "debug_optimiser_options": {"num_calls_to_function": 5}}),
+    (DEBUG_INHERITED, {"debug_optimiser_options": {"num_calls_to_function": 5}}, DEBUG_RUN, [],
+     {"debug_optimiser_options": {"num_calls_to_function": 5}}),
+    # a run that writes no debug_ copy (a UQ step's): its block's edits go there too
+    ({**INHERITED, "DEBUG": True, "debug_UQ_options": {"method": "mcmc", "num_steps": 10}}, {},
+     {"DEBUG": True, "UQ_options": {"method": "mcmc", "num_steps": 25}}, ["num_steps"],
+     {"UQ_options": {"num_steps": 25}, "debug_UQ_options": {"num_steps": 25}}),
+    # no debug options to put the budget in: the block's own is what DEBUG runs
+    ({**INHERITED, "DEBUG": True}, {}, DEBUG_RUN, ["num_calls_to_function"],
+     {"optimiser_options": {"num_calls_to_function": 60}}),
+])
+def test_own_settings_under_debug(inherited, own, new, edited, expected):
+    assert study_workflow.own_settings(inherited, own, new, edited) == expected
 
 
 def test_own_settings_write_the_apps_solver_settings_only_where_they_differ():

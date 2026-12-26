@@ -206,9 +206,18 @@ describe('the settings a step runs with (T-2224)', () => {
   })
 
   it('changedKeys names only the settings whose value changed', () => {
-    expect(changedKeys({ a: 1, b: { c: 2 }, d: 3 }, { a: 1, b: { c: 4 }, e: 5 }))
-      .toEqual(['b', 'd', 'e'])
+    expect(changedKeys({ a: 1, b: { c: 2, f: 6 }, d: 3 }, { a: 1, b: { c: 4, f: 6 }, e: 5 }))
+      .toEqual(['b.c', 'd', 'e'])
     expect(changedKeys({ a: 1 }, { a: 1 })).toEqual([])
+  })
+
+  it('changedKeys names the changed options of a block, not the block (T-2224)', () => {
+    const before = { ia_options: { method: 'Laplace', sub_method: 'a', gradient_source: 'fd' } }
+    const now = { ia_options: { method: 'Laplace', sub_method: 'b', gradient_source: 'fd' } }
+    expect(changedKeys(before, now)).toEqual(['ia_options.sub_method'])
+    // a block that appears, goes or stops being one is named whole
+    expect(changedKeys({}, now)).toEqual(['ia_options'])
+    expect(changedKeys({ ia_options: null }, now)).toEqual(['ia_options'])
   })
 })
 
