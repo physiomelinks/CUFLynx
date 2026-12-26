@@ -31,6 +31,7 @@ const props = defineProps({
   // This run's state of each step it runs ({id: 'queued' | 'running' | 'done' | ...}).
   jobStates: { type: Object, default: () => ({}) },
   jobError: { type: String, default: '' },
+  jobNotices: { type: Array, default: () => [] },
   lines: { type: Array, default: () => [] },
   error: { type: String, default: '' },
   busy: { type: Boolean, default: false },
@@ -781,6 +782,15 @@ const progressText = computed(() => {
         data-testid="workflow-job-error"
       >
         {{ jobError }}
+      </Message>
+      <Message
+        v-for="(notice, i) in jobNotices"
+        :key="i"
+        severity="warn"
+        :closable="false"
+        data-testid="workflow-job-notice"
+      >
+        {{ notice }}
       </Message>
 
       <Message

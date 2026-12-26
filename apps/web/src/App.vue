@@ -18,7 +18,7 @@ import WorkflowView from './components/WorkflowView.vue'
 import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
-import { PANEL_KINDS, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
+import { PANEL_KINDS, changedKeys, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { useLate } from './lib/late'
 import { createStepRuns } from './lib/stepRuns'
 import { workflowFigures } from './lib/workflowFigures'
@@ -1112,9 +1112,13 @@ async function writeStepSettings(form, settings, where) {
     configure_only: true }
   const made = await start(model.modelId.value, runPayload(kind, settings, target),
     slidersToo ? { ...sliders.analysisDict.value } : null)
+  stepNotices = made?.notices ?? []
   await wf.refresh()
   return made?.configured ?? []
 }
+
+/** What the last writeStepSettings left out of the step, for the user (`notices`). */
+let stepNotices = []
 
 /**
  * Run `save` with the study's params_for_id cut to the entries `keep` names (a new stored
@@ -1471,17 +1475,21 @@ watch(() => wf.stepProgress.value, (p) => {
  * step open for editing, its panel's settings are written to it first when they changed
  * since the panel was filled, or always when that panel's own Run started this (`settings`,
  * its settings then): so the step runs what its panel shows, or the run is refused saying so.
+ * Only the settings the user changed are written (`edited`), and a panel's own Run also
+ * writes the app's solver settings where they differ from the step's (`app_solver`).
  */
 async function onRunWorkflow(which, settings = null) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
   const step = editingStep.value
-  const now = settings ?? (step && filledSettings?.step === step.id ? panelSettingsNow(step) : null)
+  const filled = step && filledSettings?.step === step.id ? filledSettings : null
+  const now = settings ?? (filled ? panelSettingsNow(step) : null)
   let run = which
-  if (step && now && (settings || JSON.stringify(now) !== filledSettings.json)) {
+  if (step && now && (settings || JSON.stringify(now) !== filled.json)) {
     let steps
     try {
       steps = await writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], now,
-        { mode: 'edit', step: step.id })
+        { mode: 'edit', step: step.id, app_solver: !!settings,
+          ...(filled ? { edited: changedKeys(JSON.parse(filled.json), now) } : {}) })
     } catch (e) {
       wf.jobState.value = 'error'
       wf.jobError.value = `Not run: the settings changed in the ${stepPanel(step.kind)} tab were `
@@ -1491,6 +1499,7 @@ async function onRunWorkflow(which, settings = null) {
     await noteFilled(step)
     // a run that also made the calibration it starts from wrote two steps: run both
     if (run.only && steps.length > 1) run = { ...run, only: '', toStep: steps.at(-1) }
+    run = { ...run, notices: stepNotices }
   }
   wf.run(run)
 }
@@ -4660,6 +4669,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :current-step="wf.currentStep.value"
           :job-states="wf.jobStates.value"
           :job-error="wf.jobError.value"
+          :job-notices="wf.jobNotices.value"
           :lines="wf.lines.value"
           :error="wf.error.value"
           :offered="wf.offered.value"
