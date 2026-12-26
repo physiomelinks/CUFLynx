@@ -159,7 +159,8 @@ def test_a_model_without_its_files_is_refused(client, derivations, drop, named):
     before = set(main.UPLOAD_DIR.iterdir())
     response = _upload(client, files)
     assert response.status_code == 422
-    assert "tau_of_k" in response.json()["detail"] and named in response.json()["detail"]
+    # libcuflynx names the file in the platform's form (derivations\tau_of_k\f.py on Windows).
+    assert "tau_of_k" in response.json()["detail"] and str(Path(named)) in response.json()["detail"]
     assert str(main.UPLOAD_DIR.parent) not in response.json()["detail"]
     assert set(main.UPLOAD_DIR.iterdir()) == before
 
