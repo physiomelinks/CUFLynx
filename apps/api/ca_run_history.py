@@ -503,15 +503,42 @@ def validation_results(output_dir: str) -> dict | None:
 # ---------------------------------------------------------------------------
 # Sensitivity
 # ---------------------------------------------------------------------------
-#: CA writes local sensitivities as one CSV per scaling, indexed by observable
-#: with one column per calibrated variable (``sensitivityAnalysis.py``). CUFLynx's
-#: own local-SA arm writes the same two files, so the working dir holds one
-#: format whichever arm produced them -- and so the exported plotting script has
-#: one reader (#210).
+#: libcuflynx's ``sensitivityAnalysis.LOCAL_SIGNED_FILE``: the signed relative local
+#: sensitivity d ln Y / d ln p = (p / Y) dY/dp (NaN where |Y| <= 1e-30), its rows labelled
+#: as the Sobol indices' outputs (``sobolSA.output_labels``) and its columns by the
+#: parameters' entry labels, so it shares the Sobol heatmap's axes.
+LOCAL_SIGNED_FILE = "local_sensitivity_signed.csv"
+
+#: libcuflynx writes local sensitivities as one CSV per scaling, indexed by observable
+#: with one column per calibrated variable (``sensitivityAnalysis.py``): ``signed`` is
+#: (p / Y) dY/dp, ``relative`` is |p| dY/dp / |Y|. CUFLynx's own local-SA arm writes the
+#: signed and relative files with the same meanings, so the working dir holds one format
+#: whichever arm produced them, and the exported plotting script has one reader (#210).
 LOCAL_SA_FILES = {
+    "signed": LOCAL_SIGNED_FILE,
     "relative": "local_sensitivity_relative.csv",
     "absolute": "local_sensitivity_absolute.csv",
 }
+
+
+def local_relative_from_signed(local: dict, param_names, nominal, features: dict) -> dict:
+    """libcuflynx's relative sensitivity |p| dY/dp / |Y| (the sign of dY/dp) from CUFLynx's signed
+    ``{output: {param: value}}``: each value times sign(p) sign(Y), with ``nominal`` in
+    ``param_names`` order and ``features`` each output's nominal Y. Zero where p = 0, as
+    libcuflynx writes it; a missing value (undefined at Y = 0, or a failed step) stays
+    missing."""
+    def sign(x):
+        return (x > 0) - (x < 0)
+
+    sign_p = {p: sign(float(v)) for p, v in zip(param_names, nominal)}
+    out = {}
+    for name, row in local.items():
+        y = float(features.get(name, math.nan))
+        out[name] = {
+            p: (None if v is None or not math.isfinite(y) else float(v * sign_p.get(p, 1) * sign(y)))
+            for p, v in (row or {}).items()
+        }
+    return out
 
 
 def write_local_sensitivity(output_dir: str, kind: str, local: dict, output_names) -> str:
@@ -564,9 +591,9 @@ def _read_matrix_csv(path: str) -> tuple[list[str], list[str], dict]:
     return labels, header, table
 
 
-def local_sensitivity(output_dir: str) -> dict | None:
-    """The local sensitivities CA (or CUFLynx's arm) wrote, or None."""
-    path = os.path.join(output_dir, LOCAL_SA_FILES["relative"])
+def _local_matrix(path: str) -> dict | None:
+    """A local-sensitivity CSV in the sensitivity panel's shape, or None when there is no
+    file. A NaN (undefined at Y = 0) reads as None."""
     if not os.path.isfile(path):
         return None
     output_names, param_names, table = _read_matrix_csv(path)
@@ -577,40 +604,24 @@ def local_sensitivity(output_dir: str) -> dict | None:
     }
 
 
-#: libcuflynx's ``sensitivityAnalysis.LOCAL_SIGNED_FILE``: the signed relative local
-#: sensitivity d ln Y / d ln p = (p / Y) dY/dp (NaN where |Y| <= 1e-30), its rows labelled
-#: as the Sobol indices' outputs (``sobolSA.output_labels``) and its columns by the
-#: parameters' entry labels, so it shares the Sobol heatmap's axes.
-LOCAL_SIGNED_FILE = "local_sensitivity_signed.csv"
-
-
-def local_sensitivity_signed(output_dir: str) -> dict | None:
-    """The signed local sensitivities libcuflynx wrote (:data:`LOCAL_SIGNED_FILE`), in
-    :func:`local_sensitivity`'s shape, or None when there are none. A NaN (undefined at
-    Y = 0) reads as None."""
-    path = os.path.join(output_dir or "", LOCAL_SIGNED_FILE)
-    if not output_dir or not os.path.isfile(path):
-        return None
-    output_names, param_names, table = _read_matrix_csv(path)
-    return {
-        "indices": {"local": table},
-        "param_names": param_names,
-        "output_names": output_names,
-    }
+def local_sensitivity(output_dir: str) -> dict | None:
+    """The signed local sensitivities CUFLynx's arm wrote, or None. A result from an
+    earlier CUFLynx has only the relative file, which then held the signed values."""
+    return (_local_matrix(os.path.join(output_dir, LOCAL_SA_FILES["signed"]))
+            or _local_matrix(os.path.join(output_dir, LOCAL_SA_FILES["relative"])))
 
 
 def step_local_sensitivity(result: dict | None) -> dict | None:
     """A workflow local-SA step's sensitivities, from its ``step_result.json``: the signed
     file it names (``local_sensitivity_signed``), else, from a libcuflynx that predates it,
-    the unsigned ``local_sensitivity_relative.csv`` in its ``sensitivity_dir``."""
+    ``local_sensitivity_relative.csv`` (|p| dY/dp / |Y|) in its ``sensitivity_dir``."""
     result = result or {}
     signed = result.get("local_sensitivity_signed")
-    if signed:
-        found = local_sensitivity_signed(os.path.dirname(signed))
-        if found:
-            return found
+    found = signed and _local_matrix(signed)
     directory = result.get("sensitivity_dir")
-    return local_sensitivity(directory) if directory and os.path.isdir(directory) else None
+    if not found and directory:
+        found = _local_matrix(os.path.join(directory, LOCAL_SA_FILES["relative"]))
+    return found or None
 
 
 def sobol_indices(output_dir: str) -> dict | None:
