@@ -152,12 +152,12 @@ watch(() => props.described?.path, () => {
   savedSet.value = ''
   confirmingSet.value = false
 })
-async function saveSet() {
-  if (setReplaces.value.length && !confirmingSet.value) {
-    confirmingSet.value = true
-    return
-  }
-  const replace = confirmingSet.value
+// Save asks first when the set's files exist; only Replace sends replace
+function askOrSave() {
+  if (setReplaces.value.length) confirmingSet.value = true
+  else saveSet(false)
+}
+async function saveSet(replace) {
   confirmingSet.value = false
   savingSet.value = true
   setError.value = ''
@@ -792,18 +792,18 @@ const progressText = computed(() => {
           icon="pi pi-save"
           size="small"
           text
-          :disabled="!canSaveSet"
+          :disabled="!canSaveSet || confirmingSet"
           :title="runComplete
             ? `Writes ${baseName(parameterSet.parameters)} and its calibration record from this run`
             : 'Run every step first: the set is written from a complete, current run'"
           data-testid="workflow-parameter-set-save"
-          @click="saveSet"
+          @click="askOrSave"
         />
         <span v-if="confirmingSet" class="wf-set-confirm" data-testid="workflow-parameter-set-confirm">
           Saving replaces {{ setReplaces.join(' and ') }}<template v-if="parameterSet.summary_only">:
           the calibration summary in {{ setReplaces.at(-1) }} was written by hand and is lost</template>.
-          <Button label="Replace" severity="warn" size="small" data-testid="workflow-parameter-set-replace"
-                  @click="saveSet" />
+          <Button label="Replace" severity="warn" size="small" :disabled="!canSaveSet"
+                  data-testid="workflow-parameter-set-replace" @click="saveSet(true)" />
           <Button label="Cancel" severity="secondary" size="small" text
                   data-testid="workflow-parameter-set-cancel" @click="confirmingSet = false" />
         </span>

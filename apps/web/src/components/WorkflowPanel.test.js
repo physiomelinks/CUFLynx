@@ -792,6 +792,24 @@ describe('WorkflowPanel: the model parameter set a workflow writes', () => {
     expect(save).toHaveBeenCalledWith(true)
   })
 
+  it('a second click on Save, or Replace once a run starts, overwrites nothing', async () => {
+    const save = vi.fn(async () => '')
+    const replaces = ['/lib/cell/parameterisations/default/default_parameters.json']
+    const w = mountPanel({
+      described: setDescribed([NO_RECORD], true, 'default', { replaces }), tabs, saveParameterSet: save,
+    })
+    await find(w, '-save').trigger('click')
+    await find(w, '-save').trigger('click')
+    await flushPromises()
+    expect(save).not.toHaveBeenCalled()
+    expect(find(w, '-save').attributes('disabled')).toBeDefined()
+    await w.setProps({ jobState: 'running' })
+    expect(find(w, '-replace').attributes('disabled')).toBeDefined()
+    await find(w, '-replace').trigger('click')
+    await flushPromises()
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it('saves without asking when the set has no files yet', async () => {
     const save = vi.fn(async () => '')
     const w = mountPanel({ described: setDescribed([NO_RECORD], true, 'default', { replaces: [] }), tabs, saveParameterSet: save })
