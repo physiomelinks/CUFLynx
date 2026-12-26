@@ -21,6 +21,7 @@
 - On Linux, a calibration or other analysis on several cores no longer stops as MPI starts (`invalid bandwidth 0.00`) on a machine whose network card reports a link speed of 0: the app keeps MPI to shared memory (`UCX_TLS=self,sm`) unless `UCX_TLS` is already set. (#714)
 - Opening an uploaded workflow that names its module library folder relative to its own folder (`"../../../../.."`, say) no longer searches the folder that path happens to reach from the uploads folder, often the home folder, which could take minutes. The folder is named in the upload's hint, and library modules come from the libraries set in Settings. (#770)
 - The desktop app comes with the physiome-modules release libcuflynx uses, so library modules work without a network, also in a workflow with no module library folder set. Settings names that release under Module libraries, and the Workflow tab no longer says no module library is set when it is there. (#390)
+- While a live run solves in the app's own interpreter, the Workflow view and other requests that read many files answer in seconds; opening the Workflow view in another tab waited for the whole solve (minutes on a large model). The solve pauses between steps while another request is being served. (#780)
 
 ## 0.8.0 (2026-12-26)
 

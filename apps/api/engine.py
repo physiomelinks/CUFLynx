@@ -23,6 +23,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 import ca_imports
+import solver_yield
 from ca_imports import ca_from
 from compiler_check import compiler_hint
 from runtime_paths import is_frozen, solver_build_cache_dir
@@ -828,6 +829,7 @@ def _default_helper_factory(
 ):
     _ensure_ca_on_path()
     get_simulation_helper = ca_from("solver_wrappers", "get_simulation_helper")
+    solver_yield.install()
 
     return get_simulation_helper(
         model_path=str(model_path),
@@ -845,6 +847,7 @@ def _default_runner_factory(
 ):
     _ensure_ca_on_path()
     ProtocolRunner = ca_from("protocol_runners", "ProtocolRunner")
+    solver_yield.install()
 
     return ProtocolRunner(
         str(model_path),
@@ -999,7 +1002,7 @@ class SimulationEngine:
             self.model_settings[model_id] = own
         else:
             self.model_settings.pop(model_id, None)
-        with self._lock:
+        with solver_yield.holding(self._lock):
             for cache in (self._helpers, self._runners, self._runner_protocol_info):
                 for key in [k for k in cache if k[0] == model_id]:
                     cache.pop(key)
@@ -1141,7 +1144,7 @@ class SimulationEngine:
         """
         if forget_ca:
             ca_imports.reset_cache()
-        with self._lock:
+        with solver_yield.holding(self._lock):
             self._helpers.clear()
             self._runners.clear()
             self._runner_protocol_info.clear()
@@ -1457,7 +1460,7 @@ class SimulationEngine:
             )
 
         model_type, solver, fell_back = self.live_backend()
-        with self._lock:
+        with solver_yield.holding(self._lock):
             # Key the cache on the backend too: falling back must not hand back a
             # helper compiled for the format we could not run.
             cache_key = (model_id, model_type, solver)
@@ -1584,7 +1587,7 @@ class SimulationEngine:
             )
 
         model_type, solver, fell_back = self.live_backend()
-        with self._lock:
+        with solver_yield.holding(self._lock):
             cache_key = (model_id, model_type, solver)
             # See simulate(): an edited model file invalidates what was built
             # from it, protocol binding included.

@@ -84,6 +84,7 @@ from local_sensitivity import local_gradient_sources
 import ca_imports
 import export_pipeline
 import schema_checks
+import solver_yield
 from optimiser_budget import default_method as default_param_id_method
 from model_codegen import resolve_model_path, reset_cache as reset_codegen
 from obs_data import (
@@ -245,6 +246,14 @@ async def _refuse_other_pages(request: Request, call_next):
         return JSONResponse(status_code=403, content={
             "detail": "only CUFLynx's own page may use this route"})
     return await call_next(request)
+
+
+@app.middleware("http")
+async def _count_requests(request: Request, call_next):
+    """Count the requests being served, so an in-process solve pauses for them
+    (:mod:`solver_yield`)."""
+    with solver_yield.request():
+        return await call_next(request)
 
 
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
