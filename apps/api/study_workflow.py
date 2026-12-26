@@ -774,6 +774,16 @@ def same_file_content(folder: str, old: str, new: str) -> bool:
         return False
 
 
+def file_style(data: bytes) -> dict:
+    """How a JSON file's bytes are written, to write it again the same way: its indent
+    (:func:`file_indent`), line ending, byte-order mark, and whether it escapes every
+    non-ASCII character (``ascii``: it has none written as itself). A new file (``b""``): an
+    indent of 1, LF, no BOM, escaped."""
+    text = data.decode("utf-8-sig")
+    return {"indent": file_indent(text), "newline": "\r\n" if "\r\n" in text else "\n",
+            "bom": "\ufeff" if data.startswith(b"\xef\xbb\xbf") else "", "ascii": text.isascii()}
+
+
 def file_indent(text: str):
     """The JSON indent ``text`` uses: its first indented line's leading whitespace (a tab, or
     a number of spaces); 1 for none."""
@@ -815,12 +825,12 @@ class Plan:
         self.edit = edit
         #: The workflow's steps before this run, by id.
         self.before = {s["id"]: s for s in file_steps(builder)}
-        #: The workflow file's text before this run ("" for a new one).
+        #: The workflow file's bytes before this run (b"" for a new one).
         try:
-            with open(self.path, encoding="utf-8-sig") as handle:
-                self.text_before = handle.read()
+            with open(self.path, "rb") as handle:
+                self.bytes_before = handle.read()
         except OSError:
-            self.text_before = ""
+            self.bytes_before = b""
         #: Every step the run runs, in CA's order (set by :meth:`write` when changing a step).
         self.run_steps: list[str] | None = None
 
@@ -944,21 +954,21 @@ class Plan:
 
     def _keep_untouched(self, path: str) -> None:
         """With :attr:`edited` set, the steps this run neither adds nor changes stay as the
-        file had them (CA's builder rewrites their paths), the file keeps its indent, and a
-        workflow left the same is left byte for byte."""
-        if self.edited is None or not self.text_before:
+        file had them (CA's builder rewrites their paths), the file keeps its style
+        (:func:`file_style`), and a workflow left the same is left byte for byte."""
+        if self.edited is None or not self.bytes_before:
             return
-        original = json.loads(self.text_before)
+        original = json.loads(self.bytes_before.decode("utf-8-sig"))
         before = {s["id"]: s for s in original.get("steps") or []}
         raw = read_raw(path)
         mine = set(self.added) | {self.edit}
         raw["steps"] = [before[s["id"]] if s["id"] in before and s["id"] not in mine else s
                         for s in raw.get("steps") or []]
         if raw == original:
-            with open(path, "w", encoding="utf-8") as handle:
-                handle.write(self.text_before)
+            with open(path, "wb") as handle:
+                handle.write(self.bytes_before)
         else:
-            _write_raw(path, raw, file_indent(self.text_before))
+            _write_raw(path, raw, file_style(self.bytes_before))
 
     def own_options(self, block: str, method: str, keys) -> dict:
         """Those of ``keys`` the changed step's own options ``block`` sets, for a run whose
@@ -1204,17 +1214,20 @@ def _checked(raw: dict, path: str):
         raise StudyWorkflowError(str(exc)) from exc
 
 
-def _write_raw(path: str, raw: dict, indent=None) -> None:
-    """Write ``raw`` to ``path`` with the file's own indent (``indent`` when given)."""
-    if indent is None:
+def _write_raw(path: str, raw: dict, style: dict | None = None) -> None:
+    """Write ``raw`` to ``path`` in the file's own style (:func:`file_style`; ``style`` when
+    given)."""
+    if style is None:
         try:
-            with open(path, encoding="utf-8-sig") as handle:
-                indent = file_indent(handle.read())
+            with open(path, "rb") as handle:
+                style = file_style(handle.read())
         except OSError:
-            indent = 1
+            style = file_style(b"")
+    text = json.dumps(raw, indent=style["indent"], ensure_ascii=style["ascii"], allow_nan=False)
+    data = (style["bom"] + (text + "\n").replace("\n", style["newline"])).encode("utf-8")
     tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(raw, indent=indent, allow_nan=False) + "\n")
+    with open(tmp, "wb") as handle:
+        handle.write(data)
     os.replace(tmp, path)
 
 

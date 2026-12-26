@@ -421,6 +421,37 @@ def _inheriting_step(client, tmp_path):
     return model_id, work, path
 
 
+def _windows_style(path):
+    """The workflow file with a BOM, CRLF line endings and a µ written as itself."""
+    raw = json.loads(path.read_text())
+    raw["description"] = "concentrations in µM"
+    text = json.dumps(raw, indent=2, ensure_ascii=False).replace("\n", "\r\n")
+    path.write_bytes(("\ufeff" + text + "\r\n").encode("utf-8"))
+
+
+def test_an_unchanged_run_only_leaves_a_windows_style_file_as_it_was(client, fake_runs, tmp_path):
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    _windows_style(path)
+    before = path.read_bytes()
+    r = _run_only(client, model_id, work, path, [])
+    assert r.status_code == 200, r.text
+    assert path.read_bytes() == before
+
+
+def test_an_edited_run_only_keeps_the_files_style(client, fake_runs, tmp_path):
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    _windows_style(path)
+    r = _run_only(client, model_id, work, path, ["num_calls_to_function"],
+                  num_calls_to_function=90)
+    assert r.status_code == 200, r.text
+    data = path.read_bytes()
+    assert data.startswith(b"\xef\xbb\xbf{\r\n  ")
+    assert b"\n" not in data.replace(b"\r\n", b"")
+    assert "µM" in data.decode("utf-8-sig")
+    step = next(s for s in study_workflow.read_raw(str(path))["steps"] if s["id"] == "calibration-1")
+    assert step["settings"]["optimiser_options"] == {"num_calls_to_function": 90}
+
+
 def test_an_unchanged_run_only_leaves_the_workflow_file_as_it_was(client, fake_runs, tmp_path):
     """Run only <step> with nothing changed in the panel writes none of the panel's defaults
     (cost_convergence 1e-4 over the workflow's 1e-12) nor the app's solver settings into the
@@ -513,6 +544,19 @@ def test_a_workflow_file_keeps_its_indent(tmp_path):
     path.write_text('{\n    "a": 1\n}\n')
     study_workflow._write_raw(str(path), {"a": 2})
     assert path.read_text() == '{\n    "a": 2\n}\n'
+
+
+def test_a_workflow_file_keeps_its_line_endings_bom_and_characters(tmp_path):
+    path = tmp_path / "w.json"
+    path.write_bytes('\ufeff{\r\n  "unit": "µM"\r\n}\r\n'.encode("utf-8"))
+    assert study_workflow.file_style(path.read_bytes()) == {
+        "indent": 2, "newline": "\r\n", "bom": "\ufeff", "ascii": False}
+    study_workflow._write_raw(str(path), {"unit": "µM", "a": 1})
+    assert path.read_bytes() == '\ufeff{\r\n  "unit": "µM",\r\n  "a": 1\r\n}\r\n'.encode()
+    # a file that escapes its characters, or a new one, goes on escaping them
+    assert study_workflow.file_style(b'{"unit": "\\u00b5M"}')["ascii"] is True
+    assert study_workflow.file_style(b"") == {"indent": 1, "newline": "\n", "bom": "",
+                                               "ascii": True}
 
 
 def test_files_of_the_same_json_are_the_same_content(tmp_path):
