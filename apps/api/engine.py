@@ -99,6 +99,36 @@ class LiveRunStopped(RuntimeError):
         self.reason = reason
 
 
+@contextlib.contextmanager
+def _stoppable(helper, stop: threading.Event | None):
+    """Let ``stop`` end ``helper``'s Myokit run part way: Myokit asks a progress reporter
+    whether to go on, and libcuflynx's helper calls ``simulation.run`` with none, so one
+    is laid over that call. The helper catches Myokit's ``SimulationCancelledError`` as a
+    failed run. Any other helper runs to its end."""
+    sim = getattr(helper, "simulation", None)
+    if stop is None or not type(sim).__module__.startswith("myokit"):
+        yield
+        return
+    import myokit  # noqa: PLC0415 - only a Myokit simulation gets here
+
+    class _Stop(myokit.ProgressReporter):
+        def enter(self, msg=None):
+            pass
+
+        def exit(self):
+            pass
+
+        def update(self, progress):
+            return not stop.is_set()
+
+    run, reporter = type(sim).run, _Stop()
+    sim.run = lambda *args, **kwargs: run(sim, *args, **{"progress": reporter, **kwargs})
+    try:
+        yield
+    finally:
+        sim.__dict__.pop("run", None)
+
+
 # ---------------------------------------------------------------------------
 # Divergence (issue #175)
 # ---------------------------------------------------------------------------
@@ -966,6 +996,10 @@ class SimulationEngine:
         # model runs with: a calibration workflow step's values (set_external_parameters).
         self.external_parameters: dict[str, str] = {}
         self._lock = threading.Lock()
+        # The in-process live run in flight, as (page, stop event), and the page whose
+        # live run the worker has: what cancel_live(page) stops.
+        self._live_stop: tuple[str | None, threading.Event] | None = None
+        self._worker_page: str | None = None
         # Starting a worker is serialised apart from running one: two requests
         # that both find the worker stopped must not start two.
         self._worker_start_lock = threading.Lock()
@@ -1272,14 +1306,40 @@ class SimulationEngine:
         if self._worker is worker:
             self._worker = None
 
-    def cancel_live(self) -> bool:
-        """Stop the live run in flight, if the worker is running one.
+    def cancel_live(self, page: str | None = None) -> bool:
+        """Stop the live run in flight; with ``page``, only that page's.
 
-        Only a worker can be stopped: an in-process run holds this process, so
-        with no interpreter chosen in Settings this returns False.
+        An in-process run is a Myokit run stopped through its progress reporter
+        (:func:`_stoppable`); another solver's in-process run cannot be stopped. A
+        worker's run is interrupted.
         """
+        live = self._live_stop
+        if live is not None and page in (None, live[0]):
+            live[1].set()
+            return True
         worker = self._worker
+        if page is not None and page != self._worker_page:
+            return False
         return bool(worker is not None and worker.interrupt("cancelled"))
+
+    @contextlib.contextmanager
+    def _live_run(self, live: bool, page: str | None):
+        """The stop event of an in-process live run (None for any other run), which
+        :meth:`cancel_live` sets while the run is in flight."""
+        if not live:
+            yield None
+            return
+        stop = threading.Event()
+        self._live_stop = (page, stop)
+        try:
+            yield stop
+        finally:
+            self._live_stop = None
+
+    @staticmethod
+    def _raise_if_stopped(stop: threading.Event | None) -> None:
+        if stop is not None and stop.is_set():
+            raise LiveRunStopped("cancelled")
 
     # ------------------------------------------------------------------
     # Failure reporting (issue #138)
@@ -1429,6 +1489,7 @@ class SimulationEngine:
         outputs: list[str],
         best_effort_outputs: bool = False,
         live: bool = False,
+        page: str | None = None,
     ) -> dict:
         # The worker first, and without live_backend(): its fallback answers
         # "what can *this* process import", which is the wrong question once the
@@ -1436,6 +1497,8 @@ class SimulationEngine:
         # fails loudly if its interpreter cannot run it -- which is the whole
         # reason for choosing that interpreter.
         plots_token, plots_dir = self._new_plot_run(model_id)
+        if live:
+            self._worker_page = page
         remote = self._worker_call(
             "simulate",
             {"sim_time": sim_time, "pre_time": pre_time},
@@ -1492,20 +1555,24 @@ class SimulationEngine:
 
             # CA's helper swallows the solver error and returns False, so the
             # only record of *why* is what it printed (issue #138).
+            stop = None
             try:
                 # Warnings are the other half of what CA has to say -- the
                 # stiffness check that names a wrong-looking trace as wrong is a
                 # warning, not a print (#175).
-                with _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
+                with self._live_run(live, page) as stop, _stoppable(helper, stop), \
+                        _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
                     _force_solver_warnings()
                     ok = helper.run()
             except Exception as exc:  # noqa: BLE001 - re-raised with context below
+                self._raise_if_stopped(stop)
                 raise SimulationError(
                     self.describe_exception(
                         exc, tee.getvalue(), sim_time=sim_time, pre_time=pre_time
                     )
                 ) from exc
             if ok is False:
+                self._raise_if_stopped(stop)
                 raise SimulationError(
                     self.failure_message(
                         _solver_reason(tee.getvalue()),
@@ -1561,10 +1628,13 @@ class SimulationEngine:
         params: dict[str, float],
         outputs: list[str],
         live: bool = False,
+        page: str | None = None,
     ) -> dict:
         # See simulate(): the worker runs the configured backend, and the
         # in-process fallback below is for when there is no worker.
         plots_token, plots_dir = self._new_plot_run(model_id)
+        if live:
+            self._worker_page = page
         remote = self._worker_call(
             "run_protocol",
             {"experiments": _n_experiments(protocol_info)},
@@ -1620,9 +1690,12 @@ class SimulationEngine:
             # run_protocols raises a bare "Protocol simulation failed." while the
             # helper prints the actual solver error, so without capturing stdout
             # this reached the browser as a bodyless 500 (issue #138).
+            stop = None
             try:
                 # See simulate(): CA's stiffness check is a warning, not a print.
-                with _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
+                with self._live_run(live, page) as stop, \
+                        _stoppable(getattr(runner, "sim_helper", None), stop), \
+                        _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
                     _force_solver_warnings()
                     # CA's own executor rather than run_protocols: it is what
                     # paramID scores from, and it keeps the subexperiments
@@ -1643,6 +1716,7 @@ class SimulationEngine:
                             self.dt_for(model_id)
                         )
             except Exception as exc:  # noqa: BLE001 - re-raised with context below
+                self._raise_if_stopped(stop)
                 raise SimulationError(
                     self.describe_exception(
                         exc, tee.getvalue(), experiments=_n_experiments(protocol_info)
