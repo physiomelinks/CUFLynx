@@ -7456,6 +7456,14 @@ def workflow_values(req: WorkflowValuesRequest) -> dict:
     return _workflow_http(workflow.describe)
 
 
+@app.post("/api/workflow/parameter_set")
+def workflow_parameter_set() -> dict:
+    """Write the open workflow's complete run as the library model's parameter set it belongs to
+    (``parameterisations/<set>/<set>_parameters.json`` and its calibration record: libcuflynx's
+    ``write_default_set``). Returns the workflow described again."""
+    return _with_warm_up(_workflow_http(workflow.write_parameter_set))
+
+
 @app.post("/api/workflow/run")
 def workflow_run(req: WorkflowRunRequest) -> dict:
     """Run the open workflow with CA: all of it, from a step, one step, or up to a step."""

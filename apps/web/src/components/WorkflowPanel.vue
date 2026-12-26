@@ -57,6 +57,8 @@ const props = defineProps({
   provenance: { type: Object, default: null },
   // Set the workflow's description (async; '' when done, else why not); null: not editable.
   saveDescription: { type: Function, default: null },
+  // Write the run as the library model's parameter set (async; '' when done, else why not); null: not offered.
+  saveParameterSet: { type: Function, default: null },
 })
 const emit = defineEmits([
   'open',
@@ -124,6 +126,38 @@ const calibratedTitle = computed(() =>
     : "A complete run writes the merged values as <name>_calibrated_parameters.json beside the target's parameters file",
 )
 const running = computed(() => props.jobState === 'running')
+// A workflow in a library model's parameterisations/<set>/ folder writes that set (libcuflynx's
+// default-set writer): shown while the set is not the workflow's result for its inputs now.
+const parameterSet = computed(() => props.described?.parameter_set ?? null)
+const setName = computed(() =>
+  parameterSet.value?.parameterisation === 'default' ? "the model's default set"
+  : `the model's ${parameterSet.value?.parameterisation} set`)
+const setStale = computed(() => {
+  const reasons = parameterSet.value?.stale ?? []
+  const shown = reasons.slice(0, 3)
+  if (reasons.length > shown.length) shown.push(`${reasons.length - shown.length} more`)
+  return shown.join('; ')
+})
+const runComplete = computed(() => !!props.described?.status?.complete)
+const canSaveSet = computed(() => runComplete.value && !running.value && !props.busy && !savingSet.value)
+const savingSet = ref(false)
+const setError = ref('')
+const savedSet = ref('')
+watch(() => props.described?.path, () => {
+  setError.value = ''
+  savedSet.value = ''
+})
+async function saveSet() {
+  savingSet.value = true
+  setError.value = ''
+  const path = parameterSet.value.parameters
+  try {
+    setError.value = (await props.saveParameterSet()) || ''
+    savedSet.value = setError.value ? '' : path
+  } finally {
+    savingSet.value = false
+  }
+}
 const workflow = computed(() => props.described?.workflow ?? {})
 const steps = computed(() => props.tabs.filter((t) => t.kind === 'step'))
 const selectedStep = computed(() =>
@@ -730,6 +764,40 @@ const progressText = computed(() => {
           data-testid="workflow-problem-more"
           @click="toggleProblem(problem)"
         >{{ expandedProblems.has(problem) ? 'less' : 'more' }}</button>
+      </Message>
+
+      <Message
+        v-if="parameterSet?.stale?.length && saveParameterSet"
+        severity="info"
+        :closable="false"
+        data-testid="workflow-parameter-set"
+      >
+        <span>
+          {{ setName[0].toUpperCase() + setName.slice(1) }} (<code>{{ baseName(parameterSet.parameters) }}</code>)
+          is not this workflow's result for its inputs now: {{ setStale }}.
+        </span>
+        <Button
+          :label="`Save this run as ${setName}`"
+          icon="pi pi-save"
+          size="small"
+          text
+          :disabled="!canSaveSet"
+          :title="runComplete
+            ? `Writes ${baseName(parameterSet.parameters)} and its calibration record from this run`
+            : 'Run every step first: the set is written from a complete, current run'"
+          data-testid="workflow-parameter-set-save"
+          @click="saveSet"
+        />
+        <span v-if="setError" class="wf-desc-error" data-testid="workflow-parameter-set-error">{{ setError }}</span>
+      </Message>
+      <Message
+        v-if="savedSet && !parameterSet?.stale?.length"
+        severity="success"
+        closable
+        data-testid="workflow-parameter-set-saved"
+        @close="savedSet = ''"
+      >
+        Saved this run as {{ setName }}: <code>{{ savedSet }}</code>, with its calibration record.
       </Message>
 
       <Message

@@ -1286,6 +1286,7 @@ const workflowEditor = {
   placeMany: (positions) => wf.placeMany(positions),
   nameColumn: (col, name) => wf.nameColumn(col, name),
   setDescription: (text) => wf.setDescription(text),
+  saveParameterSet: () => wf.saveParameterSet(),
   shiftColumnNames: (fromCol) => wf.shiftColumnNames(fromCol),
   addDraft: async (col, row, onTarget, boxModel, action) => {
     if (wf.target.value.mode === 'new_workflow') {

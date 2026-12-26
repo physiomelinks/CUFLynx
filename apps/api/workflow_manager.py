@@ -315,6 +315,32 @@ def ca_workflow(name: str):
         raise WorkflowUnavailable(NEEDS_CA) from exc
 
 
+#: A module library model's parameter sets: ``<model>/parameterisations/<set>/``. A workflow in one
+#: of them is that set's calibration workflow, whose run libcuflynx writes as the set.
+PARAMETER_SETS = "parameterisations"
+
+
+def model_parameter_set(path: str) -> dict | None:
+    """The parameter set a workflow in a library model's ``parameterisations/<set>/`` folder writes
+    (libcuflynx's ``default_set``): ``{parameterisation, parameters, stale}``, ``stale`` being why the
+    set is not the workflow's result for its inputs now (``[]`` when it is). None for any other
+    workflow, or a libcuflynx without the default-set writer."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.basename(os.path.dirname(folder)) != PARAMETER_SETS:
+        return None
+    try:
+        paths, stale = ca_workflow("default_set_paths"), ca_workflow("default_set_stale")
+        ca_workflow("write_default_set")
+    except WorkflowUnavailable:
+        return None
+    name = os.path.basename(folder)
+    try:
+        reasons = stale(path, name)
+    except (OSError, ValueError) as exc:   # an unreadable record, or one its schema refuses
+        reasons = [str(exc)]
+    return {"parameterisation": name, "parameters": paths(path, name)[0], "stale": reasons}
+
+
 def upload_hint(missing: list[str], libraries: list[str]) -> str | None:
     """Shown on an uploaded workflow naming files (``missing``) or module library folders
     (``libraries``, taken out of it by :func:`drop_relative_libraries`) relative to its own
@@ -730,6 +756,9 @@ class WorkflowManager:
         if (out["value_origins"] or {}).get("editable"):
             # what an origin can be, for the box's form (libcuflynx's parameters_file.ORIGINS)
             out["value_origins"]["origins"] = list(ca_import("utilities.parameters_file").ORIGINS)
+        parameter_set = model_parameter_set(path)
+        if parameter_set:
+            out["parameter_set"] = parameter_set
         job = self._job
         if job is not None:
             with job.lock:
@@ -1381,6 +1410,28 @@ class WorkflowManager:
         name, csv_text = phlynx_parameters_csv(params)
         files[name] = csv_text.encode("utf-8")
         return files, unmatched
+
+    def write_parameter_set(self) -> dict:
+        """Write the run as the model's parameter set the workflow belongs to
+        (:func:`model_parameter_set`), with its calibration record (libcuflynx's ``write_default_set``);
+        returns the workflow described again. WorkflowError when the workflow is in no such folder,
+        or the run is not complete and current (CA's reason)."""
+        if self.busy:
+            raise RuntimeError("a workflow is running; write its result once it has finished")
+        with self._lock:
+            path, output_dir, libs = self.path, self.output_dir, self.module_library_dirs
+        if path is None:
+            raise WorkflowError("no workflow is open")
+        parameter_set = model_parameter_set(path)
+        if parameter_set is None:
+            raise WorkflowError(
+                f"the workflow is not in a model's {PARAMETER_SETS}/<set>/ folder, or libcuflynx "
+                "has no default-set writer")
+        if not output_dir:
+            raise WorkflowError("the workflow has no run directory")
+        _ca_call("write_default_set", path, output_dir, parameter_set["parameterisation"],
+                 module_library_dirs=libs)
+        return self.describe()
 
     # -- running -------------------------------------------------------------
 
