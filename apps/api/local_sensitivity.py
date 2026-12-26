@@ -328,8 +328,8 @@ def _ca_local_sensitivity(
             deriv = deriv_map.get(entry_label)
             if deriv is None:
                 deriv = deriv_map.get(pname)
-            # libcuflynx gives None for a derivative whose stepped runs failed:
-            # that cell stays empty and the log says why (#745).
+            # libcuflynx gives None for a derivative whose stepped runs failed or
+            # gave no finite value: that cell stays empty and the log says why (#745).
             if deriv is None and (entry_label in deriv_map or pname in deriv_map):
                 failed.setdefault(entry_label, []).append(oname)
             row[pname] = relative_coeff(
@@ -337,8 +337,8 @@ def _ca_local_sensitivity(
         local[oname] = row
     for param, items in failed.items():
         print(f"Local sensitivity: no value for {param} on {', '.join(items)}: "
-              "the model did not converge at a stepped value of the parameter, "
-              "so those cells are empty.", flush=True)
+              "the model did not converge, or gave no finite value, at a stepped "
+              "value of the parameter, so those cells are empty.", flush=True)
     return local, output_names
 
 

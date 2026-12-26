@@ -272,7 +272,8 @@ def test_a_failed_stepped_run_leaves_its_cell_empty_and_keeps_the_rest(monkeypat
     assert local == {"y_max": {"a/x": 2.0, "b/y": None},
                      "y_min": {"a/x": -2.0, "b/y": None}}
     log = capsys.readouterr().out
-    assert "no value for b/y on y_max, y_min" in log
+    assert ("no value for b/y on y_max, y_min: the model did not converge, or gave no "
+            "finite value, at a stepped value of the parameter" in log)
     assert "a/x" not in log
 
 
