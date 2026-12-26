@@ -144,11 +144,13 @@ def test_an_archive_keeps_the_files_beside_its_model(client, derivations):
     assert not (main.UPLOAD_DIR.parent / "evil.py").exists()
 
 
+@pytest.mark.integration
 def test_the_derivations_files_are_not_reported_as_unread_observations(client, derivations):
     files = {**_files(), "toy_derivations.json": b'{"derivations": []}'}
     assert _upload(client, files).json()["warnings"] == []
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("drop, named", [
     (["toy_python_derivations.json", "derivations/tau_of_k/f.py"], "toy_python_derivations.json"),
     (["derivations/tau_of_k/f.py"], "derivations/tau_of_k/f.py")])
@@ -157,7 +159,8 @@ def test_a_model_without_its_files_is_refused(client, derivations, drop, named):
     before = set(main.UPLOAD_DIR.iterdir())
     response = _upload(client, files)
     assert response.status_code == 422
-    assert "tau_of_k" in response.json()["detail"] and named in response.json()["detail"]
+    # libcuflynx names the file in the platform's form (derivations\tau_of_k\f.py on Windows).
+    assert "tau_of_k" in response.json()["detail"] and str(Path(named)) in response.json()["detail"]
     assert str(main.UPLOAD_DIR.parent) not in response.json()["detail"]
     assert set(main.UPLOAD_DIR.iterdir()) == before
 
