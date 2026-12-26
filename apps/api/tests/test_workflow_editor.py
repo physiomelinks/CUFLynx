@@ -1218,6 +1218,75 @@ def test_a_sweep_step_is_edited_in_place_by_its_form(client, fake_runs, tmp_path
     assert {s: _digest(work, s) != digests[s] for s in old} == {s: s == sweep for s in old}
 
 
+def test_a_sweep_step_keeps_the_groups_its_form_moves_together(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _, sweep = _sweep_steps(client, model_id)
+    alpha, beta, gamma = (f"{MODULE}/{n}" for n in ("alpha", "beta", "gamma"))
+    parameters = {alpha: {"values": [1.0, 2.0]}, beta: {"factors": [0.5, 2.0]},
+                  gamma: {"values": [1.0, 2.0, 3.0]}}
+
+    r = client.post("/api/workflow/sweep", json={
+        "step_id": sweep, "parameters": parameters, "zip": [[alpha, beta]]})
+    assert r.status_code == 200, r.text
+    assert _steps(work)[sweep]["sweep"]["zip"] == [[alpha, beta]]
+
+    # CA refuses a group whose parameters take different numbers of values
+    r = client.post("/api/workflow/sweep", json={
+        "step_id": sweep, "parameters": parameters, "zip": [[alpha, gamma]]})
+    assert r.status_code == 422 and "different numbers" in r.json()["detail"]
+    assert _steps(work)[sweep]["sweep"]["zip"] == [[alpha, beta]]
+
+    # saved with no group, the step has none
+    r = client.post("/api/workflow/sweep", json={"step_id": sweep, "parameters": parameters})
+    assert r.status_code == 200, r.text
+    assert "zip" not in _steps(work)[sweep]["sweep"]
+
+
+@pytest.mark.integration
+def test_a_zipped_sweep_runs_its_groups_together(client, requires_simulation, tmp_path):
+    """A sweep step saved with a group runs it as one axis: each point takes each member's
+    i-th value (CA's zip), and the design treats the group as one parameter."""
+    import shutil  # noqa: PLC0415
+
+    import numpy as np  # noqa: PLC0415
+    from ca_imports import ca_from  # noqa: PLC0415
+    from conftest import LV_MODEL_PATH, LV_OBS_DATA_PATH  # noqa: PLC0415
+
+    builder = ca_from("calibration_workflow", "WorkflowBuilder")
+    cellml_model = ca_from("calibration_workflow", "cellml_model")
+    for f in (LV_MODEL_PATH, LV_OBS_DATA_PATH):
+        shutil.copy(f, tmp_path)
+    wf = builder("zip", target=cellml_model(str(tmp_path / LV_MODEL_PATH.name)),
+                 directory=str(tmp_path / "wf"), settings={"dt": 0.01})
+    wf.add_simulate("scan", obs_data=str(tmp_path / LV_OBS_DATA_PATH.name),
+                    outputs=[f"{MODULE}/x"])
+    r = client.post("/api/workflow/load",
+                    json={"path": str(wf.write()), "config_outputs_dir": str(tmp_path / "out")})
+    assert r.status_code == 200, r.text
+    out = Path(r.json()["output_dir"])
+    alpha, beta, gamma = (f"{MODULE}/{n}" for n in ("alpha", "beta", "gamma"))
+    r = client.post("/api/workflow/sweep", json={"step_id": "scan", "design": "grid", "parameters": {
+        alpha: {"values": [0.5, 1.0, 1.5]}, beta: {"values": [0.1, 0.2, 0.3]},
+        gamma: {"values": [1.0, 2.0]}}, "zip": [[alpha, beta]]})
+    assert r.status_code == 200, r.text
+
+    job = client.post("/api/workflow/run", json={}).json()["job_id"]
+    deadline = time.time() + 240
+    while (status := client.get(f"/api/workflow/{job}/status").json())["state"] == "running":
+        assert time.time() < deadline, "the workflow did not finish"
+        time.sleep(0.2)
+    assert status["state"] == "done", status
+    data = np.load(out / "scan" / "sweep" / "sweep_results.npz", allow_pickle=True)
+    points = {tuple(row) for row in data["points"].tolist()}
+    names = list(data["parameters"])
+    # 3 zipped points times gamma's 2, never alpha and beta out of step
+    assert len(data["points"]) == 6 and not data["failed"].any()
+    a, b = names.index(alpha), names.index(beta)
+    assert {(p[a], p[b]) for p in points} == {(0.5, 0.1), (1.0, 0.2), (1.5, 0.3)}
+
+
 def test_a_simulate_step_becomes_a_sweep_and_back_in_place(client, fake_runs, tmp_path):
     work = tmp_path / "w"
     model_id = _setup(client)
