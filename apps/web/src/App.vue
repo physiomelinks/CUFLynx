@@ -1112,9 +1112,13 @@ async function writeStepSettings(form, settings, where) {
     configure_only: true }
   const made = await start(model.modelId.value, runPayload(kind, settings, target),
     slidersToo ? { ...sliders.analysisDict.value } : null)
+  stepNotices = made?.notices ?? []
   await wf.refresh()
   return made?.configured ?? []
 }
+
+/** What the last writeStepSettings left out of the step, for the user (`notices`). */
+let stepNotices = []
 
 /**
  * Run `save` with the study's params_for_id cut to the entries `keep` names (a new stored
@@ -1495,6 +1499,7 @@ async function onRunWorkflow(which, settings = null) {
     await noteFilled(step)
     // a run that also made the calibration it starts from wrote two steps: run both
     if (run.only && steps.length > 1) run = { ...run, only: '', toStep: steps.at(-1) }
+    run = { ...run, notices: stepNotices }
   }
   wf.run(run)
 }
@@ -4664,6 +4669,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :current-step="wf.currentStep.value"
           :job-states="wf.jobStates.value"
           :job-error="wf.jobError.value"
+          :job-notices="wf.jobNotices.value"
           :lines="wf.lines.value"
           :error="wf.error.value"
           :offered="wf.offered.value"

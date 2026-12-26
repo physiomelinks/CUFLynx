@@ -5171,6 +5171,18 @@ describe('App.vue runs of the step open for editing', () => {
       .toBeLessThan(api.runWorkflow.mock.invocationCallOrder[0])
   })
 
+  it("the panel's split Run shows what setting the step up left out (T-2224)", async () => {
+    const { wrapper, api } = await openStep()
+    const notice = 'Step calibration-1 runs with solver CVODE_myokit, so the solver settings '
+      + 'chosen in Settings (for BE_batched_c) are not written to it.'
+    api.startCalibration.mockResolvedValueOnce({ configured: ['calibration-1'], notices: [notice] })
+    wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_calls_to_function: 5 },
+      { only: 'calibration-1', writeCalibrated: false })
+    await flushPromises()
+    expect(api.runWorkflow).toHaveBeenCalled()
+    expect(wrapper.vm.wf.jobNotices.value).toEqual([notice])
+  })
+
   it("the panel's split Run with its Cores cleared names no cores", async () => {
     const { wrapper, api } = await openStep()
     wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_cores: null },

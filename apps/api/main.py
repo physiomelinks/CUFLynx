@@ -4868,14 +4868,16 @@ def _configuring(settings: dict | None) -> bool:
 
 
 def _configured(config: dict, what: str) -> dict:
-    """The answer of a run that only set its steps up: ``{configured: [step ids]}``, or a
+    """The answer of a run that only set its steps up: ``{configured: [step ids]}``, with
+    ``notices`` for the user when setting them up left something out (``study_notices``), or a
     422 when the run would not be a workflow step (a direct run has no step to set up)."""
     steps = config.get("configured_steps")
     if not steps:
         why = " ".join(config.get("log_preamble") or []) or "it runs outside the study workflow"
         raise HTTPException(status_code=422, detail=(
             f"this {what} cannot be set up as a workflow step without running it: {why}"))
-    return {"configured": steps}
+    notices = config.get("study_notices")
+    return {"configured": steps, **({"notices": notices} if notices else {})}
 
 
 #: The arrow a run asking for the previous best fit takes instead when it is only set up:
@@ -5099,9 +5101,10 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
             solver = plan.runs_with().get("solver") or DEFAULT_SOLVER
             if plan.app_solver and solver != engine.solver:
                 plan.app_solver = {}
-                notes.append(_study_note(
-                    f"step {edit} runs with solver {solver}, so the solver settings chosen in "
-                    f"Settings (for {engine.solver}) are not written to it."))
+                said = (f"step {edit} runs with solver {solver}, so the solver settings chosen "
+                        f"in Settings (for {engine.solver}) are not written to it.")
+                notes.append(_study_note(said))
+                config.setdefault("study_notices", []).append(said[0].upper() + said[1:])
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:

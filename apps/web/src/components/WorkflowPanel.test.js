@@ -91,6 +91,14 @@ describe('WorkflowPanel', () => {
     expect(wrapper.find('[data-testid="workflow-warm-up"]').exists()).toBe(false)
   })
 
+  it("shows what setting a run's step up left out (T-2224)", () => {
+    const panel = mountPanel({ described, tabs, jobNotices: ['Step a runs with solver X.'] })
+    const shown = panel.findAll('[data-testid="workflow-job-notice"]')
+    expect(shown.map((m) => m.text())).toEqual(['Step a runs with solver X.'])
+    expect(mountPanel({ described, tabs }).find('[data-testid="workflow-job-notice"]').exists())
+      .toBe(false)
+  })
+
   it('Export .omex is one plain download link, carrying the working dir', () => {
     const panel = mountPanel({ described, tabs, workingDir: '/out dir' })
     const link = panel.find('[data-testid="workflow-export"]')

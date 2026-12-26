@@ -489,7 +489,8 @@ def test_a_run_only_writes_only_what_the_user_changed(client, fake_runs, tmp_pat
 
 def test_the_apps_solver_settings_skip_a_step_on_another_solver(client, fake_runs, tmp_path):
     """Settings' solver options belong to their solver: a step on another one keeps its
-    solver_info (which that solver might refuse), and the run's log says so (T-2224)."""
+    solver_info (which that solver might refuse); the user is told, and the run's log says so
+    (T-2224)."""
     model_id, work, path = _inheriting_step(client, tmp_path)
     raw = json.loads(path.read_text())
     step = next(s for s in raw["steps"] if s["id"] == "calibration-1")
@@ -497,6 +498,14 @@ def test_the_apps_solver_settings_skip_a_step_on_another_solver(client, fake_run
     path.write_text(json.dumps(raw, indent=2) + "\n")
     before, runs = path.read_bytes(), len(fake_runs())
     main.engine.solver_info = {**main.engine.solver_info, "rtol": 1e-3}
+    # a Run only sets the step up first: that answer tells the user
+    r = _run_only(client, model_id, work, path, [], app_solver=True)
+    assert r.status_code == 200, r.text
+    assert r.json()["notices"] == [
+        f"Step calibration-1 runs with solver casadi_integrator, so the solver settings chosen "
+        f"in Settings (for {main.engine.solver}) are not written to it."]
+    assert "notices" not in _run_only(client, model_id, work, path, []).json()
+    assert path.read_bytes() == before
     r = _run_only(client, model_id, work, path, [], app_solver=True, configure_only=False)
     assert r.status_code == 200, r.text
     assert path.read_bytes() == before
