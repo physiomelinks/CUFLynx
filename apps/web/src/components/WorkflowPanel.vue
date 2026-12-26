@@ -785,7 +785,7 @@ const progressText = computed(() => {
       >
         <span>
           {{ setName[0].toUpperCase() + setName.slice(1) }} (<code>{{ baseName(parameterSet.parameters) }}</code>)
-          is not this workflow's result for its inputs now: {{ setStale }}.
+          is out of date: {{ setStale }}.
         </span>
         <Button
           :label="`Save this run as ${setName}`"
@@ -801,7 +801,7 @@ const progressText = computed(() => {
         />
         <span v-if="confirmingSet" class="wf-set-confirm" data-testid="workflow-parameter-set-confirm">
           Saving replaces {{ setReplaces.join(' and ') }}<template v-if="parameterSet.summary_only">:
-          the calibration summary in {{ setReplaces.at(-1) }} was written by hand and is lost</template>.
+          the calibration record {{ setReplaces.at(-1) }} was written by hand, not by a workflow run, and is lost</template>.
           <Button label="Replace" severity="warn" size="small" :disabled="!canSaveSet"
                   data-testid="workflow-parameter-set-replace" @click="saveSet(true)" />
           <Button label="Cancel" severity="secondary" size="small" text
@@ -816,7 +816,7 @@ const progressText = computed(() => {
         data-testid="workflow-parameter-set-saved"
         @close="savedSet = ''"
       >
-        Saved this run as {{ setName }}: <code>{{ savedSet }}</code>, with its calibration record.
+        Saved this run as {{ setName }}: <code>{{ baseName(savedSet) }}</code>, with its calibration record.
       </Message>
 
       <Message

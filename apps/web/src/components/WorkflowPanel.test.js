@@ -759,7 +759,7 @@ describe('WorkflowPanel: the model parameter set a workflow writes', () => {
     const save = vi.fn(async () => '')
     const w = mountPanel({ described: setDescribed([NO_RECORD]), tabs, saveParameterSet: save })
     expect(find(w, '').text()).toContain("The model's default set (default_parameters.json)")
-    expect(find(w, '').text()).toContain(NO_RECORD)
+    expect(find(w, '').text()).toContain(`is out of date: ${NO_RECORD}.`)
     expect(find(w, '-save').text()).toBe("Save this run as the model's default set")
     await find(w, '-save').trigger('click')
     await flushPromises()
@@ -767,10 +767,12 @@ describe('WorkflowPanel: the model parameter set a workflow writes', () => {
     // the workflow described again: the set is now its result
     await w.setProps({ described: setDescribed([]) })
     expect(find(w, '').exists()).toBe(false)
-    expect(find(w, '-saved').text()).toContain('/lib/cell/parameterisations/default/default_parameters.json')
+    // the file named as the notice names it
+    expect(find(w, '-saved').text()).toBe(
+      "Saved this run as the model's default set: default_parameters.json, with its calibration record.")
   })
 
-  it('asks before replacing the files of a set, saying a hand-written summary is lost', async () => {
+  it('asks before replacing the files of a set, saying a hand-written record is lost', async () => {
     const save = vi.fn(async () => '')
     const replaces = ['/lib/cell/parameterisations/default/default_parameters.json',
       '/lib/cell/parameterisations/default/default_calibration.json']
@@ -782,7 +784,8 @@ describe('WorkflowPanel: the model parameter set a workflow writes', () => {
     expect(save).not.toHaveBeenCalled()
     expect(find(w, '-confirm').text()).toContain(
       'Saving replaces default_parameters.json and default_calibration.json')
-    expect(find(w, '-confirm').text()).toContain('written by hand and is lost')
+    expect(find(w, '-confirm').text()).toContain(
+      'the calibration record default_calibration.json was written by hand, not by a workflow run, and is lost')
     await find(w, '-cancel').trigger('click')
     expect(find(w, '-confirm').exists()).toBe(false)
     expect(save).not.toHaveBeenCalled()

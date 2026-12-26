@@ -44,7 +44,7 @@ def _with_default_set(monkeypatch, calls, stale=STALE, refuse=None):
                           extra_input_dirs=None):
         calls.append(("write_default_set", path, run_dir, parameterisation, list(module_library_dirs or [])))
         if refuse:
-            raise ValueError(refuse)
+            raise refuse if isinstance(refuse, Exception) else ValueError(refuse)
         state["stale"] = []
         return default_set_paths(path, parameterisation)[0]
 
@@ -163,6 +163,16 @@ def test_libcuflynx_refusing_an_incomplete_run_is_shown_verbatim(
     assert r.status_code == 422 and why in r.json()["detail"]
 
 
+def test_a_file_the_save_cannot_write_is_named(client, monkeypatch, set_workflow, tmp_path):
+    record = str(set_workflow.parent / "default_calibration.json")
+    _with_default_set(monkeypatch, [], refuse=PermissionError(
+        13, "cannot be written, so the parameter set was not saved (neither file changed)", record))
+    _open(client, set_workflow, tmp_path)
+    r = client.post("/api/workflow/parameter_set")
+    assert r.status_code == 422
+    assert r.json()["detail"] == f"{record}: cannot be written, so the parameter set was not saved (neither file changed)"
+
+
 def test_saving_waits_for_a_running_workflow(client, monkeypatch, set_workflow, tmp_path):
     _with_default_set(monkeypatch, [])
     _open(client, set_workflow, tmp_path)
@@ -180,3 +190,17 @@ def test_the_real_libcuflynx_reports_a_set_it_did_not_write(set_workflow):
     found = workflow_mod.model_parameter_set(str(set_workflow))
     assert found["parameterisation"] == "default"
     assert found["stale"] == ["default has no default_calibration.json: it was not written by the workflow"]
+
+
+def test_moving_a_box_on_the_chart_leaves_the_set_current(set_workflow):
+    """The chart's layout file, written beside the workflow, is none of the inputs a set's
+    record compares (libcuflynx's workflow_inputs, CA #1135)."""
+    import workflow_layout  # noqa: PLC0415
+    try:
+        inputs = workflow_mod.ca_workflow("workflow_inputs")
+    except workflow_mod.WorkflowUnavailable:
+        pytest.skip("this libcuflynx has no default-set writer (CA #1135)")
+    before = inputs(str(set_workflow))
+    workflow_layout.set_position(str(set_workflow), "fit_a", 2, 1.0)
+    assert Path(workflow_layout.layout_path(str(set_workflow))).is_file()
+    assert inputs(str(set_workflow)) == before

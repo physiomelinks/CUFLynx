@@ -1450,8 +1450,12 @@ class WorkflowManager:
             raise ParameterSetExists(
                 "saving replaces " + " and ".join(os.path.basename(p) for p in parameter_set["replaces"])
                 + "; save again with replace to confirm")
-        _ca_call("write_default_set", path, output_dir, parameter_set["parameterisation"],
-                 module_library_dirs=libs)
+        try:
+            _ca_call("write_default_set", path, output_dir, parameter_set["parameterisation"],
+                     module_library_dirs=libs)
+        except OSError as exc:      # a file that cannot be read or written: libcuflynx names it
+            reason = exc.strerror or str(exc)
+            raise WorkflowError(f"{exc.filename}: {reason}" if exc.filename else reason) from exc
         return self.describe()
 
     # -- running -------------------------------------------------------------
