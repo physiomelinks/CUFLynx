@@ -35,7 +35,7 @@ def _csv(path: Path, rows: list) -> None:
 
 
 def _step(run: Path, rows: list, finished: str, run_libcuflynx: str | None = None,
-          with_step_dir: bool = True) -> dict:
+          with_step_dir: bool = True, settings: dict | None = None) -> dict:
     step_dir = run / "local-sa-1"
     signed = step_dir / "sensitivity" / ca_run_history.LOCAL_SIGNED_FILE
     _csv(signed, rows)
@@ -43,6 +43,8 @@ def _step(run: Path, rows: list, finished: str, run_libcuflynx: str | None = Non
     (step_dir / "step_result.json").write_text(json.dumps({
         **({"step_dir": str(step_dir)} if with_step_dir else {}),
         "step": "local-sa-1", "status": "done",
+        "settings": {"sa_options": {"method": "local", "gradient_method": "FD"}}
+        if settings is None else settings,
         "finished": finished, "kind": "sensitivity", "method": "local",
         "sensitivity_dir": str(signed.parent), "local_sensitivity_signed": str(signed)}))
     if run_libcuflynx:
@@ -87,6 +89,21 @@ def test_an_old_step_all_in_a_later_subexperiment_can_be_wrong(tmp_path):
 
 def test_an_old_step_in_the_first_subexperiment_says_nothing(tmp_path):
     assert not _step_note(_step(tmp_path, STEP_ONE, BEFORE_RELEASE, "0.9.2"))
+
+
+def test_an_old_ad_step_in_the_first_subexperiment_can_be_wrong(tmp_path):
+    # CasADi gave every row the protocol's last sub-experiment's values (CA #970)
+    ad = {"sa_options": {"method": "local", "gradient_method": "AD"}}
+    assert _step_note(_step(tmp_path, STEP_ONE, BEFORE_RELEASE, settings=ad))
+
+
+def test_an_old_step_on_casadi_with_no_method_in_the_first_subexperiment_can_be_wrong(tmp_path):
+    auto = {"sa_options": {"method": "local"}, "solver_info": {"solver": "casadi_python"}}
+    assert _step_note(_step(tmp_path, STEP_ONE, BEFORE_RELEASE, settings=auto))
+
+
+def test_an_old_step_recording_no_settings_in_the_first_subexperiment_can_be_wrong(tmp_path):
+    assert _step_note(_step(tmp_path, STEP_ONE, BEFORE_RELEASE, settings="none"))
 
 
 def test_an_old_step_whose_labels_name_no_subexperiment_can_be_wrong(tmp_path):
@@ -136,8 +153,21 @@ def test_an_old_direct_result_all_in_another_experiment_can_be_wrong(tmp_path):
     assert _direct(tmp_path, DIRECT_ONE_LATER)
 
 
-def test_an_old_direct_result_in_the_first_subexperiment_says_nothing(tmp_path):
-    assert not _direct(tmp_path, DIRECT_ONE)
+def test_an_old_fd_direct_result_in_the_first_subexperiment_says_nothing(tmp_path):
+    assert not _direct(tmp_path, DIRECT_ONE, {"cuflynx_version": "0.7.1",
+                                              "gradient_method": "FD"})
+
+
+def test_an_old_direct_result_of_unknown_method_in_the_first_subexperiment_can_be_wrong(
+        tmp_path):
+    # nothing says it was not AD, whose rows in (0, 0) were wrong too (CA #970)
+    assert _direct(tmp_path, DIRECT_ONE)
+
+
+def test_an_old_ad_direct_result_in_the_first_subexperiment_can_be_wrong(tmp_path):
+    assert _direct(tmp_path, DIRECT_ONE, {"cuflynx_version": "0.8.1",
+                                          "gradient_method": "AD",
+                                          "libcuflynx_version": "0.9.2"})
 
 
 def test_the_direct_runner_records_its_versions_in_the_study_manifest(monkeypatch):

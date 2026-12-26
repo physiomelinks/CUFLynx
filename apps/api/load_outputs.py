@@ -392,28 +392,52 @@ def _outside_first_subexperiment(local: dict) -> bool:
     return not pairs or any(pair != ("0", "0") for pair in pairs)
 
 
+def _rows_can_be_wrong(local: dict, may_be_ad: bool) -> bool:
+    """Whether a result from before the fix of #741 can have wrong rows: one outside experiment
+    0's first sub-experiment, or any row of an AD result. Before the fix, CasADi gave every
+    row the protocol's last sub-experiment's sensitivities (circulatory_autogen #970), so
+    rows in (0, 0) were wrong too when the protocol had more sub-experiments, which the rows
+    cannot show."""
+    return may_be_ad or _outside_first_subexperiment(local)
+
+
+def _step_may_be_ad(step_result: dict) -> bool:
+    """Whether a workflow step's local result may be CasADi's: its ``sa_options`` say AD, or
+    name no method (the backend's analytic arm) on a CasADi solver; True when the step
+    records no settings."""
+    settings = step_result.get("settings")
+    if not isinstance(settings, dict):
+        return True
+    method = str((settings.get("sa_options") or {}).get("gradient_method") or "auto").upper()
+    if method != "AUTO":
+        return method == "AD"
+    return "casadi" in json.dumps([step_result.get("solver_info"), settings.get("solver_info"),
+                                   settings.get("model_type")], default=str).lower()
+
+
 def direct_local_may_be_wrong(local: dict, entry: dict | None) -> bool:
-    """Whether a reopened direct local result can be wrong (#747): a row is outside
-    experiment 0's first sub-experiment, and the study manifest's entry for its directory (``entry``, which
-    ``sensitivity_runner`` records) names no CUFLynx since the fix, or ``AD`` with a
-    libcuflynx before it. A result without an entry predates the record, so counts as old."""
-    if not _outside_first_subexperiment(local):
-        return False
+    """Whether a reopened direct local result can be wrong (#747): its rows can be wrong
+    (:func:`_rows_can_be_wrong`; AD unless the entry names another method), and the study
+    manifest's entry for its directory (``entry``, which ``sensitivity_runner`` records) names
+    no CUFLynx since the fix, or ``AD`` with a libcuflynx before it. A result without an entry
+    predates the record, so counts as old."""
     entry = entry or {}
+    if not _rows_can_be_wrong(local, entry.get("gradient_method") in (None, "AD")):
+        return False
     return _before_fix(entry.get("cuflynx_version"), "cuflynx") or (
         entry.get("gradient_method") == "AD"
         and _before_fix(entry.get("libcuflynx_version"), "libcuflynx"))
 
 
 def step_local_may_be_wrong(local: dict, step_result: dict) -> bool:
-    """Whether a workflow step's local result can be wrong (#747): a row is outside
-    experiment 0's first sub-experiment, and the step finished before libcuflynx 0.9.3 was released or its
+    """Whether a workflow step's local result can be wrong (#747): its rows can be wrong
+    (:func:`_rows_can_be_wrong`, :func:`_step_may_be_ad`), and the step finished before libcuflynx 0.9.3 was released or its
     run directory's latest run (``workflow_result.json``) used an older libcuflynx. A step
     records no version of its own; the latest run's stands for it, so a wrong step loses its
     note once another step of the run is run on a libcuflynx since the fix (or a right one
     gains it after a downgrade). The run directory is the one above ``step_dir``, or above
     ``sensitivity_dir`` for a libcuflynx before 0.9.0, which writes no ``step_dir``."""
-    if not _outside_first_subexperiment(local):
+    if not _rows_can_be_wrong(local, _step_may_be_ad(step_result)):
         return False
     finished = _iso_time(step_result.get("finished"))
     if finished is None or finished < LIBCUFLYNX_FIXED_RELEASED:
