@@ -337,13 +337,16 @@ def upload_hint(missing: list[str], libraries: list[str]) -> str | None:
 def drop_relative_libraries(raw) -> list[str]:
     """Take the module library folders an uploaded workflow ``raw`` names relative to its own
     folder out of it, and return them. In an upload's folder they name nothing, or whatever
-    folder a ``../`` climbs to (the home folder, say), which CA would search for modules."""
+    folder a ``../`` climbs to (the home folder, say), which CA would search for modules.
+    Relative as CA reads an entry (``resolve_library_entry``): stripped, with ``~`` expanded.
+    A blank entry stays: CA reads it as the upload's own folder, which holds only the file."""
     dirs = raw.get("module_library_dirs") if isinstance(raw, dict) else None
     if isinstance(dirs, str):
         dirs = [dirs]
     if not isinstance(dirs, list):
         return []
-    dropped = [d for d in dirs if isinstance(d, str) and not os.path.isabs(d)]
+    dropped = [d for d in dirs if isinstance(d, str) and d.strip()
+               and not os.path.isabs(os.path.expanduser(d.strip()))]
     if dropped:
         raw["module_library_dirs"] = [d for d in dirs if d not in dropped]
     return dropped

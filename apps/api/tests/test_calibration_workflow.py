@@ -260,10 +260,13 @@ def test_an_uploaded_workflow_s_relative_library_folders_are_named_not_searched(
         client, monkeypatch, tmp_path, named):
     """A module library folder an upload names relative to its own folder would be the folder
     a "../" climbs to from the uploads folder (the home folder): it is taken out of the kept
-    copy, so CA never searches it, and named; absolute ones stay (#770)."""
+    copy, so CA never searches it, and named; absolute ones stay, as do "~" ones, which CA
+    expands from the home folder, an absolute one padded with spaces, which CA strips, and a
+    blank one, the upload's own folder (#770)."""
     calls = _fake_ca(monkeypatch)
     absolute = str(tmp_path / "lib")
-    libraries = named + [absolute] if isinstance(named, list) else named
+    kept_libraries = ["~/lib", f" {absolute} ", ""]
+    libraries = named + kept_libraries if isinstance(named, list) else named
     steps = [{**s, **{k: str(tmp_path / s[k]) for k in ("model", "obs_data", "params_for_id")
                       if isinstance(s.get(k), str)}} for s in WORKFLOW["steps"]]
     for s in steps:
@@ -275,7 +278,7 @@ def test_an_uploaded_workflow_s_relative_library_folders_are_named_not_searched(
                                     "application/json")})
     assert r.status_code == 200, r.text
     kept = json.loads(Path(r.json()["path"]).read_text())
-    assert kept["module_library_dirs"] == ([absolute] if isinstance(named, list) else [])
+    assert kept["module_library_dirs"] == (kept_libraries if isinstance(named, list) else [])
     assert kept["steps"] == steps
     assert calls[0] == ("load", r.json()["path"], [])
     dropped = ", ".join(named) if isinstance(named, list) else named
