@@ -694,8 +694,9 @@ def select_ci_shard(config, items, shards=None) -> None:
 # A test that takes one of these needs a simulator the unit tier does not install, so it can
 # only run in the integration tier, which selects `-m integration`. Marking it here means no
 # test can skip in the unit tier and run in no CI job for want of the mark.
-SIMULATOR_FIXTURES = frozenset(
-    {"requires_simulation", "requires_myokit", "requires_myokit_parser", "requires_casadi"})
+SIMULATOR_FIXTURES = frozenset({
+    "requires_simulation", "requires_myokit", "requires_myokit_parser", "requires_casadi",
+    "requires_easyml", "requires_wcp_reader"})
 
 
 def mark_simulator_tests(items) -> None:
