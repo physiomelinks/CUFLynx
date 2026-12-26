@@ -8,14 +8,14 @@ import { installDialogEscape } from './dialogEscape'
 // Two real PrimeVue dialogs, the inner opened from the outer, as Add from dataset is opened
 // from the obs_data editor.
 const Nested = defineComponent({
-  props: { innerClosable: { type: Boolean, default: true } },
+  props: { innerClosable: { type: Boolean, default: true }, log: { type: Array, default: () => [] } },
   setup(props) {
     const outer = ref(true)
     const inner = ref(true)
     return () => h('div', [
-      h(Dialog, { visible: outer.value, 'onUpdate:visible': (v) => (outer.value = v), modal: true, header: 'Outer' },
+      h(Dialog, { visible: outer.value, 'onUpdate:visible': (v) => { props.log.push('outer'); outer.value = v }, modal: true, header: 'Outer' },
         () => [h('input', { 'data-testid': 'outer-field' }),
-          h(Dialog, { visible: inner.value, 'onUpdate:visible': (v) => (inner.value = v), modal: true,
+          h(Dialog, { visible: inner.value, 'onUpdate:visible': (v) => { props.log.push('inner'); inner.value = v }, modal: true,
             header: 'Inner', closable: props.innerClosable }, () => h('input', { 'data-testid': 'inner-field' }))]),
     ])
   },
@@ -33,6 +33,10 @@ async function open(props = {}) {
   return wrapper
 }
 const headers = () => [...document.querySelectorAll('.p-dialog-title')].map((t) => t.textContent)
+// As PrimeVue's onBeforeLeave marks a closing modal dialog's mask for its leave transition.
+const markLeaving = (title) => [...document.querySelectorAll('.p-dialog')]
+  .find((d) => d.querySelector('.p-dialog-title').textContent === title)
+  .parentElement.classList.add('p-overlay-mask-leave-active')
 const escape = (target) => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
 
 describe('installDialogEscape', () => {
@@ -64,5 +68,24 @@ describe('installDialogEscape', () => {
     await open({ innerClosable: false })
     escape(document.body); await nextTick(); await nextTick()
     expect(headers()).toEqual(['Outer', 'Inner'])
+  })
+
+  it('an Escape during the topmost dialog\'s leave transition closes the dialog behind it, once', async () => {
+    uninstall = installDialogEscape()
+    const log = []
+    await open({ log })
+    markLeaving('Inner')
+    escape(document.body); await nextTick(); await nextTick()
+    // the leaving dialog is neither picked nor reached by PrimeVue's own listener
+    expect(log).toEqual(['outer'])
+  })
+
+  it('an Escape while every dialog is leaving closes nothing', async () => {
+    uninstall = installDialogEscape()
+    const log = []
+    await open({ log })
+    markLeaving('Inner'); markLeaving('Outer')
+    escape(document.body); await nextTick(); await nextTick()
+    expect(log).toEqual([])
   })
 })
