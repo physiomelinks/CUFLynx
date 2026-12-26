@@ -211,12 +211,6 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
     declared = manifest or {}
     prefix = file_prefix or declared.get("file_prefix") or _prefix_from_calibrated_model(
         output_dir)
-    # With nothing else naming the study, a working dir whose inputs/ holds models of one
-    # name is that model's study; with several names there is no telling which (above).
-    stored_models = sorted({os.path.splitext(name)[0]
-                            for name in working_dir.stored_names(output_dir, "model")})
-    if not prefix and len(stored_models) == 1:
-        prefix = stored_models[0]
     generated = None
     if prefix:
         # The working dir's own copy of the model first (the version stored last, from
@@ -275,7 +269,7 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
 
     return {
         "model": model,
-        "no_model": None if model else _why_no_model(prefix, stored_models),
+        "no_model": None,  # filled by _with_stored_model
         "model_is_calibrated": bool(model) and model.endswith(
             ca_run_history.CALIBRATED_SUFFIX),
         "obs_data": obs,
@@ -285,13 +279,37 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
     }
 
 
-def _why_no_model(prefix, stored_models):
+def _with_stored_model(output_dir, result, no_run):
+    """A folder with no run at all (``no_run``: no run dir, study workflow step or result)
+    whose working dir stores models of one name opens that model, also over another open
+    model, as a folder with a run opens its own study (#742). A folder with results opens
+    only the model they name, never one stored beside them. Else ``study.no_model`` says
+    why no model opened."""
+    study = result.get("study")
+    if study is None or study.get("model"):
+        return
+    files = working_dir.stored_models(output_dir)
+    names = sorted({os.path.splitext(name)[0] for name in files})
+    if no_run and len(names) == 1:
+        model = working_dir.latest(output_dir, "model", f"{names[0]}.cellml")
+        if model is not None:
+            study.update(model=str(model), file_prefix=names[0], model_is_calibrated=False)
+            return
+    study["no_model"] = _why_no_model(study.get("file_prefix"), files, names, no_run)
+
+
+def _why_no_model(prefix, files, names, no_run):
     """Why a folder opened no model, in words for the load's message."""
+    if no_run and len(names) > 1:
+        return ("the working dir stores models of several names (%s), so none was chosen"
+                % ", ".join(names))
+    if no_run and names:
+        return "the working dir stores only %s, and Load opens a CellML model" % ", ".join(files)
     if prefix:
         return f"no CellML model named {prefix} is in the folder"
-    if stored_models:
-        return ("the working dir stores models of several names (%s), so none was chosen"
-                % ", ".join(stored_models))
+    if names:
+        return ("the folder's results name no model, so the stored %s was not opened beside "
+                "them" % ", ".join(files))
     return "the folder holds no model"
 
 
@@ -972,13 +990,20 @@ def load_outputs(output_dir: str, file_prefix: str | None = None,
         found.append("sensitivity")
     if (result["uq"] or {}).get("params"):
         found.append("uq")
+    emulator = bool((result["emulator"] or {}).get("metadata"))
+    # CA names the folder itself as the run dir when it finds none; its generated models are
+    # a run's output too
+    ran = (bool(runs) or "study_steps" in result or bool(found) or emulator
+           or bool(run_dir) and os.path.abspath(run_dir) != os.path.abspath(output_dir)
+           or os.path.isdir(os.path.join(output_dir, "generated_models")))
+    _safely("stored model", lambda: _with_stored_model(output_dir, result, not ran), missing)
     # Reported separately from the result panels: a directory can hold the inputs a run was
     # made from without holding the run's results, and vice versa, and "what can be reopened"
     # is a different question from "what can be shown".
     study = result["study"] or {}
     if any(study.get(k) for k in ("model", "obs_data", "params_for_id", "user_inputs")):
         found.append("study inputs")
-    if (result["emulator"] or {}).get("metadata"):
+    if emulator:
         found.append("emulator")
 
     result["found"] = found

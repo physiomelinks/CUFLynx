@@ -15,6 +15,7 @@ import pytest
 
 import ca_run_history
 import load_outputs
+import working_dir
 
 
 def write_run(directory, name, *, chain=True, best=True, when=None):
@@ -1041,6 +1042,85 @@ def test_inputs_with_no_model_say_the_folder_holds_none(tmp_path):
     _store_inputs_and_models(tmp_path)
     study = load_outputs.load_outputs(str(tmp_path))["study"]
     assert study["model"] is None and study["no_model"] == "the folder holds no model"
+
+
+@pytest.mark.unit
+def test_inputs_with_no_run_open_the_stored_model_over_another_open_one(tmp_path):
+    """Load passes the open model's prefix; a folder with no run opens its own model, as a
+    folder with a run opens its own study (#742)."""
+    _store_inputs_and_models(tmp_path, "lv.cellml")
+    study = load_outputs.load_outputs(str(tmp_path), file_prefix="other")["study"]
+    assert Path(study["model"]).name == "lv.cellml" and study["file_prefix"] == "lv"
+
+
+@pytest.mark.unit
+def test_a_folder_with_a_run_opens_no_model_stored_beside_it(tmp_path):
+    """Results that name no model never get a stored one: it may be another study's."""
+    _store_inputs_and_models(tmp_path, "lv.cellml")
+    write_run(tmp_path, "genetic_algorithm_heart_heart_obs_data", chain=False)
+
+    for prefix in (None, "other"):
+        study = load_outputs.load_outputs(str(tmp_path), file_prefix=prefix)["study"]
+        assert study["model"] is None
+    assert load_outputs.load_outputs(str(tmp_path))["study"]["no_model"] == (
+        "the folder's results name no model, so the stored lv.cellml was not opened beside them")
+
+
+@pytest.mark.unit
+def test_a_folder_with_generated_models_opens_no_model_stored_beside_them(tmp_path):
+    _store_inputs_and_models(tmp_path, "lv.cellml")
+    (tmp_path / "generated_models" / "heart").mkdir(parents=True)
+    assert load_outputs.load_outputs(str(tmp_path))["study"]["model"] is None
+
+
+@pytest.mark.unit
+def test_a_study_step_opens_its_own_model_not_an_edited_one_stored_later(tmp_path, monkeypatch):
+    """A step's model stays the study's model after an edited model of its name is stored."""
+    from conftest import RESOURCES_DIR  # noqa: PLC0415
+    _store_inputs_and_models(tmp_path, "Lotka_Volterra_forced.cellml")
+    step_model = str(RESOURCES_DIR / "Lotka_Volterra_forced.cellml")
+    step = {"step": "sa", "finished": "2026-12-27T00:00:00",
+            "model": {"cellml_model_path": step_model}, "inputs": {}}
+    monkeypatch.setattr(load_outputs, "latest_study_steps", lambda _d: {"local": step})
+    monkeypatch.setattr(load_outputs, "_study_step_sections", lambda *_a: {})
+
+    study = load_outputs.load_outputs(str(tmp_path))["study"]
+
+    assert study["model"] == step_model
+
+
+@pytest.mark.unit
+def test_stored_models_leave_out_baseline_copies_and_view_parameters(tmp_path):
+    """A run's ``_baselines`` copies and a view's ``_parameters.json`` are stored as kind
+    model too; they are not models of another name."""
+    _store_inputs_and_models(tmp_path, "lv.cellml", "lv_baselines.cellml",
+                             "lv_baselines_parameters.json", "lv_parameters.json")
+    assert working_dir.stored_models(tmp_path) == ["lv.cellml"]
+    assert Path(load_outputs.load_outputs(str(tmp_path))["study"]["model"]).name == "lv.cellml"
+
+
+@pytest.mark.unit
+def test_stored_models_are_read_from_the_one_copy_working_dir_a_folder_is_in(tmp_path):
+    _store_inputs_and_models(tmp_path)
+    study_dir = tmp_path / "study"
+    study_dir.mkdir()
+    try:
+        working_dir.set_one_copy(tmp_path, True)
+    except working_dir.WorkingDirUnavailable:
+        pytest.skip("this circulatory_autogen keeps no one copy")
+    from conftest import RESOURCES_DIR  # noqa: PLC0415
+    working_dir.store(study_dir, "model", RESOURCES_DIR / "Lotka_Volterra_forced.cellml",
+                      "lv.cellml")
+
+    assert working_dir.stored_models(study_dir) == ["lv.cellml"]
+    assert Path(load_outputs.load_outputs(str(study_dir))["study"]["model"]).name == "lv.cellml"
+
+
+@pytest.mark.unit
+def test_an_omex_only_working_dir_names_the_stored_omex(tmp_path):
+    _store_inputs_and_models(tmp_path, "lv.omex")
+    assert load_outputs.load_outputs(str(tmp_path))["study"]["no_model"] == (
+        "the working dir stores only lv.omex, and Load opens a CellML model")
 
 
 @pytest.mark.unit

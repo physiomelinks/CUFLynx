@@ -152,18 +152,29 @@ def latest(working_dir: str | os.PathLike, kind: str, name: str | None = None) -
     return Path(found) if found else None
 
 
-def stored_names(working_dir: str | os.PathLike, kind: str) -> list[str]:
-    """The file names of the stored versions of ``kind`` still on disk, sorted and each once
-    ([] when the configured CA predates working dirs)."""
-    _kind(kind)
+MODEL_SUFFIXES = (".cellml", ".omex")
+
+
+def stored_models(working_dir: str | os.PathLike) -> list[str]:
+    """The file names of the models (``.cellml``, ``.omex``) the working dir stores and still
+    holds, sorted and each once, from the index :func:`latest` reads (that of the one-copy
+    working dir it is in, else its own). Left out: the ``<name>_baselines`` copies a run keeps
+    of its input, and the other files stored as kind ``model`` (a view's parameters). []
+    when the configured CA predates working dirs."""
     try:
         read_index = _ca("read_index")
     except WorkingDirUnavailable:
         return []
-    root = Path(working_dir)
-    return sorted({os.path.basename(v["file"]) for v in read_index(str(root))
-                   if v.get("kind") == kind and v.get("folder") and v.get("file")
-                   and (root / str(v["folder"]) / str(v["file"])).exists()})
+    root = Path(one_copy(working_dir) or working_dir)
+    names = set()
+    for v in read_index(str(root)):
+        file = os.path.basename(str(v.get("file") or ""))
+        stem, suffix = os.path.splitext(file)
+        if (v.get("kind") == "model" and v.get("folder") and suffix in MODEL_SUFFIXES
+                and not stem.endswith("_baselines")
+                and (root / str(v["folder"]) / file).exists()):
+            names.add(file)
+    return sorted(names)
 
 
 def stored_version(path: str | os.PathLike) -> tuple[Path, str, Path] | None:
