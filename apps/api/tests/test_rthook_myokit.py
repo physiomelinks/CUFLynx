@@ -32,10 +32,9 @@ def test_hook_sets_myokit_dirs_that_join_with_slash_and_os_path(tmp_path, monkey
     assert fake.DIR_MYOKIT == tmp_path / "myokit"
 
 
-@pytest.mark.integration
-def test_hook_imports_myokit_with_a_read_only_home(tmp_path):
-    """Myokit makes ~/.config/myokit on import; a read-only home must not stop the app (#774)."""
-    pytest.importorskip("myokit")
+
+def _run_hook_with_read_only_home(tmp_path, extra=""):
+    """Run the hook as the packaged app does, with a read-only home; return its stdout lines."""
     home = tmp_path / "home"
     home.mkdir()
     home.chmod(0o555)
@@ -43,9 +42,11 @@ def test_hook_imports_myokit_with_a_read_only_home(tmp_path):
         "import runpy, sys\n"
         f"sys._MEIPASS = {str(tmp_path / 'bundle')!r}\n"
         f"runpy.run_path({str(HOOK)!r})\n"
-        "import myokit, os\n"
+        "import myokit, os, stat\n"
         "print(myokit.DIR_USER)\n"
         "print(os.environ['HOME'])\n"
+        "print(oct(stat.S_IMODE(os.stat(os.path.dirname(os.path.dirname(myokit.DIR_USER))).st_mode)))\n"
+        + extra
     )
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "TMPDIR": str(tmp_path)}
     try:
@@ -55,7 +56,28 @@ def test_hook_imports_myokit_with_a_read_only_home(tmp_path):
     finally:
         home.chmod(0o755)
     assert out.returncode == 0, out.stderr
-    dir_user, home_after = out.stdout.split()
-    assert Path(dir_user).is_dir() and not Path(dir_user).is_relative_to(home)
-    assert (Path(dir_user) / "myokit.ini").is_file()
+    return home, out.stdout.split("\n")
+
+
+@pytest.mark.integration
+def test_hook_imports_myokit_with_a_read_only_home(tmp_path):
+    """Myokit makes ~/.config/myokit on import; a read-only home must not stop the app (#774)."""
+    pytest.importorskip("myokit")
+    home, (dir_user, home_after, mode, *_) = _run_hook_with_read_only_home(tmp_path)
+    folder = Path(dir_user).parents[1]
+    assert folder.parent == tmp_path and folder.name.startswith("cuflynx-myokit-home-")
+    assert mode == "0o700"  # no other user can prepare or block it
     assert home_after == str(home)  # the hook gives the app its home back
+    assert not folder.exists()  # removed when the process exits
+
+
+@pytest.mark.integration
+def test_hook_does_not_read_a_planted_shared_myokit_folder(tmp_path):
+    """A myokit.ini another user left in a shared temp folder is never read."""
+    pytest.importorskip("myokit")
+    planted = tmp_path / "cuflynx-myokit-home" / ".config" / "myokit"
+    planted.mkdir(parents=True)
+    (planted / "myokit.ini").write_text("[sundials]\nlib = /planted/lib\ninc = /planted/inc\n")
+    _, lines = _run_hook_with_read_only_home(tmp_path, "print(myokit.SUNDIALS_LIB, myokit.SUNDIALS_INC)\n")
+    assert Path(lines[0]).parents[1] != planted.parents[1]
+    assert "/planted" not in lines[3]
