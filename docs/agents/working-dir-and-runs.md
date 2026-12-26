@@ -32,6 +32,12 @@ elsewhere. The old name, "Outputs directory", survives only in the aliases below
   `latest`. Something written by a converter or CA first (a conversion,
   PhLynx state, an unpacked workflow, the variable mapping) is written into a scratch folder
   and that folder or file stored.
+- **Load finds the model by its prefix** (`load_outputs._study`): the open model's, the
+  manifest's or the calibrated model's, else the study workflow step's. A folder with no run at
+  all (no run dir, step, result or `generated_models/`) whose working dir stores models of one
+  name opens that model, also over another open one (`_with_stored_model`,
+  `working_dir.stored_models`); a folder with results never opens a model stored beside them.
+  When no model opens, `study.no_model` gives the reason the Load message shows (#742).
 - **Which version is current** is the record's (`working_model`, `obs_path`, `params_path`,
   the paths a run is given and the manifest records), or for a file kept per working dir
   (funcs, `user_model.py`, the variable mapping) `working_dir.latest` (libcuflynx's

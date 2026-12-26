@@ -269,6 +269,7 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
 
     return {
         "model": model,
+        "no_model": None,  # filled by _with_stored_model
         "model_is_calibrated": bool(model) and model.endswith(
             ca_run_history.CALIBRATED_SUFFIX),
         "obs_data": obs,
@@ -276,6 +277,60 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
         "user_inputs": user_inputs,
         "file_prefix": prefix,
     }
+
+
+def _holds_only_stored_inputs(output_dir):
+    """True when ``output_dir`` holds nothing but what uploading inputs writes: ``inputs/``
+    with only its index and the upload kinds' folders (``working_dir.UPLOAD_KINDS``), and
+    hidden files; also the ``inputs/`` of the one-copy working dir it is in, where its
+    inputs and workflows are stored. Anything else (a run's folders, a workflow, a manifest,
+    a workflow run in ``inputs/workflows/``, a file not known here) may be a run, whose
+    model is never replaced by a stored one (#742)."""
+    def only(directory, names):
+        return not os.path.isdir(directory) or all(
+            entry.name in names or entry.name.startswith(".") for entry in os.scandir(directory))
+
+    stored = {working_dir.INDEX, *working_dir.UPLOAD_KINDS}
+    root = working_dir.one_copy(output_dir)
+    return (only(output_dir, {working_dir.INPUTS})
+            and only(os.path.join(output_dir, working_dir.INPUTS), stored)
+            and (root is None or only(os.path.join(root, working_dir.INPUTS), stored)))
+
+
+def _with_stored_model(output_dir, result, no_run):
+    """A folder with no run at all (``no_run``: it holds only stored inputs, see
+    :func:`_holds_only_stored_inputs`) whose working dir stores models of one name opens
+    that model, also over another open model, as a folder with a run opens its own study
+    (#742). Any other folder opens only the model its results name, never one stored
+    beside them. Else ``study.no_model`` says why no model opened."""
+    study = result.get("study")
+    if study is None or study.get("model"):
+        return
+    files = working_dir.stored_models(output_dir)
+    names = sorted({os.path.splitext(name)[0] for name in files})
+    if no_run and len(names) == 1:
+        model = working_dir.latest(output_dir, "model", f"{names[0]}.cellml")
+        if model is not None:
+            study.update(model=str(model), file_prefix=names[0], model_is_calibrated=False)
+            return
+    study["no_model"] = _why_no_model(study.get("file_prefix"), files, names, no_run)
+
+
+def _why_no_model(prefix, files, names, no_run):
+    """Why a folder opened no model, in words for the load's message."""
+    if no_run and len(names) > 1:
+        return ("the working dir stores models of several names (%s), so none was chosen"
+                % ", ".join(names))
+    if no_run and names:
+        return "the working dir stores only %s, and Load opens a CellML model" % ", ".join(files)
+    if names and prefix not in names:
+        # the open model's name (``prefix``) is not one the folder stores
+        return ("the folder holds more than a stored model, obs_data and params_for_id (a run, "
+                "a workflow or other files) and names no model, so the stored %s was not "
+                "opened beside them" % ", ".join(files))
+    if prefix:
+        return f"no CellML model named {prefix} is in the folder"
+    return "the folder holds no model"
 
 
 def _stored_input(output_dir, kind):
@@ -955,13 +1010,17 @@ def load_outputs(output_dir: str, file_prefix: str | None = None,
         found.append("sensitivity")
     if (result["uq"] or {}).get("params"):
         found.append("uq")
+    emulator = bool((result["emulator"] or {}).get("metadata"))
+    no_run = (not (runs or found or emulator or "study_steps" in result)
+              and _holds_only_stored_inputs(output_dir))
+    _safely("stored model", lambda: _with_stored_model(output_dir, result, no_run), missing)
     # Reported separately from the result panels: a directory can hold the inputs a run was
     # made from without holding the run's results, and vice versa, and "what can be reopened"
     # is a different question from "what can be shown".
     study = result["study"] or {}
     if any(study.get(k) for k in ("model", "obs_data", "params_for_id", "user_inputs")):
         found.append("study inputs")
-    if (result["emulator"] or {}).get("metadata"):
+    if emulator:
         found.append("emulator")
 
     result["found"] = found

@@ -613,6 +613,23 @@ describe('App.vue', () => {
     })
   })
 
+  it('says why a folder with study inputs opened no model (#742)', async () => {
+    localStorage.setItem('cuflynx-working-dir', '/w')
+    loadWorkingDir.mockResolvedValueOnce({
+      found: ['study inputs'], missing: [], warnings: [],
+      study: { model: null, obs_data: '/w/o.json', params_for_id: '/w/p.json',
+               no_model: 'the working dir stores models of several names (a, b), so none was chosen' } })
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    openStudyFromOutputs.mockClear()
+    wrapper.findComponent({ name: 'FileImport' }).vm.$emit('load-working-dir')
+    await flushPromises()
+    expect(openStudyFromOutputs).not.toHaveBeenCalled()
+    expect(wrapper.vm.loadedOutputsSummary).toBe('Loaded study inputs. Opened no model: '
+      + 'the working dir stores models of several names (a, b), so none was chosen')
+    wrapper.unmount()
+  })
+
   describe('resizable RHS import column', () => {
     const dragTo = async (wrapper, clientX) => {
       await wrapper.find('[data-testid="rhs-handle"]').trigger('mousedown')

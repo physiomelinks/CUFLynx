@@ -304,13 +304,18 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
     const opened = study?.opened
       ? `. Opened ${study.name || 'the study'}${study.calibrated ? ' (calibrated model)' : ''}`
       : ''
+    // inputs found but no model: say why, or the load looks like it opened the study
+    const noModel = !found.study?.model && found.study?.no_model
+      && (found.study.obs_data || found.study.params_for_id)
+      ? `. Opened no model: ${found.study.no_model}` : ''
     const studyFailed = study?.error
       ? `. Could not open ${study.opened ? 'part of ' : ''}the study: ${study.error}`
       : ''
     // what opening it changed (the solver settings it carries): said, not reported as a failure
     const studyNotes = study?.notes?.length ? `. ${study.notes.join(' ').replace(/\.$/, '')}` : ''
     const workflowPart = workflowNote ? `. ${workflowNote}` : ''
-    loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + studyNotes
+    loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + noModel
+      + studyNotes
       + studyFailed
       + workflowPart
     if (!found.found.length) sim.setError(loadedOutputsSummary.value)
