@@ -6,6 +6,7 @@
 - In Add from dataset, a recording's sweeps can be given as a range (`1-5`), a sweep named twice is extracted once, and a sweep the recording lacks is named beside the field.
 - In Add from dataset, a parameter that a group's recordings do not set (`auto`, or another group's parameter) takes the model's own value; it was written as 1.0. The parameter is fixed at that value in those recordings, so calibrating it has no effect on them, and a warning says so.
 - The obs_data editor shows the warnings of an Add from dataset extraction; they were only in its report.
+- In Add from dataset, Escape in an open list closes the list, not the dialogs around it; a negative weight is not taken; another parameter chosen for a group starts from the model's own value; and opening a saved config scans its folder, so sweeps a recording lacks are named at once.
 - A workflow step that a figure reads can be deleted: the figure goes with it, and the question before the delete names it. It was refused with "takes from unknown step". (#716)
 - Running a changed step again also draws the figures that read it again. (#716)
 - Choosing another circulatory_autogen folder in Settings while a request is loading libcuflynx no longer fails now and then with a KeyError. (#752)
