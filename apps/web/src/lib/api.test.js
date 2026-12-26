@@ -24,7 +24,9 @@ import {
   liveRunStopped,
   cancelLiveRun,
   openWorkflowView,
+  runProtocol,
 } from './api'
+import { PAGE_ID } from './presence.js'
 
 beforeEach(() => {
   axios.get.mockReset()
@@ -310,6 +312,16 @@ describe('stopped live runs', () => {
     axios.post.mockResolvedValue({ data: { cancelled: true } })
     expect(await cancelLiveRun()).toEqual({ cancelled: true })
     expect(axios.post.mock.calls[0][0]).toMatch(/\/api\/simulate\/cancel$/)
+    expect(axios.post.mock.calls[0][2]).toEqual({ params: { page: PAGE_ID } })
+  })
+
+  // #735: the server stops a page's live run when that page leaves or reloads.
+  it('names this page in every live run, the id its presence reports use', async () => {
+    axios.post.mockResolvedValue({ data: {} })
+    await simulate('mid', {})
+    await runProtocol('mid', {})
+    expect(PAGE_ID).toBeTruthy()
+    expect(axios.post.mock.calls.map(([, body]) => body.page)).toEqual([PAGE_ID, PAGE_ID])
   })
 
   it('fetches a picked model as a File with its server path, a folder as a zip', async () => {

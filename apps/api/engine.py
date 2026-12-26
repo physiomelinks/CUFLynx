@@ -99,17 +99,9 @@ class LiveRunStopped(RuntimeError):
         self.reason = reason
 
 
-@contextlib.contextmanager
-def _stoppable(helper, stop: threading.Event | None):
-    """Let ``stop`` end ``helper``'s Myokit run part way: Myokit asks a progress reporter
-    whether to go on, and libcuflynx's helper calls ``simulation.run`` with none, so one
-    is laid over that call. The helper catches Myokit's ``SimulationCancelledError`` as a
-    failed run. Any other helper runs to its end."""
-    sim = getattr(helper, "simulation", None)
-    if stop is None or not type(sim).__module__.startswith("myokit"):
-        yield
-        return
-    import myokit  # noqa: PLC0415 - only a Myokit simulation gets here
+def _stop_reporter(stop: threading.Event):
+    """A Myokit progress reporter that ends the run once ``stop`` is set."""
+    import myokit  # noqa: PLC0415 - only a Myokit run gets here
 
     class _Stop(myokit.ProgressReporter):
         def enter(self, msg=None):
@@ -121,12 +113,7 @@ def _stoppable(helper, stop: threading.Event | None):
         def update(self, progress):
             return not stop.is_set()
 
-    run, reporter = type(sim).run, _Stop()
-    sim.run = lambda *args, **kwargs: run(sim, *args, **{"progress": reporter, **kwargs})
-    try:
-        yield
-    finally:
-        sim.__dict__.pop("run", None)
+    return _Stop()
 
 
 # ---------------------------------------------------------------------------
@@ -1310,7 +1297,7 @@ class SimulationEngine:
         """Stop the live run in flight; with ``page``, only that page's.
 
         An in-process run is a Myokit run stopped through its progress reporter
-        (:func:`_stoppable`); another solver's in-process run cannot be stopped. A
+        (:meth:`_live_run`); another solver's in-process run cannot be stopped. A
         worker's run is interrupted.
         """
         live = self._live_stop
@@ -1323,18 +1310,29 @@ class SimulationEngine:
         return bool(worker is not None and worker.interrupt("cancelled"))
 
     @contextlib.contextmanager
-    def _live_run(self, live: bool, page: str | None):
-        """The stop event of an in-process live run (None for any other run), which
-        :meth:`cancel_live` sets while the run is in flight."""
-        if not live:
+    def _live_run(self, live: bool, page: str | None, helper):
+        """The stop event of an in-process live Myokit run (None for any other run),
+        which :meth:`cancel_live` sets while the run is in flight.
+
+        Myokit asks a progress reporter whether to go on, and libcuflynx's helper calls
+        ``simulation.run`` with none, so one is laid over that call; the helper catches
+        Myokit's ``SimulationCancelledError`` as a failed run. The offline warm-up
+        (``simulation.pre``) is left alone: stopped part way it would leave the cached
+        helper without its warmed-up state.
+        """
+        sim = getattr(helper, "simulation", None)
+        if not live or not type(sim).__module__.startswith("myokit"):
             yield None
             return
         stop = threading.Event()
+        run, reporter = type(sim).run, _stop_reporter(stop)
+        sim.run = lambda *args, **kwargs: run(sim, *args, **{"progress": reporter, **kwargs})
         self._live_stop = (page, stop)
         try:
             yield stop
         finally:
             self._live_stop = None
+            sim.__dict__.pop("run", None)
 
     @staticmethod
     def _raise_if_stopped(stop: threading.Event | None) -> None:
@@ -1560,7 +1558,7 @@ class SimulationEngine:
                 # Warnings are the other half of what CA has to say -- the
                 # stiffness check that names a wrong-looking trace as wrong is a
                 # warning, not a print (#175).
-                with self._live_run(live, page) as stop, _stoppable(helper, stop), \
+                with self._live_run(live, page, helper) as stop, \
                         _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
                     _force_solver_warnings()
                     ok = helper.run()
@@ -1693,8 +1691,7 @@ class SimulationEngine:
             stop = None
             try:
                 # See simulate(): CA's stiffness check is a warning, not a print.
-                with self._live_run(live, page) as stop, \
-                        _stoppable(getattr(runner, "sim_helper", None), stop), \
+                with self._live_run(live, page, getattr(runner, "sim_helper", None)) as stop, \
                         _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
                     _force_solver_warnings()
                     # CA's own executor rather than run_protocols: it is what

@@ -20,6 +20,10 @@ function newClientId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
+// This page's id: its presence reports, and its live runs (api.js), which the
+// server stops when the page leaves or reloads (#735).
+export const PAGE_ID = newClientId()
+
 /**
  * Start reporting. Returns a function that stops it (for tests).
  *
@@ -27,7 +31,7 @@ function newClientId() {
  * page; in the app they are `window` and `navigator`.
  */
 export function startPresence({ win = window, nav = navigator, interval = BEAT_INTERVAL_MS } = {}) {
-  const client = encodeURIComponent(newClientId())
+  const client = encodeURIComponent(PAGE_ID)
   const beatUrl = `${baseURL}/api/presence/beat?client=${client}`
   const leaveUrl = `${baseURL}/api/presence/leave?client=${client}`
 

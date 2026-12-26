@@ -202,7 +202,7 @@ def test_a_stopped_live_run_answers_409_naming_why(client, monkeypatch):
     assert resp.json()["detail"]["stopped"] == "superseded"
 
 
-def test_cancel_without_a_worker_says_why_not(client):
+def test_cancel_with_no_run_in_flight_says_so(client):
     body = client.post("/api/simulate/cancel").json()
     assert body["cancelled"] is False
-    assert "Settings" in body["reason"]
+    assert "No stoppable live run" in body["reason"]

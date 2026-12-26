@@ -737,6 +737,9 @@ class SimulateRequest(BaseModel):
     # names are skipped instead of failing the run (#150). Used when saving a run
     # so it covers plots that do not exist yet.
     best_effort_outputs: bool = False
+    # The page (presence client id) asking, so its live run stops when it leaves or
+    # reloads (#735).
+    page: str | None = Field(default=None, max_length=64)
 
 class ProtocolRunRequest(BaseModel):
     model_id: str
@@ -744,6 +747,7 @@ class ProtocolRunRequest(BaseModel):
     params: dict[str, float] = Field(default_factory=dict)
     outputs: list[str] | None = None
     config_outputs_dir: str = ""
+    page: str | None = Field(default=None, max_length=64)  # see SimulateRequest
 
 
 # ---------------------------------------------------------------------------
@@ -773,8 +777,10 @@ def presence_beat(client: str = Query(..., min_length=1, max_length=64)) -> dict
 
 @app.post("/api/presence/leave")
 def presence_leave(client: str = Query(..., min_length=1, max_length=64)) -> dict:
-    """A tab is going away (``pagehide``) -- possibly only to reload."""
+    """A tab is going away (``pagehide``) -- possibly only to reload. Its live run
+    stops: nobody is left to see it, and a reload would otherwise wait for it (#735)."""
     presence.leave(client)
+    engine.cancel_live(page=client)
     return {"ok": True}
 
 
@@ -3103,18 +3109,13 @@ def _live_run_stopped(exc: LiveRunStopped) -> HTTPException:
 
 
 @app.post("/api/simulate/cancel")
-def simulate_cancel() -> dict:
-    """Stop the live run in flight. Only a run in the simulation worker can be
-    stopped (an interpreter chosen in Settings); ``cancelled`` says whether one was."""
-    if engine.cancel_live():
+def simulate_cancel(page: str | None = Query(None, max_length=64)) -> dict:
+    """Stop the live run in flight (with ``page``, only that page's). A run in the
+    simulation worker or an in-process Myokit run can be stopped; ``cancelled`` says
+    whether one was."""
+    if engine.cancel_live(page=page):
         return {"cancelled": True}
-    reason = (
-        "No live run is in progress."
-        if engine.uses_worker()
-        else "Live runs in the app's own interpreter cannot be stopped; "
-        "choose a Python interpreter in Settings to make them stoppable."
-    )
-    return {"cancelled": False, "reason": reason}
+    return {"cancelled": False, "reason": "No stoppable live run is in progress."}
 
 
 @app.post("/api/simulate")
@@ -3147,6 +3148,7 @@ def simulate(req: SimulateRequest) -> dict:
             outputs=outputs,
             best_effort_outputs=req.best_effort_outputs,
             live=True,
+            page=req.page,
         )
     except LiveRunStopped as exc:
         raise _live_run_stopped(exc) from exc
@@ -3205,6 +3207,7 @@ def protocol_run(req: ProtocolRunRequest) -> dict:
             params=req.params,
             outputs=outputs,
             live=True,
+            page=req.page,
         )
     except LiveRunStopped as exc:
         raise _live_run_stopped(exc) from exc

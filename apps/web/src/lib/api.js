@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { relativePath } from './droppedFiles.js'
+import { PAGE_ID } from './presence.js'
 
 // Default to same-origin: in production the FastAPI server serves this built app
 // and the API under /api; in dev the Vite proxy forwards /api to :8000. Override
@@ -216,8 +217,9 @@ export async function getUnitOptions(modelId) {
   return data
 }
 
+// Live runs name their page, so the server stops one whose page has gone (#735).
 export async function simulate(modelId, params, options = {}) {
-  const body = { model_id: modelId, params }
+  const body = { model_id: modelId, params, page: PAGE_ID }
   if (options.simTime != null) body.sim_time = options.simTime
   if (options.preTime != null) body.pre_time = options.preTime
   if (options.outputs != null) body.outputs = options.outputs
@@ -241,16 +243,16 @@ export function liveRunStopped(e) {
 }
 
 /**
- * Stop the live run in flight. Resolves to {cancelled, reason?}: only a run in
- * the simulation worker (a Python chosen in Settings) can be stopped.
+ * Stop this page's live run in flight. Resolves to {cancelled, reason?}: a run in
+ * the simulation worker or an in-process Myokit run can be stopped.
  */
 export async function cancelLiveRun() {
-  const { data } = await axios.post(url('/api/simulate/cancel'))
+  const { data } = await axios.post(url('/api/simulate/cancel'), null, { params: { page: PAGE_ID } })
   return data
 }
 
 export async function runProtocol(modelId, params, options = {}) {
-  const body = { model_id: modelId, params }
+  const body = { model_id: modelId, params, page: PAGE_ID }
   if (options.protocolInfo != null) body.protocol_info = options.protocolInfo
   if (options.outputs != null) body.outputs = options.outputs
   if (options.workingDir) body.working_dir = options.workingDir
