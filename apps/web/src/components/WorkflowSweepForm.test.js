@@ -159,6 +159,24 @@ describe('WorkflowSweepForm', () => {
     expect(f.find('[data-testid="workflow-sweep-runs"]').text()).toBe('15 runs')
   })
 
+  it('a grouped name cleared and retyped keeps both groups', async () => {
+    const save = vi.fn(async () => '')
+    const f = form({ save })
+    await flushPromises()
+    await name(f, 0, 'm/alpha')
+    await f.find('[data-testid="workflow-sweep-add"]').trigger('click')
+    await name(f, 1, 'm/gamma')
+    for (const g of f.findAll('[data-testid="workflow-sweep-group"]')) await g.setValue('A')
+    await name(f, 1, '')
+    await name(f, 1, 'm/gamma')
+    expect(f.findAll('[data-testid="workflow-sweep-group"]').map((g) => g.element.value)).toEqual(['A', 'A'])
+    await f.find('[data-testid="workflow-sweep-factors"]').setValue('0.5, 0.75, 1, 1.5, 2')
+    expect(f.find('[data-testid="workflow-sweep-runs"]').text()).toBe('5 runs')
+    await f.find('[data-testid="workflow-sweep-save"]').trigger('click')
+    await flushPromises()
+    expect(save.mock.calls[0][0]).toMatchObject({ zip: [['m/alpha', 'm/gamma']] })
+  })
+
   it('shows the full parameter name on hover', async () => {
     const f = form()
     await flushPromises()

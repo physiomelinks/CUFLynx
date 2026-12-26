@@ -125,9 +125,9 @@ const groups = computed(() => {
   for (const r of filled.value) if (r.group) (out[r.group] ??= []).push(r)
   return out
 })
-// with fewer than two parameters there is nothing to group: a group left over would come back
-// unseen when a row is added
-watch(() => filled.value.length, (n) => {
+// a removed row that leaves fewer than two rows clears every group: a group left over would come
+// back unseen when a row is added. An emptied name keeps its group, so retyping it loses nothing.
+watch(() => rows.value.length, (n) => {
   if (n < 2) for (const r of rows.value) r.group = ''
 })
 /** Why the groups cannot be saved, or ''. */
