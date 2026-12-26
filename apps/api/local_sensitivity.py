@@ -263,7 +263,8 @@ def _ca_feature_values(pid, nominal) -> dict:
 
 
 def _ca_local_sensitivity(
-    pid, param_names, nominal, mins, maxs, gradient_method=None, rel_step=None
+    pid, param_names, nominal, mins, maxs, gradient_method=None, rel_step=None,
+    features=None,
 ):
     """Local sensitivities via circulatory_autogen's backend-agnostic accessor
     ``ParamID.get_observable_sensitivities``.
@@ -284,7 +285,8 @@ def _ca_local_sensitivity(
     CA returns the raw ``d(feature)/d(param)`` per const (scalar) observable, keyed
     by entry label; this normalises to the dimensionless ``d ln(Y)/d ln(P)`` via
     :func:`relative_coeff` and relabels with :func:`format_output_name`. Returns
-    ``(local, output_names)``.
+    ``(local, output_names)``; a ``features`` dict given is filled with each row's
+    nominal value ``Y``.
     """
     nominal = np.asarray(nominal, dtype=float)
     # `rel_step` is passed explicitly rather than left to CA's default: CUFLynx's
@@ -317,6 +319,8 @@ def _ca_local_sensitivity(
     for oname, obs_idx in zip(output_names, ca_obs.scalar_rows(pid.obs_info)):
         label = pid._observable_label(obs_idx)
         denom = y0.get(label, float("nan"))
+        if features is not None:
+            features[oname] = denom
         deriv_map = sens.get(label, {})
         row: dict[str, float | None] = {}
         for j, pname in enumerate(param_names):
@@ -344,7 +348,8 @@ def _data_row_names(pid) -> list:
             for o in ca_obs.scalar_rows(obs)]
 
 
-def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs) -> dict:
+def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs,
+                     features=None) -> dict:
     """The prediction features' rows (``include_prediction_items``), by row name.
 
     Finite differences, so call it before an AD run's sensitivities: those leave the
@@ -357,7 +362,7 @@ def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs) -> dic
     thing libcuflynx's local SA does not let a caller choose (it linearises about the model
     defaults). The rows are named by data_item_name (``" [prediction]"`` on a clash) and
     normalised like the data_item rows. Empty when the option is off or this libcuflynx
-    does not support it.
+    does not support it. A ``features`` dict given is filled with each row's nominal value.
     """
     from obs_data import prediction_features_option  # noqa: PLC0415 (runners/ too)
 
@@ -373,6 +378,8 @@ def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs) -> dic
     out = {}
     for row in rows:
         denom = float(pnominal.get(row, float("nan")))
+        if features is not None:
+            features[row] = denom
         deriv_map = psens.get(row, {})
         values: dict[str, float | None] = {}
         for j, pname in enumerate(param_names):
@@ -504,15 +511,16 @@ def compute_local_sensitivity(
         _check_ad_operations()
     # "Include prediction items": libcuflynx's own local SA supplies the extra rows
     # (always FD), at *this* nominal point -- see _prediction_rows.
+    features: dict[str, float] = {}  # each row's nominal value Y
     prediction_rows = _prediction_rows(
-        sa, pid, settings, param_names, nominal, mins, maxs)
+        sa, pid, settings, param_names, nominal, mins, maxs, features=features)
     # The output names are CA's. It answers for the scalar (const) observables
     # only, and a series row has no local sensitivity to report -- listing one
     # with an empty cell reads as "no sensitivity" rather than "not a question
     # this can answer".
     local, output_names = _ca_local_sensitivity(
         pid, param_names, nominal, mins, maxs,
-        gradient_method=gradient_method, rel_step=h,
+        gradient_method=gradient_method, rel_step=h, features=features,
     )
     local.update(prediction_rows)
     output_names += prediction_rows
@@ -537,4 +545,6 @@ def compute_local_sensitivity(
         "gradient_method": gradient_method,
         "nominal": nominal.tolist(),
         "nominal_source": nominal_source,
+        # each row's nominal value, for libcuflynx's unsigned relative file
+        "nominal_features": features,
     }
