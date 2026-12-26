@@ -260,6 +260,28 @@ def test_analyser_failure_hint_names_cvode_myokit_not_tolerances():
     assert "MaximumStep" not in hint and "non-finite" not in hint
 
 
+def test_analyser_failure_hint_asks_for_equations_before_cvode_myokit():
+    """An undefined input (R = P/Q, Q with no value) is not a case for CVODE_myokit, which takes Q as
+    time and returns R = inf without an error: the hint asks for an equation or a value first, and
+    keeps CVODE_myokit for a time that nothing uses."""
+    hint = engine_mod._failure_hint(
+        "KernelIRError: libCellML analyser errors:\n  The type of variable 'Q' in component 'c' is "
+        "unknown.\n  The type of variable 'R' in component 'c' is unknown."
+    )
+    assert hint.index("an equation or a value") < hint.index("CVODE_myokit")
+    assert "time that nothing uses" in hint
+
+
+def test_a_number_with_no_units_keeps_the_units_hint():
+    """A <cn> with no cellml:units fails in libCellML's analyser: it is a units problem."""
+    hint = engine_mod._failure_hint(
+        "KernelIRError: libCellML analyser errors:\n  Math cn element with the value '1' does not have "
+        "a valid cellml:units attribute. CellML identifiers must contain one or more basic Latin "
+        "alphabetic characters."
+    )
+    assert hint == engine_mod._UNITS_HINT
+
+
 # ---------------------------------------------------------------------------
 # Packaging
 # ---------------------------------------------------------------------------

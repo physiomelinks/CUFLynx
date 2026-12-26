@@ -615,6 +615,11 @@ def _solver_reason(captured: str) -> str:
 
 # Actionable follow-ups keyed by what CVODE actually said. Matching on the flag
 # rather than the prose keeps these stable across Sundials wordings.
+_UNITS_HINT = (
+    "This looks like a unit/conversion problem in the model rather than a solver "
+    "setting — check the units of the connected variables."
+)
+
 _HINTS = (
     (
         # BE_batched_c builds each model with CMake and a C compiler when it first
@@ -683,16 +688,25 @@ _HINTS = (
         "evaluates the model's outputs at every output time.",
     ),
     (
+        # A number with no units fails in libCellML's analyser (the entry below), and
+        # is a units problem.
+        ("cellml:units",),
+        _UNITS_HINT,
+    ),
+    (
         # The solvers that generate code from the CellML (BE_batched_c, the C++ ones)
         # need libCellML to analyse it first. An algebraic model that still declares
         # a time nothing uses fails there, before the check above can name it
-        # (#767): "The type of variable 'time' ... is unknown". Before the nan/inf
-        # entry, which a component name such as "inflow" would match.
+        # (#767): "The type of variable 'time' ... is unknown"; so does a variable
+        # nothing defines. Equations first: CVODE_myokit takes an undefined input as
+        # time and runs without an error, so it suits only an unused time. Before the
+        # nan/inf entry, which a component name such as "inflow" would match.
         ("libcellml analyser errors",),
         "libCellML could not analyse the model, which this solver needs to generate "
-        "its code. If no state in the model has a derivative (it is algebraic), "
-        "switch the solver to CVODE_myokit, which evaluates its outputs; otherwise "
-        "give the variable named above an equation or a value.",
+        "its code. Give each variable named above that an equation uses an equation "
+        "or a value. If the only one named is a time that nothing uses, and no state "
+        "has a derivative (the model is algebraic), switch the solver to CVODE_myokit, "
+        "which evaluates its outputs.",
     ),
     (
         # A missing backend library is not a solver-settings problem, and the
@@ -733,8 +747,7 @@ _HINTS = (
     ),
     (
         ("units", "conversion", "incompatible"),
-        "This looks like a unit/conversion problem in the model rather than a solver "
-        "setting — check the units of the connected variables.",
+        _UNITS_HINT,
     ),
     (
         # A solver plugin that will not load is an installation problem, not a
