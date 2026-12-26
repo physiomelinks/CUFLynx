@@ -4891,6 +4891,27 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
       expect(wrapper.vm.sa.results.value.map((r) => r.indices)).toEqual([[['after']]])
       expect(wrapper.vm.workflowLevel).toBe('step')
     })
+
+    it('inside the step the run finished, a skipped reopen is tried again back on the chart',
+      async () => {
+        const { getWorkflowStatus } = await import('./lib/api')
+        const wrapper = await atChart()
+        await wrapper.vm.onSelectWorkflowTab('calib-1')
+        await flushPromises()
+        wrapper.vm.workflowLevel = 'step'
+        openWorkflowView.mockClear()
+        const was = wrapper.vm.sliders.paramDict.value['m/a']
+        wrapper.vm.sliders.setValue('m/a', 1.5) // moved during the run: no reopen
+        getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+          step_states: { 'calib-1': 'done' } })
+        await wrapper.vm.wf.run({ only: 'calib-1' })
+        await flushPromises()
+        expect(openWorkflowView).not.toHaveBeenCalled()
+        wrapper.vm.sliders.setValue('m/a', was) // moved back, then back to the chart
+        wrapper.vm.workflowLevel = 'chart'
+        await flushPromises()
+        expect(openWorkflowView).toHaveBeenCalledTimes(1)
+      })
   })
 
   // T-1052: the left column is Parameters and the Step tab

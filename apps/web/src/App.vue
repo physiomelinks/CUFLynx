@@ -1402,8 +1402,9 @@ watch(() => wf.jobState.value, (state, before) => {
   if (before === 'running' && state !== 'running'
     && Object.values(wf.jobStates.value).includes('done')) tabBehind.value = true
 })
-watch(() => tabBehind.value && (workflowLevel.value === 'chart'
-  || (!!openTab && wf.jobStates.value[openTab.tabId] === 'done')), (reopen) => {
+// 'chart' or 'step' (not true) so that a reopen skipped inside the step is tried again on the chart.
+watch(() => tabBehind.value && (workflowLevel.value === 'chart' ? 'chart'
+  : !!openTab && wf.jobStates.value[openTab.tabId] === 'done' && 'step'), (reopen) => {
   if (!reopen || !openTab || openTab.options.inputs === false) return
   if (wf.selected.value !== openTab.tabId) return
   if (openTab.params !== studyParams() || openTab.obs !== obs.obsData.value) return
