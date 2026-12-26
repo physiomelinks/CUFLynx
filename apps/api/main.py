@@ -7527,12 +7527,19 @@ def workflow_values(req: WorkflowValuesRequest) -> dict:
     return _workflow_http(workflow.describe)
 
 
+class WorkflowParameterSetRequest(BaseModel):
+    # the user agreed to replace the set's files that exist (the describe's ``replaces``)
+    replace: bool = False
+
+
 @app.post("/api/workflow/parameter_set")
-def workflow_parameter_set() -> dict:
+def workflow_parameter_set(req: WorkflowParameterSetRequest | None = None) -> dict:
     """Write the open workflow's complete run as the library model's parameter set it belongs to
     (``parameterisations/<set>/<set>_parameters.json`` and its calibration record: libcuflynx's
-    ``write_default_set``). Returns the workflow described again."""
-    return _with_warm_up(_workflow_http(workflow.write_parameter_set))
+    ``write_default_set``). Refused (409) when those files exist, unless ``replace``. Returns the
+    workflow described again."""
+    return _with_warm_up(_workflow_http(workflow.write_parameter_set,
+                                        replace=bool(req and req.replace)))
 
 
 @app.post("/api/workflow/run")

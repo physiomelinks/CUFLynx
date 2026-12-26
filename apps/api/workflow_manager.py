@@ -338,7 +338,23 @@ def model_parameter_set(path: str) -> dict | None:
         reasons = stale(path, name)
     except (OSError, ValueError) as exc:   # an unreadable record, or one its schema refuses
         reasons = [str(exc)]
-    return {"parameterisation": name, "parameters": paths(path, name)[0], "stale": reasons}
+    parameters, record = paths(path, name)
+    return {"parameterisation": name, "parameters": parameters, "stale": reasons,
+            "replaces": [p for p in (parameters, record) if os.path.isfile(p)],
+            "summary_only": os.path.isfile(record) and not _records_inputs(record)}
+
+
+def _records_inputs(record: str) -> bool:
+    """Whether the calibration record ``record`` is one a workflow wrote (it records the inputs);
+    False for a hand-written calibration summary, or a record libcuflynx cannot read."""
+    try:
+        return ca_workflow("read_calibration_record")(record).get("inputs") is not None
+    except (OSError, ValueError, WorkflowUnavailable):
+        return False
+
+
+class ParameterSetExists(RuntimeError):
+    """Saving would replace a parameter set's files the user has not agreed to replace."""
 
 
 def upload_hint(missing: list[str], libraries: list[str]) -> str | None:
@@ -1411,11 +1427,12 @@ class WorkflowManager:
         files[name] = csv_text.encode("utf-8")
         return files, unmatched
 
-    def write_parameter_set(self) -> dict:
+    def write_parameter_set(self, replace: bool = False) -> dict:
         """Write the run as the model's parameter set the workflow belongs to
         (:func:`model_parameter_set`), with its calibration record (libcuflynx's ``write_default_set``);
         returns the workflow described again. WorkflowError when the workflow is in no such folder,
-        or the run is not complete and current (CA's reason)."""
+        or the run is not complete and current (CA's reason); ParameterSetExists when the set's
+        files exist and ``replace`` is not given."""
         if self.busy:
             raise RuntimeError("a workflow is running; write its result once it has finished")
         with self._lock:
@@ -1429,6 +1446,10 @@ class WorkflowManager:
                 "has no default-set writer")
         if not output_dir:
             raise WorkflowError("the workflow has no run directory")
+        if parameter_set["replaces"] and not replace:
+            raise ParameterSetExists(
+                "saving replaces " + " and ".join(os.path.basename(p) for p in parameter_set["replaces"])
+                + "; save again with replace to confirm")
         _ca_call("write_default_set", path, output_dir, parameter_set["parameterisation"],
                  module_library_dirs=libs)
         return self.describe()

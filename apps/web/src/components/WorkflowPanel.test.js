@@ -742,13 +742,14 @@ describe('WorkflowPanel description', () => {
 })
 
 describe('WorkflowPanel: the model parameter set a workflow writes', () => {
-  const setDescribed = (stale, complete = true, parameterisation = 'default') => ({
+  const setDescribed = (stale, complete = true, parameterisation = 'default', extra = {}) => ({
     ...described,
     path: `/lib/cell/parameterisations/${parameterisation}/cell_calibration_workflow.json`,
     status: { complete, steps: {} },
     parameter_set: {
       parameterisation, stale,
       parameters: `/lib/cell/parameterisations/${parameterisation}/${parameterisation}_parameters.json`,
+      ...extra,
     },
   })
   const find = (w, id) => w.find(`[data-testid="workflow-parameter-set${id}"]`)
@@ -767,6 +768,37 @@ describe('WorkflowPanel: the model parameter set a workflow writes', () => {
     await w.setProps({ described: setDescribed([]) })
     expect(find(w, '').exists()).toBe(false)
     expect(find(w, '-saved').text()).toContain('/lib/cell/parameterisations/default/default_parameters.json')
+  })
+
+  it('asks before replacing the files of a set, saying a hand-written summary is lost', async () => {
+    const save = vi.fn(async () => '')
+    const replaces = ['/lib/cell/parameterisations/default/default_parameters.json',
+      '/lib/cell/parameterisations/default/default_calibration.json']
+    const w = mountPanel({
+      described: setDescribed([NO_RECORD], true, 'default', { replaces, summary_only: true }),
+      tabs, saveParameterSet: save,
+    })
+    await find(w, '-save').trigger('click')
+    expect(save).not.toHaveBeenCalled()
+    expect(find(w, '-confirm').text()).toContain(
+      'Saving replaces default_parameters.json and default_calibration.json')
+    expect(find(w, '-confirm').text()).toContain('written by hand and is lost')
+    await find(w, '-cancel').trigger('click')
+    expect(find(w, '-confirm').exists()).toBe(false)
+    expect(save).not.toHaveBeenCalled()
+    await find(w, '-save').trigger('click')
+    await find(w, '-replace').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith(true)
+  })
+
+  it('saves without asking when the set has no files yet', async () => {
+    const save = vi.fn(async () => '')
+    const w = mountPanel({ described: setDescribed([NO_RECORD], true, 'default', { replaces: [] }), tabs, saveParameterSet: save })
+    await find(w, '-save').trigger('click')
+    await flushPromises()
+    expect(find(w, '-confirm').exists()).toBe(false)
+    expect(save).toHaveBeenCalledWith(false)
   })
 
   it('waits for a complete run, and for a running one to finish', async () => {

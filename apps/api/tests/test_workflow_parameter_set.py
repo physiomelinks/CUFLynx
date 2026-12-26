@@ -48,7 +48,10 @@ def _with_default_set(monkeypatch, calls, stale=STALE, refuse=None):
         state["stale"] = []
         return default_set_paths(path, parameterisation)[0]
 
-    for fn in (default_set_paths, default_set_stale, write_default_set):
+    def read_calibration_record(path):
+        return json.loads(Path(path).read_text())
+
+    for fn in (default_set_paths, default_set_stale, write_default_set, read_calibration_record):
         monkeypatch.setattr(mod, fn.__name__, fn, raising=False)
     return state
 
@@ -75,7 +78,8 @@ def test_a_workflow_in_a_parameter_set_folder_says_whether_the_set_is_its_result
     body = _open(client, set_workflow, tmp_path)
     assert body["parameter_set"] == {
         "parameterisation": "default", "stale": STALE,
-        "parameters": str(set_workflow.parent / "default_parameters.json")}
+        "parameters": str(set_workflow.parent / "default_parameters.json"),
+        "replaces": [], "summary_only": False}
     assert ("stale", str(set_workflow), "default") in calls
 
 
@@ -119,6 +123,35 @@ def test_saving_writes_the_run_as_the_set_with_the_libraries(
     assert ("write_default_set", str(set_workflow), body["output_dir"], "default", [str(library)]) in calls
     # described again: the set is now the workflow's result
     assert r.json()["parameter_set"]["stale"] == []
+
+
+def test_saving_over_a_set_asks_first_and_replaces_only_when_told(
+        client, monkeypatch, set_workflow, tmp_path):
+    calls = []
+    _with_default_set(monkeypatch, calls)
+    folder = set_workflow.parent
+    (folder / "default_parameters.json").write_text("{}")
+    (folder / "default_calibration.json").write_text(json.dumps({"date": "2026-01-01"}))
+    body = _open(client, set_workflow, tmp_path)
+    assert body["parameter_set"]["replaces"] == [
+        str(folder / "default_parameters.json"), str(folder / "default_calibration.json")]
+    # a calibration summary written by hand records no inputs: saving loses it
+    assert body["parameter_set"]["summary_only"] is True
+    r = client.post("/api/workflow/parameter_set")
+    assert r.status_code == 409
+    assert "default_parameters.json and default_calibration.json" in r.json()["detail"]
+    assert not [c for c in calls if c[0] == "write_default_set"]
+    r = client.post("/api/workflow/parameter_set", json={"replace": True})
+    assert r.status_code == 200, r.text
+    assert [c for c in calls if c[0] == "write_default_set"]
+
+
+def test_a_record_the_workflow_wrote_is_not_a_summary(client, monkeypatch, set_workflow, tmp_path):
+    _with_default_set(monkeypatch, [])
+    (set_workflow.parent / "default_calibration.json").write_text(json.dumps({"inputs": {}}))
+    found = _open(client, set_workflow, tmp_path)["parameter_set"]
+    assert found["replaces"] == [str(set_workflow.parent / "default_calibration.json")]
+    assert found["summary_only"] is False
 
 
 def test_libcuflynx_refusing_an_incomplete_run_is_shown_verbatim(

@@ -144,16 +144,26 @@ const canSaveSet = computed(() => runComplete.value && !running.value && !props.
 const savingSet = ref(false)
 const setError = ref('')
 const savedSet = ref('')
+// the set's files a save replaces, asked about before any is overwritten
+const confirmingSet = ref(false)
+const setReplaces = computed(() => (parameterSet.value?.replaces ?? []).map(baseName))
 watch(() => props.described?.path, () => {
   setError.value = ''
   savedSet.value = ''
+  confirmingSet.value = false
 })
 async function saveSet() {
+  if (setReplaces.value.length && !confirmingSet.value) {
+    confirmingSet.value = true
+    return
+  }
+  const replace = confirmingSet.value
+  confirmingSet.value = false
   savingSet.value = true
   setError.value = ''
   const path = parameterSet.value.parameters
   try {
-    setError.value = (await props.saveParameterSet()) || ''
+    setError.value = (await props.saveParameterSet(replace)) || ''
     savedSet.value = setError.value ? '' : path
   } finally {
     savingSet.value = false
@@ -789,6 +799,14 @@ const progressText = computed(() => {
           data-testid="workflow-parameter-set-save"
           @click="saveSet"
         />
+        <span v-if="confirmingSet" class="wf-set-confirm" data-testid="workflow-parameter-set-confirm">
+          Saving replaces {{ setReplaces.join(' and ') }}<template v-if="parameterSet.summary_only">:
+          the calibration summary in {{ setReplaces.at(-1) }} was written by hand and is lost</template>.
+          <Button label="Replace" severity="warn" size="small" data-testid="workflow-parameter-set-replace"
+                  @click="saveSet" />
+          <Button label="Cancel" severity="secondary" size="small" text
+                  data-testid="workflow-parameter-set-cancel" @click="confirmingSet = false" />
+        </span>
         <span v-if="setError" class="wf-desc-error" data-testid="workflow-parameter-set-error">{{ setError }}</span>
       </Message>
       <Message
