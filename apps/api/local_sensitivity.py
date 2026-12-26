@@ -313,7 +313,7 @@ def _ca_local_sensitivity(
     labels = ca_obs.param_row_labels(pid.param_id_info) or list(param_names)
 
     local: dict[str, dict[str, float | None]] = {}
-    failed: dict[str, list[str]] = {}  # parameter label -> items its stepped runs left empty
+    failed: dict[str, list[str]] = {}  # parameter label -> items with no derivative
     output_names = _data_row_names(pid)
     for oname, obs_idx in zip(output_names, ca_obs.scalar_rows(pid.obs_info)):
         label = pid._observable_label(obs_idx)
@@ -325,21 +325,53 @@ def _ca_local_sensitivity(
             # Reported under CUFLynx's own key (the entry's first member, which
             # is the slider's key) but read out under CA's label for it.
             entry_label = labels[j] if j < len(labels) else pname
-            deriv = deriv_map.get(entry_label)
-            if deriv is None:
-                deriv = deriv_map.get(pname)
-            # libcuflynx gives None for a derivative whose stepped runs failed or
-            # gave no finite value: that cell stays empty and the log says why (#745).
-            if deriv is None and (entry_label in deriv_map or pname in deriv_map):
-                failed.setdefault(entry_label, []).append(oname)
+            deriv = _derivative(deriv_map, entry_label, pname, oname, failed)
             row[pname] = relative_coeff(
                 np.nan if deriv is None else float(deriv), nominal[j], denom, rng)
         local[oname] = row
-    for param, items in failed.items():
-        print(f"Local sensitivity: no value for {param} on {', '.join(items)}: "
-              "the model did not converge, or gave no finite value, at a stepped "
-              "value of the parameter, so those cells are empty.", flush=True)
+    _log_empty_cells(failed)
     return local, output_names
+
+
+def _derivative(deriv_map, entry_label, pname, row, failed):
+    """d(``row``)/d(parameter) from libcuflynx's ``deriv_map``, under CA's label for the
+    entry, else under the slider's key ``pname``; None when there is none or it is not
+    finite. libcuflynx gives None for an FD derivative whose stepped runs failed, and NaN
+    where FSA or AD gave none: that cell stays empty, and ``failed[entry_label]`` gets
+    ``row`` for :func:`_log_empty_cells` (#745)."""
+    deriv = deriv_map.get(entry_label)
+    if deriv is None:
+        deriv = deriv_map.get(pname)
+    if deriv is not None and not np.isfinite(float(deriv)):
+        deriv = None
+    if deriv is None and (entry_label in deriv_map or pname in deriv_map):
+        failed.setdefault(entry_label, []).append(row)
+    return deriv
+
+
+def empty_cell_lines(failed):
+    """One log line per parameter in ``failed`` ({parameter: [row, ...]}) naming the rows
+    whose cell for it is empty, and why (#745)."""
+    return [f"Local sensitivity: no value for {param} on {', '.join(items)}: "
+            "the model did not converge, or gave no finite value or derivative, "
+            "for this parameter, so those cells are empty." for param, items in failed.items()]
+
+
+def empty_cells(table, param_names):
+    """The empty (None) cells of a ``{row: {parameter: value}}`` table, as
+    ``{parameter: [row, ...]}`` in ``param_names`` order, for :func:`empty_cell_lines`."""
+    failed = {}
+    for pname in param_names:
+        rows = [row for row, values in table.items() if pname in values and values[pname] is None]
+        if rows:
+            failed[pname] = rows
+    return failed
+
+
+def _log_empty_cells(failed):
+    """Say in the run's log which cells :func:`_derivative` left empty, and why."""
+    for line in empty_cell_lines(failed):
+        print(line, flush=True)
 
 
 def _data_row_names(pid) -> list:
@@ -381,18 +413,18 @@ def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs) -> dic
     psens, pnominal, rows = rows_for(pid, nominal, dict.fromkeys(_data_row_names(pid)))
     labels = ca_obs.param_row_labels(pid.param_id_info) or list(param_names)
     out = {}
+    failed: dict[str, list[str]] = {}
     for row in rows:
         denom = float(pnominal.get(row, float("nan")))
         deriv_map = psens.get(row, {})
         values: dict[str, float | None] = {}
         for j, pname in enumerate(param_names):
             entry_label = labels[j] if j < len(labels) else pname
-            deriv = deriv_map.get(entry_label)
-            if deriv is None:
-                deriv = deriv_map.get(pname)
+            deriv = _derivative(deriv_map, entry_label, pname, row, failed)
             values[pname] = (None if deriv is None else relative_coeff(
                 float(deriv), nominal[j], denom, maxs[j] - mins[j]))
         out[row] = values
+    _log_empty_cells(failed)
     return out
 
 

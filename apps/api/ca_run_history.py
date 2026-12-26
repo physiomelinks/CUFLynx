@@ -564,10 +564,12 @@ def _read_matrix_csv(path: str) -> tuple[list[str], list[str], dict]:
     return labels, header, table
 
 
-def local_sensitivity(output_dir: str) -> dict | None:
-    """The local sensitivities CA (or CUFLynx's arm) wrote, or None."""
-    path = os.path.join(output_dir, LOCAL_SA_FILES["relative"])
-    if not os.path.isfile(path):
+def local_sensitivity(output_dir: str, kind: str = "relative") -> dict | None:
+    """The local sensitivities CA (or CUFLynx's arm) wrote, of scaling ``kind`` (one of
+    :data:`LOCAL_SA_FILES`), or None. An empty cell of the ``absolute`` file is a derivative
+    whose stepped runs failed; a relative one may also be undefined at Y = 0."""
+    path = os.path.join(output_dir or "", LOCAL_SA_FILES[kind])
+    if not output_dir or not os.path.isfile(path):
         return None
     output_names, param_names, table = _read_matrix_csv(path)
     return {

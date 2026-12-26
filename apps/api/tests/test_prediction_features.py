@@ -224,6 +224,45 @@ def test_local_rows_come_from_libcuflynx_at_this_nominal(supported, monkeypatch)
     assert rows["v_max"]["m/b"] is None
 
 
+def test_an_empty_prediction_cell_is_named_in_the_log(supported, monkeypatch, capsys):
+    """libcuflynx's None (stepped runs failed) leaves the cell empty and says so, as for
+    the data rows (#745)."""
+    import numpy as np
+
+    import local_sensitivity as ls
+
+    monkeypatch.setattr(ls.ca_obs, "param_row_labels", lambda info: ["a", "b"])
+    monkeypatch.setattr(ls, "_data_row_names", lambda pid: [])
+    ls._prediction_rows(_FakeSA(), _FakePid(), {KEY: True}, ["m/a", "m/b"],
+                        np.array([3.0, 1.0]), np.zeros(2), np.ones(2) * 10)
+    out = capsys.readouterr().out
+    assert ("Local sensitivity: no value for b on v_max: the model did not converge, or "
+            "gave no finite value or derivative, for this parameter, so those cells "
+            "are empty.") in out
+    assert "no value for a" not in out
+
+
+def test_a_nan_prediction_derivative_is_named_in_the_log(supported, monkeypatch, capsys):
+    """FSA and AD give NaN, not None, where they have no derivative: the cell is empty and
+    the log names it."""
+    import numpy as np
+
+    import local_sensitivity as ls
+
+    class _NanSA(_FakeSA):
+        def _prediction_feature_sensitivities(self, pid, nominal, data_sens):
+            psens, pnominal, rows = super()._prediction_feature_sensitivities(
+                pid, nominal, data_sens)
+            return {"v_max": {**psens["v_max"], "b": float("nan")}}, pnominal, rows
+
+    monkeypatch.setattr(ls.ca_obs, "param_row_labels", lambda info: ["a", "b"])
+    monkeypatch.setattr(ls, "_data_row_names", lambda pid: [])
+    rows = ls._prediction_rows(_NanSA(), _FakePid(), {KEY: True}, ["m/a", "m/b"],
+                               np.array([3.0, 1.0]), np.zeros(2), np.ones(2) * 10)
+    assert rows["v_max"]["m/b"] is None
+    assert "no value for b on v_max: " in capsys.readouterr().out
+
+
 def test_no_local_rows_without_the_option(supported):
     import numpy as np
 
