@@ -5080,6 +5080,10 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
     if edit and wanted.get("mode") == "edit":
         plan.keep_settings = True
         plan.sent = set(config.get("settings") or {})
+        if isinstance(wanted.get("edited"), list):
+            # the panel says what the user changed: the step's file changes only by that
+            plan.edited = set(wanted["edited"])
+            plan.app_solver = dict(engine.solver_info or {}) if wanted.get("app_solver") else {}
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:

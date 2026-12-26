@@ -691,6 +691,99 @@ def kept_settings(old: dict, new: dict, sent=()) -> dict:
     return out
 
 
+def merged_settings(base: dict | None, over: dict | None) -> dict:
+    """``over`` on top of ``base`` as libcuflynx merges a step's settings over its workflow's
+    (``Workflow.step_settings``): one level of dict merge."""
+    out = copy.deepcopy(base or {})
+    for key, value in (over or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = {**out[key], **copy.deepcopy(value)}
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def own_settings(inherited: dict, own: dict, new: dict, edited, app_solver=None) -> dict:
+    """A changed step's own settings when its panel's run writes only what the user changed.
+
+    ``own`` (the step's settings before) with, from ``new`` (the run's settings in full), only
+    the panel settings named in ``edited``: a top-level key of that name, or a key of that name
+    in an options block (``optimiser_options``, ``sa_options``, ...). An edited key the run no
+    longer gives is removed; one now equal to the workflow's (``inherited``) is removed so the
+    step inherits it again. ``solver_info`` is no panel's: it changes only by ``app_solver``
+    (the app's Settings), whose keys the run gives are written where they differ from what the
+    step runs with now. The ``debug_`` copies follow their blocks."""
+    edited = set(edited) | ({"fd_rel_step"} if "rel_step" in edited else set())
+    out = copy.deepcopy(own)
+    for key in set(new) | set(own):
+        if key == "solver_info" or key.startswith("debug_"):
+            continue
+        given, mine = new.get(key), own.get(key)
+        if key in edited:
+            if key in new:
+                out[key] = copy.deepcopy(given)
+            else:
+                out.pop(key, None)
+        elif isinstance(given, dict) and isinstance(mine, (dict, type(None))):
+            block = dict(mine or {})
+            for sub in edited & (set(given) | set(block)):
+                if sub in given:
+                    block[sub] = copy.deepcopy(given[sub])
+                else:
+                    block.pop(sub, None)
+            if block or key in own:
+                out[key] = block
+    for key in list(out):
+        value, base = out[key], inherited.get(key)
+        if isinstance(value, dict) and isinstance(base, dict):
+            for sub in [k for k in value if (k in edited or key in edited)
+                        and k in base and value[k] == base[k]]:
+                value.pop(sub)
+            if not value and own.get(key) != value:
+                out.pop(key)
+        elif key in edited and key in inherited and value == base:
+            out.pop(key)
+    now = merged_settings(inherited, own).get("solver_info") or {}
+    given = new.get("solver_info") or {}
+    for key in app_solver or {}:
+        if key in given and given[key] != now.get(key):
+            out.setdefault("solver_info", {})[key] = copy.deepcopy(given[key])
+    for key in new:
+        if key.startswith("debug_"):
+            base = key[len("debug_"):]
+            if out.get("DEBUG") and base in out:
+                out[key] = copy.deepcopy(out[base])
+            else:
+                out.pop(key, None)
+    return out
+
+
+def same_file_content(folder: str, old: str, new: str) -> bool:
+    """Whether workflow paths ``old`` and ``new`` (relative to ``folder``) name files with the
+    same JSON, or the same bytes when either is not JSON."""
+    def read(rel):
+        with open(os.path.join(folder, rel), "rb") as handle:
+            data = handle.read()
+        try:
+            return json.loads(data)
+        except ValueError:
+            return data
+    try:
+        return read(old) == read(new)
+    except OSError:
+        return False
+
+
+def file_indent(text: str):
+    """The JSON indent ``text`` uses: its first indented line's leading whitespace (a tab, or
+    a number of spaces); 1 for none."""
+    match = re.search(r"\n([ \t]+)\S", text or "")
+    if not match:
+        return 1
+    lead = match.group(1)
+    return lead if "\t" in lead else len(lead)
+
+
 def options(settings: dict, reserved=(), keep=()) -> dict:
     """A panel's settings without the keys that are CUFLynx's own (except those in ``keep``)."""
     return {k: v for k, v in (settings or {}).items()
@@ -722,6 +815,12 @@ class Plan:
         self.edit = edit
         #: The workflow's steps before this run, by id.
         self.before = {s["id"]: s for s in file_steps(builder)}
+        #: The workflow file's text before this run ("" for a new one).
+        try:
+            with open(self.path, encoding="utf-8-sig") as handle:
+                self.text_before = handle.read()
+        except OSError:
+            self.text_before = ""
         #: Every step the run runs, in CA's order (set by :meth:`write` when changing a step).
         self.run_steps: list[str] | None = None
 
@@ -816,6 +915,7 @@ class Plan:
             if new:
                 move_before(path, new, self.edit)
             self._keep_drawn(path)
+            self._keep_untouched(path)
             raw = read_raw(path)
             wanted = set(self.added) | {self.edit} | descendants(raw, self.edit)
             order = [s.id for s in _checked(raw, path).topological_order()]
@@ -835,6 +935,30 @@ class Plan:
     #: names those it did).
     keep_settings: bool = False
     sent: frozenset | set = frozenset()
+    #: The panel settings the user changed since the panel was filled from the step
+    #: (``workflow_target.edited``): when set, the step's own settings change only by those
+    #: (:func:`own_settings`) and its obs_data and params_for_id only when their content did.
+    edited: set | None = None
+    #: The app's solver settings, written to the step where they differ (a panel's own Run).
+    app_solver: dict | None = None
+
+    def _keep_untouched(self, path: str) -> None:
+        """With :attr:`edited` set, the steps this run neither adds nor changes stay as the
+        file had them (CA's builder rewrites their paths), the file keeps its indent, and a
+        workflow left the same is left byte for byte."""
+        if self.edited is None or not self.text_before:
+            return
+        original = json.loads(self.text_before)
+        before = {s["id"]: s for s in original.get("steps") or []}
+        raw = read_raw(path)
+        mine = set(self.added) | {self.edit}
+        raw["steps"] = [before[s["id"]] if s["id"] in before and s["id"] not in mine else s
+                        for s in raw.get("steps") or []]
+        if raw == original:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(self.text_before)
+        else:
+            _write_raw(path, raw, file_indent(self.text_before))
 
     def own_options(self, block: str, method: str, keys) -> dict:
         """Those of ``keys`` the changed step's own options ``block`` sets, for a run whose
@@ -869,7 +993,22 @@ class Plan:
                     continue
                 step[key] = copy.deepcopy(value)
                 changed = True
-        if self.keep_settings:
+        if self.keep_settings and self.edited is not None:
+            settings = own_settings(raw.get("settings") or {}, old.get("settings") or {},
+                                    step.get("settings") or {}, self.edited, self.app_solver)
+            if settings != step.get("settings"):
+                if settings or "settings" in old:
+                    step["settings"] = settings
+                else:
+                    step.pop("settings", None)
+                changed = True
+            folder = os.path.dirname(path)
+            for key in ("obs_data", "params_for_id"):
+                if key in old and step.get(key) not in (None, old[key]) \
+                        and same_file_content(folder, old[key], step[key]):
+                    step[key] = old[key]
+                    changed = True
+        elif self.keep_settings:
             settings = kept_settings(old.get("settings") or {}, step.get("settings") or {},
                                      self.sent)
             if settings != (step.get("settings") or {}):
@@ -1065,10 +1204,17 @@ def _checked(raw: dict, path: str):
         raise StudyWorkflowError(str(exc)) from exc
 
 
-def _write_raw(path: str, raw: dict) -> None:
+def _write_raw(path: str, raw: dict, indent=None) -> None:
+    """Write ``raw`` to ``path`` with the file's own indent (``indent`` when given)."""
+    if indent is None:
+        try:
+            with open(path, encoding="utf-8-sig") as handle:
+                indent = file_indent(handle.read())
+        except OSError:
+            indent = 1
     tmp = f"{path}.tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(raw, indent=1, allow_nan=False) + "\n")
+        handle.write(json.dumps(raw, indent=indent, allow_nan=False) + "\n")
     os.replace(tmp, path)
 
 

@@ -213,14 +213,34 @@ function pointWord(sourceId, byId) {
 }
 
 /**
+ * The settings a step runs with: the workflow's settings with the step's on top, one level of
+ * dict merge, as libcuflynx merges them (Workflow.step_settings).
+ */
+export function effectiveSettings(step, described) {
+  const isDict = (v) => v && typeof v === 'object' && !Array.isArray(v)
+  const out = { ...(described?.workflow?.settings ?? {}) }
+  for (const [key, value] of Object.entries(step?.settings ?? {})) {
+    out[key] = isDict(value) && isDict(out[key]) ? { ...out[key], ...value } : value
+  }
+  return out
+}
+
+/** The keys of panel settings `now` whose value differs from `before`'s (either missing counts). */
+export function changedKeys(before, now) {
+  const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(now ?? {})])
+  return [...keys].filter((k) => JSON.stringify(before?.[k]) !== JSON.stringify(now?.[k])).sort()
+}
+
+/**
  * A step of the workflow file as the settings of the panel that makes it (the inverse of
  * the server's main._study_calibration / _study_sensitivity / _study_uq), for that panel's
- * `applySettings`. Keys the panel does not know are left alone by it.
+ * `applySettings`: the settings the step runs with (`effectiveSettings`), its workflow's
+ * included. Keys the panel does not know are left alone by it.
  */
 export function panelSettings(step, described) {
   const steps = fileSteps(described)
   const byId = Object.fromEntries(steps.map((s) => [s.id, s]))
-  const s = step?.settings ?? {}
+  const s = effectiveSettings(step, described)
   const debug = { DEBUG: !!s.DEBUG }
   const kind = kindOf(step)
   if (kind === 'calibration') {
