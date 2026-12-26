@@ -206,3 +206,19 @@ def test_cancel_with_no_run_in_flight_says_so(client):
     body = client.post("/api/simulate/cancel").json()
     assert body["cancelled"] is False
     assert "No stoppable live run" in body["reason"]
+
+
+def test_a_queued_live_run_of_a_page_that_left_is_never_sent(engine_with_worker):
+    eng = engine_with_worker
+    busy, _ = _in_thread(eng._worker_call, "run_protocol", {}, model_id="analysis", sleep=1,
+                         ready=lambda: eng._worker is not None and eng._worker._lock.locked())
+    worker = eng._worker
+    t, box = _in_thread(eng._worker_call, "run_protocol", {}, live=True, page="tab-a",
+                        model_id="whole_cell", sleep=20)
+    eng.page_left("tab-a")
+    busy.join(5)
+    t.join(5)
+    assert not t.is_alive(), "the left page's run was sent"
+    assert isinstance(box.get("error"), engine_mod.LiveRunStopped)
+    assert box["error"].reason == "cancelled"
+    assert eng._worker is worker and worker.alive, "the worker is kept"

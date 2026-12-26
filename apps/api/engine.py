@@ -19,7 +19,7 @@ import subprocess
 import sys
 import threading
 import warnings as _warnings
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from pathlib import Path
 
 import ca_imports
@@ -987,6 +987,9 @@ class SimulationEngine:
         # live run the worker has: what cancel_live(page) stops.
         self._live_stop: tuple[str | None, threading.Event] | None = None
         self._worker_page: str | None = None
+        # The last pages that went away (page ids are new on every load): a live run of
+        # theirs still waiting for the lock or its model when they left never starts.
+        self._left_pages: deque[str] = deque(maxlen=64)
         # Starting a worker is serialised apart from running one: two requests
         # that both find the worker stopped must not start two.
         self._worker_start_lock = threading.Lock()
@@ -1249,7 +1252,8 @@ class SimulationEngine:
             self._worker = worker
         return worker
 
-    def _worker_call(self, op: str, extra: dict, live: bool = False, **payload) -> dict:
+    def _worker_call(self, op: str, extra: dict, live: bool = False, page: str | None = None,
+                     **payload) -> dict:
         """One request, with the reply turned back into today's error text.
 
         The worker returns the captured solver output and a fallback reason and
@@ -1257,17 +1261,20 @@ class SimulationEngine:
         place rather than being reimplemented on the far side of a pipe.
 
         ``live`` marks the plots' own run: a newer one may stop it, and so may
-        ``cancel_live`` (``LiveRunStopped``).
+        ``cancel_live`` (``LiveRunStopped``), and it never starts once its ``page`` has left.
         """
-        from sim_worker import WorkerError, WorkerGone, WorkerStopped  # noqa: PLC0415
+        from sim_worker import WorkerError, WorkerGone, WorkerSkipped, WorkerStopped  # noqa: PLC0415
 
         for attempt in (0, 1):
             worker = self._acquire_worker(payload.get("model_id"))
             if worker is None:
                 return {}
             try:
-                reply = worker.call(op, live=live, **payload)
+                reply = worker.call(op, live=live,
+                                    cancelled=lambda: self._has_left(live, page), **payload)
                 break
+            except WorkerSkipped as exc:
+                raise LiveRunStopped(exc.reason) from exc
             except WorkerStopped as exc:
                 self._forget_worker(worker)
                 raise LiveRunStopped(exc.reason) from exc
@@ -1308,6 +1315,15 @@ class SimulationEngine:
         if page is not None and page != self._worker_page:
             return False
         return bool(worker is not None and worker.interrupt("cancelled"))
+
+    def page_left(self, page: str) -> None:
+        """A page went away: its live run stops, and one of its runs that has not started
+        solving yet never does."""
+        self._left_pages.append(page)
+        self.cancel_live(page=page)
+
+    def _has_left(self, live: bool, page: str | None) -> bool:
+        return live and page is not None and page in self._left_pages
 
     @contextlib.contextmanager
     def _live_run(self, live: bool, page: str | None, helper):
@@ -1501,6 +1517,7 @@ class SimulationEngine:
             "simulate",
             {"sim_time": sim_time, "pre_time": pre_time},
             live=live,
+            page=page,
             model_id=model_id,
             model_path=str(model_path),
             params=params or {},
@@ -1553,6 +1570,8 @@ class SimulationEngine:
 
             # CA's helper swallows the solver error and returns False, so the
             # only record of *why* is what it printed (issue #138).
+            if self._has_left(live, page):
+                raise LiveRunStopped("cancelled")
             stop = None
             try:
                 # Warnings are the other half of what CA has to say -- the
@@ -1637,6 +1656,7 @@ class SimulationEngine:
             "run_protocol",
             {"experiments": _n_experiments(protocol_info)},
             live=live,
+            page=page,
             model_id=model_id,
             model_path=str(model_path),
             protocol_info=protocol_info,
@@ -1688,6 +1708,8 @@ class SimulationEngine:
             # run_protocols raises a bare "Protocol simulation failed." while the
             # helper prints the actual solver error, so without capturing stdout
             # this reached the browser as a bodyless 500 (issue #138).
+            if self._has_left(live, page):
+                raise LiveRunStopped("cancelled")
             stop = None
             try:
                 # See simulate(): CA's stiffness check is a warning, not a print.

@@ -107,3 +107,46 @@ def test_a_page_leaving_stops_its_run_and_the_routes_pass_the_page(client, monke
               "protocol_info": {"sim_times": [[1.0]], "pre_times": [0.0]}},
     )
     assert resp.status_code == 409 and seen == {True: "tab-c"}
+
+
+def test_a_run_still_waiting_when_its_page_leaves_never_starts(slow_engine):
+    """A run queued behind another (or still building its model) when its page leaves
+    would otherwise start afterwards and hold the app for minutes."""
+    eng = slow_engine
+    eng._lock.acquire()
+    try:
+        t, box = _in_thread(
+            eng.simulate, model_id="lv", model_path=str(LV_MODEL_PATH), params={},
+            sim_time=1.0, pre_time=LONG_WARM_UP, outputs=["Lotka_Volterra_module/x"],
+            live=True, page="tab-a",
+        )
+        eng.page_left("tab-a")
+    finally:
+        eng._lock.release()
+    t.join(30)
+    assert not t.is_alive(), "the left page's run started"
+    assert isinstance(box.get("error"), engine_mod.LiveRunStopped), box
+    assert box["error"].reason == "cancelled"
+
+    # Another page's run, and the same page's run not marked live, still run.
+    for page in ("tab-b", None):
+        result = eng.simulate(
+            model_id="lv", model_path=str(LV_MODEL_PATH), params={}, sim_time=1.0,
+            pre_time=0.0, outputs=["Lotka_Volterra_module/x"], live=page is not None, page=page,
+        )
+        assert len(result["time"]) > 1
+
+
+def _in_thread(fn, **kwargs):
+    box: dict = {}
+
+    def go():
+        try:
+            box["result"] = fn(**kwargs)
+        except Exception as exc:  # noqa: BLE001 - the test reads it
+            box["error"] = exc
+
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    time.sleep(0.3)  # let it reach the lock
+    return t, box

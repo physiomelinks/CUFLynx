@@ -63,6 +63,10 @@ class WorkerStopped(WorkerError):
         self.reason = reason
 
 
+class WorkerSkipped(WorkerStopped):
+    """The request was stopped before it was sent; the worker is untouched."""
+
+
 class WorkerGone(WorkerError):
     """The worker was stopped under an earlier request: start a new one and retry."""
 
@@ -214,7 +218,7 @@ class SimWorker:
         proc.kill()
         return True
 
-    def call(self, op: str, *, live: bool = False, **payload) -> dict:
+    def call(self, op: str, *, live: bool = False, cancelled=None, **payload) -> dict:
         """Send one request and return the worker's reply.
 
         Serialised: one worker, one model cache, one request at a time. That
@@ -223,7 +227,8 @@ class SimWorker:
 
         A ``live`` run (the plots' own run) that waits more than
         ``SUPERSEDE_AFTER`` seconds behind another live run stops it: the plots
-        only ever show the newest run, so the older one is wasted work.
+        only ever show the newest run, so the older one is wasted work. ``cancelled()``,
+        asked once the call's turn comes, stops it before it starts (its page has gone).
         """
         if live and not self._lock.acquire(timeout=SUPERSEDE_AFTER):
             self.interrupt("superseded")
@@ -231,6 +236,8 @@ class SimWorker:
         elif not live:
             self._lock.acquire()
         try:
+            if cancelled is not None and cancelled():
+                raise WorkerSkipped("cancelled")
             return self._call_locked(op, live, payload)
         finally:
             self._lock.release()

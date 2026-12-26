@@ -780,7 +780,7 @@ def presence_leave(client: str = Query(..., min_length=1, max_length=64)) -> dic
     """A tab is going away (``pagehide``) -- possibly only to reload. Its live run
     stops: nobody is left to see it, and a reload would otherwise wait for it (#735)."""
     presence.leave(client)
-    engine.cancel_live(page=client)
+    engine.page_left(client)
     return {"ok": True}
 
 
@@ -3055,7 +3055,7 @@ def _warmup_warning(model_id: str) -> str | None:
     """Why a workflow tab's plots will be slow, when its protocol's warm-up
     (``protocol_info.pre_times``) takes more than :data:`WARMUP_STEPS_WARN` steps at the
     MaximumStep its live runs use; None otherwise. Names where that cap comes from: the
-    step's own solver_info, or Settings' Max step (which only the app's own runs use)."""
+    step's own solver_info, or Settings' Max step."""
     record = _models.get(model_id)
     protocol_info = getattr(getattr(record, "obs_data", None), "protocol_info", None)
     warm_up = sum(float(t or 0) for t in (protocol_info or {}).get("pre_times") or [])
@@ -3068,17 +3068,13 @@ def _warmup_warning(model_id: str) -> str | None:
     if max_step <= 0 or warm_up / max_step <= WARMUP_STEPS_WARN:
         return None
     own = (engine.model_settings.get(model_id, {}).get("solver_info") or {}).get("MaximumStep")
-    message = (
+    return (
         f"The plots will be slow: the protocol warms up for {warm_up:g} s before what is "
         f"plotted, about {warm_up / max_step:,.0f} solver steps at MaximumStep {max_step:g}, "
         + ("set in this step's solver_info. " if own is not None else "from Settings → Max step. ")
         + "A larger step is faster, but safe only for a model with no short stimulus, which "
         "it can step over."
     )
-    if own is None:
-        message += (" Settings' Max step is used only by the app's own simulations and is never "
-                    "written into a workflow step.")
-    return message
 
 
 def _funcs_source(record, output_dir: str | None):

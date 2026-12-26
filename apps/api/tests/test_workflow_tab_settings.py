@@ -155,7 +155,7 @@ def test_a_tab_says_when_its_warm_up_is_millions_of_steps(monkeypatch):
     _tab_with_warm_up(monkeypatch, [600_000.0, 400_000.0])
     warning = main._warmup_warning("m")
     assert "1,000,000,000 solver steps at MaximumStep 0.001" in warning
-    assert "Settings → Max step" in warning and "never written into a workflow step" in warning
+    assert "from Settings → Max step." in warning
     assert "short stimulus" in warning
 
     main.engine.set_model_settings("m", solver_info={"MaximumStep": 1e-2})
