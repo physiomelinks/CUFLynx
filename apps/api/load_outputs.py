@@ -279,12 +279,20 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
     }
 
 
+def _holds_only_stored_inputs(output_dir):
+    """True when ``output_dir`` holds nothing but what storing inputs writes (``inputs/``)
+    and hidden files. Anything else (a run's folders, a workflow, a manifest, a file not
+    known here) may be a run, whose model is never replaced by a stored one (#742)."""
+    return all(entry.name == working_dir.INPUTS or entry.name.startswith(".")
+               for entry in os.scandir(output_dir))
+
+
 def _with_stored_model(output_dir, result, no_run):
-    """A folder with no run at all (``no_run``: no run dir, study workflow step or result)
-    whose working dir stores models of one name opens that model, also over another open
-    model, as a folder with a run opens its own study (#742). A folder with results opens
-    only the model they name, never one stored beside them. Else ``study.no_model`` says
-    why no model opened."""
+    """A folder with no run at all (``no_run``: it holds only stored inputs, see
+    :func:`_holds_only_stored_inputs`) whose working dir stores models of one name opens
+    that model, also over another open model, as a folder with a run opens its own study
+    (#742). Any other folder opens only the model its results name, never one stored
+    beside them. Else ``study.no_model`` says why no model opened."""
     study = result.get("study")
     if study is None or study.get("model"):
         return
@@ -308,8 +316,8 @@ def _why_no_model(prefix, files, names, no_run):
     if prefix:
         return f"no CellML model named {prefix} is in the folder"
     if names:
-        return ("the folder's results name no model, so the stored %s was not opened beside "
-                "them" % ", ".join(files))
+        return ("the folder holds more than stored inputs (a run or other files) and names "
+                "no model, so the stored %s was not opened beside them" % ", ".join(files))
     return "the folder holds no model"
 
 
@@ -991,12 +999,9 @@ def load_outputs(output_dir: str, file_prefix: str | None = None,
     if (result["uq"] or {}).get("params"):
         found.append("uq")
     emulator = bool((result["emulator"] or {}).get("metadata"))
-    # CA names the folder itself as the run dir when it finds none; its generated models are
-    # a run's output too
-    ran = (bool(runs) or "study_steps" in result or bool(found) or emulator
-           or bool(run_dir) and os.path.abspath(run_dir) != os.path.abspath(output_dir)
-           or os.path.isdir(os.path.join(output_dir, "generated_models")))
-    _safely("stored model", lambda: _with_stored_model(output_dir, result, not ran), missing)
+    no_run = (not (runs or found or emulator or "study_steps" in result)
+              and _holds_only_stored_inputs(output_dir))
+    _safely("stored model", lambda: _with_stored_model(output_dir, result, no_run), missing)
     # Reported separately from the result panels: a directory can hold the inputs a run was
     # made from without holding the run's results, and vice versa, and "what can be reopened"
     # is a different question from "what can be shown".

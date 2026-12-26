@@ -1063,7 +1063,8 @@ def test_a_folder_with_a_run_opens_no_model_stored_beside_it(tmp_path):
         study = load_outputs.load_outputs(str(tmp_path), file_prefix=prefix)["study"]
         assert study["model"] is None
     assert load_outputs.load_outputs(str(tmp_path))["study"]["no_model"] == (
-        "the folder's results name no model, so the stored lv.cellml was not opened beside them")
+        "the folder holds more than stored inputs (a run or other files) and names no model, "
+        "so the stored lv.cellml was not opened beside them")
 
 
 @pytest.mark.unit
@@ -1071,6 +1072,36 @@ def test_a_folder_with_generated_models_opens_no_model_stored_beside_them(tmp_pa
     _store_inputs_and_models(tmp_path, "lv.cellml")
     (tmp_path / "generated_models" / "heart").mkdir(parents=True)
     assert load_outputs.load_outputs(str(tmp_path))["study"]["model"] is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("left_by_a_run", [
+    "workflow/study/output/sweep-1/step_result.json",
+    "workflow/study/output/simulate-1/step_result.json",
+    "profile_likelihood/alpha/profile.csv",
+    # a finished calibration step whose workflow file is gone
+    "workflow/study/output/calibration-1/step_result.json",
+    "notes.txt",
+])
+def test_a_folder_holding_more_than_stored_inputs_opens_no_stored_model(tmp_path, left_by_a_run):
+    """Only a folder holding nothing but ``inputs/`` has no run: anything else may be a
+    run's (sweep, simulate or identifiability steps fill no panel), so an edited model of
+    the study's name stored later is not opened over it."""
+    _store_inputs_and_models(tmp_path, "lv.cellml")
+    path = tmp_path / left_by_a_run
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+
+    for prefix in (None, "other"):
+        study = load_outputs.load_outputs(str(tmp_path), file_prefix=prefix)["study"]
+        assert study["model"] is None
+
+
+@pytest.mark.unit
+def test_hidden_files_beside_stored_inputs_still_open_the_stored_model(tmp_path):
+    _store_inputs_and_models(tmp_path, "lv.cellml")
+    (tmp_path / ".DS_Store").write_text("")
+    assert Path(load_outputs.load_outputs(str(tmp_path))["study"]["model"]).name == "lv.cellml"
 
 
 @pytest.mark.unit
