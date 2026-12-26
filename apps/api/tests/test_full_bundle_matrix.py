@@ -358,9 +358,8 @@ def test_the_readme_offers_every_asset_the_release_builds():
 def test_the_release_page_names_the_surrogate_tab_as_the_app_does():
     """The full build is picked for that tab, so its row on the release page must use the
     name on screen."""
-    publish = next(s for job in _workflow()["jobs"].values() for s in job["steps"]
-                   if "body" in s.get("with", {}))
-    row = next(line for line in publish["with"]["body"].splitlines() if _FULL_ASSET in line)
+    notes = (_REPO / "packaging" / "release-body.md").read_text(encoding="utf-8")
+    row = next(line for line in notes.splitlines() if _FULL_ASSET in line)
     panel = (_REPO / "apps/web/src/components/EmulatorPanel.vue").read_text(encoding="utf-8")
     name = panel.split("<h2>", 1)[1].split("</h2>", 1)[0]
     assert f"the {name} tab" in row
