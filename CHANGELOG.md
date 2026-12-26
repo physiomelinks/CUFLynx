@@ -18,6 +18,7 @@
 - Opening a finished uq step of a workflow shows its posterior and predictive check. Its tab said the run was not scored against its data, or showed no result.
 - Opening another step of a workflow keeps the predictive check beside the posterior it belongs to; only the posterior stayed.
 - The Windows app is built with a PyInstaller bootloader compiled in the release build, not the stock one antivirus signatures match. (#73)
+- On Linux, a calibration or other analysis on several cores no longer stops as MPI starts (`invalid bandwidth 0.00`) on a machine whose network card reports a link speed of 0: the app keeps MPI to shared memory (`UCX_TLS=self,sm`) unless `UCX_TLS` is already set. (#714)
 
 ## 0.8.0 (2026-12-26)
 
