@@ -267,6 +267,13 @@ jobs:
         working-directory: apps/web
         run: yarn install --frozen-lockfile
 
+      # PyInstaller's own bootloader is a binary antivirus signatures match (#73); see
+      # packaging/README.md. Fails if the result has the stock one's code.
+      - name: Compile the bootloader (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python scripts/windows_bootloader.py build
+
       - name: Build the app and its download
         shell: bash
         run: python scripts/package.py --archive "${ASSET%%.*}"
@@ -323,6 +330,11 @@ jobs:
           # which makes both platforms safe either way — but the pin here is
           # `libcuflynx>=0.4.0`, so the build must not depend on that landing.
           MPI4PY_RC_INITIALIZE: ${{ runner.os == 'Windows' && '1' || '0' }}
+
+      - name: The app has the compiled bootloader (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python scripts/windows_bootloader.py check "${{ matrix.binary }}"
 
       # circulatory_autogen isn't bundled (it's picked at runtime), but the smoke
       # test needs it to run a real simulation — see below.

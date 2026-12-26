@@ -9,6 +9,11 @@
 - In Add from dataset, Escape in an open list closes the list, not the dialogs around it; a negative weight is not taken; another parameter chosen for a group starts from the model's own value; and opening a saved config scans its folder, so sweeps a recording lacks are named at once.
 - A workflow step that a figure reads can be deleted: the figure goes with it, and the question before the delete names it. It was refused with "takes from unknown step". (#716)
 - Running a changed step again also draws the figures that read it again. (#716)
+- Choosing another circulatory_autogen folder in Settings while a request is loading libcuflynx no longer fails now and then with a KeyError. (#752)
+- The posterior predictive is drawn as violin plots with box plots, one per condition, each beside the measurement drawn as the Gaussian its mean and SD imply, with a selector for the output. (#339)
+- Opening a finished uq step of a workflow shows its posterior and predictive check. Its tab said the run was not scored against its data, or showed no result.
+- Opening another step of a workflow keeps the predictive check beside the posterior it belongs to; only the posterior stayed.
+- The Windows app is built with a PyInstaller bootloader compiled in the release build, not the stock one antivirus signatures match. (#73)
 
 ## 0.8.0 (2026-12-26)
 
