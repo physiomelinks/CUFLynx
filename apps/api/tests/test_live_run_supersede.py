@@ -19,7 +19,7 @@ import engine as engine_mod
 import pytest
 import sim_worker
 from conftest import LV_MODEL_PATH, upload_model
-from sim_worker import SimWorker, WorkerGone, WorkerStopped, worker_settings
+from sim_worker import SimWorker, WorkerGone, WorkerSkipped, WorkerStopped, worker_settings
 
 SETTINGS = worker_settings(
     ca_src="", dt=0.01, model_type="cellml", solver="CVODE_myokit", solver_info={}
@@ -118,6 +118,27 @@ def test_a_short_live_run_finishes_and_keeps_the_worker(sleepy_worker):
         t.join(5)
         assert box["value"]["ok"] is True
         assert second["result"]["pid"] == box["value"]["result"]["pid"]
+        assert worker.alive
+    finally:
+        worker.stop()
+
+
+def test_a_stopped_queued_live_run_does_not_supersede_the_one_ahead(sleepy_worker):
+    """B waits behind A's live run and its page leaves: when B's wait runs out it is
+    skipped, and A's run still finishes on the same worker."""
+    worker = SimWorker(sys.executable, SETTINGS, timeout=30)
+    worker.start()
+    try:
+        a, a_box = _in_thread(worker.call, "run_protocol", live=True, model_id="a", sleep=1,
+                              ready=_live_in_flight(lambda: worker))
+        stop_b = threading.Event()
+        b, b_box = _in_thread(worker.call, "run_protocol", live=True, stop=stop_b,
+                              model_id="b", sleep=0, ready=lambda: True)
+        stop_b.set()
+        b.join(5)
+        a.join(5)
+        assert isinstance(b_box.get("error"), WorkerSkipped)
+        assert a_box.get("value", {}).get("ok") is True, a_box
         assert worker.alive
     finally:
         worker.stop()

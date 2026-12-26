@@ -235,10 +235,12 @@ class SimWorker:
         A ``live`` run (the plots' own run) that waits more than
         ``SUPERSEDE_AFTER`` seconds behind another live run stops it: the plots
         only ever show the newest run, so the older one is wasted work. A call whose
-        ``stop`` is set when its turn comes is never sent (``WorkerSkipped``); once sent,
-        :meth:`interrupt_for` stops it.
+        ``stop`` is set by then, or when its turn comes, is never sent and stops
+        nothing (``WorkerSkipped``); once sent, :meth:`interrupt_for` stops it.
         """
         if live and not self._lock.acquire(timeout=SUPERSEDE_AFTER):
+            if stop is not None and stop.is_set():
+                raise WorkerSkipped("cancelled")
             self.interrupt("superseded")
             self._lock.acquire()
         elif not live:
