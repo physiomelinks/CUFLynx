@@ -313,6 +313,7 @@ def _ca_local_sensitivity(
     labels = ca_obs.param_row_labels(pid.param_id_info) or list(param_names)
 
     local: dict[str, dict[str, float | None]] = {}
+    failed: dict[str, list[str]] = {}  # parameter label -> items its stepped runs left empty
     output_names = _data_row_names(pid)
     for oname, obs_idx in zip(output_names, ca_obs.scalar_rows(pid.obs_info)):
         label = pid._observable_label(obs_idx)
@@ -326,9 +327,18 @@ def _ca_local_sensitivity(
             entry_label = labels[j] if j < len(labels) else pname
             deriv = deriv_map.get(entry_label)
             if deriv is None:
-                deriv = deriv_map.get(pname, np.nan)
-            row[pname] = relative_coeff(float(deriv), nominal[j], denom, rng)
+                deriv = deriv_map.get(pname)
+            # libcuflynx gives None for a derivative whose stepped runs failed or
+            # gave no finite value: that cell stays empty and the log says why (#745).
+            if deriv is None and (entry_label in deriv_map or pname in deriv_map):
+                failed.setdefault(entry_label, []).append(oname)
+            row[pname] = relative_coeff(
+                np.nan if deriv is None else float(deriv), nominal[j], denom, rng)
         local[oname] = row
+    for param, items in failed.items():
+        print(f"Local sensitivity: no value for {param} on {', '.join(items)}: "
+              "the model did not converge, or gave no finite value, at a stepped "
+              "value of the parameter, so those cells are empty.", flush=True)
     return local, output_names
 
 
