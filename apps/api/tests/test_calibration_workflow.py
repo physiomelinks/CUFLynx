@@ -1116,6 +1116,31 @@ def test_a_ca_call_and_a_run_name_the_step_input_that_is_not_json(
             f'valid JSON: {exc}') in capsys.readouterr().out.splitlines()
 
 
+def test_a_run_s_failed_step_names_the_step_input_that_is_not_json(
+        monkeypatch, tmp_path, capsys):
+    """CA's step_failed event, emitted while it handles the step's error, names the file too:
+    the run's error is taken from it."""
+    import workflow_runner
+
+    path, exc = _truncated_input(tmp_path)
+
+    def run_workflow(workflow, progress, **kwargs):
+        for error in (exc, ValueError("other")):
+            try:
+                raise error
+            except Exception as handled:
+                progress({"event": "step_failed", "step": "fit", "error": str(handled)})
+        progress({"event": "step_failed", "step": "fit", "error": "outside"})
+
+    monkeypatch.setattr(workflow_runner, "ensure_ca_path", lambda: None)
+    monkeypatch.setattr(workflow_runner, "ca_from", lambda *a: run_workflow)
+    workflow_runner.run({"workflow": path, "output_dir": str(tmp_path), "only": "fit"})
+    errors = [json.loads(ln[len(workflow_runner.EVENT_MARKER):])["error"]
+              for ln in capsys.readouterr().out.splitlines()]
+    assert errors == [f"its obs_data inputs/obs.json is not valid JSON: {exc}",
+                      "other", "outside"]
+
+
 def test_a_one_core_run_never_starts_mpi(tmp_path, requires_ca):
     """Starting MPI can abort the process (a network card reporting speed 0), after the run
     has saved its results. The mpi4py here aborts on import, as that one does."""

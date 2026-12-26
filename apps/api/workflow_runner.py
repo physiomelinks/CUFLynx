@@ -100,6 +100,17 @@ def error_reason(exc: BaseException, workflow_path: str | None) -> str:
     return str(exc)
 
 
+def _named_failure(event: dict, config: dict) -> dict:
+    """A ``step_failed`` event with its error as :func:`error_reason` gives it. CA emits it
+    while handling the step's exception, with ``str(exc)`` as the error, so the exception
+    is the one being handled. The event names its step, so the error does not."""
+    exc = sys.exc_info()[1]
+    if event.get("event") != "step_failed" or exc is None or event.get("error") != str(exc):
+        return event
+    reason = error_reason(exc, config.get("workflow"))
+    return {**event, "error": reason.removeprefix(f'step "{event.get("step")}": ')}
+
+
 def _rank() -> int:
     """This process's MPI rank, by CA's function: it leaves MPI unstarted in a one-core run,
     where a network card MPI cannot use would abort a run whose results are saved."""
@@ -145,7 +156,8 @@ def run(config: dict) -> dict:
         extra = {}
     common = dict(output_dir=config.get("workflow_output_dir") or config["output_dir"],
                   module_library_dirs=config.get("module_library_dirs") or [],
-                  progress=lambda event: print(event_line(event), flush=True))
+                  progress=lambda event: print(event_line(_named_failure(event, config)),
+                                               flush=True))
     # The app draws the fits itself, so CA saves no figure for a calibration step (a study of
     # many runs held thousands). An older libcuflynx has no such option.
     if "trace_plots" in inspect.signature(run_workflow).parameters:
