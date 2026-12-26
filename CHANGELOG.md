@@ -6,10 +6,15 @@
 - In Add from dataset, a recording's sweeps can be given as a range (`1-5`), a sweep named twice is extracted once, and a sweep the recording lacks is named beside the field.
 - In Add from dataset, a parameter that a group's recordings do not set (`auto`, or another group's parameter) takes the model's own value; it was written as 1.0. The parameter is fixed at that value in those recordings, so calibrating it has no effect on them, and a warning says so.
 - The obs_data editor shows the warnings of an Add from dataset extraction; they were only in its report.
+- In Add from dataset, Escape in an open list closes the list, not the dialogs around it; a negative weight is not taken; another parameter chosen for a group starts from the model's own value; and opening a saved config scans its folder, so sweeps a recording lacks are named at once.
 - A workflow step that a figure reads can be deleted: the figure goes with it, and the question before the delete names it. It was refused with "takes from unknown step". (#716)
 - Running a changed step again also draws the figures that read it again. (#716)
 - Choosing another circulatory_autogen folder in Settings while a request is loading libcuflynx no longer fails now and then with a KeyError. (#752)
 - A release's page lists what changed in it, taken from this file's section for the tag; a tag with no section fails in seconds, before the build. A pre-release tag needs its own section too (`## 0.9.0rc1` for v0.9.0rc1). A failed upload of the downloads is tried once more.
+- The posterior predictive is drawn as violin plots with box plots, one per condition, each beside the measurement drawn as the Gaussian its mean and SD imply, with a selector for the output. (#339)
+- Opening a finished uq step of a workflow shows its posterior and predictive check. Its tab said the run was not scored against its data, or showed no result.
+- Opening another step of a workflow keeps the predictive check beside the posterior it belongs to; only the posterior stayed.
+- The Windows app is built with a PyInstaller bootloader compiled in the release build, not the stock one antivirus signatures match. (#73)
 
 ## 0.8.0 (2026-12-26)
 

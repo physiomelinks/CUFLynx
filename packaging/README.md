@@ -98,24 +98,14 @@ These reduce, but do not guarantee elimination of, the detections — especially
 across third-party AV vendors and on each new release (a new unsigned binary has
 a new hash and no reputation).
 
-### Bootloader-rebuild: attempted, does not work in CI (deferred)
+### The bootloader is compiled in the release build
 
-The higher-impact free lever is rebuilding the PyInstaller bootloader from source
-(the stock bootloader's bytes are the main signature match). This was tried in
-`release.yml` and **removed because it did not fire on the Windows runner**:
-
-- PyInstaller's *sdist* ships a prebuilt Windows bootloader
-  (`PyInstaller/bootloader/Windows-64bit-intel/run.exe`), and the build reuses it.
-- `hatch_build.py` only compiles when no prebuilt exists *or*
-  `PYINSTALLER_COMPILE_BOOTLOADER=1` is set. Setting that env var forced a real
-  recompile **locally** (verified: 25 source files compiled), but in CI on Windows
-  it still didn't — the wheel build finished in ~0.07 s with zero compiler output,
-  for a reason not yet diagnosed (no Windows box to reproduce on).
-
-To make this work, a follow-up should compile the bootloader explicitly and
-visibly (clone the source, set up the MSVC env, run `python waf all`, then
-install), and validate on a real Windows machine that (a) the bootloader binary
-actually changed and (b) Defender's verdict improved. Tracked separately.
+`release.yml`'s Windows jobs run `scripts/windows_bootloader.py build` before PyInstaller. It
+takes the source of the installed PyInstaller version, deletes the bootloaders shipped in it,
+compiles them with the runner's MSVC (`python ./waf all`) and installs the result. After the
+build, `scripts/windows_bootloader.py check` reads the executable's machine code and fails the
+job if it is the stock bootloader's. Whether Defender's verdict improves can only be seen on
+a Windows machine, against a build with the stock bootloader downloaded the same way.
 
 ### If a release is still flagged
 
