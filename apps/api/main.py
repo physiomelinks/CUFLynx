@@ -3046,6 +3046,41 @@ def _adopt_step_settings(model_id: str, view: str) -> None:
         solver_info=solver_info if step_solver in (None, engine.solver) else None)
 
 
+#: Warm-up steps at the step cap past which a workflow tab says why its plots are slow:
+#: about a million Myokit steps is minutes of solving (#735, Q-0775).
+WARMUP_STEPS_WARN = 1e6
+
+
+def _warmup_warning(model_id: str) -> str | None:
+    """Why a workflow tab's plots will be slow, when its protocol's warm-up
+    (``protocol_info.pre_times``) takes more than :data:`WARMUP_STEPS_WARN` steps at the
+    MaximumStep its live runs use; None otherwise. Names where that cap comes from: the
+    step's own solver_info, or Settings' Max step (which only the app's own runs use)."""
+    record = _models.get(model_id)
+    protocol_info = getattr(getattr(record, "obs_data", None), "protocol_info", None)
+    warm_up = sum(float(t or 0) for t in (protocol_info or {}).get("pre_times") or [])
+    if warm_up <= 0:
+        return None
+    try:
+        max_step = float(engine.run_solver_info(engine.solver, model_id).get("MaximumStep"))
+    except (TypeError, ValueError):
+        return None
+    if max_step <= 0 or warm_up / max_step <= WARMUP_STEPS_WARN:
+        return None
+    own = (engine.model_settings.get(model_id, {}).get("solver_info") or {}).get("MaximumStep")
+    message = (
+        f"The plots will be slow: the protocol warms up for {warm_up:g} s before what is "
+        f"plotted, about {warm_up / max_step:,.0f} solver steps at MaximumStep {max_step:g}, "
+        + ("set in this step's solver_info. " if own is not None else "from Settings → Max step. ")
+        + "A larger step is faster, but safe only for a model with no short stimulus, which "
+        "it can step over."
+    )
+    if own is None:
+        message += (" Settings' Max step is used only by the app's own simulations and is never "
+                    "written into a workflow step.")
+    return message
+
+
 def _funcs_source(record, output_dir: str | None):
     """Where the live tier finds ``record``'s user funcs (``user_funcs.external_path``'s
     ``base_dir``): a workflow tab's own files, which its runs use, else the working dir."""
@@ -6869,6 +6904,8 @@ def workflow_view(req: WorkflowViewRequest) -> dict:
         req.view = _workflow_http(workflow.module_view, req.module)
     result = _workflow_view(req)
     _drop_superseded(result["model_id"])
+    # Here, not in the cached view: Settings' Max step may have changed since.
+    result["warmup_warning"] = _warmup_warning(result["model_id"])
     return result
 
 

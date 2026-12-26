@@ -1336,6 +1336,9 @@ let openTab = null
 const studyParams = () => JSON.stringify(sliders.paramDict.value)
 // The workflow box whose study is loading, named in Imports until it arrives.
 const loadingStudy = ref('')
+// Why the open workflow tab's plots will be slow (a long warm-up at the step cap, #735), as
+// `{modelId, text}`: shown while that tab's model is the one loaded.
+const warmupWarning = ref(null)
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
@@ -1353,6 +1356,8 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       if (wf.error.value) sim.setError(wf.error.value)
       return false
     }
+    warmupWarning.value = opened.warmup_warning
+      ? { modelId: opened.model_id, text: opened.warmup_warning } : null
     await onModelLoaded({ ...opened, filename: opened.model_filename })
     if (opened.obs_data && !opened.obs_data.error) {
       onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
@@ -4804,6 +4809,16 @@ watch(() => obs.obsData.value, scheduleRun)
             data-testid="point-notice-plots"
             @click="centerTab = 'plots'"
           />
+        </Message>
+
+        <Message
+          v-if="warmupWarning && warmupWarning.modelId === model.modelId.value"
+          severity="warn"
+          :closable="false"
+          class="warn-banner"
+          data-testid="warmup-warning"
+        >
+          {{ warmupWarning.text }}
         </Message>
 
         <Message

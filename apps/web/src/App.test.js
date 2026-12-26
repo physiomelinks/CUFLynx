@@ -528,6 +528,28 @@ describe('App.vue', () => {
       wrapper.unmount()
     })
 
+    // #735, Q-0775: a long warm-up at the step cap says why its plots are slow.
+    it('shows the tab\'s warm-up warning while its model is the one loaded', async () => {
+      openWorkflowView.mockResolvedValue({ model_id: 'm', model_filename: 'm.cellml',
+        workflow_view: {}, warmup_warning: 'The plots will be slow: Settings → Max step.' })
+      localStorage.setItem('cuflynx-working-dir', '/repo')
+      loadWorkingDir.mockResolvedValueOnce({
+        found: [], missing: [], warnings: [], study_workflow: opened })
+      const wrapper = shallowMount(App, { global: { stubs: { Message: false } } })
+      await flushPromises()
+      getWorkflow.mockResolvedValueOnce(described(null))
+      wrapper.findComponent({ name: 'FileImport' }).vm.$emit('load-working-dir')
+      await flushPromises()
+      const banner = wrapper.findComponent('[data-testid="warmup-warning"]')
+      expect(banner.exists()).toBe(true)
+      expect(banner.props('severity')).toBe('warn')
+      expect(banner.text()).toContain('Settings → Max step')
+      wrapper.vm.model.modelId.value = 'another'
+      await flushPromises()
+      expect(wrapper.find('[data-testid="warmup-warning"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
     it('says how many steps a finished run has done', async () => {
       localStorage.setItem('cuflynx-working-dir', '/repo')
       loadWorkingDir.mockResolvedValueOnce({
