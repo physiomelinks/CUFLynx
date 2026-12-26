@@ -2405,6 +2405,8 @@ describe('App.vue a live run that answers without a result', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="run-cancelled"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('Upload a CellML model')
+    // the status bar claims no plots on screen either
+    expect(wrapper.findComponent({ name: 'StatusBar' }).props('hasPlots')).toBe(false)
     runProtocol.mockClear()
     await wrapper.find('[data-testid="run-cancelled-simulate"]').trigger('click')
     expect(runProtocol).toHaveBeenCalledWith('stopped-run-model', expect.anything(), expect.anything())

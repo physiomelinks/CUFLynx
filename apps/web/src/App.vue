@@ -5134,6 +5134,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :notice="backendFallbackNotice"
           :info="loadedOutputsSummary"
           :activity="workflowActivityLabel"
+          :has-plots="plotGroups.length > 0"
           @cancel="cancelSimulation"
         />
       </section>

@@ -26,6 +26,8 @@ const props = defineProps({
   // What the app is loading when no simulation runs ("Opening enterocyte…", #585): said here
   // in place of "Ready", which is untrue while it lasts.
   activity: { type: String, default: '' },
+  // Whether any plot is on screen: a cancel with none (a first run) says no more than that.
+  hasPlots: { type: Boolean, default: true },
 })
 const emit = defineEmits(['cancel'])
 
@@ -99,7 +101,7 @@ const slow = computed(() => props.status === 'running' && elapsedMs.value >= SLO
       {{ message }}
     </Message>
     <span v-else-if="shown === 'cancelled'" class="idle" data-testid="status-cancelled">
-      Cancelled. Plots on screen are from the last run that finished.
+      {{ hasPlots ? 'Cancelled. Plots on screen are from the last run that finished.' : 'Cancelled before a result.' }}
     </span>
     <span v-else-if="shown !== 'running'" class="idle">Ready</span>
     <span v-if="info && shown !== 'error'" class="idle status-info" data-testid="status-info">
