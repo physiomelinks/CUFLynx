@@ -1055,6 +1055,67 @@ def test_the_runner_reports_ca_s_unset_parameters(monkeypatch, tmp_path, capsys)
     assert workflow_runner.unset_parameters(ValueError("x")) is None
 
 
+def _truncated_input(tmp_path):
+    """A workflow whose step "fit" names a truncated obs_data, a shared fit step "both" whose
+    part "b" names a truncated params_for_id, and CA's parse error for the first."""
+    folder = tmp_path / "wf"
+    (folder / "inputs").mkdir(parents=True)
+    (folder / "inputs" / "obs.json").write_text("{\n")
+    (folder / "inputs" / "params.json").write_text('\ufeff{"params": [')
+    (folder / "inputs" / "good.json").write_text("{}")
+    path = folder / "calibration_workflow.json"
+    path.write_text(json.dumps({"steps": [
+        {"id": "first", "obs_data": "inputs/good.json"},
+        {"id": "fit", "obs_data": "inputs/obs.json"},
+        {"id": "both", "parts": [{"id": "b", "params_for_id": "inputs/params.json"}]}]}))
+    try:
+        json.loads("{\n")
+    except json.JSONDecodeError as exc:
+        return str(path), exc
+
+
+def test_a_json_error_names_the_step_input_it_is_in(tmp_path):
+    """CA reads a step's obs_data or params_for_id with a bare json.load: the error names the
+    file (as the workflow names it) and the step; any other error is passed on (#783)."""
+    import workflow_runner
+
+    path, exc = _truncated_input(tmp_path)
+    reason = workflow_runner.error_reason(exc, path)
+    assert reason == (f'step "fit": its obs_data inputs/obs.json is not valid JSON: {exc}')
+    try:
+        json.loads('{"params": [')
+    except json.JSONDecodeError as in_part:
+        assert workflow_runner.error_reason(in_part, path).startswith(
+            'step "both/b": its params_for_id inputs/params.json is not valid JSON: ')
+    try:
+        json.loads("[1,")
+    except json.JSONDecodeError as elsewhere:  # no step input has this text
+        assert workflow_runner.error_reason(elsewhere, path) == str(elsewhere)
+    assert workflow_runner.error_reason(exc, None) == str(exc)
+    assert workflow_runner.error_reason(ValueError("x"), path) == "x"
+
+
+def test_a_ca_call_and_a_run_name_the_step_input_that_is_not_json(
+        monkeypatch, tmp_path, capsys):
+    import workflow_manager
+    import workflow_runner
+
+    path, exc = _truncated_input(tmp_path)
+
+    def read(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(workflow_manager, "ca_workflow", lambda name: read)
+    with pytest.raises(workflow_manager.WorkflowError, match=r"its obs_data inputs/obs.json"):
+        workflow_manager._ca_call("workflow_model", path, "fit")
+    monkeypatch.setattr(workflow_runner, "run", read)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"workflow": path}))
+    assert workflow_runner.main(["runner", str(config)]) == 1
+    assert (f'{workflow_runner.FAIL_MARKER} step "fit": its obs_data inputs/obs.json is not '
+            f'valid JSON: {exc}') in capsys.readouterr().out.splitlines()
+
+
 def test_a_one_core_run_never_starts_mpi(tmp_path, requires_ca):
     """Starting MPI can abort the process (a network card reporting speed 0), after the run
     has saved its results. The mpi4py here aborts on import, as that one does."""

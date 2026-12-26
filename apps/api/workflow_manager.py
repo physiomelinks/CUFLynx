@@ -419,9 +419,11 @@ def _ca_call(name: str, *args, **kwargs):
     CA raises its own ``WorkflowError`` (a ``ValueError``) with the reason in the
     message, e.g. "step "rest" takes fixed values from "fit_a", which it does not
     depend on" -- which is exactly what the user needs to read, so it is passed
-    through verbatim rather than wrapped in a CUFLynx sentence.
+    through verbatim rather than wrapped in a CUFLynx sentence. A JSON parse error in a
+    step's input file names the file, found through the workflow file (the first argument,
+    when it is a path): :func:`workflow_runner.error_reason`.
     """
-    from workflow_runner import unset_parameters  # noqa: PLC0415
+    from workflow_runner import error_reason, unset_parameters  # noqa: PLC0415
 
     from engine import _tee_stdout  # noqa: PLC0415
 
@@ -433,7 +435,8 @@ def _ca_call(name: str, *args, **kwargs):
         unset = unset_parameters(exc)
         if unset:
             raise UnsetParameters(str(exc), **unset) from exc
-        raise WorkflowError(str(exc)) from exc
+        path = args[0] if args and isinstance(args[0], str) else None
+        raise WorkflowError(error_reason(exc, path)) from exc
     except SystemExit as exc:
         # CA's model parsers print the reason and call exit(): in the server that would
         # stop the whole app, so it is the request's error instead

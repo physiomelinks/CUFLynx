@@ -72,6 +72,34 @@ def unset_parameters(exc: BaseException) -> dict | None:
     return {"step_id": step_id, "names": [str(n) for n in names]}
 
 
+def error_reason(exc: BaseException, workflow_path: str | None) -> str:
+    """The message for a CA failure: ``str(exc)``, but for a JSON parse error in a step's
+    obs_data or params_for_id (CA reads them with a bare ``json.load``) it names the file, as
+    the workflow names it, and the step: the file whose text is the one that failed."""
+    if not isinstance(exc, json.JSONDecodeError) or not workflow_path:
+        return str(exc)
+    try:
+        raw = json.loads(Path(workflow_path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return str(exc)
+    folder = os.path.dirname(workflow_path)
+    for step in raw.get("steps") or []:
+        for owner in [step, *[p for p in step.get("parts") or [] if isinstance(p, dict)]]:
+            for role in ("obs_data", "params_for_id"):
+                named = owner.get(role)
+                if not isinstance(named, str) or not named:
+                    continue
+                try:
+                    text = Path(folder, named).read_text(encoding="utf-8-sig")
+                except (OSError, ValueError):
+                    continue
+                if text == exc.doc.lstrip("\ufeff"):
+                    step_id = (step.get("id") if owner is step
+                               else f"{step.get('id')}/{owner.get('id')}")
+                    return f'step "{step_id}": its {role} {named} is not valid JSON: {exc}'
+    return str(exc)
+
+
 def _rank() -> int:
     """This process's MPI rank, by CA's function: it leaves MPI unstarted in a one-core run,
     where a network card MPI cannot use would abort a run whose results are saved."""
@@ -161,7 +189,7 @@ def main(argv: list[str]) -> int:
                               "names": unset["names"]}), flush=True)
         for marker in (markers.get("fail"), FAIL_MARKER):
             if marker:
-                print(f"{marker} {exc}", flush=True)
+                print(f"{marker} {error_reason(exc, config.get('workflow'))}", flush=True)
         traceback.print_exc()
         _abort_mpi()
         return 1
