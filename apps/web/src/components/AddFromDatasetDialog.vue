@@ -212,7 +212,7 @@ const unconfirmedUnits = computed(() => {
 
 const canExtract = computed(
   () => usedCount.value > 0 && usedGroups.value > 0 && !unconfirmedUnits.value.length
-    && !extract.running.value,
+    && !extract.running.value && !extract.scanning.value,
 )
 
 /** Whether an operation is measured over a sub-range of the stimulus window.
@@ -255,14 +255,18 @@ watch(
   { immediate: true },
 )
 
-async function onScan() {
-  if (!root.value.trim()) return
-  localError.value = ''
-  const found = await extract.rescan({
+function scanFolder() {
+  return extract.rescan({
     root: root.value.trim(),
     model_id: props.modelId ?? '',
     reader_opts: readerOpts(),
   })
+}
+
+async function onScan() {
+  if (!root.value.trim()) return
+  localError.value = ''
+  const found = await scanFolder()
   if (!found) return
   config.value = mergeScan(config.value, found)
 }
@@ -448,7 +452,8 @@ function setStdValue(feature, input) {
   feature.std = { mode, value: Number(input.value) }
 }
 function setWeight(feature, input) {
-  if (input.value === '') input.value = 1
+  // A negative weight would reward a bad fit.
+  if (input.value === '' || Number(input.value) < 0) input.value = 1
   feature.weight = Number(input.value)
 }
 
@@ -459,7 +464,11 @@ function setWeight(feature, input) {
  * experiment, while the groups that leave it alone keep the model's value.
  */
 function setModulatedParameter(group, value) {
-  group.modulated_parameter = value || null
+  if ((value || null) === group.modulated_parameter) return
+  // The values are the old parameter's, not this one's.
+  Object.assign(group, {
+    modulated_parameter: value || null, param_pre_value: 'auto', param_stim_value: 'auto',
+  })
 }
 /** A number, or empty for `auto`, the model's own value. */
 function setModulatedValue(group, field, input) {
@@ -560,7 +569,12 @@ async function onLoadConfig(path) {
     root.value = loaded?.source?.root ?? ''
   } catch (e) {
     localError.value = e?.response?.data?.detail || String(e)
+    return
   }
+  // What the recordings hold (their sweeps, channels) is not in the config. The config
+  // stays as saved: only Scan adds recordings to it.
+  extract.scan.value = null
+  if (root.value.trim()) await scanFolder()
 }
 
 function onExtract() {
