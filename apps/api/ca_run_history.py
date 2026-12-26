@@ -1509,6 +1509,17 @@ def step_result(step_dir: str) -> dict | None:
     return rebase_step_paths(found, step_dir) if isinstance(found, dict) else None
 
 
+#: What a calibration workflow writes into its run directory after every run: the order,
+#: each step's provenance and the ``libcuflynx_version`` of that run.
+WORKFLOW_RESULT_FILE = "workflow_result.json"
+
+
+def workflow_result(run_dir: str | None) -> dict | None:
+    """A calibration workflow's ``workflow_result.json`` in ``run_dir``, or None."""
+    found = _json(run_dir, WORKFLOW_RESULT_FILE) if run_dir else None
+    return found if isinstance(found, dict) else None
+
+
 def rebase_step_paths(result: dict | None, step_dir: str) -> dict | None:
     """``result`` (a step's ``step_result.json``) with every path into the step directory
     CA wrote it in moved onto ``step_dir``, where that directory is now.

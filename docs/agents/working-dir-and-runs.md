@@ -91,7 +91,12 @@ direct local run labels them `var^{e,s} [op]`); a uq step's posterior predictive
 the workflow complete (CA refuses it otherwise), so the CellML target gets its
 `<stem>_calibrated_parameters.json` and calibrated CellML. **Reopening** a working dir
 (`load_outputs._with_study_steps`) fills each panel from the latest done step of its kind
-(`study_steps` names them), unless a direct run's result files are newer than the step.
+(`study_steps` names them), unless a direct run's result files are newer than the step. A reopened local result carries `may_be_wrong` (#747,
+`load_outputs.step_local_may_be_wrong` / `direct_local_may_be_wrong`) when its rows span
+several sub-experiments and it predates the fix of #741; the panel shows a note above the
+heatmap. A direct local run records `cuflynx_version`, `libcuflynx_version` and
+`gradient_method` in its study-manifest `sensitivity` entry (libcuflynx's `update_study`,
+called by `sensitivity_runner._record_local_run`) for that.
 
 **Only circulatory_autogen writes results to the user's working dir** (#210). A run
 leaves CA's own files there and nothing else — no CUFLynx-authored results

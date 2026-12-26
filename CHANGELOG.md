@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A reopened local sensitivity result that can be wrong says so above its heatmap and asks for the analysis to be run again: one from before the fix for data in several experiments or sub-experiments (a workflow step with libcuflynx before 0.9.3, or a direct run with CUFLynx before 0.8.0). A direct local run now records the CUFLynx and libcuflynx versions in the study manifest; a result from before that record counts as old. (#747)
 - A workflow step whose obs_data or params_for_id is not valid JSON names the file and the step, when the step is opened or run; the error gave only the parse error's line and column. (#783)
 - A Run only refused in a workflow step's view (its settings could not be written to the step) shows the reason in the step view; it was shown only in the Workflow view. (#734)
 - Add from dataset has fields for each feature's sd and weight, a parameter set for a group's recordings (such as a drug), the stimulus thresholds, and the source, species and tissue written into every item.

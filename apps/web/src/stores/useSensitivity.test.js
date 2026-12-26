@@ -136,6 +136,14 @@ describe('a run loaded from a working dir', () => {
     expect(sa.results.value.at(-1).id).toBe(sa.selectedId.value)
   })
 
+  it('carries whether the loaded result can be wrong, per saved run (#747)', () => {
+    const sa = useSensitivity()
+    sa.addLoadedResult({ ...LOADED, may_be_wrong: true }, { source: '/old:local' })
+    expect(sa.mayBeWrong.value).toBe(true)
+    sa.addLoadedResult(LOADED, { source: '/new:local' })
+    expect(sa.mayBeWrong.value).toBe(false)
+  })
+
   it('a payload with no indices adds nothing to compare against', () => {
     const sa = useSensitivity()
     expect(sa.addLoadedResult({ param_names: [] }, {})).toBeNull()

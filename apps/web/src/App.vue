@@ -5062,6 +5062,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :param-labels="paramLabels"
             :nominal="sa.nominal.value"
             :nominal-source="sa.nominalSource.value"
+            :may-be-wrong="sa.mayBeWrong.value"
             :prediction-outputs="sa.predictionOutputs.value"
             :saved-results="sa.results.value"
             :selected-result-id="sa.selectedId.value"
