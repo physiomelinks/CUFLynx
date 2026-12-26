@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A local sensitivity run with prediction items names an empty prediction cell in its log too, as it does for the data items: the parameter, the prediction and why. The cell was empty with no word. (#745)
 - A local sensitivity run whose model fails at a stepped value of one parameter keeps every other result: that parameter's cells are empty and the run's log names the parameter and data items, and says the model did not converge or gave no finite value there. The run stopped with a TypeError. (#745)
 - A workflow step whose obs_data or params_for_id is not valid JSON names the file and the step, when the step is opened or run; the error gave only the parse error's line and column. (#783)
 - A Run only refused in a workflow step's view (its settings could not be written to the step) shows the reason in the step view; it was shown only in the Workflow view. (#734)
