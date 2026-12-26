@@ -591,36 +591,24 @@ def _read_matrix_csv(path: str) -> tuple[list[str], list[str], dict]:
     return labels, header, table
 
 
+def _local_matrix(path: str) -> dict | None:
+    """A local-sensitivity CSV in the sensitivity panel's shape, or None when there is no
+    file. A NaN (undefined at Y = 0) reads as None."""
+    if not os.path.isfile(path):
+        return None
+    output_names, param_names, table = _read_matrix_csv(path)
+    return {
+        "indices": {"local": table},
+        "param_names": param_names,
+        "output_names": output_names,
+    }
+
+
 def local_sensitivity(output_dir: str) -> dict | None:
     """The signed local sensitivities CUFLynx's arm wrote, or None. A result from an
     earlier CUFLynx has only the relative file, which then held the signed values."""
-    path = next((os.path.join(output_dir, LOCAL_SA_FILES[kind]) for kind in ("signed", "relative")
-                 if os.path.isfile(os.path.join(output_dir, LOCAL_SA_FILES[kind]))), None)
-    if path is None:
-        return None
-    output_names, param_names, table = _read_matrix_csv(path)
-    return {
-        "indices": {"local": table},
-        "param_names": param_names,
-        "output_names": output_names,
-    }
-
-
-
-
-def local_sensitivity_signed(output_dir: str) -> dict | None:
-    """The signed local sensitivities libcuflynx wrote (:data:`LOCAL_SIGNED_FILE`), in
-    :func:`local_sensitivity`'s shape, or None when there are none. A NaN (undefined at
-    Y = 0) reads as None."""
-    path = os.path.join(output_dir or "", LOCAL_SIGNED_FILE)
-    if not output_dir or not os.path.isfile(path):
-        return None
-    output_names, param_names, table = _read_matrix_csv(path)
-    return {
-        "indices": {"local": table},
-        "param_names": param_names,
-        "output_names": output_names,
-    }
+    return (_local_matrix(os.path.join(output_dir, LOCAL_SA_FILES["signed"]))
+            or _local_matrix(os.path.join(output_dir, LOCAL_SA_FILES["relative"])))
 
 
 def step_local_sensitivity(result: dict | None) -> dict | None:
@@ -629,12 +617,11 @@ def step_local_sensitivity(result: dict | None) -> dict | None:
     the unsigned ``local_sensitivity_relative.csv`` in its ``sensitivity_dir``."""
     result = result or {}
     signed = result.get("local_sensitivity_signed")
-    if signed:
-        found = local_sensitivity_signed(os.path.dirname(signed))
-        if found:
-            return found
+    found = signed and _local_matrix(signed)
     directory = result.get("sensitivity_dir")
-    return local_sensitivity(directory) if directory and os.path.isdir(directory) else None
+    if not found and directory:
+        found = _local_matrix(os.path.join(directory, LOCAL_SA_FILES["relative"]))
+    return found or None
 
 
 def sobol_indices(output_dir: str) -> dict | None:
