@@ -280,11 +280,21 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
 
 
 def _holds_only_stored_inputs(output_dir):
-    """True when ``output_dir`` holds nothing but what storing inputs writes (``inputs/``)
-    and hidden files. Anything else (a run's folders, a workflow, a manifest, a file not
-    known here) may be a run, whose model is never replaced by a stored one (#742)."""
-    return all(entry.name == working_dir.INPUTS or entry.name.startswith(".")
-               for entry in os.scandir(output_dir))
+    """True when ``output_dir`` holds nothing but what uploading inputs writes: ``inputs/``
+    with only its index and the upload kinds' folders (``working_dir.UPLOAD_KINDS``), and
+    hidden files; also the ``inputs/`` of the one-copy working dir it is in, where its
+    inputs and workflows are stored. Anything else (a run's folders, a workflow, a manifest,
+    a workflow run in ``inputs/workflows/``, a file not known here) may be a run, whose
+    model is never replaced by a stored one (#742)."""
+    def only(directory, names):
+        return not os.path.isdir(directory) or all(
+            entry.name in names or entry.name.startswith(".") for entry in os.scandir(directory))
+
+    stored = {working_dir.INDEX, *working_dir.UPLOAD_KINDS}
+    root = working_dir.one_copy(output_dir)
+    return (only(output_dir, {working_dir.INPUTS})
+            and only(os.path.join(output_dir, working_dir.INPUTS), stored)
+            and (root is None or only(os.path.join(root, working_dir.INPUTS), stored)))
 
 
 def _with_stored_model(output_dir, result, no_run):
@@ -313,11 +323,13 @@ def _why_no_model(prefix, files, names, no_run):
                 % ", ".join(names))
     if no_run and names:
         return "the working dir stores only %s, and Load opens a CellML model" % ", ".join(files)
+    if names and prefix not in names:
+        # the open model's name (``prefix``) is not one the folder stores
+        return ("the folder holds more than a stored model, obs_data and params_for_id (a run, "
+                "a workflow or other files) and names no model, so the stored %s was not "
+                "opened beside them" % ", ".join(files))
     if prefix:
         return f"no CellML model named {prefix} is in the folder"
-    if names:
-        return ("the folder holds more than stored inputs (a run or other files) and names "
-                "no model, so the stored %s was not opened beside them" % ", ".join(files))
     return "the folder holds no model"
 
 

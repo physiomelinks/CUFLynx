@@ -51,10 +51,16 @@ from ca_imports import CaImportError, ca_from
 
 INPUTS = "inputs"
 
+INDEX = "index.json"
+
+#: The kinds an upload stores; a run never writes into their folders.
+UPLOAD_KINDS = ("model", "obs_data", "params_for_id")
+
 #: Kinds of input, each a folder of ``inputs/``. ``workflows`` and ``generated_models``
-#: take a subfolder (``workflows/<wf>``).
-KINDS = ("model", "obs_data", "params_for_id", "user_inputs", "funcs", "system", "emulator",
-         "workflows", "generated_models", "variable_mapping", "obs_extraction")
+#: take a subfolder (``workflows/<wf>``); a workflow opened from an archive or upload runs
+#: in ``workflows/<wf>/<stamp>/output``.
+KINDS = UPLOAD_KINDS + ("user_inputs", "funcs", "system", "emulator", "workflows",
+                        "generated_models", "variable_mapping", "obs_extraction")
 
 #: Where each kind lived in a folder written before the dated layout, relative to the
 #: working dir. ``""`` is the working dir itself.
@@ -182,7 +188,7 @@ def stored_version(path: str | os.PathLike) -> tuple[Path, str, Path] | None:
     ``path`` is not in one (``inputs/index.json`` of the working dir it is in)."""
     target = Path(path).resolve()
     for parent in target.parents:
-        if parent.name == INPUTS and (parent / "index.json").is_file():
+        if parent.name == INPUTS and (parent / INDEX).is_file():
             try:
                 read_index = _ca("read_index")
             except WorkingDirUnavailable:

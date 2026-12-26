@@ -1063,8 +1063,9 @@ def test_a_folder_with_a_run_opens_no_model_stored_beside_it(tmp_path):
         study = load_outputs.load_outputs(str(tmp_path), file_prefix=prefix)["study"]
         assert study["model"] is None
     assert load_outputs.load_outputs(str(tmp_path))["study"]["no_model"] == (
-        "the folder holds more than stored inputs (a run or other files) and names no model, "
-        "so the stored lv.cellml was not opened beside them")
+        "the folder holds more than a stored model, obs_data and params_for_id (a run, a "
+        "workflow or other files) and names no model, so the stored lv.cellml was not opened "
+        "beside them")
 
 
 @pytest.mark.unit
@@ -1082,6 +1083,9 @@ def test_a_folder_with_generated_models_opens_no_model_stored_beside_them(tmp_pa
     # a finished calibration step whose workflow file is gone
     "workflow/study/output/calibration-1/step_result.json",
     "notes.txt",
+    # a workflow opened from an archive or an uploaded file runs inside inputs/
+    "inputs/workflows/study/2026-12-27_035012/output/new-1/step_result.json",
+    "inputs/workflows/study/2026-12-27_035012/calibration_workflow.json",
 ])
 def test_a_folder_holding_more_than_stored_inputs_opens_no_stored_model(tmp_path, left_by_a_run):
     """Only a folder holding nothing but ``inputs/`` has no run: anything else may be a
@@ -1095,6 +1099,31 @@ def test_a_folder_holding_more_than_stored_inputs_opens_no_stored_model(tmp_path
     for prefix in (None, "other"):
         study = load_outputs.load_outputs(str(tmp_path), file_prefix=prefix)["study"]
         assert study["model"] is None
+        # also with another model open: the open model's name is not the stored one's
+        assert study["no_model"].startswith("the folder holds more than a stored model, ")
+        assert study["no_model"].endswith("so the stored lv.cellml was not opened beside them")
+
+
+@pytest.mark.unit
+def test_a_workflow_run_in_the_one_copy_roots_inputs_opens_no_stored_model(tmp_path):
+    """A study inside a one-copy working dir stores its workflows in the root's inputs/."""
+    _store_inputs_and_models(tmp_path)
+    try:
+        working_dir.set_one_copy(tmp_path, True)
+    except working_dir.WorkingDirUnavailable:
+        pytest.skip("this circulatory_autogen keeps no one copy")
+    study_dir = tmp_path / "study"
+    study_dir.mkdir()
+    from conftest import RESOURCES_DIR  # noqa: PLC0415
+    working_dir.store(study_dir, "model", RESOURCES_DIR / "Lotka_Volterra_forced.cellml",
+                      "lv.cellml")
+    assert Path(load_outputs.load_outputs(str(study_dir))["study"]["model"]).name == "lv.cellml"
+
+    step = tmp_path / "inputs/workflows/study/2026-12-27_035012/output/new-1/step_result.json"
+    step.parent.mkdir(parents=True)
+    step.write_text("{}")
+    for prefix in (None, "other"):
+        assert load_outputs.load_outputs(str(study_dir), file_prefix=prefix)["study"]["model"] is None
 
 
 @pytest.mark.unit
