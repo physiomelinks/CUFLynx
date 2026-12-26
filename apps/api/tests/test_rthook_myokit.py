@@ -8,9 +8,12 @@ set Paths, which the older versions' ``os.path.join`` also takes.
 
 import os
 import runpy
+import subprocess
 import sys
 import types
 from pathlib import Path
+
+import pytest
 
 HOOK = Path(__file__).resolve().parents[3] / "packaging" / "rthook_myokit.py"
 
@@ -27,3 +30,31 @@ def test_hook_sets_myokit_dirs_that_join_with_slash_and_os_path(tmp_path, monkey
     assert os.path.join(fake.DIR_CFUNC, "cvodessim.c") == str(sim / "cvodessim.c")  # older
     assert fake.DIR_DATA / "beeler-1977.mmt" == tmp_path / "myokit" / "_bin" / "beeler-1977.mmt"
     assert fake.DIR_MYOKIT == tmp_path / "myokit"
+
+
+def test_hook_imports_myokit_with_a_read_only_home(tmp_path):
+    """Myokit makes ~/.config/myokit on import; a read-only home must not stop the app (#774)."""
+    pytest.importorskip("myokit")
+    home = tmp_path / "home"
+    home.mkdir()
+    home.chmod(0o555)
+    script = (
+        "import runpy, sys\n"
+        f"sys._MEIPASS = {str(tmp_path / 'bundle')!r}\n"
+        f"runpy.run_path({str(HOOK)!r})\n"
+        "import myokit, os\n"
+        "print(myokit.DIR_USER)\n"
+        "print(os.environ['HOME'])\n"
+    )
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "TMPDIR": str(tmp_path)}
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=120
+        )
+    finally:
+        home.chmod(0o755)
+    assert out.returncode == 0, out.stderr
+    dir_user, home_after = out.stdout.split()
+    assert Path(dir_user).is_dir() and not Path(dir_user).is_relative_to(home)
+    assert (Path(dir_user) / "myokit.ini").is_file()
+    assert home_after == str(home)  # the hook gives the app its home back
