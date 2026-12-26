@@ -31,13 +31,20 @@ jobs:
     name: Release notes
     # The release page's body: the download notes, then the tag's CHANGELOG section. Runs
     # first, so a tag with no section in CHANGELOG.md fails in seconds, not after the build.
-    if: startsWith(github.ref, 'refs/tags/')
+    # A pre-release tag needs its own section too (v0.9.0rc1: `## 0.9.0rc1`). A run that is
+    # not a tag writes the newest released section, so every job but `release` runs on it:
+    # a skipped job here would skip build and analysis-e2e after it.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       - name: Write the release notes
-        run: python3 scripts/release_notes.py "${GITHUB_REF_NAME}" > release-body.md
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            python3 scripts/release_notes.py "${GITHUB_REF_NAME}" > release-body.md
+          else
+            python3 scripts/release_notes.py --newest > release-body.md
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: release-body
@@ -46,9 +53,8 @@ jobs:
   build:
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # A tag waits for its release notes (seconds); a build that is not a tag runs alone.
+    # Waits for the release notes (seconds), so a tag with no CHANGELOG section builds nothing.
     needs: notes
-    if: ${{ !cancelled() && (needs.notes.result == 'success' || needs.notes.result == 'skipped') }}
     # The slowest healthy build is macos-15-intel at ~12 minutes (v0.3.0, the last release
     # that got all the way through). This is deliberately ~3x that rather than snug: the
     # thing it has to survive is a slow apt/brew mirror, not a slow build. What it exists to

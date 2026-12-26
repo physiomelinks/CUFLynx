@@ -58,6 +58,15 @@ def test_a_tag_with_no_section_fails_the_script(capsys, monkeypatch, tmp_path):
     assert "no '## 9.9.9' section" in capsys.readouterr().err
 
 
+def test_newest_is_the_first_released_section(capsys, monkeypatch, tmp_path):
+    module = _load()
+    assert module.newest_version(CHANGELOG) == "1.2.0"
+    (tmp_path / "CHANGELOG.md").write_text(CHANGELOG)
+    monkeypatch.setattr(module, "CHANGELOG", tmp_path / "CHANGELOG.md")
+    assert module.main(["--newest"]) == 0
+    assert "## What's new in 1.2.0\n\nRequires libcuflynx 1.0." in capsys.readouterr().out
+
+
 def test_the_released_version_has_its_section_and_the_download_table():
     notes = _load().release_notes("v0.8.0", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
                                   (ROOT / "packaging" / "release-body.md").read_text(encoding="utf-8"))
@@ -74,3 +83,20 @@ def test_the_release_job_publishes_the_notes_job_body():
     assert len(publishes) == 2  # the publish and its one retry
     assert all(s["with"]["body_path"] == "release-body.md" and "body" not in s["with"]
                for s in publishes)
+
+
+def test_a_run_that_is_not_a_tag_runs_every_job_but_release():
+    """A skipped job skips every job that needs it, so only `release` may be tag-only:
+    otherwise a workflow_dispatch rehearsal skips the analysis e2e without a failure."""
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    chain, todo = set(), ["analysis-e2e"]
+    while todo:
+        name = todo.pop()
+        chain.add(name)
+        needs = jobs[name].get("needs", [])
+        todo += [needs] if isinstance(needs, str) else needs
+    assert {"notes", "build", "analysis-e2e"} <= chain
+    assert [n for n in chain if "if" in jobs[n]] == []
+    assert "refs/tags/" in jobs["release"]["if"]
+    notes_run = next(s["run"] for s in jobs["notes"]["steps"] if "release_notes.py" in s.get("run", ""))
+    assert "--newest" in notes_run

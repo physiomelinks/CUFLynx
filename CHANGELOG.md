@@ -9,7 +9,7 @@
 - A workflow step that a figure reads can be deleted: the figure goes with it, and the question before the delete names it. It was refused with "takes from unknown step". (#716)
 - Running a changed step again also draws the figures that read it again. (#716)
 - Choosing another circulatory_autogen folder in Settings while a request is loading libcuflynx no longer fails now and then with a KeyError. (#752)
-- A release's page lists what changed in it, taken from this file's section for the tag; a tag with no section fails in seconds, before the build. A failed upload of the downloads is tried once more.
+- A release's page lists what changed in it, taken from this file's section for the tag; a tag with no section fails in seconds, before the build. A pre-release tag needs its own section too (`## 0.9.0rc1` for v0.9.0rc1). A failed upload of the downloads is tried once more.
 
 ## 0.8.0 (2026-12-26)
 
