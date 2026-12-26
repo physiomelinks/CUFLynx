@@ -4856,6 +4856,8 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
             zf.writestr(name, blob)
 
     result = import_omex_bytes(buf.getvalue(), req.dir, source="run directory", bind=False)
+    # which of a step's files and newer stored inputs opened, when only file times told
+    result["warnings"] = list(result.get("warnings") or []) + list(study.get("input_notes") or [])
     # The model is already in the working dir: run it from there rather than from a copy.
     record = _models[result["model_id"]]
     if model_path and working_dir.is_inside(req.dir, model_path):

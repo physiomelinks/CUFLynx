@@ -887,8 +887,9 @@ def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
     not now comes from ``workflow_file``'s step, else is named in ``warnings``.
 
     When that step is one whose results the panels show (its id in ``shown``), its
-    obs_data and params_for_id replace the study's: the study then opens the inputs that
-    step runs from (the files its tab edits), not an older copy in ``inputs/``."""
+    obs_data and params_for_id replace the study's unless the study's was saved later
+    (:func:`_saved_last`): the study then opens the inputs that step runs from (the files
+    its tab edits), not an older copy in ``inputs/``."""
     study = dict(study or {})
     source = steps.get("calibration") or max(
         steps.values(), key=lambda r: _iso_time(r.get("finished")) or 0)
@@ -921,10 +922,50 @@ def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
     own_wins = source.get("step") in shown
     for key, path in found.items():
         if own_wins and key != "model" and path:
-            study[key] = path
+            study[key] = _saved_last(key, path, study.get(key), source,
+                                     study.setdefault("input_notes", []))
         else:
             study[key] = study.get(key) or path
+    warnings.extend(study.get("input_notes") or [])
     return study
+
+
+def _sha256(path: str) -> str | None:
+    import hashlib  # noqa: PLC0415
+
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def _saved_last(key: str, own: str, stored: str | None, step: dict, notes: list) -> str:
+    """Of the step's own ``key`` file and the one the study found (``stored``, the newest in
+    ``inputs/``), the one saved last. By what is recorded: a version stored in ``inputs/``
+    after the step's run (``inputs/index.json``'s time, later than the step's ``finished``)
+    was loaded since; the step's file differing from the digest its run recorded was edited
+    since. When both changed since the run only their file times tell, which a copy or an
+    unzip can change: the later opens, and ``notes`` names the one opened and the one not."""
+    if not stored or os.path.realpath(stored) == os.path.realpath(own):
+        return own
+    finished = _iso_time(step.get("finished")) or 0
+    stored_time = _iso_time(working_dir.stored_at(stored))
+    if stored_time is None or stored_time <= finished:
+        return own
+    recorded = ((step.get("inputs") or {}).get(key) or {}).get("sha256")
+    if recorded and _sha256(own) == recorded:
+        return stored
+    try:
+        newer = own if os.path.getmtime(own) > stored_time else stored
+    except OSError:
+        newer = stored
+    other = stored if newer == own else own
+    notes.append(
+        f"the {key} of step {step.get('step')} ({own}) and the one loaded in the study "
+        f"({stored}) both changed after the step's run: opened {newer}, saved last by its "
+        f"file time, not {other}")
+    return newer
 
 
 def load_outputs(output_dir: str, file_prefix: str | None = None,

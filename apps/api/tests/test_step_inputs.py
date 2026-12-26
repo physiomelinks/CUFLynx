@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import datetime
+import hashlib
 import json
+import time
 
 import pytest
 import step_inputs
@@ -295,27 +298,68 @@ def test_a_step_shown_a_renamed_copy_is_written_with_the_targets_names(tab, role
     assert config[attr] == str(tab.file.parent / f"mine_{role}.json")
 
 
+def _ran(tab):
+    """A run of the step from the open model, recorded as a real run records it: when it
+    finished and the digests of the files it ran from."""
+    tab.run()
+    record = tab.work / "workflow" / "study" / "output" / "calibration-1" / "step_result.json"
+    record.write_text(json.dumps({
+        "step": "calibration-1", "kind": "calibration", "status": "done",
+        "calibrated": [], "fixed": [], "finished": datetime.datetime.now().isoformat(),
+        "model": {"cellml_model_path": str(LV_MODEL_PATH)},
+        "inputs": {role: {"path": str(tab.file.parent / f"mine_{role}.json"), "sha256": hashlib.sha256(
+            (tab.file.parent / f"mine_{role}.json").read_bytes()).hexdigest()} for role in step_inputs.ATTRS},
+        "param_id_output_dir": str(record.parent / "param_id" / "CMA-ES_case")}))
+
+
+def _edit(tab, max_, value, **where):
+    """Save params_for_id with ``max_`` and obs_data with ``value`` from the open model: to the
+    step's files in its tab, to inputs/ with ``for_step=False``."""
+    doc = tab.obs()
+    doc["data_items"][0]["value"] = value
+    tab.save_obs(doc, **where)
+    params = tab.own("params_for_id")
+    params["params"][0]["max"] = max_
+    tab.save_params(params, **{"for_step": True, **where})
+
+
+def _reopen(tab):
+    """The folder opened again as the study: ``(max, value, warnings)``."""
+    r = tab.client.post("/api/working-dir/study", json={"dir": str(tab.work)})
+    assert r.status_code == 200, r.text
+    tab.id = r.json()["model_id"]
+    return r.json()["params_for_id"]["params"][0]["max"], tab.obs()["data_items"][0]["value"], \
+        [w for w in r.json().get("warnings") or [] if "changed after the step's run" in w]
+
+
 def test_the_folder_reopened_after_a_run_from_the_tab_opens_the_steps_edit(tab):
     """Older copies in inputs/ never win over the step's own files: neither when the folder
     is reopened nor in a run from the reopened study."""
-    doc = tab.obs()
-    doc["data_items"][0]["value"] = 21.0
-    tab.save_obs(doc)
-    params = tab.own("params_for_id")
-    params["params"][0]["max"] = 7.0
-    tab.save_params(params, for_step=True)
-    tab.run()
-    record = tab.work / "workflow" / "study" / "output" / "calibration-1" / "step_result.json"
-    record.write_text(json.dumps({     # as a real run records it
-        "step": "calibration-1", "kind": "calibration", "status": "done",
-        "calibrated": [], "fixed": [], "finished": "2026-11-19T12:00:00",
-        "model": {"cellml_model_path": str(LV_MODEL_PATH)},
-        "param_id_output_dir": str(record.parent / "param_id" / "CMA-ES_case")}))
-    r = tab.client.post("/api/working-dir/study", json={"dir": str(tab.work)})
-    assert r.status_code == 200, r.text
-    assert r.json()["params_for_id"]["params"][0]["max"] == 7.0
-    tab.id = r.json()["model_id"]
-    assert tab.obs()["data_items"][0]["value"] == 21.0
+    _edit(tab, 7.0, 21.0)
+    _ran(tab)
+    assert _reopen(tab) == (7.0, 21.0, [])
     tab.run()
     assert tab.own("params_for_id")["params"][0]["max"] == 7.0
     assert tab.own("obs_data")["data_items"][0]["value"] == 21.0
+
+
+def test_inputs_loaded_in_the_study_after_the_run_are_opened(tab):
+    _ran(tab)
+    _edit(tab, 5.0, 33.0, for_step=False)
+    assert tab.own("obs_data")["data_items"][0]["value"] != 33.0
+    assert _reopen(tab) == (5.0, 33.0, [])
+
+
+@pytest.mark.parametrize("last", ["tab", "study"])
+def test_when_both_changed_after_the_run_the_one_saved_last_opens_and_is_named(tab, last):
+    _ran(tab)
+    edits = [lambda: _edit(tab, 7.0, 21.0), lambda: _edit(tab, 5.0, 33.0, for_step=False)]
+    for edit in (edits if last == "study" else edits[::-1]):
+        time.sleep(0.01)
+        edit()
+        tab.open()
+    max_, value, warned = _reopen(tab)
+    assert (max_, value) == ((7.0, 21.0) if last == "tab" else (5.0, 33.0))
+    own = str(tab.file.parent / "mine_obs_data.json")
+    assert len(warned) == 2 and own in warned[0]
+    assert (f"opened {own}" in warned[0]) == (last == "tab")
