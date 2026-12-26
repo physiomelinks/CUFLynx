@@ -262,7 +262,7 @@ def test_an_uploaded_workflow_s_relative_library_folders_are_named_not_searched(
     a "../" climbs to from the uploads folder (the home folder): it is taken out of the kept
     copy, so CA never searches it, and named; absolute ones stay, as do "~" ones, which CA
     expands from the home folder, an absolute one padded with spaces, which CA strips, and a
-    blank one, the upload's own folder (#770)."""
+    blank one, left for CA to read as it would without CUFLynx (#770)."""
     calls = _fake_ca(monkeypatch)
     absolute = str(tmp_path / "lib")
     kept_libraries = ["~/lib", f" {absolute} ", ""]

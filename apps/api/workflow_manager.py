@@ -339,7 +339,8 @@ def drop_relative_libraries(raw) -> list[str]:
     folder out of it, and return them. In an upload's folder they name nothing, or whatever
     folder a ``../`` climbs to (the home folder, say), which CA would search for modules.
     Relative as CA reads an entry (``resolve_library_entry``): stripped, with ``~`` expanded.
-    A blank entry stays: CA reads it as the upload's own folder, which holds only the file."""
+    A blank entry stays as it is: CA reads one of spaces or a tab as the upload's own folder,
+    and refuses an empty one, as it would without CUFLynx."""
     dirs = raw.get("module_library_dirs") if isinstance(raw, dict) else None
     if isinstance(dirs, str):
         dirs = [dirs]
