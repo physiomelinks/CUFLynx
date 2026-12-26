@@ -821,7 +821,7 @@ def _with_study_steps(output_dir: str, result: dict, missing: list) -> None:
     result["warnings"] = list(result.get("warnings") or [])
     result["study"] = _study_from_steps(
         result.get("study"), steps, study_workflow.workflow_path(output_dir),
-        result["warnings"])
+        result["warnings"], shown=set(used.values()))
 
 
 def _sobol_progress(directory: str) -> dict | None:
@@ -879,12 +879,16 @@ def _workflow_step_input(workflow_file: str, step_id, key: str) -> str | None:
 
 
 def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
-                      warnings: list) -> dict:
+                      warnings: list, shown: set = frozenset()) -> dict:
     """``study`` with what it could not find taken from the study workflow: the model the
     steps ran (the target) and the obs_data and params_for_id of the latest calibration step
     (else of the latest step; a uq step's obs_data is its MLE copy). A working dir reopened
     with no model loaded has no file prefix to find them by. An input recorded where it is
-    not now comes from ``workflow_file``'s step, else is named in ``warnings``."""
+    not now comes from ``workflow_file``'s step, else is named in ``warnings``.
+
+    When that step is one whose results the panels show (its id in ``shown``), its
+    obs_data and params_for_id replace the study's: the study then opens the inputs that
+    step runs from (the files its tab edits), not an older copy in ``inputs/``."""
     study = dict(study or {})
     source = steps.get("calibration") or max(
         steps.values(), key=lambda r: _iso_time(r.get("finished")) or 0)
@@ -914,8 +918,12 @@ def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
         study["model_is_calibrated"] = False
         study["file_prefix"] = study.get("file_prefix") or os.path.splitext(
             os.path.basename(found["model"]))[0]
+    own_wins = source.get("step") in shown
     for key, path in found.items():
-        study[key] = study.get(key) or path
+        if own_wins and key != "model" and path:
+            study[key] = path
+        else:
+            study[key] = study.get(key) or path
     return study
 
 

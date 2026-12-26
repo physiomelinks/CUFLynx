@@ -6,6 +6,7 @@ import json
 
 import pytest
 import step_inputs
+from conftest import LV_MODEL_PATH
 from test_study_workflow import _calibrate, _run, _setup, _steps, fake_runs  # noqa: F401
 from test_workflow_view import described  # noqa: F401
 
@@ -292,3 +293,29 @@ def test_a_step_shown_a_renamed_copy_is_written_with_the_targets_names(tab, role
     config = {attr: str(getattr(record, attr))}
     main._give_step_files(record, config)
     assert config[attr] == str(tab.file.parent / f"mine_{role}.json")
+
+
+def test_the_folder_reopened_after_a_run_from_the_tab_opens_the_steps_edit(tab):
+    """Older copies in inputs/ never win over the step's own files: neither when the folder
+    is reopened nor in a run from the reopened study."""
+    doc = tab.obs()
+    doc["data_items"][0]["value"] = 21.0
+    tab.save_obs(doc)
+    params = tab.own("params_for_id")
+    params["params"][0]["max"] = 7.0
+    tab.save_params(params, for_step=True)
+    tab.run()
+    record = tab.work / "workflow" / "study" / "output" / "calibration-1" / "step_result.json"
+    record.write_text(json.dumps({     # as a real run records it
+        "step": "calibration-1", "kind": "calibration", "status": "done",
+        "calibrated": [], "fixed": [], "finished": "2026-11-19T12:00:00",
+        "model": {"cellml_model_path": str(LV_MODEL_PATH)},
+        "param_id_output_dir": str(record.parent / "param_id" / "CMA-ES_case")}))
+    r = tab.client.post("/api/working-dir/study", json={"dir": str(tab.work)})
+    assert r.status_code == 200, r.text
+    assert r.json()["params_for_id"]["params"][0]["max"] == 7.0
+    tab.id = r.json()["model_id"]
+    assert tab.obs()["data_items"][0]["value"] == 21.0
+    tab.run()
+    assert tab.own("params_for_id")["params"][0]["max"] == 7.0
+    assert tab.own("obs_data")["data_items"][0]["value"] == 21.0
