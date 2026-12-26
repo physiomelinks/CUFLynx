@@ -8,6 +8,7 @@
 - The obs_data editor shows the warnings of an Add from dataset extraction; they were only in its report.
 - A workflow step that a figure reads can be deleted: the figure goes with it, and the question before the delete names it. It was refused with "takes from unknown step". (#716)
 - Running a changed step again also draws the figures that read it again. (#716)
+- Choosing another circulatory_autogen folder in Settings while a request is loading libcuflynx no longer fails now and then with a KeyError. (#752)
 
 ## 0.8.0 (2026-12-26)
 
