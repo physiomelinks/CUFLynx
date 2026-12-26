@@ -4611,6 +4611,16 @@ watch(() => obs.obsData.value, scheduleRun)
           :layout="wf.described.value?.layout ?? null"
           @open="onOpenWorkflowStep"
         />
+        <!-- a refused or failed run started here: the Workflow view shows the same message -->
+        <Message
+          v-if="workflowLevel === 'step' && wf.jobError.value"
+          severity="error"
+          :closable="false"
+          class="warn-banner"
+          data-testid="step-view-job-error"
+        >
+          {{ wf.jobError.value }}
+        </Message>
         <WorkflowView
           v-if="workflowLevel === 'chart'"
           :inspect="workflowInspect"
