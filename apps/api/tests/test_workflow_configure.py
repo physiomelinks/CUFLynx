@@ -213,6 +213,8 @@ def test_a_step_opened_as_the_study_runs_on_the_workflows_own_target(tmp_path):
     assert own({"module_array": "../../a.csv", "parameters": "../../p.json"}) == (
         None, {"module_array": str(tmp_path / "a.csv"), "parameters": str(tmp_path / "p.json")})
     assert own({"module_type": "i_K1", "version": "v1"}) == (None, None)
+    # a target that names its module array file alone
+    assert own("../../a.csv") == (None, {"module_array": str(tmp_path / "a.csv")})
 
 
 def test_a_step_is_set_up_again_in_its_own_workflow_on_its_own_model(
