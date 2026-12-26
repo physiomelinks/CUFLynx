@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import PrimeVue from 'primevue/config'
 import Dialog from 'primevue/dialog'
+import Select from 'primevue/select'
 import { installDialogEscape } from './dialogEscape'
 
 // Two real PrimeVue dialogs, the inner opened from the outer, as Add from dataset is opened
@@ -87,5 +88,47 @@ describe('installDialogEscape', () => {
     markLeaving('Inner'); markLeaving('Outer')
     escape(document.body); await nextTick(); await nextTick()
     expect(log).toEqual([])
+  })
+
+  describe('a focused Select in a dialog, as Settings\' Colour scheme', () => {
+    // jsdom has no matchMedia, which the Select reads for its overlay.
+    beforeAll(() => vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} })))
+    afterAll(() => vi.unstubAllGlobals())
+    const WithSelect = defineComponent({
+      setup() {
+        const shown = ref(true)
+        return () => h(Dialog, { visible: shown.value, 'onUpdate:visible': (v) => { shown.value = v }, modal: true, header: 'Settings' },
+          () => h(Select, { options: ['light', 'dark'], modelValue: 'light' }))
+      },
+    })
+    async function openWithSelect() {
+      wrapper = mount(WithSelect, { attachTo: document.body, global: { plugins: [PrimeVue] } })
+      await nextTick(); await nextTick()
+      wrapper.findComponent(Dialog).vm.bindGlobalListeners()
+      return document.querySelector('.p-select [aria-expanded]')
+    }
+
+    it('without it, an Escape on the closed list reaches no dialog (PrimeVue\'s Select stops it)', async () => {
+      escape(await openWithSelect()); await nextTick(); await nextTick()
+      expect(headers()).toEqual(['Settings'])
+    })
+
+    it('an Escape on the closed list closes the dialog', async () => {
+      uninstall = installDialogEscape()
+      escape(await openWithSelect()); await nextTick(); await nextTick()
+      expect(headers()).toEqual([])
+    })
+
+    it('an Escape on the open list closes only the list', async () => {
+      uninstall = installDialogEscape()
+      const field = await openWithSelect()
+      const select = wrapper.findComponent(Select).vm
+      select.show(); await nextTick()
+      expect(field.getAttribute('aria-expanded')).toBe('true')
+      escape(field)
+      await new Promise((r) => setTimeout(r, 0)); await nextTick()   // the Select hides on a timeout
+      expect(field.getAttribute('aria-expanded')).toBe('false')
+      expect(headers()).toEqual(['Settings'])
+    })
   })
 })
