@@ -497,6 +497,21 @@ describe('useWorkflow', () => {
     expect(wf.jobNotices.value).toEqual([])
   })
 
+  it('drops a run\'s notices when another workflow is shown (#766)', async () => {
+    runWorkflow.mockResolvedValue({ job_id: 'j1' })
+    getWorkflowStatus.mockResolvedValue({ state: 'done', lines: [], next_offset: 0 })
+    getWorkflow.mockResolvedValue(DESCRIBED)
+    const wf = useWorkflow({ intervalMs: 10 })
+    await wf.refresh()
+    await wf.run({ only: 'fit_a', notices: ['not written'] })
+    await wf.refresh()
+    expect(wf.jobNotices.value).toEqual(['not written'])
+    // a Load of the working dir shows another workflow through refresh, not open
+    getWorkflow.mockResolvedValue({ ...DESCRIBED, path: '/w/copy_calibration_workflow.json' })
+    await wf.refresh()
+    expect(wf.jobNotices.value).toEqual([])
+  })
+
   it('runs, follows each step, and re-reads CA\'s record when done', async () => {
     vi.useFakeTimers()
     runWorkflow.mockResolvedValueOnce({ job_id: 'j1' })

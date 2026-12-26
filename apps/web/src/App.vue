@@ -4467,16 +4467,18 @@ watch(() => obs.obsData.value, scheduleRun)
           </div>
         </div>
 
-        <Message
-          v-for="(notice, i) in stepJobNotices"
-          :key="i"
-          severity="warn"
-          :closable="false"
-          class="step-job-notice"
-          data-testid="step-job-notice"
-        >
-          {{ notice }}
-        </Message>
+        <!-- capped and scrolling on its own, so the settings below always keep room -->
+        <div v-if="stepJobNotices.length" class="step-job-notices" data-testid="step-job-notices">
+          <Message
+            v-for="(notice, i) in stepJobNotices"
+            :key="i"
+            severity="warn"
+            :closable="false"
+            data-testid="step-job-notice"
+          >
+            {{ notice }}
+          </Message>
+        </div>
         <div
           v-if="leftTab !== 'params' && analysisEmpty"
           class="left-pane left-pane-empty"
@@ -6072,8 +6074,13 @@ watch(() => obs.obsData.value, scheduleRun)
   font: inherit;
   cursor: pointer;
 }
-.step-job-notice {
+.step-job-notices {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 7.5rem;
+  overflow-y: auto;
   margin: 0.5rem 0.75rem 0;
 }
 .left-pane-empty {
