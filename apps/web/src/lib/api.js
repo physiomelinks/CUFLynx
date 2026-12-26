@@ -1346,13 +1346,15 @@ export async function getWorkflowTargetModules() {
 /**
  * Make an after-target new step a simulation of the merged target: its protocol (`obsData`,
  * else the study `modelId`'s obs_data), `outputs` recorded, swept `parameters`
- * ({name: CA's sweep_range}), `design` and `dt`. With `stepId` instead of `draft`, that
- * simulate or sweep step is edited in place (its own obs_data kept unless `obsData` is given).
+ * ({name: CA's sweep_range}), `design`, `zip` (groups of parameters that move together) and
+ * `dt`. With `stepId` instead of `draft`, that simulate or sweep step is edited in place (its own
+ * obs_data kept unless `obsData` is given).
  */
 export async function makeWorkflowSweep({ draft = null, stepId = null, obsData = null,
-  modelId = null, outputs = [], parameters = {}, design = null, dt = null }) {
+  modelId = null, outputs = [], parameters = {}, design = null, zip = null, dt = null }) {
   const { data } = await axios.post(url('/api/workflow/sweep'), {
-    draft, step_id: stepId, obs_data: obsData, model_id: modelId, outputs, parameters, design, dt })
+    draft, step_id: stepId, obs_data: obsData, model_id: modelId, outputs, parameters, design,
+    zip, dt })
   return data
 }
 

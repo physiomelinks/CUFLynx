@@ -89,6 +89,60 @@ describe('WorkflowSweepForm', () => {
     expect(f.emitted('edit-obs-data')).toHaveLength(1)
   })
 
+  it('moves the parameters of one group together: one axis in the count, sent as zip', async () => {
+    const save = vi.fn(async () => '')
+    const f = form({ save })
+    await flushPromises()
+    // one parameter: nothing to group with
+    await name(f, 0, 'm/alpha')
+    expect(f.find('[data-testid="workflow-sweep-group"]').exists()).toBe(false)
+    for (const [i, n] of [[1, 'm/beta'], [2, 'm/gamma']]) {
+      await f.find('[data-testid="workflow-sweep-add"]').trigger('click')
+      await name(f, i, n)
+    }
+    // alpha 5 points, beta 5 points (log), gamma 3 multiples: 75 combinations
+    expect(f.find('[data-testid="workflow-sweep-runs"]').text()).toBe('75 runs')
+    const group = () => f.findAll('[data-testid="workflow-sweep-group"]')
+    expect(group().map((g) => g.findAll('option').map((o) => o.text())[1])).toEqual(
+      ['with group A', 'with group A', 'with group A'])
+    await group()[0].setValue('A')
+    // a group of one is refused, not saved
+    await f.find('[data-testid="workflow-sweep-save"]').trigger('click')
+    expect(f.find('[data-testid="workflow-sweep-error"]').text()).toContain('Group A has only m/alpha')
+    await group()[1].setValue('A')
+    expect(f.find('[data-testid="workflow-sweep-zip-hint"]').exists()).toBe(true)
+    expect(f.find('.sw-design').text()).toContain('one parameter or group at a time')
+    // alpha and beta move together: 5 points, times gamma's 3
+    expect(f.find('[data-testid="workflow-sweep-runs"]').text()).toBe('15 runs')
+    await f.find('input[value="one_at_a_time"]').setValue()
+    expect(f.find('[data-testid="workflow-sweep-runs"]').text()).toBe('8 runs')
+    await f.find('[data-testid="workflow-sweep-save"]').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith({ draft: 'new-5', design: 'one_at_a_time', parameters: {
+      'm/alpha': { min: 0.1, max: 7, points: 5, scale: 'linear' },
+      'm/beta': { min: 0.001, max: 2, points: 5, scale: 'log' },
+      'm/gamma': { factors: [0.5, 1, 2] } }, zip: [['m/alpha', 'm/beta']] })
+  })
+
+  it('refuses a group whose parameters take different numbers of values', async () => {
+    const save = vi.fn(async () => '')
+    const f = form({ save })
+    await flushPromises()
+    await name(f, 0, 'm/alpha')
+    await f.find('[data-testid="workflow-sweep-add"]').trigger('click')
+    await name(f, 1, 'm/gamma')
+    for (const g of f.findAll('[data-testid="workflow-sweep-group"]')) await g.setValue('A')
+    await f.find('[data-testid="workflow-sweep-save"]').trigger('click')
+    expect(f.find('[data-testid="workflow-sweep-error"]').text()).toBe(
+      'Group A moves m/alpha, m/gamma together, so each needs the same number of values (now 5, 3).')
+    expect(save).not.toHaveBeenCalled()
+    await f.find('[data-testid="workflow-sweep-factors"]').setValue('0.5, 0.75, 1, 1.5, 2')
+    expect(f.find('[data-testid="workflow-sweep-runs"]').text()).toBe('5 runs')
+    await f.find('[data-testid="workflow-sweep-save"]').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledOnce()
+  })
+
   describe('editing a simulate or sweep step', () => {
     const SWEEP = { id: 'scan', kind: 'sweep', on_target: true, obs_data: 'data/scan_obs_data.json',
       sweep: { parameters: { 'm/alpha': { min: 0.5, max: 2, points: 3, scale: 'log' },
@@ -118,6 +172,26 @@ describe('WorkflowSweepForm', () => {
         parameters: { 'm/alpha': { min: 0.5, max: 2, points: 3, scale: 'log' },
           'm/beta': { factors: [0.5, 2] }, 'm/gamma': { values: [1, 2, 4] } } })
       expect(f.emitted('close')).toEqual([[]])
+    })
+
+    it("opens on the step's groups and keeps them on Save; ungrouped, it sends no zip", async () => {
+      const save = vi.fn(async () => '')
+      const step = { ...SWEEP, sweep: { ...SWEEP.sweep, parameters: { ...SWEEP.sweep.parameters,
+        'm/beta': { factors: [0.5, 1, 2] } }, zip: [['m/alpha', 'm/beta']] } }
+      const f = form({ draft: null, step, save, obsData: '' })
+      await flushPromises()
+      const group = () => f.findAll('[data-testid="workflow-sweep-group"]')
+      expect(group().map((g) => g.element.value)).toEqual(['A', 'A', ''])
+      // alpha and beta (3 each) as one axis, then gamma's 2, one at a time
+      expect(f.find('[data-testid="workflow-sweep-runs"]').text()).toBe('5 runs')
+      await f.find('[data-testid="workflow-sweep-save"]').trigger('click')
+      await flushPromises()
+      expect(save.mock.calls[0][0].zip).toEqual([['m/alpha', 'm/beta']])
+      await group()[1].setValue('')
+      await group()[0].setValue('')
+      await f.find('[data-testid="workflow-sweep-save"]').trigger('click')
+      await flushPromises()
+      expect(save.mock.calls[1][0]).not.toHaveProperty('zip')
     })
 
     it('a simulate step opens with nothing swept, saves as one run, and can become a sweep', async () => {

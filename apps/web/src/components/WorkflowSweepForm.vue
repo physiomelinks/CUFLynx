@@ -4,7 +4,8 @@
  * obs_data, once per point of the parameters swept. Each parameter is swept over a range
  * (min to max, a number of points, evenly or by ratio; the bounds of the study's params_for_id
  * filled in when it names the parameter) or over multiples of its own value. All
- * combinations, or one parameter at a time. Saving makes the box CA's sweep step
+ * combinations, or one parameter at a time; parameters put in one group move together (CA's
+ * ``zip``: the i-th point of a group takes each member's i-th value). Saving makes the box CA's sweep step
  * (POST /api/workflow/sweep), checked by CA.
  *
  * Given an existing simulate or sweep `step` instead of a `draft`, the form opens on its
@@ -26,14 +27,15 @@ const props = defineProps({
   parametersOffered: { type: Array, default: () => [] },
   // The study's obs_data file, whose protocol the sweep runs, or '' when it has none.
   obsData: { type: String, default: '' },
-  // async ({draft, parameters, design}) or, editing, ({stepId, parameters, design, outputs})
-  // => '' when done, else why not.
+  // async ({draft, parameters, design, zip?}) or, editing, ({stepId, parameters, design,
+  // outputs, zip?}) => '' when done, else why not. `zip` only when some parameters move together.
   save: { type: Function, required: true },
   busy: { type: Boolean, default: false },
 })
 const emit = defineEmits(['close', 'edit-obs-data'])
 
 const DEFAULT_FACTORS = '0.5, 1, 2'
+const GROUPS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
 const candidates = ref([])
 const rows = ref([])
@@ -52,7 +54,7 @@ const protocol = computed(() => (editing.value ? (typeof editing.value.obs_data 
 
 function newRow() {
   return { parameter: '', mode: 'factors', min: null, max: null, points: 5, scale: 'linear',
-           factors: DEFAULT_FACTORS, values: '' }
+           factors: DEFAULT_FACTORS, values: '', group: '' }
 }
 
 /** A row for one of CA's sweep ranges (a range, multiples of its value, or values). */
@@ -68,6 +70,9 @@ watch(boxId, async (box) => {
   const step = editing.value
   rows.value = step ? Object.entries(step.sweep?.parameters ?? {}).map(([n, r]) => rowOf(n, r))
     : [newRow()]
+  for (const [g, members] of (step?.sweep?.zip ?? []).entries()) {
+    for (const row of rows.value) if (members.includes(row.parameter)) row.group = GROUPS[g]
+  }
   design.value = step?.sweep?.design ?? 'grid'
   outputs.value = (step?.sweep?.outputs ?? step?.simulate?.outputs ?? []).join(', ')
   why.value = ''
@@ -108,9 +113,24 @@ function pointsOf(row) {
 }
 
 const filled = computed(() => rows.value.filter((r) => r.parameter.trim()))
-/** How many runs the sweep makes: every combination, or each parameter's points in turn. */
+// the groups a row can join (a group needs two parameters), and any a row is still in
+const groupNames = computed(() => {
+  const used = Math.max(0, ...rows.value.map((r) => GROUPS.indexOf(r.group) + 1))
+  return GROUPS.slice(0, Math.max(1, Math.floor(filled.value.length / 2), used)).split('')
+})
+// the rows of each group that moves together, by group name, while 2+ parameters are swept
+const groups = computed(() => {
+  const out = {}
+  if (filled.value.length < 2) return out
+  for (const r of filled.value) if (r.group) (out[r.group] ??= []).push(r)
+  return out
+})
+/** The sweep's axes: a group counts once, where its first member is. */
+const axes = computed(() => filled.value.filter((r) => !r.group || !groups.value[r.group]
+  || groups.value[r.group][0] === r))
+/** How many runs the sweep makes: every combination, or each axis's points in turn. */
 const runs = computed(() => {
-  const counts = filled.value.map(pointsOf)
+  const counts = axes.value.map(pointsOf)
   if (!counts.length) return editing.value ? 1 : 0
   return design.value === 'grid' ? counts.reduce((a, b) => a * b, 1) : counts.reduce((a, b) => a + b, 0)
 })
@@ -145,7 +165,23 @@ function parameters() {
       out[name] = { factors }
     }
   }
+  for (const [g, members] of Object.entries(groups.value)) {
+    const names = members.map((r) => r.parameter.trim())
+    if (members.length < 2) {
+      return [null, `Group ${g} has only ${names[0]}: give it a second parameter, or set it on its own.`]
+    }
+    const counts = members.map(pointsOf)
+    if (new Set(counts).size > 1) {
+      return [null, `Group ${g} moves ${names.join(', ')} together, so each needs the same `
+        + `number of values (now ${counts.join(', ')}).`]
+    }
+  }
   return [out, '']
+}
+
+/** CA's `zip`: the names in each group, groups in order. */
+function zipGroups() {
+  return Object.keys(groups.value).sort().map((g) => groups.value[g].map((r) => r.parameter.trim()))
 }
 
 async function onSave() {
@@ -153,10 +189,14 @@ async function onSave() {
   why.value = wrong
   if (!swept) return
   saving.value = true
-  why.value = await props.save(editing.value
-    ? { stepId: editing.value.id, parameters: swept, design: design.value,
-        outputs: String(outputs.value).split(/[\s,;]+/).filter(Boolean) }
-    : { draft: props.draft, parameters: swept, design: design.value })
+  const zip = zipGroups()
+  why.value = await props.save({
+    ...(editing.value
+      ? { stepId: editing.value.id, parameters: swept, design: design.value,
+          outputs: String(outputs.value).split(/[\s,;]+/).filter(Boolean) }
+      : { draft: props.draft, parameters: swept, design: design.value }),
+    ...(zip.length ? { zip } : {}),
+  })
   saving.value = false
   if (!why.value) emit('close')
 }
@@ -244,13 +284,28 @@ async function onSave() {
           placeholder="0.5, 1, 2"
           data-testid="workflow-sweep-factors"
         />
+        <select
+          v-if="filled.length > 1"
+          v-model="r.group"
+          class="sw-group"
+          title="Parameters in one group move together: the i-th run takes each one's i-th value"
+          data-testid="workflow-sweep-group"
+        >
+          <option value="">on its own</option>
+          <option v-for="g in groupNames" :key="g" :value="g">with group {{ g }}</option>
+        </select>
         <Button icon="pi pi-times" text size="small" title="Remove" @click="rows.splice(i, 1)" />
       </div>
       <Button label="Add a parameter" icon="pi pi-plus" text size="small" data-testid="workflow-sweep-add"
               @click="rows.push(newRow())" />
+      <p v-if="Object.keys(groups).length" class="sw-hint" data-testid="workflow-sweep-zip-hint">
+        Parameters in one group move together, as one: the first run takes each one's first
+        value, the second run each one's second value, and so on.
+      </p>
       <div v-if="filled.length > 1" class="sw-design">
         <label><input v-model="design" type="radio" value="grid" /> every combination</label>
-        <label><input v-model="design" type="radio" value="one_at_a_time" /> one parameter at a time</label>
+        <label><input v-model="design" type="radio" value="one_at_a_time" />
+          one parameter{{ Object.keys(groups).length ? ' or group' : '' }} at a time</label>
       </div>
       <p class="sw-runs" data-testid="workflow-sweep-runs">
         {{ runs }} run{{ runs === 1 ? '' : 's' }}
@@ -319,6 +374,9 @@ input[type='radio'] {
 }
 .sw-factors {
   flex: 1;
+}
+.sw-group {
+  width: 8.5rem;
 }
 .sw-outputs {
   display: flex;

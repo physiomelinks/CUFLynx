@@ -24,6 +24,7 @@ import {
   liveRunStopped,
   cancelLiveRun,
   openWorkflowView,
+  makeWorkflowSweep,
 } from './api'
 
 beforeEach(() => {
@@ -325,5 +326,13 @@ describe('stopped live runs', () => {
     await expect(fetchModelFile('/nope.cellml')).rejects.toMatchObject({
       response: { data: { detail: 'no such file' } },
     })
+  })
+
+  it("sends a sweep's groups of parameters that move together as CA's zip", async () => {
+    axios.post.mockResolvedValue({ data: {} })
+    await makeWorkflowSweep({ stepId: 'scan', parameters: { 'm/a': { values: [1, 2] } },
+      design: 'grid', zip: [['m/a', 'm/b']] })
+    expect(axios.post.mock.calls[0][0]).toMatch(/\/api\/workflow\/sweep$/)
+    expect(axios.post.mock.calls[0][1]).toMatchObject({ step_id: 'scan', zip: [['m/a', 'm/b']] })
   })
 })
