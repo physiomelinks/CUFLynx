@@ -73,11 +73,30 @@ def test_a_constant_is_spread_over_its_segment_and_joined(mod):
     runner = _Runner()
     *_, extra, evaluated = mod._run_protocol_evaluating(runner, PROTOCOL, None, None, ["comp/S_eq"])
     assert evaluated == ["comp/S_eq"]
-    by_sub, by_exp = mod._evaluated_outputs(extra, PROTOCOL, evaluated)
+    by_sub, by_exp = mod._evaluated_outputs(extra, PROTOCOL, evaluated, 0.5)
     assert by_sub[(0, 0)] == {"comp/S_eq": [0.2, 0.2, 0.2]}
     assert by_sub[(0, 1)] == {"comp/S_eq": [0.7, 0.7, 0.7]}
     # Each later segment's first sample is dropped, as the logged traces are joined.
     assert by_exp == [{"comp/S_eq": [0.2, 0.2, 0.2, 0.7, 0.7]}]
+
+
+@MODULES
+def test_the_evaluated_join_is_libcuflynxs(mod, monkeypatch):
+    """The joined series come from libcuflynx's join_segments, told each sub-experiment's
+    padded series (None for one with no results), its sim_times and dt."""
+    calls = []
+
+    def join_segments(segments, sim_times, dt):
+        calls.append((segments, sim_times, dt))
+        return [[9.0]]
+
+    real = mod.ca_from if mod is engine_mod else mod._ca_from
+    fake = lambda name, attr: join_segments if attr == "join_segments" else real(name, attr)  # noqa: E731
+    monkeypatch.setattr(mod, "ca_from" if mod is engine_mod else "_ca_from", fake)
+    extra = {(0, 1): [TIMES[1], S_EQ[1]]}
+    by_sub, by_exp = mod._evaluated_outputs(extra, PROTOCOL, ["comp/S_eq"], 0.5)
+    assert calls == [([None, [[0.7, 0.7, 0.7]]], [1.0, 1.0], 0.5)]
+    assert by_exp == [{"comp/S_eq": [9.0]}]
 
 
 @MODULES

@@ -304,19 +304,20 @@ def _unlogged_outputs(var2idx, outputs):
     return [v for v in outputs if v != "time" and _resolve_output_key(var2idx, v) is None]
 
 
-def _evaluated_outputs(extra_by_sub, protocol_info, names):
+def _evaluated_outputs(extra_by_sub, protocol_info, names, dt):
     """The `names` read per sub-experiment after `time` (see :func:`_run_protocol_by_sub`).
 
     Returns ``(by_sub, by_exp)``: ``{(e, s): {name: series}}``, a constant spread over its
-    segment's samples, and one ``{name: series}`` per experiment, its segments joined the way
-    :func:`join_subexperiments` joins them (each later segment's first sample dropped).
+    segment's recorded samples, and one ``{name: series}`` per experiment, its segments joined
+    by libcuflynx's ``join_segments``, as :func:`join_subexperiments` joins the logged traces.
     """
     import numpy as np  # noqa: PLC0415 - only on the simulation path
 
+    join_segments = ca_from("protocol_runners.predictions", "join_segments")
+    sim_times = protocol_info.get("sim_times") or []
     by_sub = {}
     by_exp = []
     for exp_idx, n_sub in enumerate(_sub_counts(protocol_info)):
-        joined: dict = {}
         for sub_idx in range(n_sub):
             row = (extra_by_sub or {}).get((exp_idx, sub_idx))
             if not row or len(row) < len(names) + 1:
@@ -325,16 +326,16 @@ def _evaluated_outputs(extra_by_sub, protocol_info, names):
             values = {}
             for name, entry in zip(names, row[1:]):
                 series = np.asarray(entry, dtype=float).ravel()
-                if series.size == 1 and n > 1:
-                    series = np.full(n, series[0])
-                values[name] = [float(v) for v in series]
-                joined[name] = joined.get(name, []) + (values[name][1:] if name in joined else values[name])
+                values[name] = [float(v) for v in (np.full(n, series[0]) if series.size == 1 else series)]
             by_sub[(exp_idx, sub_idx)] = values
-        by_exp.append(joined)
+        segments = [[by_sub[(exp_idx, s)][name] for name in names] if (exp_idx, s) in by_sub else None
+                    for s in range(n_sub)]
+        joined = join_segments(segments, sim_times[exp_idx], dt) if exp_idx < len(sim_times) else None
+        by_exp.append({name: [float(v) for v in series] for name, series in zip(names, joined or [])})
     return by_sub, by_exp
 
 
-def _merge_evaluated(experiments, subexperiments, extra_by_sub, protocol_info, names):
+def _merge_evaluated(experiments, subexperiments, extra_by_sub, protocol_info, names, dt):
     """Add the `names` read through the helper to a protocol run's two payloads.
 
     A joined trace whose length is not the experiment's clock is left out rather than drawn
@@ -342,7 +343,7 @@ def _merge_evaluated(experiments, subexperiments, extra_by_sub, protocol_info, n
     """
     if not names or not extra_by_sub:
         return
-    by_sub, by_exp = _evaluated_outputs(extra_by_sub, protocol_info, names)
+    by_sub, by_exp = _evaluated_outputs(extra_by_sub, protocol_info, names, dt)
     for exp, values in zip(experiments, by_exp):
         for name, series in values.items():
             if len(series) == len(exp["time"]):
@@ -1677,7 +1678,8 @@ class SimulationEngine:
             if results_by_sub is not None
             else []
         )
-        _merge_evaluated(experiments, subexperiments, time_by_sub, protocol_info, evaluated)
+        _merge_evaluated(experiments, subexperiments, time_by_sub, protocol_info, evaluated,
+                         self.dt_for(model_id))
 
         out: dict = {"experiments": experiments}
         if subexperiments:
