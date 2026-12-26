@@ -281,3 +281,17 @@ def test_no_failure_is_logged_when_every_stepped_run_converged(monkeypatch, caps
     local = _local_with(monkeypatch, sens)
     assert local["y_max"] == {"a/x": 2.0, "b/y": 3.0}
     assert "no value" not in capsys.readouterr().out
+
+
+def test_a_failed_modifier_is_logged_under_its_key(monkeypatch, capsys):
+    """libcuflynx keys a modifier by its own name, not the slider's key: its failed
+    stepped runs leave its cell empty and the log names it as the user does."""
+    monkeypatch.setattr(ls.ca_obs, "param_row_labels", lambda info: ["x_scale", "b/y"])
+    monkeypatch.setattr(ls, "_ca_feature_values", lambda pid, nom: {"obs0": 2.0})
+    monkeypatch.setattr(ls, "_data_row_names", lambda pid: ["y_max"])
+    monkeypatch.setattr(ls.ca_obs, "scalar_rows", lambda obs: [0])
+    local, _ = ls._ca_local_sensitivity(
+        _SensPid({"obs0": {"x_scale": None, "b/y": 2.0}}), ["a/x", "b/y"], [1.0, 3.0],
+        np.zeros(2), np.full(2, 10.0))
+    assert local == {"y_max": {"a/x": None, "b/y": 3.0}}
+    assert "no value for x_scale on y_max" in capsys.readouterr().out
