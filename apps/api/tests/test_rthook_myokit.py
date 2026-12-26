@@ -32,6 +32,7 @@ def test_hook_sets_myokit_dirs_that_join_with_slash_and_os_path(tmp_path, monkey
     assert fake.DIR_MYOKIT == tmp_path / "myokit"
 
 
+@pytest.mark.integration
 def test_hook_imports_myokit_with_a_read_only_home(tmp_path):
     """Myokit makes ~/.config/myokit on import; a read-only home must not stop the app (#774)."""
     pytest.importorskip("myokit")
