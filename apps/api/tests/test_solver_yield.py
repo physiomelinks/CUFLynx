@@ -141,6 +141,76 @@ def test_a_solve_waits_for_other_requests_only(fake_myokit):
         other.join()
 
 
+def test_a_request_waiting_for_the_lock_is_not_counted():
+    """A request queued behind the solve (on the engine's lock) cannot use a pause."""
+    lock = threading.Lock()
+    with solver_yield.holding(lock):  # free: taken at once
+        assert lock.locked()
+    assert not lock.locked()
+
+    lock.acquire()  # the solve holds it
+    waiting, got = threading.Event(), threading.Event()
+
+    def queued_request():
+        with solver_yield.request():
+            waiting.set()
+            with solver_yield.holding(lock):
+                got.set()
+
+    queued = threading.Thread(target=queued_request)
+    queued.start()
+    waiting.wait(5)
+    time.sleep(0.05)
+    try:
+        assert not got.is_set()
+        assert not solver_yield.others_waiting()
+    finally:
+        lock.release()
+        queued.join(5)
+    assert got.is_set() and not solver_yield.others_waiting()
+
+
+def test_a_second_live_run_queued_behind_a_solve_does_not_slow_it(fake_myokit, monkeypatch):
+    """Two in-process live runs: the first solves while the second waits for the engine;
+    the first sees no other request, so it never pauses for the second."""
+    import engine as engine_mod  # noqa: PLC0415
+    from conftest import FakeHelper  # noqa: PLC0415
+
+    fake, seen = fake_myokit
+    solver_yield.install()
+    solving, release = threading.Event(), threading.Event()
+
+    class BlockingHelper(FakeHelper):
+        def run(self):  # the first run solves once the second is queued
+            if not solving.is_set():
+                solving.set()
+                release.wait(5)
+            fake.Simulation().run(1.0)
+            return True
+
+    eng = engine_mod.SimulationEngine()
+    monkeypatch.setattr(eng, "_worker_call", lambda *a, **k: None)
+    monkeypatch.setattr(eng, "live_backend", lambda: ("cellml", "CVODE_myokit", False))
+    monkeypatch.setattr(eng, "_drop_if_model_changed", lambda *a: None)
+    eng.helper_factory = lambda **kwargs: BlockingHelper()
+
+    def live_run():
+        with solver_yield.request():
+            eng.simulate(model_id="m", model_path="p", params={}, sim_time=1.0,
+                         pre_time=0.0, outputs=["a"], live=True)
+
+    first = threading.Thread(target=live_run)
+    first.start()
+    solving.wait(5)
+    second = threading.Thread(target=live_run)
+    second.start()
+    time.sleep(0.1)  # the second is now waiting for the engine
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert [run["others_waiting"] for run in seen] == [False, False]
+
+
 def test_every_request_is_counted_while_served(client, monkeypatch):
     counted = []
 

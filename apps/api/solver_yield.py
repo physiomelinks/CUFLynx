@@ -8,10 +8,10 @@ whole solve.
 
 :func:`install` gives every in-process ``myokit.Simulation.run`` a progress reporter (around
 any the caller gave, such as the engine's stop of a live run), which Myokit calls between
-chunks. While another request is being served (:func:`request` counts
-them), it pauses the solve for as long as the solve last ran, so each gets about half the time;
-with no other request the solve runs as before. The results do not change: Myokit takes the same
-steps whether or not a reporter watches them.
+chunks. While another request is being served (:func:`request` counts them, leaving out those
+waiting for the engine's lock, :func:`holding`), it pauses the solve for as long as the solve
+last ran, so each gets about half the time; with no other request the solve runs as before. The
+results do not change: Myokit takes the same steps whether or not a reporter watches them.
 """
 
 from __future__ import annotations
@@ -48,6 +48,24 @@ def request():
     finally:
         _serving.reset(token)
         _count("_in_flight", -1)
+
+
+@contextlib.contextmanager
+def holding(lock):
+    """Hold ``lock`` (the engine's, which a solve keeps while it runs) while the block runs.
+    While the request waits for it, the request is not counted as another one: it waits for
+    the solve and cannot use the time a pause would give it."""
+    if not lock.acquire(blocking=False):
+        step = int(_serving.get())
+        _count("_in_flight", -step)
+        try:
+            lock.acquire()
+        finally:
+            _count("_in_flight", step)
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def _count(name: str, step: int) -> None:
