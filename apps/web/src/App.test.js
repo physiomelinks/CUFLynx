@@ -3971,6 +3971,21 @@ describe('App.vue reopening a working dir', () => {
       + 'uq laplace-1')
   })
 
+  it('a step with no posterior leaves the posterior and its predictive check as they were', async () => {
+    const band = { available: true, labels: ['a/x'], lo: [-1], median: [0], hi: [1] }
+    const coverage = { coverage: { levels: {} } }
+    const wrapper = await load(FOUND({
+      uq: { params: [{ qname: 'a/alpha', mean: 1 }], method: 'mcmc', coverage,
+        posterior_predictive: band, progress: null },
+    }))
+    loadWorkingDir.mockResolvedValue(FOUND({ uq: undefined }))
+    await wrapper.vm.loadOutputsFromDirectory()
+    await flushPromises()
+    expect(wrapper.vm.uq.params.value).toHaveLength(1)
+    expect(wrapper.vm.uq.coverage.value).toEqual(coverage)
+    expect(wrapper.vm.uq.posteriorPredictive.value).toEqual(band)
+  })
+
   it('a directory with no chain leaves the trace plots as they were', async () => {
     // Same rule the live poll follows: a payload with no steps is not a chain,
     // and must not replace one already on screen.

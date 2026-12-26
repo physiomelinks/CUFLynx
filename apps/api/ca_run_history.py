@@ -1644,7 +1644,8 @@ def posterior_predictive_band(directory: str | None, coverage: dict | None = Non
     """The posterior predictive check saved in ``directory``, for plotting: per observable,
     the 2.5 / 50 / 97.5 percentiles of the draws' predictions, in units of the measurement's
     standard deviation from the measured value (so observables on different scales share
-    one axis). ``{"available": False, ...}`` when there is none, or it cannot be read."""
+    one axis), and under ``outputs`` the draws themselves (:func:`predictive_outputs`).
+    ``{"available": False, ...}`` when there is none, or it cannot be read."""
     import numpy as np  # noqa: PLC0415
 
     path = os.path.join(directory or "", PREDICTIVE_FILE)
@@ -1678,7 +1679,98 @@ def posterior_predictive_band(directory: str | None, coverage: dict | None = Non
         "hi": centred(np.nanpercentile(preds[:, idx], 97.5, axis=0)),
         "num_samples": int(preds.shape[0]),
         "units": "measurement standard deviations from the measured value",
+        "outputs": predictive_outputs(preds, truth, std, labels, _predictive_items(directory)),
     }
+
+
+#: Points of a violin's density curve.
+_VIOLIN_POINTS = 64
+
+
+def _predictive_items(directory: str) -> tuple[list, list]:
+    """``(observables, experiment labels)`` of the check in ``directory``: the experiment,
+    sub-experiment, variable and operation of each constant observable, in the order of the
+    predictions' columns. Empty when the run kept no traces (they are saved together)."""
+    import numpy as np  # noqa: PLC0415
+
+    try:
+        with np.load(os.path.join(directory, PREDICTIVE_SERIES_FILE)) as data:
+            meta = json.loads(str(data["__meta__"]))
+        items = [o for o in meta["observables"] if o["kind"] == "constant"]
+        for item in items:
+            item["experiment"], item["subexperiment"], item["variable"]  # noqa: B018
+        return items, meta.get("experiment_labels") or []
+    except Exception:  # noqa: BLE001 - as above: unreadable is missing
+        return [], []
+
+
+def predictive_outputs(predictions, truth, std, labels: list, described=((), ())) -> list:
+    """The posterior predictive draws per model output, for violin plots in the data's units.
+
+    An output is one operation on one variable (``described``, :func:`_predictive_items`);
+    each experiment, or sub-experiment, it was measured in is one of its conditions. An
+    observable without a variable (computed from other items), and every observable without
+    ``described``, is an output of its own. ``[{label, conditions: [{item,
+    condition, name, measured, std, n, min, q25, median, q75, max, density}]}]``, where
+    ``density`` is ``{y, width}``, a Gaussian kernel density over the range of the draws with
+    its widest point 1, or None when the draws are all one value. ``n`` counts the draws that
+    simulated; an observable with none is left out.
+    """
+    import numpy as np  # noqa: PLC0415
+
+    items, names = described
+    if len(items) != len(labels):
+        items = None
+    groups: dict = {}
+    for i, label in enumerate(labels):
+        draws = predictions[:, i]
+        draws = draws[np.isfinite(draws)]
+        if not draws.size or not np.isfinite(truth[i]):
+            continue
+        item = items[i] if items else {}
+        key = (item["variable"], item.get("operation") or "") if item.get("variable") else (i,)
+        low, q25, median, q75, high = np.percentile(draws, [0, 25, 50, 75, 100]).tolist()
+        groups.setdefault(key, []).append((item, {
+            "item": label, "measured": float(truth[i]),
+            "std": float(abs(std[i])) if np.isfinite(std[i]) else None,
+            "n": int(draws.size), "min": low, "q25": q25, "median": median, "q75": q75,
+            "max": high, "density": _violin(draws),
+        }))
+
+    outputs = []
+    for key, members in groups.items():
+        parts: dict = {}
+        for item, _ in members:
+            parts.setdefault(item.get("experiment"), set()).add(item.get("subexperiment"))
+        members.sort(key=lambda m: (m[0].get("experiment", 0), m[0].get("subexperiment", 0)))
+        for item, condition in members:
+            exp = item.get("experiment")
+            condition["condition"] = "" if exp is None else f"Experiment {exp}"
+            if len(parts[exp]) > 1:
+                condition["condition"] += f", sub-experiment {item['subexperiment']}"
+            named = exp is not None and exp < len(names) and names[exp]
+            condition["name"] = str(named) if named else ""
+        outputs.append({
+            "label": (members[0][1]["item"] if len(members) == 1
+                      else " ".join(part for part in reversed(key) if part)),
+            "conditions": [condition for _, condition in members],
+        })
+    return outputs
+
+
+def _violin(draws) -> dict | None:
+    """The density of ``draws`` (Silverman's bandwidth), see :func:`predictive_outputs`."""
+    import numpy as np  # noqa: PLC0415
+
+    q25, q75 = np.percentile(draws, [25, 75])
+    spreads = [s for s in (float(np.std(draws)), float(q75 - q25) / 1.349) if s > 0]
+    low, high = float(draws.min()), float(draws.max())
+    if not spreads or high - low <= 1e-12 * max(abs(low), abs(high)):
+        return None
+    bandwidth = 0.9 * min(spreads) * draws.size ** -0.2
+    y = np.linspace(low, high, _VIOLIN_POINTS)
+    width = np.exp(-0.5 * ((y[:, None] - draws[None, :]) / bandwidth) ** 2).sum(axis=1)
+    return {"y": y.tolist(), "width": (width / width.max()).tolist()}
 
 
 #: The Laplace approximation CA's identifiability analysis writes (a workflow's
