@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  changedKeys,
   edgesOf,
+  effectiveSettings,
   figureInputs,
   fixedFromAll,
   linkChoices,
@@ -175,6 +177,38 @@ describe('panelSettings', () => {
     const step = { id: 'surrogate-1', kind: 'emulation', settings: { emulator_settings: {
       models: ['RBF'], num_train_samples: 64, random_seed: 1, emulator_dir: 'x' } } }
     expect(panelSettings(step, described)).toEqual({ models: ['RBF'], num_train_samples: 64, DEBUG: false })
+  })
+})
+
+describe('the settings a step runs with (T-2224)', () => {
+  const inherits = {
+    workflow: {
+      settings: { param_id_method: 'genetic_algorithm', dt: 0.01,
+        optimiser_options: { num_calls_to_function: 6400, cost_convergence: 1e-12 } },
+      steps: [],
+    },
+  }
+  const step = { id: 'kir', settings: { param_id_method: 'CMA-ES',
+    optimiser_options: { num_calls_to_function: 6000 } } }
+
+  it('are the workflow\'s with the step\'s on top, blocks merged one level', () => {
+    expect(effectiveSettings(step, inherits)).toEqual({
+      param_id_method: 'CMA-ES', dt: 0.01,
+      optimiser_options: { num_calls_to_function: 6000, cost_convergence: 1e-12 },
+    })
+    expect(effectiveSettings({ id: 'x' }, {})).toEqual({})
+  })
+
+  it('fill the panel, so it shows the workflow\'s cost convergence, not its own default', () => {
+    expect(panelSettings(step, inherits)).toMatchObject({
+      param_id_method: 'CMA-ES', num_calls_to_function: 6000, cost_convergence: 1e-12,
+    })
+  })
+
+  it('changedKeys names only the settings whose value changed', () => {
+    expect(changedKeys({ a: 1, b: { c: 2 }, d: 3 }, { a: 1, b: { c: 4 }, e: 5 }))
+      .toEqual(['b', 'd', 'e'])
+    expect(changedKeys({ a: 1 }, { a: 1 })).toEqual([])
   })
 })
 

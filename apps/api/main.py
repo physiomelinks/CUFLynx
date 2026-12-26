@@ -4849,6 +4849,16 @@ def _study_note(text: str) -> str:
     return f"Study workflow: {text}"
 
 
+def _chosen_solver_info() -> dict:
+    """The app's solver tuning that the user set in Settings: the keys that differ from CA's
+    defaults for the solver."""
+    from engine import default_solver_info  # noqa: PLC0415
+
+    defaults = default_solver_info(engine.solver)
+    return {key: value for key, value in (engine.solver_info or {}).items()
+            if defaults.get(key) != value}
+
+
 def _configuring(settings: dict | None) -> bool:
     """Whether a panel run only sets its step up in the study workflow, without running it
     (``workflow_target.configure_only``: the Workflow view's Configure dialog). The step then
@@ -5083,7 +5093,8 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
         if isinstance(wanted.get("edited"), list):
             # the panel says what the user changed: the step's file changes only by that
             plan.edited = set(wanted["edited"])
-            plan.app_solver = dict(engine.solver_info or {}) if wanted.get("app_solver") else {}
+            # the app's Settings write only the solver tuning the user set there, not CA's defaults
+            plan.app_solver = _chosen_solver_info() if wanted.get("app_solver") else {}
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:

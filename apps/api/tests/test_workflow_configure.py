@@ -392,3 +392,133 @@ def test_kept_settings():
     assert study_workflow.kept_settings(old, new) == {
         "dt": 0.1, "note": 3, "sa_options": {"method": "sobol", "seed": 1, "num_samples": 8},
         "UQ_options": {"method": "laplace"}}
+
+
+def _run_only(client, model_id, work, path, edited, app_solver=False, **settings):
+    """The Calibration panel's Run only <step>, saying which of its settings the user changed."""
+    return client.post("/api/calibration/run", json={
+        "model_id": model_id, "current_params": SLIDERS,
+        "settings": {"config_outputs_dir": str(work), "param_id_method": "CMA-ES",
+                     "num_calls_to_function": 70, "cost_convergence": 1e-4, "dt": 0.01,
+                     **settings,
+                     "workflow_target": {"mode": "edit", "step": "calibration-1",
+                                         "workflow": str(path), "configure_only": True,
+                                         "edited": edited, "app_solver": app_solver}}})
+
+
+def _inheriting_step(client, tmp_path):
+    """A calibration step that inherits cost_convergence from its workflow, in a file indented
+    by 2 spaces."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    path = work / "workflow" / "study" / "calibration_workflow.json"
+    raw = json.loads(path.read_text())
+    raw.setdefault("settings", {})["optimiser_options"] = {"cost_convergence": 1e-12}
+    step = next(s for s in raw["steps"] if s["id"] == "calibration-1")
+    step["settings"]["optimiser_options"] = {"num_calls_to_function": 70}
+    path.write_text(json.dumps(raw, indent=2) + "\n")
+    return model_id, work, path
+
+
+def test_an_unchanged_run_only_leaves_the_workflow_file_as_it_was(client, fake_runs, tmp_path):
+    """Run only <step> with nothing changed in the panel writes none of the panel's defaults
+    (cost_convergence 1e-4 over the workflow's 1e-12) nor the app's solver settings into the
+    step, and leaves the file byte for byte, indent included (T-2224)."""
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    before = path.read_bytes()
+    main.engine.solver_info = {**main.engine.solver_info}
+    r = _run_only(client, model_id, work, path, [], app_solver=True)
+    assert r.status_code == 200, r.text
+    assert path.read_bytes() == before
+
+
+def test_a_run_only_writes_only_what_the_user_changed(client, fake_runs, tmp_path):
+    """An edited setting is the step's own, one set back to the workflow's is inherited again,
+    and the app's solver setting the user chose is written; the file keeps its indent."""
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    solver_before = _steps(work)["calibration-1"]["settings"]["solver_info"]
+    main.engine.solver_info = {**main.engine.solver_info, "rtol": 1e-3}
+    r = _run_only(client, model_id, work, path, ["num_calls_to_function"], app_solver=True,
+                  num_calls_to_function=90)
+    assert r.status_code == 200, r.text
+    text = path.read_text()
+    assert text.startswith('{\n  "')
+    step = _steps(work)["calibration-1"]["settings"]
+    assert step["optimiser_options"] == {"num_calls_to_function": 90}
+    assert step["solver_info"] == {**solver_before, "rtol": 1e-3}
+
+    r = _run_only(client, model_id, work, path, ["cost_convergence"], cost_convergence=1e-12)
+    assert r.status_code == 200, r.text
+    assert "cost_convergence" not in _steps(work)["calibration-1"]["settings"]["optimiser_options"]
+
+
+def test_the_apps_chosen_solver_settings_are_those_off_cas_defaults():
+    from engine import default_solver_info
+    defaults = default_solver_info(main.engine.solver)
+    main.engine.solver_info = {**defaults, "rtol": 1e-3}
+    assert main._chosen_solver_info() == {"rtol": 1e-3}
+
+
+INHERITED = {"optimiser_options": {"cost_convergence": 1e-12, "num_calls_to_function": 6400},
+             "solver_info": {"rtol": 1e-8}, "dt": 0.01}
+
+
+@pytest.mark.parametrize("own, new, edited, expected", [
+    # nothing edited: none of the panel's values are written
+    ({"optimiser_options": {"num_calls_to_function": 6000}},
+     {"optimiser_options": {"num_calls_to_function": 6000, "cost_convergence": 1e-4},
+      "dt": 0.1, "sim_time": 5, "solver_info": {"MaximumStep": 0.001}},
+     [], {"optimiser_options": {"num_calls_to_function": 6000}}),
+    # an edited option in a block the step has not got yet
+    ({}, {"sa_options": {"method": "sobol", "num_samples": 64, "seed": 1}}, ["num_samples"],
+     {"sa_options": {"num_samples": 64}}),
+    ({"UQ_options": {"method": "mcmc"}}, {"UQ_options": {"method": "mcmc", "num_steps": 20,
+                                                          "num_walkers": 8}},
+     ["num_steps"], {"UQ_options": {"method": "mcmc", "num_steps": 20}}),
+    ({}, {"emulator_settings": {"num_train": 50, "kernel": "rbf"}}, ["kernel"],
+     {"emulator_settings": {"kernel": "rbf"}}),
+    # top-level settings
+    ({}, {"dt": 0.1, "sim_time": 5}, ["sim_time"], {"sim_time": 5}),
+    ({"dt": 0.1}, {"dt": 0.01}, ["dt"], {}),
+    # set back to the workflow's: inherited again, and the block it emptied goes
+    ({"optimiser_options": {"num_calls_to_function": 6000}},
+     {"optimiser_options": {"num_calls_to_function": 6400}}, ["num_calls_to_function"], {}),
+    # one the user cleared is removed
+    ({"optimiser_options": {"num_calls_to_function": 6000, "max_patience": 9}},
+     {"optimiser_options": {"num_calls_to_function": 6000}}, ["max_patience"],
+     {"optimiser_options": {"num_calls_to_function": 6000}}),
+    # the debug_ copy follows its block
+    ({"DEBUG": True, "optimiser_options": {"seed": 1}, "debug_optimiser_options": {"seed": 1}},
+     {"DEBUG": True, "optimiser_options": {"seed": 2}, "debug_optimiser_options": {"seed": 2}},
+     ["seed"], {"DEBUG": True, "optimiser_options": {"seed": 2},
+                "debug_optimiser_options": {"seed": 2}}),
+])
+def test_own_settings(own, new, edited, expected):
+    assert study_workflow.own_settings(INHERITED, own, new, edited) == expected
+
+
+def test_own_settings_write_the_apps_solver_settings_only_where_they_differ():
+    new = {"solver_info": {"rtol": 1e-8, "atol": 1e-6, "MaximumStep": 0.001}}
+    assert study_workflow.own_settings(INHERITED, {}, new, [], {"rtol": 1e-8, "atol": 1e-6}) \
+        == {"solver_info": {"atol": 1e-6}}
+    assert study_workflow.own_settings(INHERITED, {}, new, []) == {}
+
+
+def test_a_workflow_file_keeps_its_indent(tmp_path):
+    assert study_workflow.file_indent('{\n  "a": 1\n}') == 2
+    assert study_workflow.file_indent('{\n\t"a": 1\n}') == "\t"
+    assert study_workflow.file_indent('{"a": 1}') == 1
+    path = tmp_path / "w.json"
+    path.write_text('{\n    "a": 1\n}\n')
+    study_workflow._write_raw(str(path), {"a": 2})
+    assert path.read_text() == '{\n    "a": 2\n}\n'
+
+
+def test_files_of_the_same_json_are_the_same_content(tmp_path):
+    (tmp_path / "a.json").write_text('{"x": [1, 2]}')
+    (tmp_path / "b.json").write_text('{\n "x": [1, 2]\n}')
+    (tmp_path / "c.json").write_text('{"x": [1]}')
+    assert study_workflow.same_file_content(str(tmp_path), "a.json", "b.json")
+    assert not study_workflow.same_file_content(str(tmp_path), "a.json", "c.json")
+    assert not study_workflow.same_file_content(str(tmp_path), "a.json", "gone.json")

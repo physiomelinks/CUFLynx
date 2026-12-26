@@ -5144,8 +5144,12 @@ describe('App.vue runs of the step open for editing', () => {
     expect(writes(api)).toHaveLength(1)
     const [, payload] = writes(api)[0]
     expect(payload.num_calls_to_function).toBe(5)
-    expect(payload.workflow_target).toEqual(
-      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true })
+    expect(payload.workflow_target).toMatchObject(
+      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true,
+        app_solver: true })
+    // only what changed since the panel was filled is the step's to write (T-2224)
+    expect(payload.workflow_target.edited).toContain('num_calls_to_function')
+    expect(payload.workflow_target.edited).not.toContain('param_id_method')
     expect(api.runWorkflow).toHaveBeenCalledWith(expect.objectContaining(
       { only: 'calibration-1', numCores: 2, writeCalibrated: false }))
     expect(api.startCalibration.mock.invocationCallOrder[0])
@@ -5168,6 +5172,8 @@ describe('App.vue runs of the step open for editing', () => {
     await flushPromises()
     expect(writes(api)).toHaveLength(1)
     expect(writes(api)[0][1].num_calls_to_function).toBe(5)
+    expect(writes(api)[0][1].workflow_target).toMatchObject(
+      { edited: ['num_calls_to_function'], app_solver: false })
     expect(api.runWorkflow).toHaveBeenCalledWith(expect.objectContaining({ only: 'calibration-1' }))
     // written once: a second run with nothing changed since writes nothing
     api.startCalibration.mockClear()
