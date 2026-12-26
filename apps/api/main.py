@@ -5939,9 +5939,11 @@ def _workflow_http(fn, *args, **kwargs):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False) -> dict:
+def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False,
+                        dropped_libraries: list[str] | None = None) -> dict:
     """Open the workflow at ``path``. An ``uploaded`` one is described with
-    ``upload_hint`` while files it names relative to its own folder are not there."""
+    ``upload_hint`` while files it names relative to its own folder are not there, and
+    naming the relative module library folders taken out of it (``dropped_libraries``)."""
     loaded = _workflow_http(workflow.load, path, "", list(_module_library_dirs))
     output_dir = workflow_manager.default_output_dir(
         path, outputs_dir, loaded["name"], str(UPLOAD_DIR))
@@ -5950,6 +5952,7 @@ def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False) -> 
     if uploaded:
         workflow.upload_missing = workflow_manager.missing_relative_files(
             path, list(_module_library_dirs))
+        workflow.upload_libraries = list(dropped_libraries or [])
     return _workflow_http(workflow.describe)
 
 
@@ -6037,20 +6040,26 @@ async def workflow_upload(file: UploadFile = File(...), config_outputs_dir: str 
     uploaded workflow must name its steps' files (and any module library) by absolute
     path, or be packed with them (an OMEX). One that names files relative to its own folder
     still opens, with ``upload_hint`` naming the missing files and saying to open it with
-    Browse instead; library modules are also looked up in the libraries set in Settings.
+    Browse instead. Module library folders it names relative to its own folder are taken
+    out of the kept copy (never searched) and named too; library modules are looked up in
+    the libraries set in Settings.
     """
     blob = await file.read()
     try:
-        json.loads(blob)
+        raw = json.loads(blob)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"not a JSON file: {exc}") from exc
+    dropped = workflow_manager.drop_relative_libraries(raw)
+    if dropped:
+        blob = json.dumps(raw, indent=2).encode()
     work = _working_dir_arg(config_outputs_dir)
     stem = _display_stem(Path(file.filename or "").stem, "workflow")
     directory = _workflow_input_dir(uuid.uuid4().hex)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / workflow_manager.WORKFLOW_FILE_NAME
     path.write_bytes(blob)
-    return _open_workflow_file(str(_keep_workflow(work, stem, path)), work or "", uploaded=True)
+    return _open_workflow_file(str(_keep_workflow(work, stem, path)), work or "", uploaded=True,
+                               dropped_libraries=dropped)
 
 
 @app.post("/api/workflow/close")
