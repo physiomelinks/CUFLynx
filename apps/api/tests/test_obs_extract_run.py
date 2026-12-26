@@ -90,7 +90,7 @@ def test_scan_groups_what_it_finds(client, tmp_path):
 def test_scan_of_a_missing_directory_is_the_users_error(client, tmp_path):
     resp = client.post("/api/obs_extract/scan", json={"root": str(tmp_path / "nope")})
     assert resp.status_code == 422
-    assert "not a directory" in resp.json()["detail"]
+    assert "nope: does not exist" in resp.json()["detail"]
 
 
 def test_scan_passes_reader_options_through(client, tmp_path):
