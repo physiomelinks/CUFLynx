@@ -237,3 +237,62 @@ def test_a_modifier_slot_defaults_to_identity_not_a_model_value(requires_params_
     assert "model defaults" in source
 
 
+
+
+class _SensPid:
+    """A param-id engine whose stepped runs failed for one parameter (#745)."""
+
+    param_id_info = obs_info = None
+
+    def __init__(self, sens):
+        self._sens = sens
+
+    def _observable_label(self, obs_idx):
+        return f"obs{obs_idx}"
+
+    def get_observable_sensitivities(self, _nominal, **_kwargs):
+        return self._sens
+
+
+def _local_with(monkeypatch, sens):
+    monkeypatch.setattr(ls, "_ca_feature_values", lambda pid, nom: {"obs0": 2.0, "obs1": 4.0})
+    monkeypatch.setattr(ls, "_data_row_names", lambda pid: ["y_max", "y_min"])
+    monkeypatch.setattr(ls.ca_obs, "scalar_rows", lambda obs: [0, 1])
+    monkeypatch.setattr(ls.ca_obs, "param_row_labels", lambda info: ["a/x", "b/y"])
+    local, _ = ls._ca_local_sensitivity(
+        _SensPid(sens), ["a/x", "b/y"], [1.0, 3.0], np.zeros(2), np.full(2, 10.0))
+    return local
+
+
+def test_a_failed_stepped_run_leaves_its_cell_empty_and_keeps_the_rest(monkeypatch, capsys):
+    """libcuflynx gives None for b/y's derivatives: those cells are empty, a/x's
+    values stay, and the log names the parameter and items with no value."""
+    sens = {"obs0": {"a/x": 4.0, "b/y": None}, "obs1": {"a/x": -8.0, "b/y": None}}
+    local = _local_with(monkeypatch, sens)
+    assert local == {"y_max": {"a/x": 2.0, "b/y": None},
+                     "y_min": {"a/x": -2.0, "b/y": None}}
+    log = capsys.readouterr().out
+    assert ("no value for b/y on y_max, y_min: the model did not converge, or gave no "
+            "finite value, at a stepped value of the parameter" in log)
+    assert "a/x" not in log
+
+
+def test_no_failure_is_logged_when_every_stepped_run_converged(monkeypatch, capsys):
+    sens = {"obs0": {"a/x": 4.0, "b/y": 2.0}, "obs1": {"a/x": -8.0, "b/y": 0.0}}
+    local = _local_with(monkeypatch, sens)
+    assert local["y_max"] == {"a/x": 2.0, "b/y": 3.0}
+    assert "no value" not in capsys.readouterr().out
+
+
+def test_a_failed_modifier_is_logged_under_its_key(monkeypatch, capsys):
+    """libcuflynx keys a modifier by its own name, not the slider's key: its failed
+    stepped runs leave its cell empty and the log names it as the user does."""
+    monkeypatch.setattr(ls.ca_obs, "param_row_labels", lambda info: ["x_scale", "b/y"])
+    monkeypatch.setattr(ls, "_ca_feature_values", lambda pid, nom: {"obs0": 2.0})
+    monkeypatch.setattr(ls, "_data_row_names", lambda pid: ["y_max"])
+    monkeypatch.setattr(ls.ca_obs, "scalar_rows", lambda obs: [0])
+    local, _ = ls._ca_local_sensitivity(
+        _SensPid({"obs0": {"x_scale": None, "b/y": 2.0}}), ["a/x", "b/y"], [1.0, 3.0],
+        np.zeros(2), np.full(2, 10.0))
+    assert local == {"y_max": {"a/x": None, "b/y": 3.0}}
+    assert "no value for x_scale on y_max" in capsys.readouterr().out
