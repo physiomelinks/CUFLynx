@@ -238,9 +238,9 @@ describe('SensitivityPanel Sobol options from CA schema', () => {
     })
     const tag = (id) => wrapper.find(`[data-testid="sa-opt-${id}"]`).element.tagName.toLowerCase()
     expect(tag('sample_type')).toBe('input-text-stub')
-    // numeric descriptors must keep the number input
+    // numeric descriptors keep a number input: an int InputNumber, a float the scientific one
     expect(tag('num_samples')).toBe('input-number-stub')
-    expect(tag('confidence_level')).toBe('input-number-stub')
+    expect(tag('confidence_level')).toBe('input')
   })
 })
 
