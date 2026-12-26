@@ -1141,6 +1141,64 @@ def test_a_run_s_failed_step_names_the_step_input_that_is_not_json(
                       "other", "outside"]
 
 
+def _two_steps(tmp_path, cal_1: str, cal_2: str, cal_1_text: str, cal_2_text: str) -> str:
+    """A workflow of steps cal-1 and cal-2 naming obs_data ``cal_1`` and ``cal_2``."""
+    folder = tmp_path / "two"
+    folder.mkdir()
+    for name, text in ((cal_1, cal_1_text), (cal_2, cal_2_text)):
+        (folder / name).write_text(text)
+    path = folder / "calibration_workflow.json"
+    path.write_text(json.dumps({"steps": [{"id": "cal-1", "obs_data": cal_1},
+                                          {"id": "cal-2", "obs_data": cal_2}]}))
+    return str(path)
+
+
+@pytest.mark.parametrize("files", [
+    ("obs.json", "obs.json", "{\n", "{\n"),  # one broken file both steps name
+    ("obs_a.json", "obs_b.json", "", ""),    # each step its own empty file
+], ids=["shared", "both-empty"])
+def test_opening_or_running_a_step_names_its_own_file_not_another_step_s(
+        monkeypatch, tmp_path, capsys, files):
+    """Two steps' broken files can have the same text: opening or running cal-2 names cal-2
+    and cal-2's file, never cal-1's."""
+    import workflow_manager
+    import workflow_runner
+
+    path = _two_steps(tmp_path, *files)
+    try:
+        json.loads(files[3])
+    except json.JSONDecodeError as exc:
+        broken = exc
+    named = f'its obs_data {files[1]} is not valid JSON: {broken}'
+
+    def read(*args, **kwargs):
+        raise broken
+
+    monkeypatch.setattr(workflow_manager, "ca_workflow", lambda name: read)
+    with pytest.raises(workflow_manager.WorkflowError) as opened:
+        workflow_manager._ca_call("workflow_model", path, "cal-2")
+    assert str(opened.value) == f'step "cal-2": {named}'
+
+    def run_workflow(workflow, progress, **kwargs):
+        try:
+            raise broken
+        except Exception as handled:
+            progress({"event": "step_failed", "step": "cal-2", "error": str(handled)})
+            raise
+
+    monkeypatch.setattr(workflow_runner, "ensure_ca_path", lambda: None)
+    monkeypatch.setattr(workflow_runner, "ca_from", lambda *a: run_workflow)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"workflow": path, "output_dir": str(tmp_path),
+                                  "only": "cal-2"}))
+    assert workflow_runner.main(["runner", str(config)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    event = next(json.loads(ln[len(workflow_runner.EVENT_MARKER):]) for ln in lines
+                 if ln.startswith(workflow_runner.EVENT_MARKER))
+    assert event["error"] == named
+    assert f'{workflow_runner.FAIL_MARKER} step "cal-2": {named}' in lines
+
+
 def test_a_one_core_run_never_starts_mpi(tmp_path, requires_ca):
     """Starting MPI can abort the process (a network card reporting speed 0), after the run
     has saved its results. The mpi4py here aborts on import, as that one does."""

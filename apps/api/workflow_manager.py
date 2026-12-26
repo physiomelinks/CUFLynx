@@ -436,7 +436,9 @@ def _ca_call(name: str, *args, **kwargs):
         if unset:
             raise UnsetParameters(str(exc), **unset) from exc
         path = args[0] if args and isinstance(args[0], str) else None
-        raise WorkflowError(error_reason(exc, path)) from exc
+        # workflow_model(path, view, ...) reads that step's files: name only those
+        step = args[1] if name == "workflow_model" and len(args) > 1 else None
+        raise WorkflowError(error_reason(exc, path, step)) from exc
     except SystemExit as exc:
         # CA's model parsers print the reason and call exit(): in the server that would
         # stop the whole app, so it is the request's error instead
