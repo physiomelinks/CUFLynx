@@ -152,6 +152,20 @@ def latest(working_dir: str | os.PathLike, kind: str, name: str | None = None) -
     return Path(found) if found else None
 
 
+def stored_names(working_dir: str | os.PathLike, kind: str) -> list[str]:
+    """The file names of the stored versions of ``kind`` still on disk, sorted and each once
+    ([] when the configured CA predates working dirs)."""
+    _kind(kind)
+    try:
+        read_index = _ca("read_index")
+    except WorkingDirUnavailable:
+        return []
+    root = Path(working_dir)
+    return sorted({os.path.basename(v["file"]) for v in read_index(str(root))
+                   if v.get("kind") == kind and v.get("folder") and v.get("file")
+                   and (root / str(v["folder"]) / str(v["file"])).exists()})
+
+
 def stored_version(path: str | os.PathLike) -> tuple[Path, str, Path] | None:
     """``(working dir, kind, folder)`` of the stored version holding ``path``, or None when
     ``path`` is not in one (``inputs/index.json`` of the working dir it is in)."""

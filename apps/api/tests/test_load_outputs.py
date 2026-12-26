@@ -991,6 +991,58 @@ def test_a_run_with_no_input_copies_reads_them_from_the_working_dirs_inputs(tmp_
     assert "/inputs/params_for_id/" in Path(study["params_for_id"]).as_posix()
 
 
+def _store_inputs_and_models(directory, *model_names):
+    """A working dir holding stored models (as ``model_names``), obs_data and params_for_id,
+    with no run and no manifest (#742)."""
+    from conftest import RESOURCES_DIR  # noqa: PLC0415
+
+    try:
+        from ca_imports import ca_from, ensure_ca_path
+        ensure_ca_path()
+        store_input = ca_from("utilities.cuflynx_study", "store_input")
+    except Exception:  # noqa: BLE001
+        pytest.skip("this circulatory_autogen has no working-dir inputs/")
+    for name in model_names:
+        store_input(str(directory), "model", str(RESOURCES_DIR / "Lotka_Volterra_forced.cellml"),
+                    name)
+    store_input(str(directory), "obs_data", str(RESOURCES_DIR / "Lotka_Volterra_obs_data.json"))
+    store_input(str(directory), "params_for_id",
+                str(RESOURCES_DIR / "Lotka_Volterra_params_for_id.csv"))
+
+
+@pytest.mark.unit
+def test_inputs_with_no_run_open_the_one_stored_model(tmp_path):
+    """No prefix from a model, manifest or calibrated model: the stored model's name is it."""
+    _store_inputs_and_models(tmp_path, "lv.cellml", "lv.omex")
+
+    found = load_outputs.load_outputs(str(tmp_path))
+    study = found["study"]
+
+    assert "/inputs/model/" in Path(study["model"]).as_posix()
+    assert Path(study["model"]).name == "lv.cellml"
+    assert study["file_prefix"] == "lv" and study["no_model"] is None
+    assert study["obs_data"] and study["params_for_id"]
+
+
+@pytest.mark.unit
+def test_inputs_with_models_of_two_names_open_none_and_say_why(tmp_path):
+    _store_inputs_and_models(tmp_path, "lv.cellml", "other.cellml")
+
+    study = load_outputs.load_outputs(str(tmp_path))["study"]
+
+    assert study["model"] is None and study["file_prefix"] is None
+    assert study["no_model"] == ("the working dir stores models of several names "
+                                 "(lv, other), so none was chosen")
+    assert study["obs_data"] and study["params_for_id"]
+
+
+@pytest.mark.unit
+def test_inputs_with_no_model_say_the_folder_holds_none(tmp_path):
+    _store_inputs_and_models(tmp_path)
+    study = load_outputs.load_outputs(str(tmp_path))["study"]
+    assert study["model"] is None and study["no_model"] == "the folder holds no model"
+
+
 @pytest.mark.unit
 def test_a_run_with_no_input_copies_and_no_inputs_dir_reports_none(tmp_path):
     write_run(tmp_path, "genetic_algorithm_run", chain=False, best=True)

@@ -211,6 +211,12 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
     declared = manifest or {}
     prefix = file_prefix or declared.get("file_prefix") or _prefix_from_calibrated_model(
         output_dir)
+    # With nothing else naming the study, a working dir whose inputs/ holds models of one
+    # name is that model's study; with several names there is no telling which (above).
+    stored_models = sorted({os.path.splitext(name)[0]
+                            for name in working_dir.stored_names(output_dir, "model")})
+    if not prefix and len(stored_models) == 1:
+        prefix = stored_models[0]
     generated = None
     if prefix:
         # The working dir's own copy of the model first (the version stored last, from
@@ -269,6 +275,7 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
 
     return {
         "model": model,
+        "no_model": None if model else _why_no_model(prefix, stored_models),
         "model_is_calibrated": bool(model) and model.endswith(
             ca_run_history.CALIBRATED_SUFFIX),
         "obs_data": obs,
@@ -276,6 +283,16 @@ def _study(output_dir, run_dir, file_prefix, missing, manifest=None):
         "user_inputs": user_inputs,
         "file_prefix": prefix,
     }
+
+
+def _why_no_model(prefix, stored_models):
+    """Why a folder opened no model, in words for the load's message."""
+    if prefix:
+        return f"no CellML model named {prefix} is in the folder"
+    if stored_models:
+        return ("the working dir stores models of several names (%s), so none was chosen"
+                % ", ".join(stored_models))
+    return "the folder holds no model"
 
 
 def _stored_input(output_dir, kind):

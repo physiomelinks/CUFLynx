@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Load (**Reopen the study in this directory**) on a working dir with a stored model, obs_data and params_for_id but no run opens the model, its data and its parameters; nothing opened and nothing said so. With stored models of several names it opens none and the message names them. (#742)
 - A workflow step whose obs_data or params_for_id is not valid JSON names the file and the step, when the step is opened or run; the error gave only the parse error's line and column. (#783)
 - A Run only refused in a workflow step's view (its settings could not be written to the step) shows the reason in the step view; it was shown only in the Workflow view. (#734)
 - Add from dataset has fields for each feature's sd and weight, a parameter set for a group's recordings (such as a drug), the stimulus thresholds, and the source, species and tissue written into every item.
