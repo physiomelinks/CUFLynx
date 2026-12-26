@@ -36,6 +36,7 @@ vi.mock('./lib/api', () => ({
   saveVariableMapping: vi.fn().mockResolvedValue({ path: '', exists: true, rows: [] }),
   getVariables: vi.fn().mockResolvedValue({}),
   getUnitOptions: vi.fn().mockResolvedValue({ options: {} }),
+  getWarmupWarning: vi.fn().mockResolvedValue(null),
   simulate: vi.fn().mockResolvedValue({ time: [], outputs: {} }),
   runProtocol: vi.fn().mockResolvedValue({ experiments: [] }),
   // As the real one: every failed live run asks it why, so a mock without it turns
@@ -137,6 +138,7 @@ import {
   getParamReductionStatus,
   startParamReduction,
   getUnitOptions,
+  getWarmupWarning,
 } from './lib/api'
 
 describe('common units for the plot unit converter (#136)', () => {
@@ -525,6 +527,43 @@ describe('App.vue', () => {
         'Opened calibration workflow enterocyte (not run yet)')
       expect(wrapper.vm.workflowOpen).toBe(true)
       expect(openWorkflowView).toHaveBeenCalledWith('target', '/repo', expect.anything())
+      wrapper.unmount()
+    })
+
+    // #735, Q-0775: a long warm-up at the step cap says why its plots are slow.
+    it('shows the tab\'s warm-up warning while its model is the one loaded', async () => {
+      openWorkflowView.mockResolvedValue({ model_id: 'm', model_filename: 'm.cellml',
+        workflow_view: {}, warmup_warning: 'Slow plots: Settings → Max step.' })
+      localStorage.setItem('cuflynx-working-dir', '/repo')
+      loadWorkingDir.mockResolvedValueOnce({
+        found: [], missing: [], warnings: [], study_workflow: opened })
+      const wrapper = shallowMount(App, { global: { stubs: { Message: false } } })
+      await flushPromises()
+      getWorkflow.mockResolvedValueOnce(described(null))
+      wrapper.findComponent({ name: 'FileImport' }).vm.$emit('load-working-dir')
+      await flushPromises()
+      const banner = wrapper.findComponent('[data-testid="warmup-warning"]')
+      expect(banner.exists()).toBe(true)
+      expect(banner.props('severity')).toBe('warn')
+      expect(banner.text()).toContain('Settings → Max step')
+      // A Max step changed in Settings: closing it asks again, both ways.
+      const changeSettings = async () => {
+        wrapper.vm.settingsOpen = true
+        await flushPromises()
+        wrapper.vm.solverConfigDirty = true
+        wrapper.vm.settingsOpen = false
+        await flushPromises()
+      }
+      getWarmupWarning.mockResolvedValueOnce(null)
+      await changeSettings()
+      expect(getWarmupWarning).toHaveBeenLastCalledWith('m')
+      expect(wrapper.find('[data-testid="warmup-warning"]').exists()).toBe(false)
+      getWarmupWarning.mockResolvedValueOnce('Slow plots: MaximumStep 0.001.')
+      await changeSettings()
+      expect(wrapper.find('[data-testid="warmup-warning"]').text()).toContain('MaximumStep 0.001')
+      wrapper.vm.model.modelId.value = 'another'
+      await flushPromises()
+      expect(wrapper.find('[data-testid="warmup-warning"]').exists()).toBe(false)
       wrapper.unmount()
     })
 
@@ -2371,6 +2410,24 @@ describe('App.vue a live run that answers without a result', () => {
 
   it('says a cancelled run was cancelled', async () => {
     expect((await runFailing(stopped('cancelled'))).status.value).toBe('cancelled')
+  })
+
+  it('offers Simulate, not an upload, when the first run of a loaded model is cancelled', async () => {
+    const wrapper = shallowMount(App, { global: { stubs: { Button: false } } })
+    await flushPromises()
+    wrapper.vm.model.modelId.value = 'stopped-run-model'
+    wrapper.vm.obs.setObsData({ has_protocol: true, data_items: [] })
+    runProtocol.mockRejectedValueOnce(stopped('cancelled'))
+    await wrapper.vm.runSimulation()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="run-cancelled"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Upload a CellML model')
+    // the status bar claims no plots on screen either
+    expect(wrapper.findComponent({ name: 'StatusBar' }).props('hasPlots')).toBe(false)
+    runProtocol.mockClear()
+    await wrapper.find('[data-testid="run-cancelled-simulate"]').trigger('click')
+    expect(runProtocol).toHaveBeenCalledWith('stopped-run-model', expect.anything(), expect.anything())
+    wrapper.unmount()
   })
 
   it('leaves the status to the newer run that superseded it', async () => {
@@ -5195,12 +5252,28 @@ describe('App.vue runs of the step open for editing', () => {
     expect(writes(api)).toHaveLength(1)
     const [, payload] = writes(api)[0]
     expect(payload.num_calls_to_function).toBe(5)
-    expect(payload.workflow_target).toEqual(
-      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true })
+    expect(payload.workflow_target).toMatchObject(
+      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true,
+        app_solver: true })
+    // only what changed since the panel was filled is the step's to write (T-2224)
+    expect(payload.workflow_target.edited).toContain('num_calls_to_function')
+    expect(payload.workflow_target.edited).not.toContain('param_id_method')
     expect(api.runWorkflow).toHaveBeenCalledWith(expect.objectContaining(
       { only: 'calibration-1', numCores: 2, writeCalibrated: false }))
     expect(api.startCalibration.mock.invocationCallOrder[0])
       .toBeLessThan(api.runWorkflow.mock.invocationCallOrder[0])
+  })
+
+  it("the panel's split Run shows what setting the step up left out (T-2224)", async () => {
+    const { wrapper, api } = await openStep()
+    const notice = 'Step calibration-1 runs with solver CVODE_myokit, so the solver settings '
+      + 'chosen in Settings (for BE_batched_c) are not written to it.'
+    api.startCalibration.mockResolvedValueOnce({ configured: ['calibration-1'], notices: [notice] })
+    wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_calls_to_function: 5 },
+      { only: 'calibration-1', writeCalibrated: false })
+    await flushPromises()
+    expect(api.runWorkflow).toHaveBeenCalled()
+    expect(wrapper.vm.wf.jobNotices.value).toEqual([notice])
   })
 
   it("the panel's split Run with its Cores cleared names no cores", async () => {
@@ -5219,6 +5292,8 @@ describe('App.vue runs of the step open for editing', () => {
     await flushPromises()
     expect(writes(api)).toHaveLength(1)
     expect(writes(api)[0][1].num_calls_to_function).toBe(5)
+    expect(writes(api)[0][1].workflow_target).toMatchObject(
+      { edited: ['num_calls_to_function'], app_solver: false })
     expect(api.runWorkflow).toHaveBeenCalledWith(expect.objectContaining({ only: 'calibration-1' }))
     // written once: a second run with nothing changed since writes nothing
     api.startCalibration.mockClear()

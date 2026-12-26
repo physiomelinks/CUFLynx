@@ -485,6 +485,18 @@ describe('useWorkflow', () => {
     expect(wf.view.value.fixed[0].model_name).toBe('p_mod_A')
   })
 
+  it('keeps a run\'s notices until the next run (T-2224)', async () => {
+    runWorkflow.mockResolvedValue({ job_id: 'j1' })
+    getWorkflowStatus.mockResolvedValue({ state: 'done', lines: [], next_offset: 0 })
+    getWorkflow.mockResolvedValue(DESCRIBED)
+    const wf = useWorkflow({ intervalMs: 10 })
+    await wf.run({ only: 'fit_a', notices: ['not written'] })
+    expect(wf.jobNotices.value).toEqual(['not written'])
+    expect(runWorkflow).toHaveBeenCalledWith(expect.not.objectContaining({ notices: expect.anything() }))
+    await wf.run({ only: 'fit_a' })
+    expect(wf.jobNotices.value).toEqual([])
+  })
+
   it('runs, follows each step, and re-reads CA\'s record when done', async () => {
     vi.useFakeTimers()
     runWorkflow.mockResolvedValueOnce({ job_id: 'j1' })
