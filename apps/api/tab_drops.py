@@ -61,9 +61,23 @@ def record(working_dir: str | os.PathLike, workflow: str, tab: str, role: str,
         roles.pop(role, None)
     else:
         roles[role] = _relative(working_dir, stored)
-        if roles[role] not in found["files"]:
-            found["files"].append(roles[role])
+        _add_file(found, roles[role])
     _write(working_dir, found)
+
+
+def copied(working_dir: str | os.PathLike, stored: str | os.PathLike) -> None:
+    """Note that ``stored`` is a copy of a drop a tab stored when it opened it (under the
+    tab's name, which a rename changes): not the study's either."""
+    found = _read(working_dir)
+    if _add_file(found, _relative(working_dir, stored)):
+        _write(working_dir, found)
+
+
+def _add_file(found: dict, name: str) -> bool:
+    if name in found["files"]:
+        return False
+    found["files"].append(name)
+    return True
 
 
 def opened(working_dir: str | os.PathLike, workflow: str, tab: str, role: str) -> Path | None:

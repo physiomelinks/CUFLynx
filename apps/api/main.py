@@ -578,6 +578,8 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
         if saved:
             record.saved_inputs[kind].add(_store_root(record.working_dir))
             _note_drop(record, kind, stored)
+        elif kind in ((record.step_files or {}).get("inputs") or {}):
+            tab_drops.copied(record.working_dir, stored)
         return stored
     return path
 

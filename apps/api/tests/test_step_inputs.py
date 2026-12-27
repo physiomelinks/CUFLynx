@@ -5,12 +5,14 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import shutil
 import time
 
 import load_outputs
 import pytest
 import run_requests
 import step_inputs
+import tab_drops
 from conftest import LV_MODEL_PATH
 from test_study_workflow import _calibrate, _run, _setup, _steps, fake_runs  # noqa: F401
 from test_workflow_view import described  # noqa: F401
@@ -64,15 +66,16 @@ class Tab:
         self.before = self.stored()
         self.open()
 
-    def open(self):
+    def open(self, view="calibration-1", work=None):
         r = self.client.post("/api/workflow/view", json={
-            "view": "calibration-1", "config_outputs_dir": str(self.work)})
+            "view": view, "config_outputs_dir": str(work or self.work)})
         assert r.status_code == 200, r.text
         self.reply, self.id = r.json(), r.json()["model_id"]
         return self.reply
 
     def stored(self):
-        return sorted(p for p in (self.work / "inputs").rglob("*") if p.is_file())
+        return sorted(p for p in (self.work / "inputs").rglob("*")
+                      if p.is_file() and p.name != tab_drops.FILE)
 
     def own(self, role):
         return json.loads((self.file.parent / f"mine_{role}.json").read_text())
@@ -586,7 +589,11 @@ def test_a_drop_on_the_tab_is_stored_and_the_reply_says_where(tab):
     stored = tab.work / "inputs" / "params_for_id"
     [kept] = [p for p in stored.rglob("calibration-1_params_for_id.json")]
     assert json.loads(kept.read_text())["params"][0]["max"] == 5.0
-    assert str(kept) in reply["stored_note"] and "calibration-1" in reply["stored_note"]
+    assert reply["dropped"] == str(kept)
+    assert reply["step_file"] == str(tab.file.parent / "mine_params_for_id.json")
+    folder = kept.parent.relative_to(tab.work)
+    assert reply["stored_note"] == (f"Stored in {folder}/. Step calibration-1's tab opens it next "
+                                    "time; the workflow's own file is unchanged.")
     assert tab.own("params_for_id") == own
 
 
@@ -626,7 +633,9 @@ def test_a_drop_on_another_steps_tab_is_not_the_reopened_studys(tmp_path):
         return str(working_dir.store(work, "params_for_id", src / name))
     study = store("m_params_for_id.json", "{}")
     kir = store("kir_params_for_id.json", '{"a": 1}')
+    tab_drops.record(work, str(wf), "kir", "params_for_id", kir)
     part = store("kir__p_params_for_id.json", '{"a": 2}')
+    tab_drops.record(work, str(wf), "kir/p", "params_for_id", part)
     for other in (kir, part):
         assert load_outputs._study_input(other, "params_for_id", str(wf), "fit", "m", str(work)) == study
     assert load_outputs._study_input(kir, "params_for_id", str(wf), "kir", "m", str(work)) == kir
@@ -646,3 +655,134 @@ def test_save_to_step_after_a_drop_writes_the_steps_file_and_it_opens(tab):
     reply = tab.open()
     assert _tab_max(reply) == 9.0
     assert not any("dropped on its tab" in w for w in reply["warnings"])
+
+
+def _drop_obs(tab, value):
+    """An obs_data dropped into the tab's Imports."""
+    doc = tab.own("obs_data")
+    doc["data_items"][0]["value"] = value
+    r = tab.client.post("/api/obs_data/upload", json={"model_id": tab.id, "obs_data": doc})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _tab_value(reply):
+    return reply["obs_data"]["data_items"][0]["value"]
+
+
+def test_dropping_the_steps_own_file_back_undoes_a_drop(tab):
+    _ran(tab)
+    own_max, own_value = (tab.own("params_for_id")["params"][0]["max"],
+                          tab.own("obs_data")["data_items"][0]["value"])
+    assert _drop_params(tab, 5.0)["dropped"]
+    assert _drop_obs(tab, 12.0)["dropped"]
+    reply = tab.open()
+    assert (_tab_max(reply), _tab_value(reply)) == (5.0, 12.0)
+    assert reply["params_for_id"]["dropped"] and reply["obs_data"]["dropped"]
+    assert "dropped" not in _drop_params(tab, own_max)
+    assert "dropped" not in _drop_obs(tab, own_value)
+    reply = tab.open()
+    assert (_tab_max(reply), _tab_value(reply)) == (own_max, own_value)
+    assert "dropped" not in reply["params_for_id"] and "dropped" not in reply["obs_data"]
+    assert _reopen(tab)[:2] == (own_max, own_value)
+
+
+def _other_workflow(tab, max_):
+    """A second workflow in the same working dir, with a step of the same id whose own
+    params_for_id has ``max_``."""
+    other = tab.file.parent.parent / "other"
+    shutil.copytree(tab.file.parent, other, ignore=shutil.ignore_patterns("output"))
+    params = json.loads((other / "mine_params_for_id.json").read_text())
+    params["params"][0]["max"] = max_
+    (other / "mine_params_for_id.json").write_text(json.dumps(params))
+    return other / tab.file.name
+
+
+def _load(tab, file):
+    r = tab.client.post("/api/workflow/load", json={"path": str(file), "config_outputs_dir": str(tab.work)})
+    assert r.status_code == 200, r.text
+
+
+def test_a_step_of_the_same_id_in_another_workflow_opens_its_own_drop(tab):
+    own = tab.own("params_for_id")["params"][0]["max"]
+    other = _other_workflow(tab, 44.0)
+    _drop_params(tab, 5.0)
+    _load(tab, other)
+    assert _tab_max(tab.open()) == 44.0
+    _drop_params(tab, 55.0)
+    assert _tab_max(tab.open()) == 55.0
+    _load(tab, tab.file)
+    assert _tab_max(tab.open()) == 5.0
+    _load(tab, other)
+    assert _tab_max(tab.open()) == 55.0
+    _load(tab, tab.file)
+    tab.open()
+    _drop_params(tab, own)
+    assert _tab_max(tab.open()) == own
+
+
+def test_a_renamed_step_keeps_its_drop_and_no_other_takes_it(tab):
+    _ran(tab)
+    own = tab.own("params_for_id")["params"][0]["max"]
+    _drop_params(tab, 5.0)
+    _rename(tab, "calibration-1", "human")
+    assert _tab_max(tab.open("human")) == 5.0
+    assert _reopen(tab)[0] == own       # the run recorded calibration-1, which has no drop
+    raw = json.loads(tab.file.read_text())
+    raw["steps"].append({**raw["steps"][0], "id": "calibration-1"})
+    tab.file.write_text(json.dumps(raw))
+    assert _tab_max(tab.open()) == own
+
+
+def test_a_drop_after_a_rename_with_the_tab_open_is_the_renamed_steps(tab):
+    _rename(tab, "calibration-1", "human")
+    reply = _drop_params(tab, 5.0)
+    assert "Step human's tab" in reply["stored_note"]
+    assert _tab_max(tab.open("human")) == 5.0
+
+
+@pytest.mark.parametrize("change", ["rename", "delete"])
+def test_another_steps_drop_is_not_the_study_after_a_rename_or_delete(tab, change):
+    """Reopen shows calibration-1: a drop on calibration-2, renamed or deleted, is not its;
+    and a step named calibration-2 again opens its own file."""
+    _ran(tab)
+    own = tab.own("params_for_id")["params"][0]["max"]
+    raw = json.loads(tab.file.read_text())
+    raw["steps"].append({**raw["steps"][0], "id": "calibration-2"})
+    tab.file.write_text(json.dumps(raw))
+    tab.open("calibration-2")
+    _drop_params(tab, 5.0)
+    if change == "rename":
+        _rename(tab, "calibration-2", "human")
+        assert _tab_max(tab.open("human")) == 5.0
+    else:
+        r = tab.client.post("/api/workflow/step/delete", json={"step": "calibration-2", "confirm": True})
+        assert r.status_code == 200, r.text
+    assert _reopen(tab)[0] == own
+    raw = json.loads(tab.file.read_text())
+    raw["steps"].append({**raw["steps"][0], "id": "calibration-2"})
+    tab.file.write_text(json.dumps(raw))
+    assert _tab_max(tab.open("calibration-2")) == own
+
+
+def test_a_drop_on_a_part_is_not_the_study_shown_as_the_whole_fit(tmp_path):
+    import working_dir  # noqa: PLC0415
+
+    work, wf = tmp_path / "w", tmp_path / "wf.json"
+    wf.write_text(json.dumps({"steps": [{"id": "fit"}]}))
+    (tmp_path / "fit__p_params_for_id.json").write_text("{}")
+    part = str(working_dir.store(work, "params_for_id", tmp_path / "fit__p_params_for_id.json"))
+    tab_drops.record(work, str(wf), "fit/p", "params_for_id", part)
+    assert load_outputs._study_input(part, "params_for_id", str(wf), "fit", None, str(work)) is None
+
+
+def test_a_tab_opened_under_another_working_dir_opens_and_stores_there(tab, tmp_path):
+    own = tab.own("params_for_id")["params"][0]["max"]
+    _drop_params(tab, 5.0)
+    other = tmp_path / "w2"
+    other.mkdir()
+    assert _tab_max(tab.open(work=other)) == own
+    reply = _drop_params(tab, 9.0)
+    assert reply["dropped"].startswith(str(other / "inputs"))
+    assert _tab_max(tab.open(work=other)) == 9.0
+    assert _tab_max(tab.open()) == 5.0
