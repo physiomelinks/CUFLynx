@@ -5129,6 +5129,7 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
     solvers = get_solver_options()
     plan.solvers_by_type = solvers["solvers_by_format"]
     plan.default_solver_by_type = solvers.get("default_solver_by_format")
+    plan.solver_aliases_by_type = solvers.get("solver_aliases_by_format")
     if edit and wanted.get("mode") == "edit":
         plan.keep_settings = True
         plan.sent = set(config.get("settings") or {})

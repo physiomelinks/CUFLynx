@@ -618,6 +618,106 @@ def test_a_workflow_solver_that_suits_the_step_is_left_to_it(client, fake_runs, 
         "they belong to cellml. It runs with its workflow's solver casadi_integrator.")
 
 
+ALIASES = {"cellml": {"CVODE": "CVODE_myokit"}}
+
+
+def _workflow_settings(path, **settings):
+    raw = json.loads(path.read_text())
+    raw["settings"] = {**raw.get("settings", {}), **settings}
+    path.write_text(json.dumps(raw, indent=2) + "\n")
+
+
+def _step_settings(path, **settings):
+    raw = json.loads(path.read_text())
+    next(s for s in raw["steps"] if s["id"] == "calibration-1")["settings"].update(settings)
+    path.write_text(json.dumps(raw, indent=2) + "\n")
+
+
+def test_a_workflow_solver_info_solver_is_the_one_replaced(client, fake_runs, tmp_path,
+                                                           monkeypatch):
+    """The workflow names its solver in solver_info, which wins over a step's solver: a new
+    step the app's casadi_python cannot run with it gets the default in solver_info.solver too,
+    and the notice says the workflow's other solver options still apply (review-backend's
+    case a)."""
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    _workflow_settings(path, solver_info={"solver": "CVODE_myokit", "rtol": 1e-7}, dt=0.02)
+    monkeypatch.setattr(main, "get_solver_options", lambda: OPTIONS)
+    monkeypatch.setattr(main.engine, "model_type", "casadi_python")
+    r = _configure(client, "calibration", model_id, work,
+                   {"mode": "new_step", "workflow": str(path)},
+                   param_id_method="CMA-ES", num_calls_to_function=20)
+    assert r.status_code == 200, r.text
+    step_id = r.json()["configured"][-1]
+    step = _steps(work)[step_id]["settings"]
+    assert step["solver"] == "casadi_integrator"
+    assert step["solver_info"] == {"solver": "casadi_integrator"}
+    assert r.json()["notices"][-1] == (
+        f"Step {step_id} runs as casadi_python, which its workflow's solver_info solver "
+        f"CVODE_myokit cannot run, so the step was given casadi_integrator, the default for "
+        f"casadi_python. Its workflow's other solver options (rtol) still apply to it.")
+
+
+@pytest.mark.parametrize("case", ["own solver_info solver", "shorthand"])
+def test_a_solver_the_step_can_run_writes_nothing(client, fake_runs, tmp_path, monkeypatch,
+                                                  case):
+    """The dialog's Save (mode edit, no ``edited``): a step whose own solver_info names its
+    solver keeps it under a workflow solver of another backend (review-backend's case b), and
+    a workflow's shorthand CVODE is CVODE_myokit on a cellml step: nothing written, no
+    notice."""
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    if case == "shorthand":
+        _workflow_settings(path, solver="CVODE")
+        model_type = "cellml"
+    else:
+        _workflow_settings(path, solver="casadi_integrator")
+        _step_settings(path, model_type="cellml", solver_info={"solver": "CVODE_myokit"})
+        model_type = "cellml"
+    monkeypatch.setattr(main, "get_solver_options",
+                        lambda: {**OPTIONS, "solver_aliases_by_format": ALIASES})
+    monkeypatch.setattr(main.engine, "model_type", model_type)
+    before = _steps(work)["calibration-1"]["settings"]
+    r = _run_only(client, model_id, work, path, None)
+    assert r.status_code == 200, r.text
+    step = _steps(work)["calibration-1"]["settings"]
+    assert step.get("solver") == before.get("solver")
+    assert step.get("solver_info") == before.get("solver_info")
+    assert not [n for n in r.json().get("notices", []) if "solver" in n]
+
+
+def test_a_step_solver_the_workflows_solver_info_overrides_is_replaced(client, fake_runs,
+                                                                       tmp_path, monkeypatch):
+    """A step's own solver loses to its workflow's solver_info.solver, which casadi_python
+    cannot run: the step gets the default in solver and solver_info.solver, and the notice
+    names both solvers."""
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    _workflow_settings(path, solver_info={"solver": "CVODE_myokit"})
+    _step_settings(path, model_type="casadi_python", solver="casadi_integrator")
+    monkeypatch.setattr(main, "get_solver_options", lambda: OPTIONS)
+    monkeypatch.setattr(main.engine, "model_type", "casadi_python")
+    r = _run_only(client, model_id, work, path, None)
+    assert r.status_code == 200, r.text
+    step = _steps(work)["calibration-1"]["settings"]
+    assert step["solver"] == "casadi_integrator"
+    assert step["solver_info"] == {"solver": "casadi_integrator"}
+    assert r.json()["notices"][-1] == (
+        "Step calibration-1 runs as casadi_python, which its workflow's solver_info solver "
+        "CVODE_myokit (which wins over the step's own solver casadi_integrator) cannot run, so "
+        "the step was given casadi_integrator, the default for casadi_python.")
+
+
+def test_step_solver():
+    # solver_info.solver wins over solver, after a one-level merge
+    assert study_workflow.step_solver({"solver_info": {"solver": "A"}}, {"solver": "B"}) == ("A", False)
+    assert study_workflow.step_solver({"solver": "A"}, {"solver_info": {"solver": "B"}}) == ("B", True)
+    assert study_workflow.step_solver({"solver": "A"}, {"solver": "B"}) == ("B", True)
+    assert study_workflow.step_solver({"solver": "A"}, {"solver_info": {"rtol": 1}}) == ("A", False)
+    assert study_workflow.step_solver({}, {}) == (None, False)
+    # a shorthand, for the step's model_type
+    assert study_workflow.step_solver({"solver": "CVODE"}, {}, ALIASES) == ("CVODE_myokit", False)
+    assert study_workflow.step_solver({"solver": "CVODE"}, {"model_type": "cpp"}, ALIASES) == (
+        "CVODE", False)
+
+
 def test_suited_solver():
     defaults = OPTIONS["default_solver_by_format"]
     wf = {"solver": "CVODE_myokit", "dt": 0.02}
@@ -651,6 +751,13 @@ def test_kept_solve():
     # nothing of its own: nothing to say
     assert study_workflow.kept_solve({}, {"model_type": "casadi_python"}, {}, SOLVERS) == (
         {"model_type": "casadi_python"}, "")
+    # its own solver in solver_info: kept when it suits the new type, else named singly
+    own = {"model_type": "casadi_python", "solver_info": {"solver": "casadi_integrator"}}
+    assert study_workflow.kept_solve(own, {"model_type": "casadi_python"}, {}, SOLVERS)[0] == {
+        **own, "model_type": "casadi_python"}
+    out, said = study_workflow.kept_solve(own, {"model_type": "cellml"}, {}, SOLVERS)
+    assert out == {"model_type": "cellml"}
+    assert said.endswith("its own solver casadi_integrator was dropped: it belongs to casadi_python.")
 
 
 def _uq_step(client, tmp_path):

@@ -5331,6 +5331,25 @@ describe('App.vue runs of the step open for editing', () => {
     expect(wrapper.find('[data-testid="step-job-notice"]').exists()).toBe(false)
   })
 
+  it.each([false, true])("the Configure dialog's Save (and run now: %s) shows the step's solver notices", async (run) => {
+    const { wrapper, api } = await openStep()
+    const notice = 'Step calibration-2 runs as casadi_python, which its workflow\'s solver '
+      + 'CVODE_myokit cannot run, so the step was given casadi_integrator, the default for casadi_python.'
+    await wrapper.vm.onConfigureStep('calibration-2')
+    api.startCalibration.mockResolvedValueOnce({ configured: ['calibration-2'], notices: [notice] })
+    const said = await wrapper.vm.saveConfigured(
+      { form: 'calibration', settings: { param_id_method: 'CMA-ES', num_calls_to_function: 5 }, run })
+    await flushPromises()
+    expect(said).toBe('')
+    expect(writes(api).at(-1)[1].workflow_target).toMatchObject({ mode: 'edit', step: 'calibration-2' })
+    expect(api.runWorkflow).toHaveBeenCalledTimes(run ? 1 : 0)
+    // in the Workflow view, and in the step's own tab when it is open
+    expect(wrapper.vm.wf.jobNotices.value).toEqual([notice])
+    await wrapper.vm.onSelectWorkflowStep('calibration-2')
+    await flushPromises()
+    expect(wrapper.vm.stepJobNotices).toEqual([notice])
+  })
+
   it("the panel's split Run with its Cores cleared names no cores", async () => {
     const { wrapper, api } = await openStep()
     wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_cores: null },

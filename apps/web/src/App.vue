@@ -1084,7 +1084,8 @@ async function onConfigureStep(stepId) {
 /**
  * The dialog's Save: the run its tab would make, with workflow_target.configure_only, so the
  * step is written and nothing runs; Save and run now then runs it (and a calibration it made
- * first) in the workflow. '' when done, else why not.
+ * first) in the workflow. Either shows the answer's notices (the solver a step was given or
+ * lost) in the Workflow view and the step's tab. '' when done, else why not.
  */
 async function saveConfigured({ form, settings, run, fit = null }) {
   const box = configureBox.value
@@ -1104,8 +1105,13 @@ async function saveConfigured({ form, settings, run, fit = null }) {
     return errorMessage(e)
   }
   wf.useDefault()
+  // what setting the step up left out or gave it: in the Workflow view and the step's tab
+  noticesStep.value = steps.at(-1) ?? null
   if (run && steps.length) {
-    onRunWorkflow(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) })
+    onRunWorkflow({ ...(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) }),
+      notices: stepNotices })
+  } else {
+    wf.jobNotices.value = stepNotices
   }
   return ''
 }

@@ -689,51 +689,94 @@ def kept_settings(old: dict, new: dict, sent=()) -> dict:
     return out
 
 
-def kept_solve(old: dict, new: dict, inherited: dict, solvers_by_type=None) -> tuple[dict, str]:
+def step_solver(inherited: dict, settings: dict, aliases=None) -> tuple[str | None, bool]:
+    """The solver a step with these own ``settings`` runs with under its workflow's
+    (``inherited``), as libcuflynx reads it: the settings merged one level
+    (:func:`merged_settings`), then ``solver_info.solver`` over ``solver``, a shorthand of
+    ``aliases`` (``solver_options``' ``solver_aliases_by_format``) read as the solver it names
+    for the step's model_type. The second item says whether that solver is the step's own
+    (None when no solver is named)."""
+    merged = merged_settings(inherited, settings)
+    info = merged.get("solver_info") if isinstance(merged.get("solver_info"), dict) else {}
+    solver = info.get("solver", merged.get("solver"))
+    if not solver:
+        return None, False
+    own_info = settings.get("solver_info") if isinstance(settings.get("solver_info"), dict) else {}
+    own = "solver" in own_info or ("solver" in settings and "solver" not in info)
+    model_type = merged.get("model_type") or "cellml"
+    return (aliases or {}).get(model_type, {}).get(solver, solver), own
+
+
+def kept_solve(old: dict, new: dict, inherited: dict, solvers_by_type=None,
+               aliases=None) -> tuple[dict, str]:
     """``new``, a changed step's settings as the run leaves them, with the step's own solve from
     ``old`` (its settings before): its ``solver``, ``solver_info`` and ``dt``, which no run
     writes (:data:`SOLVE_SETTINGS`). When the run changes the step's model_type (its own over
-    the workflow's, ``inherited``), its solver and solver_info stay only if its own solver is
-    one of ``solvers_by_type`` for the new type; else they are dropped, as they belong to the
-    old backend (:func:`suited_solver` then says which solver the step runs with). The second
-    item says what was dropped ("" when nothing was), for a notice."""
+    the workflow's, ``inherited``), its solver and solver_info stay only if the solver it runs
+    with is its own (:func:`step_solver`) and one of ``solvers_by_type`` for the new type; else
+    they are dropped, as they belong to the old backend (:func:`suited_solver` then says which
+    solver the step runs with). The second item says what was dropped ("" when nothing was),
+    for a notice."""
     out = dict(new)
     for key in SOLVE_SETTINGS:
         if key in old:
             out[key] = copy.deepcopy(old[key])
     was = merged_settings(inherited, old).get("model_type") or "cellml"
     now = merged_settings(inherited, new).get("model_type") or "cellml"
-    solver = old.get("solver")
+    solver, own = step_solver(inherited, {**old, "model_type": now}, aliases)
     if was == now or not {"solver", "solver_info"} & set(old) \
-            or (solver and solver in (solvers_by_type or {}).get(now, ())):
+            or (own and solver in (solvers_by_type or {}).get(now, ())):
         return out, ""
     out.pop("solver", None)
     out.pop("solver_info", None)
-    what = (f"its own solver {solver}" + (" and solver options" if "solver_info" in old else "")
-            if solver else "its own solver options")
-    return out, (f"runs as {now} now (it ran as {was}), so {what} were dropped: they belong to "
-                 f"{was}.")
+    info = old.get("solver_info") if isinstance(old.get("solver_info"), dict) else {}
+    written = info.get("solver", old.get("solver"))
+    options = bool(set(info) - {"solver"})
+    if not written:
+        return out, (f"runs as {now} now (it ran as {was}), so its own solver options were "
+                     f"dropped: they belong to {was}.")
+    if options:
+        return out, (f"runs as {now} now (it ran as {was}), so its own solver {written} and "
+                     f"solver options were dropped: they belong to {was}.")
+    return out, (f"runs as {now} now (it ran as {was}), so its own solver {written} was "
+                 f"dropped: it belongs to {was}.")
 
 
 def suited_solver(settings: dict, inherited: dict, solvers_by_type=None,
-                  default_by_type=None) -> tuple[dict, str]:
-    """A step's own ``settings`` with a solver its model_type can run. A step with no solver of
-    its own runs with its workflow's (``inherited``); when that one is not in
+                  default_by_type=None, aliases=None) -> tuple[dict, str]:
+    """A step's own ``settings`` with a solver its model_type can run. When the solver it runs
+    with (:func:`step_solver`) comes from its workflow (``inherited``) and is not in
     ``solvers_by_type`` for the step's model_type, the step is given libcuflynx's default
-    solver for that type (``default_by_type``), and nothing else: the only solver a run ever
-    writes into a step (Q-0777). The second item says which solver the step runs with: why
-    one was written, else (for a step whose own solver was dropped) the workflow's or the
-    default."""
+    solver for that type (``default_by_type``) in ``solver``, and in ``solver_info.solver`` too
+    when the workflow's solver_info names one (which would win otherwise): the only solver a
+    run ever writes into a step (Q-0777). A step's own solver is left as it is. The second item
+    says which solver the step runs with: why one was written, else (for a step whose own
+    solver was dropped) the workflow's or the default."""
     now = merged_settings(inherited, settings).get("model_type") or "cellml"
-    if "solver" in settings:
-        return settings, ""
-    solver = (inherited or {}).get("solver")
+    solver, own = step_solver(inherited, settings, aliases)
     suited = (solvers_by_type or {}).get(now)
     default = (default_by_type or {}).get(now)
-    if solver and suited is not None and solver not in suited and default:
-        return {**settings, "solver": default}, (
-            f"runs as {now}, which its workflow's solver {solver} cannot run, so the step was "
-            f"given {default}, the default for {now}.")
+    if solver and not own and suited is not None and solver not in suited and default:
+        out = {**settings, "solver": default}
+        wf_info = (inherited or {}).get("solver_info")
+        wf_info = wf_info if isinstance(wf_info, dict) else {}
+        source = f"its workflow's solver {solver}"
+        if "solver" in wf_info:
+            own_info = settings.get("solver_info") if isinstance(settings.get("solver_info"),
+                                                                 dict) else {}
+            out["solver_info"] = {**own_info, "solver": default}
+            source = f"its workflow's solver_info solver {solver}"
+            if settings.get("solver"):
+                source += f" (which wins over the step's own solver {settings['solver']})"
+        said = (f"runs as {now}, which {source} cannot run, so the step was given {default}, "
+                f"the default for {now}.")
+        others = sorted(k for k in wf_info if k != "solver" and k not in out.get("solver_info", {}))
+        if others:
+            said += (f" Its workflow's other solver options ({', '.join(others)}) still apply "
+                     f"to it.")
+        return out, said
+    if solver and own:
+        return settings, ""
     return settings, (f"It runs with its workflow's solver {solver}." if solver
                       else f"It runs with libcuflynx's default solver for {now}.")
 
@@ -1030,6 +1073,9 @@ class Plan:
     #: ``default_solver_by_format``): what a step gets when its workflow's solver does not suit
     #: its model_type (:func:`suited_solver`).
     default_solver_by_type: dict | None = None
+    #: The shorthands libcuflynx reads as each model_type's solver (``solver_options``'
+    #: ``solver_aliases_by_format``): ``CVODE`` on a cellml step is CVODE_myokit.
+    solver_aliases_by_type: dict | None = None
 
     def _keep_untouched(self, path: str) -> None:
         """With :attr:`edited` set, the steps this run neither adds nor changes stay as the
@@ -1115,7 +1161,8 @@ class Plan:
                 step["settings"] = settings
                 changed = True
         settings, dropped = kept_solve(old.get("settings") or {}, step.get("settings") or {},
-                                       raw.get("settings") or {}, self.solvers_by_type)
+                                       raw.get("settings") or {}, self.solvers_by_type,
+                                       self.solver_aliases_by_type)
         if dropped:
             self._dropped[self.edit] = dropped
         if settings != (step.get("settings") or {}):
@@ -1148,7 +1195,8 @@ class Plan:
             if step["id"] not in mine:
                 continue
             settings, said = suited_solver(step.get("settings") or {}, raw.get("settings") or {},
-                                           self.solvers_by_type, self.default_solver_by_type)
+                                           self.solvers_by_type, self.default_solver_by_type,
+                                           self.solver_aliases_by_type)
             dropped = self._dropped.get(step["id"])
             if settings != (step.get("settings") or {}):
                 step["settings"] = settings
