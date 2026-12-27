@@ -1,6 +1,7 @@
 """An in-process Myokit solve pauses between its chunks while another request is served (#780)."""
 
 import contextlib
+import inspect
 import os
 import sys
 import threading
@@ -166,6 +167,32 @@ def test_a_reporter_the_caller_gave_still_hears_every_call(fake_myokit):
         assert calls == [("enter", "job"), ("update", 0.5), ("exit",)]
 
 
+@pytest.mark.parametrize("engine_first", [False, True])
+def test_a_live_run_stops_and_pauses_under_both_wrappers(fake_myokit, clock, monkeypatch,
+                                                         engine_first):
+    """The engine's stop hook (#735) and the pause are both laid over Simulation.run: in
+    either order the solve is given a reporter that pauses while another request is served
+    and stops once the live run is stopped."""
+    import engine  # noqa: PLC0415
+
+    fake, seen = fake_myokit
+    now, pauses = clock
+    steps = [lambda: engine._hook_stop(fake.Simulation), solver_yield.install]
+    for step in (steps if engine_first else steps[::-1]):
+        step()
+    stop = threading.Event()
+    monkeypatch.setattr(engine._thread_live_stop, "event", stop, raising=False)
+    fake.Simulation().run(1.0)
+    reporter = seen[-1]["progress"]
+    reporter.enter("job")
+    now[0] += 0.01
+    monkeypatch.setattr(solver_yield, "_in_flight", 1)
+    assert reporter.update(0.5) is True
+    assert pauses == [pytest.approx(0.01)]
+    stop.set()
+    assert reporter.update(0.6) is False
+
+
 def test_a_solve_waits_for_other_requests_only(fake_myokit):
     fake, seen = fake_myokit
     solver_yield.install()
@@ -290,7 +317,10 @@ def test_file_calls_answer_at_once_while_an_in_process_solve_runs(requires_simul
     (Myokit's own run, unwrapped), with it, and during an offline warm-up (pre)."""
     import myokit
 
+    import engine  # noqa: PLC0415
+
     solver_yield.install()
+    engine._hook_stop(myokit.Simulation)  # laid over the pause, as after any live run (#735)
     model = myokit.Model()
     comp = model.add_component("c")
     t = comp.add_variable("t")
@@ -345,7 +375,7 @@ def test_file_calls_answer_at_once_while_an_in_process_solve_runs(requires_simul
         return lambda sim, duration, stop: solve(sim, duration, log=myokit.LOG_NONE,
                                                  progress=stop)
 
-    unshared = stats_during_solve(run(myokit.Simulation.run.__wrapped__))
+    unshared = stats_during_solve(run(inspect.unwrap(myokit.Simulation.run)))  # Myokit's own
     shared = stats_during_solve(run(myokit.Simulation.run))
     warm_up = stats_during_solve(  # a protocol's offline warm-up
         lambda sim, duration, stop: myokit.Simulation.pre(sim, duration, progress=stop))
