@@ -445,6 +445,48 @@ def test_a_model_box_on_a_workflow_from_elsewhere_is_made_there_by_a_panel_run(
     assert list(_steps(work)) == ["calibration-1"]
 
 
+def _snapshot(folder: Path) -> dict:
+    """``{relative path: bytes}`` of every file under ``folder``."""
+    return {str(f.relative_to(folder)): f.read_bytes() for f in folder.rglob("*") if f.is_file()}
+
+
+def test_an_outside_workflow_of_the_same_name_leaves_the_working_dirs_runs_alone(
+        client, fake_runs, tmp_path):
+    """A workflow from outside the working dir named as the working dir's own workflow runs
+    into a folder of its own: the working dir's run folder and workflow file stay as they
+    were (#812)."""
+    import shutil  # noqa: PLC0415
+
+    from main import workflow  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    own_file = Path(study_workflow.workflow_path(str(work)))
+    own_runs = _study_runs(work)
+    before = _snapshot(own_runs), own_file.read_bytes()
+    other = tmp_path / "other"
+    shutil.copytree(work / "inputs", other / "inputs")
+    ext = other / "project" / "study" / own_file.name
+    ext.parent.mkdir(parents=True)
+    ext.write_bytes(own_file.read_bytes())
+    assert json.loads(ext.read_text())["workflow_name"] == "study"
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    assert not Path(workflow.output_dir).is_relative_to(own_runs.parent)
+    model = json.loads(ext.read_text())["steps"][-1]["model"]
+    draft = client.post("/api/workflow/draft", json={"col": 1, "row": 0, "model": model})
+    status = _calibrate(client, model_id, work, workflow_target={
+        "mode": "new_step", "draft": draft.json()["draft"], "workflow": str(ext)})
+    assert status["state"] == "done", status["lines"]
+    assert fake_runs()[-1]["workflow"] == str(ext)
+    assert (Path(workflow.output_dir) / "calibration-2" / "step_result.json").is_file()
+    after = _snapshot(own_runs)
+    assert {k for k in after.keys() | before[0].keys() if after.get(k) != before[0].get(k)} == set()
+    assert own_file.read_bytes() == before[1]
+
+
 def test_an_action_box_sets_values_by_hand(client, fake_runs, tmp_path):
     work = tmp_path / "w"
     model_id = _setup(client)

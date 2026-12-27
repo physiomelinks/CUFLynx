@@ -42,6 +42,7 @@ file, through CA's builder, and reads ``step_result.json`` back through ``ca_run
 from __future__ import annotations
 
 import copy
+import hashlib
 import inspect
 import json
 import os
@@ -246,16 +247,46 @@ def _inside(path: str, folder: str) -> bool:
     return os.path.commonpath([path, folder]) == folder
 
 
+def _runs_of(folder: str, path: str) -> bool:
+    """Whether the runs in ``folder`` are those of the workflow file ``path``: its
+    ``workflow_result.json`` names that file."""
+    try:
+        with open(os.path.join(folder, "workflow_result.json"), encoding="utf-8") as handle:
+            ran = json.load(handle).get("workflow_file")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(ran, str) and os.path.abspath(ran) == os.path.abspath(path)
+
+
+def _outside_home(path: str, name: str, working_dir: str) -> str:
+    """Where a workflow file from outside ``working_dir`` keeps its runs in it.
+    ``<W>/workflow/<name>/`` only when its runs there are this file's and no working-dir
+    workflow lives there; else ``<W>/workflow/<name>-<hash of the file's path>/``, its own
+    (#812). Never a folder whose runs may be another workflow's."""
+    shared = os.path.join(working_dir, WORKFLOW_DIR, name)
+    own = f"{shared}-{hashlib.sha1(os.path.abspath(path).encode()).hexdigest()[:8]}"
+    if os.path.isdir(own) or os.path.isfile(os.path.join(shared, WORKFLOW_FILE_NAME)):
+        return own
+    runs = [os.path.join(shared, RUNS_DIR), os.path.join(shared, CA_RUNS_DIR, name)]
+    return shared if any(_runs_of(d, path) for d in runs) else own
+
+
 def run_dir(path: str | None, name: str, working_dir: str | None = None) -> str:
     """The run directory of workflow ``name`` whose file is ``path``: ``output/`` beside the
-    file (:data:`RUNS_DIR`). A workflow from outside ``working_dir`` (a module library's) runs
-    into ``<W>/workflow/<name>/output``, so the working dir gains no other folder. A workflow
-    whose runs are already elsewhere, and not in ``output/``, keeps using that folder, so its
-    results stay reusable: CA's default ``workflow_output/<name>/`` beside the file
-    (:data:`CA_RUNS_DIR`, a run of ``cuflynx-calibration-workflow`` in that folder), else an older working
-    dir's ``<W>/workflows/<name>/`` (:data:`LEGACY_RUNS_DIR`)."""
+    file (:data:`RUNS_DIR`). A workflow file from outside ``working_dir`` (a module library's)
+    runs into a folder of its own under ``<W>/workflow/`` (:func:`_outside_home`), so the
+    working dir gains no other folder and no workflow of the working dir is overwritten; with
+    no file, ``<W>/workflow/<name>/``. A workflow whose runs are already elsewhere, and not in
+    ``output/``, keeps using that folder, so its results stay reusable: CA's default
+    ``workflow_output/<name>/`` beside the file (:data:`CA_RUNS_DIR`, a run of
+    ``cuflynx-calibration-workflow`` in that folder), else an older working dir's
+    ``<W>/workflows/<name>/`` (:data:`LEGACY_RUNS_DIR`), for a workflow from outside only when
+    its runs there are its own."""
     home = os.path.dirname(os.path.abspath(path)) if path else None
-    if working_dir and (home is None or not _inside(home, working_dir)):
+    outside = bool(working_dir and home is not None and not _inside(home, working_dir))
+    if outside:
+        home = _outside_home(path, name, working_dir)
+    elif working_dir and home is None:
         home = os.path.join(working_dir, WORKFLOW_DIR, name)
     if home is None:
         raise ValueError("a workflow's run directory needs its file or a working dir")
@@ -265,7 +296,8 @@ def run_dir(path: str | None, name: str, working_dir: str | None = None) -> str:
     earlier = [os.path.join(home, CA_RUNS_DIR, name)]
     if working_dir:
         earlier.append(os.path.join(working_dir, LEGACY_RUNS_DIR, name))
-    return next((d for d in earlier if os.path.isdir(d)), new)
+    return next((d for d in earlier if os.path.isdir(d)
+                 and (not outside or _runs_of(d, path))), new)
 
 
 def run_dirs(working_dir: str) -> list[str]:
@@ -627,7 +659,7 @@ def next_id(builder, label: str, working_dir: str) -> str:
     """``<label>-<n>``: one more than any step (or step directory) of that label."""
     pattern = re.compile(rf"{re.escape(label)}-(\d+)")
     taken = list(builder.steps)
-    runs = run_dir(working_dir, builder.name)
+    runs = run_dir(None, builder.name, working_dir)
     if os.path.isdir(runs):
         taken += os.listdir(runs)
     numbers = [int(m.group(1)) for s in taken if (m := pattern.fullmatch(s))]

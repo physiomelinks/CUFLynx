@@ -1284,14 +1284,64 @@ def test_an_older_working_dirs_runs_stay_where_they_are(tmp_path):
     assert study_workflow.run_dirs(str(work)) == [str(new), str(legacy)]
 
 
-def test_a_workflow_from_outside_the_working_dir_runs_in_its_workflow_folder(tmp_path):
+def _ran(folder: Path, workflow_file) -> None:
+    """``folder`` holds a run of ``workflow_file``, as CA's workflow_result.json records it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "workflow_result.json").write_text(json.dumps({"workflow_file": str(workflow_file)}))
+
+
+def test_a_workflow_from_outside_the_working_dir_runs_in_a_folder_of_its_own(tmp_path):
+    """Under <W>/workflow/, named for the workflow and keyed by its file, so two outside
+    workflows of one name never share runs (#812)."""
     work = tmp_path / "w"
     library = _workflow_at(tmp_path / "lib" / "kir_workflow.json", "kir")
-    assert study_workflow.run_dir(library, "kir", str(work)) == str(
-        work / "workflow" / "kir" / "output")
+    other = _workflow_at(tmp_path / "lib2" / "kir_workflow.json", "kir")
+    run = Path(study_workflow.run_dir(library, "kir", str(work)))
+    assert run.name == "output" and run.parent.parent == work / "workflow"
+    assert run.parent.name.startswith("kir-")
+    assert study_workflow.run_dir(library, "kir", str(work)) == str(run)
+    assert study_workflow.run_dir(other, "kir", str(work)) != str(run)
+    # it is no workflow of the working dir
+    run.mkdir(parents=True)
+    (run / "calibration_workflow.json").write_text(Path(library).read_text())
+    assert study_workflow.list_workflows(str(work)) == []
     # with no working dir: output/ beside the file
-    assert study_workflow.run_dir(library, "kir") == str(
-        tmp_path / "lib" / "output")
+    assert study_workflow.run_dir(library, "kir") == str(tmp_path / "lib" / "output")
+
+
+def test_an_outside_workflow_never_runs_into_the_working_dirs_workflow_of_its_name(tmp_path):
+    """The working dir's workflow "study" keeps <W>/workflow/study/output to itself, also
+    when an earlier run of the outside workflow left its results there (#812)."""
+    work = tmp_path / "w"
+    own = _workflow_at(work / "workflow" / "study" / "calibration_workflow.json", "study")
+    outside = _workflow_at(tmp_path / "elsewhere" / "calibration_workflow.json", "study")
+    shared = work / "workflow" / "study" / "output"
+    _ran(shared, own)
+    assert study_workflow.run_dir(own, "study", str(work)) == str(shared)
+    assert not Path(study_workflow.run_dir(outside, "study", str(work))).is_relative_to(
+        shared.parent)
+    _ran(shared, outside)
+    assert not Path(study_workflow.run_dir(outside, "study", str(work))).is_relative_to(
+        shared.parent)
+
+
+def test_an_outside_workflow_reopens_only_its_own_runs_in_its_name_folder(tmp_path):
+    """Runs an outside workflow made in <W>/workflow/<name>/output before #812 open again
+    when they are its own; another file's, or runs that do not say whose, are never written."""
+    work = tmp_path / "w"
+    library = _workflow_at(tmp_path / "lib" / "kir_workflow.json", "kir")
+    shared = work / "workflow" / "kir" / "output"
+    shared.mkdir(parents=True)
+    assert Path(study_workflow.run_dir(library, "kir", str(work))).parent.name != "kir"
+    _ran(shared, tmp_path / "lib2" / "kir_workflow.json")
+    assert Path(study_workflow.run_dir(library, "kir", str(work))).parent.name != "kir"
+    _ran(shared, library)
+    assert study_workflow.run_dir(library, "kir", str(work)) == str(shared)
+    # an older working dir's <W>/workflows/<name>/ likewise
+    legacy = work / "workflows" / "kir"
+    stranger = _workflow_at(tmp_path / "lib3" / "kir_workflow.json", "kir")
+    _ran(legacy, library)
+    assert study_workflow.run_dir(stranger, "kir", str(work)) != str(legacy)
 
 
 def test_a_run_from_cas_command_is_still_found(tmp_path):
