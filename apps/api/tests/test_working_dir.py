@@ -349,6 +349,20 @@ def test_a_drop_before_another_input_names_the_working_dir_counts_as_saved_there
     assert _latest_alpha_max(work) == 9
 
 
+def test_a_study_moved_to_another_working_dir_and_back_is_no_new_save(client, tmp_path):
+    """9 dropped in A, then 5 saved in A from another study; the first study used in W and
+    then in A again: 9 was stored as saved in A already, so 5 stays the latest there."""
+    first_dir, work = tmp_path / "A", tmp_path / "W"
+    record = main._models[_study(client, first_dir)]
+    other = _study(client, first_dir)
+    _params_upload(client, record.model_id, 9, first_dir)
+    _params_upload(client, other, 5, first_dir)
+    main._bind_working_dir(record, str(work))
+    assert _latest_alpha_max(work) == 9
+    main._bind_working_dir(record, str(first_dir))
+    assert _latest_alpha_max(first_dir) == 5
+
+
 @pytest.mark.parametrize("spelled", ["as chosen", "with a trailing slash"])
 def test_reopening_a_study_whose_model_is_outside_the_folder_is_no_save(
         client, tmp_path, monkeypatch, spelled):

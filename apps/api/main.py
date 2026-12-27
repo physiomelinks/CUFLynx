@@ -326,10 +326,10 @@ class _ModelRecord:
         #: (:func:`_bind_working_dir`). Until then they are in the uploads dir.
         self.working_dir: str | None = None
         #: The inputs the user saved (dropped, uploaded or saved in an editor), by kind, each with
-        #: the working dir it has been stored as saved in (:func:`_store_root`), None until it has.
-        #: An input read back (a reopen, a step's tab) is not listed. :func:`_bind_working_dir`
+        #: the working dirs it has been stored as saved in (:func:`_store_root`), empty until it
+        #: has. An input read back (a reopen, a step's tab) is not listed. :func:`_bind_working_dir`
         #: stores an input as saved only in a working dir it has not been stored as saved in yet.
-        self.saved_inputs: dict[str, str | None] = {}
+        self.saved_inputs: dict[str, set[str]] = {}
         #: The model as kept in the working dir (``inputs/model/<prefix>.cellml``).
         self.working_model: Path | None = None
         #: A workflow step's tab: the step and its own obs_data and params_for_id, which the
@@ -558,13 +558,13 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
     if own is not None or not saved:
         record.saved_inputs.pop(kind, None)
     else:
-        record.saved_inputs[kind] = None
+        record.saved_inputs[kind] = set()
     if own is not None:
         return own
     if record.working_dir:
         stored = working_dir.store(record.working_dir, kind, path, saved=saved)
         if saved:
-            record.saved_inputs[kind] = _store_root(record.working_dir)
+            record.saved_inputs[kind].add(_store_root(record.working_dir))
         return stored
     return path
 
@@ -845,10 +845,10 @@ def _bind_working_dir(record: "_ModelRecord", directory: str | None) -> None:
             if current is not None and Path(current).is_file() and not _on_step_file(record, kind):
                 # a file the user saved counts as saved in the first working dir it is
                 # stored in; one read back, or stored here before, keeps its time
-                saved = kind in record.saved_inputs and record.saved_inputs[kind] != root
+                saved = kind in record.saved_inputs and root not in record.saved_inputs[kind]
                 setattr(record, attr, working_dir.store(directory, kind, current, saved=saved))
                 if saved:
-                    record.saved_inputs[kind] = root
+                    record.saved_inputs[kind].add(root)
     except OSError as exc:
         raise _fs_error(exc, "copy the study's inputs into", Path(directory),
                         user_dir=True) from exc
