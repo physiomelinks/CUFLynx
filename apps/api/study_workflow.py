@@ -957,10 +957,11 @@ class Plan:
         files = _builder_files(directory)
         try:
             handle, temp = tempfile.mkstemp(prefix=".", suffix=".json", dir=directory)
-        except OSError as exc:
+        except OSError:
+            # no cause: callers that show the cause would show the temporary file's name
             raise StudyWorkflowError(
                 f"{real} and its folder {directory} are read-only, so the changes were not "
-                f"saved: make the folder and the file writable and save again") from exc
+                f"saved: make the folder and the file writable and save again") from None
         os.close(handle)
         own = self.builder._path
         kept = False
