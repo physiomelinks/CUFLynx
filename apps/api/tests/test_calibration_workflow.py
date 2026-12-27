@@ -50,8 +50,9 @@ class UnsetParametersError(ValueError):
 
 
 def _fake_ca(monkeypatch, calls=None, plan_error=None, refuse=None, model_error=None,
-             incomplete=None):
-    """A stand-in for libcuflynx.calibration_workflow, recording what it was asked."""
+             incomplete=None, status_reads=()):
+    """A stand-in for libcuflynx.calibration_workflow, recording what it was asked. Its status
+    reads the files ``status_reads`` names, as CA's reads each step's inputs."""
     calls = calls if calls is not None else []
     mod = types.ModuleType("calibration_workflow")
 
@@ -85,6 +86,8 @@ def _fake_ca(monkeypatch, calls=None, plan_error=None, refuse=None, model_error=
 
     def workflow_status(path, output_dir, module_library_dirs=None):
         calls.append(("status", path, output_dir))
+        for read in status_reads:
+            Path(read).read_text()
         return {"steps": {"fit_a": {"status": "done", "stale": False},
                           "rest": {"status": "not_run", "stale": False}}, "complete": False}
 
@@ -178,6 +181,28 @@ def test_opening_a_workflow_asks_ca_with_the_configured_libraries(
     # but every value of the target is in a box by its origin, from CA's plan
     assert [b["id"] for b in body["value_origins"]["boxes"]] == ["measured", "unrecorded"]
     assert client.get("/api/workflow").json()["path"] == str(workflow_file)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
+def test_an_input_file_that_cannot_be_read_is_named_with_its_reason(
+        client, monkeypatch, workflow_file, tmp_path):
+    """CA's status reads each step's inputs; one that cannot be read is a 422 naming the file
+    and why (#799), on opening the workflow and on reloading the Workflow view."""
+    obs = workflow_file.parent / "fit_a_obs_data.json"
+    obs.write_text("{}")
+    outputs = tmp_path / "outputs"
+    (outputs / "workflow" / "demo" / "output").mkdir(parents=True)
+    load = {"path": str(workflow_file), "config_outputs_dir": str(outputs)}
+    _fake_ca(monkeypatch)
+    assert client.post("/api/workflow/load", json=load).status_code == 200
+    _fake_ca(monkeypatch, status_reads=[obs])
+    obs.chmod(0)
+    try:
+        for r in (client.get("/api/workflow"), client.post("/api/workflow/load", json=load)):
+            assert r.status_code == 422, r.text
+            assert r.json()["detail"] == f"{obs}: Permission denied"
+    finally:
+        obs.chmod(0o644)
 
 
 def test_a_workflow_ca_cannot_resolve_still_shows_what_it_says(
