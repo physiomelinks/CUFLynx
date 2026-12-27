@@ -1377,3 +1377,23 @@ def test_a_new_working_dir_closes_a_workflow_opened_in_another(client, tmp_path)
     client.post("/api/workflow/working-dir",
                 json={"config_outputs_dir": str(other), "action": "close"})
     assert not main.workflow.loaded
+
+
+
+def test_a_model_without_params_for_id_offers_no_best_fit_to_phlynx(client, fake_runs, tmp_path):
+    """A model with no params_for_id (a module-array target opened in a workflow tab) in a
+    working dir whose study workflow has a done calibration: nothing to send, never a 500."""
+    work = tmp_path / "w"
+    assert _calibrate(client, _setup(client), work)["state"] == "done"
+    step_dir = work / "workflow" / "study" / "output" / "calibration-1"
+    (step_dir / "step_result.json").write_text(json.dumps({
+        "step": "calibration-1", "kind": "calibration", "status": "done",
+        "finished": "2026-11-17T10:00:00",
+        "param_id_output_dir": str(step_dir / "param_id" / "CMA-ES_case")}))
+    model_id = upload_model(client, LV_MODEL_PATH)["model_id"]
+    r = client.get("/api/phlynx/best-fit", params={"model_id": model_id, "output_dir": str(work)})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"available": False}
+    r = client.post("/api/phlynx/send", json={
+        "model_id": model_id, "source": "best_fit", "output_dir": str(work)})
+    assert r.status_code == 422, r.text
