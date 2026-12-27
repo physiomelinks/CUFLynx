@@ -2,7 +2,7 @@
 
 CA's ``step_result.json`` says when a step ``started``, seconds after the run was asked for
 (the runner starts and prepares first). A study input saved in between was saved after the run
-was asked for, so it opens on reopening (``load_outputs._saved_last``). CUFLynx keeps the time
+was asked for, so it opens on reopening (``load_outputs.saved_last``). CUFLynx keeps the time
 it asked in ``<run dir>/cuflynx_run_requests.json``, ``{step: {"asked", "started"}}``. It
 writes a step's entry only when that step finishes, so a step that failed, was cancelled or did
 not run keeps its earlier entry. An entry counts only while its ``started`` is the step result's.

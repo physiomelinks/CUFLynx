@@ -41,7 +41,7 @@ elsewhere. The old name, "Outputs directory", survives only in the aliases below
   through `step_inputs.to_step`. `SaveHint.vue` says in the editor which file a save writes
   (`GET /api/workflow/step_input/save`). A file picked for a step in its inspector opens the
   step's tab again (`open_in`), and a rename carries to its tabs (`_rename_open_step`).
-- **Reopening opens the input saved or run last** (`load_outputs._saved_last`): of the shown
+- **Reopening opens the input saved or run last** (`load_outputs.saved_last`): of the shown
   step's own obs_data / params_for_id and the study's newest in `inputs/`. A run counts from
   when it was asked for, only for a step it ran that finished. CA's `started` comes seconds
   later and CA has no field for it, so **CUFLynx writes `<workflow run dir>/cuflynx_run_requests.json`**

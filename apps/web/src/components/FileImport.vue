@@ -397,11 +397,13 @@ async function attachObs(obsData, filename) {
   // either way, and only the banner distinguishes that from a checked one.
   if (summary?.warnings?.length) warnings.value = [...summary.warnings]
   emit('obs-data-loaded', { ...summary, filename })
+  return summary
 }
 
 async function attachParams(file) {
   const data = await uploadParamsForId(file, props.modelId)
   emit('params-loaded', { ...data, filename: file.name })
+  return data
 }
 
 // When a model is loaded, attach the obs/params queued for it, once.
@@ -929,8 +931,9 @@ async function onObsDrop(event) {
   try {
     const obsData = JSON.parse(await file.text())
     if (props.modelId) {
-      await attachObs(obsData, file.name)
-      notice.value = '' // it may describe the obs_data this one replaces
+      // where a drop on a workflow step's tab was stored; else '', as the notice may
+      // describe the obs_data this one replaces
+      notice.value = (await attachObs(obsData, file.name))?.stored_note || ''
     } else {
       pendingObs.value = { obsData, filename: file.name }
       notice.value = 'obs_data queued — it will attach once a CellML model is loaded.'
@@ -966,7 +969,7 @@ async function onParamsDrop(event) {
   }
   try {
     if (props.modelId) {
-      await attachParams(file)
+      notice.value = (await attachParams(file))?.stored_note || ''
     } else {
       pendingParams.value = file
       notice.value =

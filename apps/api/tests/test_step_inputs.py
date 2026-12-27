@@ -505,7 +505,7 @@ def test_a_stored_copy_holding_the_steps_bytes_opens_the_steps_file_with_no_note
     monkeypatch.setattr(load_outputs.working_dir, "stored_at",
                         lambda path: "2999-01-01T00:00:00" if path == str(stored) else "")
     notes = []
-    assert load_outputs._saved_last("obs_data", str(own), str(stored), {"step": "s"}, notes) \
+    assert load_outputs.saved_last("obs_data", str(own), str(stored), {"step": "s"}, notes) \
         == str(own)
     assert notes == []
 
@@ -560,5 +560,74 @@ def test_with_both_files_in_stored_versions_the_later_stored_opens(monkeypatch, 
             "finished": "2026-12-27T12:00:09",
             "inputs": {"obs_data": {"sha256": "x"}}}
     notes = []
-    assert load_outputs._saved_last("obs_data", "own", "stored", step, notes) == opened
+    assert load_outputs.saved_last("obs_data", "own", "stored", step, notes) == opened
     assert notes == []
+
+
+def _drop_params(tab, max_):
+    """A params_for_id dropped into the tab's Imports: an upload with no editor's save."""
+    params = tab.own("params_for_id")
+    params["params"][0]["max"] = max_
+    r = tab.client.post("/api/params_for_id/upload", data={"model_id": tab.id},
+                        files={"file": ("dropped.json", json.dumps(params), "application/json")})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _tab_max(reply):
+    return reply["params_for_id"]["params"][0]["max"]
+
+
+def test_a_drop_on_the_tab_is_stored_and_the_reply_says_where(tab):
+    """#800: a file dropped on a step's tab is stored in the working dir as the tab's, and the
+    step's own file is left as it is."""
+    own = tab.own("params_for_id")
+    reply = _drop_params(tab, 5.0)
+    stored = tab.work / "inputs" / "params_for_id"
+    [kept] = [p for p in stored.rglob("calibration-1_params_for_id.json")]
+    assert json.loads(kept.read_text())["params"][0]["max"] == 5.0
+    assert str(kept) in reply["stored_note"] and "calibration-1" in reply["stored_note"]
+    assert tab.own("params_for_id") == own
+
+
+def test_a_drop_of_the_steps_own_file_stores_nothing_and_says_nothing(tab):
+    reply = _drop_params(tab, tab.own("params_for_id")["params"][0]["max"])
+    assert "stored_note" not in reply
+    assert tab.stored() == tab.before
+
+
+def test_the_tab_opened_again_opens_the_drop_until_the_step_runs(tab):
+    """The drop opens on the tab again, also after Reopen, and is named in the reply; a run of
+    the step after it opens the step's file again."""
+    _ran(tab)
+    _drop_params(tab, 5.0)
+    reply = tab.open()
+    assert _tab_max(reply) == 5.0
+    assert any("dropped on its tab" in w for w in reply["warnings"])
+    _reopen(tab)
+    assert _tab_max(tab.open()) == 5.0
+    _ran(tab)
+    assert _tab_max(tab.open()) == tab.own("params_for_id")["params"][0]["max"]
+
+
+def test_a_drop_on_another_steps_tab_is_not_the_reopened_studys(tmp_path):
+    """Reopen opens the shown step's inputs: a file dropped on another step's tab is that tab's
+    (the study's own stored one, if any, is kept)."""
+    import working_dir  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    wf = tmp_path / "wf.json"
+    wf.write_text(json.dumps({"steps": [{"id": "fit"}, {"id": "kir"}]}))
+    src = tmp_path / "src"
+    src.mkdir()
+    def store(name, text):
+        (src / name).write_text(text)
+        time.sleep(0.01)
+        return str(working_dir.store(work, "params_for_id", src / name))
+    study = store("m_params_for_id.json", "{}")
+    kir = store("kir_params_for_id.json", '{"a": 1}')
+    part = store("kir__p_params_for_id.json", '{"a": 2}')
+    for other in (kir, part):
+        assert load_outputs._study_input(other, "params_for_id", str(wf), "fit", "m", str(work)) == study
+    assert load_outputs._study_input(kir, "params_for_id", str(wf), "kir", "m", str(work)) == kir
+    assert load_outputs._study_input(kir, "params_for_id", str(wf), "fit", None, str(work)) is None

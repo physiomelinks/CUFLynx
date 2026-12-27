@@ -621,7 +621,47 @@ def _open_on_step_files(record: "_ModelRecord", view: dict, step_id: str) -> Non
             shutil.copyfile(current, entry["path"])
         setattr(record, attr, entry["path"])
         files["inputs"][role] = entry
+    result = view.get("result")
+    files["result"] = result if isinstance(result, dict) and result.get("step") == step_id else {}
     record.step_files = files
+
+
+def _drop_note(record: "_ModelRecord", role: str, stored: Path) -> dict:
+    """What a file dropped on a step's tab adds to its upload's reply: where it was stored in
+    the working dir, and that the tab opens it next time (:func:`_open_stored_drops`). Empty
+    for a study of no step, and for a drop that is the step's file (nothing stored)."""
+    entry = ((record.step_files or {}).get("inputs") or {}).get(role)
+    if entry is None or working_dir.stored_version(stored) is None:
+        return {}
+    return {"stored_note": (
+        f"Stored in {stored}. Step {record.step_files['step']}'s tab opens it next time, also "
+        f"after Reopen; the workflow's file {entry['own']} is unchanged.")}
+
+
+def _open_stored_drops(record: "_ModelRecord", result: dict) -> None:
+    """Open on a step's tab the obs_data or params_for_id last dropped on it, stored in the
+    working dir as ``<tab>_<role>.json`` (:func:`_write_study_file`), when it was saved after
+    the step's own file and the step's last run (:func:`load_outputs.saved_last`). The tab is
+    then as it was after the drop, and ``result`` says which file opened."""
+    files = record.step_files or {}
+    if not record.working_dir or not files.get("inputs"):
+        return
+    parts = {}
+    for role, entry in files["inputs"].items():
+        stored = working_dir.latest(record.working_dir, role, _study_file(record, f"_{role}.json").name)
+        if stored is None:
+            continue
+        notes: list = []
+        if load_outputs.saved_last(role, entry["own"], str(stored), files["result"], notes,
+                                   workflow.output_dir) != str(stored):
+            continue
+        parts[role] = (stored.name, stored.read_bytes())
+        result["warnings"].extend([f"step {files['step']}: opened the {role} dropped on its tab, "
+                                   f"{stored}; the workflow's file {entry['own']} is unchanged",
+                                   *notes])
+    if parts:
+        _attach_study_inputs(record, parts.get("obs_data"), parts.get("params_for_id"), result,
+                             saved=False)
 
 
 def _on_step_file(record: "_ModelRecord", role: str) -> dict | None:
@@ -3799,6 +3839,9 @@ async def upload_obs_data(
             return {"model_id": model_id, **_obs_data_reply(parsed), **_step_saved(saved)}
         _models[model_id].obs_path = _write_study_file(
             _models[model_id], "_obs_data.json", json.dumps(obj).encode("utf-8"))
+        note = _drop_note(_models[model_id], "obs_data", _models[model_id].obs_path)
+    else:
+        note = {}
 
     saved_path = _save_edited_copy(
         output_dir, filename, json.dumps(obj, indent=1).encode("utf-8"), "obs_data"
@@ -3809,6 +3852,7 @@ async def upload_obs_data(
         # Where Save put the dated copy, so the panel can say it (#215).
         "saved_path": saved_path,
         **_obs_data_reply(parsed),
+        **note,
     }
 
 
@@ -5048,7 +5092,8 @@ async def upload_params_for_id(
     raw = data if isinstance(data, bytes) else data.encode()
     saved_path = _save_edited_copy(output_dir, filename, raw, "params_for_id")
 
-    return {"params": [e.as_dict() for e in entries], "saved_path": saved_path}
+    return {"params": [e.as_dict() for e in entries], "saved_path": saved_path,
+            **(_drop_note(record, "params_for_id", record.params_path) if record else {})}
 
 
 # ---------------------------------------------------------------------------
@@ -7181,6 +7226,11 @@ def workflow_view(req: WorkflowViewRequest) -> dict:
     if req.module is not None:
         req.view = _workflow_http(workflow.module_view, req.module)
     result = _workflow_view(req)
+    # Here, not in the cached view, which the warm-up builds with no working dir: a drop on
+    # the tab is stored there, and the last one opens again.
+    record = _models[result["model_id"]]
+    record.working_dir = record.working_dir or _working_dir_arg(req.config_outputs_dir)
+    _open_stored_drops(record, result)
     _drop_superseded(result["model_id"])
     # Here, not in the cached view: Settings' Max step may have changed since.
     result["warmup_warning"] = _warmup_warning(result["model_id"])
