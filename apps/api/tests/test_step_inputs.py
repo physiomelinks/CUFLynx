@@ -9,6 +9,7 @@ import time
 
 import load_outputs
 import pytest
+import run_requests
 import step_inputs
 from conftest import LV_MODEL_PATH
 from test_study_workflow import _calibrate, _run, _setup, _steps, fake_runs  # noqa: F401
@@ -299,18 +300,26 @@ def test_a_step_shown_a_renamed_copy_is_written_with_the_targets_names(tab, role
     assert config[attr] == str(tab.file.parent / f"mine_{role}.json")
 
 
-def _ran(tab, during=None, sha=True):
-    """A run of the step from the open model, recorded as a real run records it: when it
-    started and finished and the digests (none without ``sha``) of the files it ran from;
-    ``during`` is called after its start."""
+def _ran(tab, preparing=None, during=None, sha=True, record=True, from_tab=False):
+    """A run of the step on its own files (from the Workflow view; ``from_tab``: from the open
+    model, which gives the step the study's inputs), recorded as a real run records it: when it was
+    asked for (``run_requests``, left out without ``record``), when it started and finished,
+    and the digests (none without ``sha``) of the files it ran from. ``preparing`` is called
+    after it was asked for and before it started, ``during`` after its start."""
+    asked = run_requests.now()
+    time.sleep(0.01)
+    if preparing:
+        preparing()
+        time.sleep(0.01)
     started = datetime.datetime.now().isoformat()
-    tab.run()
+    if from_tab:
+        tab.run()
     if during:
         time.sleep(0.01)
         during()
         time.sleep(0.01)
-    record = tab.work / "workflow" / "study" / "output" / "calibration-1" / "step_result.json"
-    record.write_text(json.dumps({
+    record_file = tab.work / "workflow" / "study" / "output" / "calibration-1" / "step_result.json"
+    record_file.write_text(json.dumps({
         "step": "calibration-1", "kind": "calibration", "status": "done",
         "calibrated": [], "fixed": [], "started": started,
         "finished": datetime.datetime.now().isoformat(),
@@ -318,7 +327,16 @@ def _ran(tab, during=None, sha=True):
         "inputs": {role: {"path": str(tab.file.parent / f"mine_{role}.json"), **({"sha256": hashlib.sha256(
             (tab.file.parent / f"mine_{role}.json").read_bytes()).hexdigest()} if sha else {})}
             for role in step_inputs.ATTRS},
-        "param_id_output_dir": str(record.parent / "param_id" / "CMA-ES_case")}))
+        "param_id_output_dir": str(record_file.parent / "param_id" / "CMA-ES_case")}))
+    if record:
+        run_requests.record(str(record_file.parent.parent), "calibration-1", asked, started)
+    time.sleep(0.01)
+
+
+def _not_ran(tab):
+    """A run that leaves the step's files and result as they were: it failed or was cancelled,
+    or this step did not run in it."""
+    time.sleep(0.01)
 
 
 def _edit(tab, max_, value, **where):
@@ -345,51 +363,111 @@ def test_the_folder_reopened_after_a_run_from_the_tab_opens_the_steps_edit(tab):
     """Older copies in inputs/ never win over the step's own files: neither when the folder
     is reopened nor in a run from the reopened study."""
     _edit(tab, 7.0, 21.0)
-    _ran(tab)
+    _ran(tab, from_tab=True)
     assert _reopen(tab) == (7.0, 21.0, [])
     tab.run()
     assert tab.own("params_for_id")["params"][0]["max"] == 7.0
     assert tab.own("obs_data")["data_items"][0]["value"] == 21.0
 
 
-def test_inputs_loaded_in_the_study_after_the_run_are_opened(tab):
+def _study(tab, value=33.0, max_=5.0):
+    return lambda: _edit(tab, max_, value, for_step=False)
+
+
+def _tab(tab, value=21.0, max_=7.0):
+    return lambda: _edit(tab, max_, value)
+
+
+STEP, STUDY, START = (7.0, 21.0), (5.0, 33.0), None
+
+#: (case, the steps after a first run of the step, (max, value) opened). The input saved or
+#: run last opens; a run counts from when it was asked for, only if it ran this step and
+#: finished.
+CASES = [
+    ("study save, then run", lambda t: [_study(t)(), _ran(t)], START),
+    # a run from the tab gives the step the study's inputs: they are the step's files then
+    ("study save, then a run from the tab", lambda t: [_study(t)(), _ran(t, from_tab=True)], STUDY),
+    ("run, then study save", lambda t: [_ran(t), _study(t)()], STUDY),
+    ("study save while the run prepares", lambda t: [_ran(t, preparing=_study(t))], STUDY),
+    ("study save while the run solves", lambda t: [_ran(t, during=_study(t))], STUDY),
+    ("run, then tab save", lambda t: [_ran(t), _tab(t)()], STEP),
+    ("study save, tab save, then run", lambda t: [_study(t)(), _tab(t)(), _ran(t)], STEP),
+    ("study edit undone after the run",
+     lambda t: [_study(t)(), _ran(t), _study(t, 34.0, 6.0)(), _study(t)()], STUDY),
+    ("study save, then a failed or cancelled run", lambda t: [_study(t)(), _not_ran(t)], STUDY),
+    ("study save, then a run of other steps", lambda t: [_study(t)(), _not_ran(t)], STUDY),
+]
+
+
+@pytest.mark.parametrize("steps, opened", [c[1:] for c in CASES], ids=[c[0] for c in CASES])
+def test_the_input_saved_or_run_last_opens_with_no_note(tab, steps, opened):
     _ran(tab)
-    _edit(tab, 5.0, 33.0, for_step=False)
-    assert tab.own("obs_data")["data_items"][0]["value"] != 33.0
-    assert _reopen(tab) == (5.0, 33.0, [])
+    start = (tab.own("params_for_id")["params"][0]["max"],
+             tab.own("obs_data")["data_items"][0]["value"])
+    steps(tab)
+    assert _reopen(tab) == (*(opened or start), [])
+
+
+def test_only_the_input_saved_after_the_run_opens_from_the_study(tab):
+    _ran(tab)
+    doc = tab.obs()
+    doc["data_items"][0]["value"] = 33.0
+    tab.save_obs(doc, for_step=False)
+    max_, value, warned = _reopen(tab)
+    assert (max_, value, warned) == (tab.own("params_for_id")["params"][0]["max"], 33.0, [])
 
 
 @pytest.mark.parametrize("last", ["tab", "study"])
 def test_when_both_changed_after_the_run_the_one_saved_last_opens_and_is_named(tab, last):
     _ran(tab)
-    edits = [lambda: _edit(tab, 7.0, 21.0), lambda: _edit(tab, 5.0, 33.0, for_step=False)]
+    edits = [_tab(tab), _study(tab)]
     for edit in (edits if last == "study" else edits[::-1]):
         time.sleep(0.01)
         edit()
         tab.open()
     max_, value, warned = _reopen(tab)
-    assert (max_, value) == ((7.0, 21.0) if last == "tab" else (5.0, 33.0))
+    assert (max_, value) == (STEP if last == "tab" else STUDY)
     own = str(tab.file.parent / "mine_obs_data.json")
     assert len(warned) == 2 and own in warned[0]
     assert (f"opened {own}" in warned[0]) == (last == "tab")
 
 
-def test_inputs_loaded_in_the_study_while_the_step_ran_are_opened_and_named(tab):
-    """Stored before the run finished but after the step's files were saved: the study's open,
-    for the obs_data and the params_for_id, named as chosen by file time."""
-    _ran(tab, during=lambda: _edit(tab, 5.0, 33.0, for_step=False))
+def test_a_run_with_no_record_counts_from_when_it_started(tab):
+    """A run made before the record, or by another program: CA's ``started`` stands in, so a
+    save while it prepared counts as before it."""
+    _ran(tab)
+    _ran(tab, preparing=_study(tab), record=False)
     max_, value, warned = _reopen(tab)
-    assert (max_, value) == (5.0, 33.0)
-    assert len(warned) == 2
-    assert not any(str(tab.file.parent / "mine_") in w.split(", not ")[0] for w in warned)
+    assert (max_, value) != STUDY and warned == []
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", '{"calibration-1": "x"}'])
+def test_a_corrupt_record_counts_the_run_from_when_it_started(tab, content):
+    _ran(tab)
+    _study(tab)()
+    _ran(tab)
+    (tab.work / "workflow" / "study" / "output" / run_requests.FILE).write_text(content)
+    assert _reopen(tab)[:2] != STUDY
+
+
+def test_a_moved_working_dir_keeps_when_the_run_was_asked_for(tab, tmp_path):
+    import shutil  # noqa: PLC0415
+
+    _ran(tab)
+    _ran(tab, preparing=_study(tab))
+    moved = tmp_path / "moved"
+    shutil.copytree(tab.work, moved, symlinks=True)
+    shutil.rmtree(tab.work)
+    tab.work, tab.file = moved, moved / tab.file.relative_to(tab.work)
+    assert _reopen(tab) == (*STUDY, [])
 
 
 def test_with_no_digest_recorded_the_note_says_only_what_is_known(tab):
     _ran(tab, sha=False)
-    _edit(tab, 5.0, 33.0, for_step=False)
+    _ran(tab, sha=False, during=_study(tab))
     max_, value, warned = _reopen(tab)
     own = str(tab.file.parent / "mine_obs_data.json")
-    assert (max_, value) == (5.0, 33.0)
+    assert (max_, value) == STUDY
     assert len(warned) == 2 and warned[0].endswith(f"not {own}")
     assert not any("changed" in w for w in warned)
 
@@ -397,10 +475,11 @@ def test_with_no_digest_recorded_the_note_says_only_what_is_known(tab):
 @pytest.mark.parametrize("own_at, opened", [("12:00:02", "stored"), ("12:00:04", "own")])
 def test_with_both_files_in_stored_versions_the_later_stored_opens(monkeypatch, own_at, opened):
     """A file in a stored version is never written in place: index.json's times decide, with
-    no note, whatever the run recorded."""
+    no note, as does the run when it was asked for later."""
     times = {"own": f"2026-12-27T{own_at}", "stored": "2026-12-27T12:00:03"}
     monkeypatch.setattr(load_outputs.working_dir, "stored_at", lambda path: times[path])
-    step = {"step": "s", "started": "2026-12-27T12:00:05", "finished": "2026-12-27T12:00:09",
+    step = {"step": "s", "status": "done", "started": "2026-12-27T12:00:01",
+            "finished": "2026-12-27T12:00:09",
             "inputs": {"obs_data": {"sha256": "x"}}}
     notes = []
     assert load_outputs._saved_last("obs_data", "own", "stored", step, notes) == opened

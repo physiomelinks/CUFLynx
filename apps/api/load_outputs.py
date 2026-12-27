@@ -27,6 +27,7 @@ import study_manifest
 import study_workflow
 import working_dir
 import mcmc_progress
+import run_requests
 
 #: What a caller can ask for, and the order the summary lists them in.
 SECTIONS = ("calibration", "progress", "sensitivity", "uq", "emulator")
@@ -821,7 +822,7 @@ def _with_study_steps(output_dir: str, result: dict, missing: list) -> None:
     result["warnings"] = list(result.get("warnings") or [])
     result["study"] = _study_from_steps(
         result.get("study"), steps, study_workflow.workflow_path(output_dir),
-        result["warnings"], shown=set(used.values()))
+        result["warnings"], shown=set(used.values()), run_dir=_study_run_dir(output_dir))
 
 
 def _sobol_progress(directory: str) -> dict | None:
@@ -879,7 +880,8 @@ def _workflow_step_input(workflow_file: str, step_id, key: str) -> str | None:
 
 
 def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
-                      warnings: list, shown: set = frozenset()) -> dict:
+                      warnings: list, shown: set = frozenset(),
+                      run_dir: str | None = None) -> dict:
     """``study`` with what it could not find taken from the study workflow: the model the
     steps ran (the target) and the obs_data and params_for_id of the latest calibration step
     (else of the latest step; a uq step's obs_data is its MLE copy). A working dir reopened
@@ -888,8 +890,8 @@ def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
 
     When that step is one whose results the panels show (its id in ``shown``), its
     obs_data and params_for_id replace the study's unless the study's was saved later
-    (:func:`_saved_last`): the study then opens the inputs that step runs from (the files
-    its tab edits), not an older copy in ``inputs/``."""
+    (:func:`_saved_last`, ``run_dir`` the workflow's run directory): the study then opens the
+    inputs that step runs from (the files its tab edits), not an older copy in ``inputs/``."""
     study = dict(study or {})
     source = steps.get("calibration") or max(
         steps.values(), key=lambda r: _iso_time(r.get("finished")) or 0)
@@ -923,7 +925,7 @@ def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
     for key, path in found.items():
         if own_wins and key != "model" and path:
             study[key] = _saved_last(key, path, study.get(key), source,
-                                     study.setdefault("input_notes", []))
+                                     study.setdefault("input_notes", []), run_dir)
         else:
             study[key] = study.get(key) or path
     warnings.extend(study.get("input_notes") or [])
@@ -940,36 +942,40 @@ def _sha256(path: str) -> str | None:
         return None
 
 
-def _saved_last(key: str, own: str, stored: str | None, step: dict, notes: list) -> str:
+def _saved_last(key: str, own: str, stored: str | None, step: dict, notes: list,
+                run_dir: str | None = None) -> str:
     """Of the step's own ``key`` file and the one the study found (``stored``, the newest in
-    ``inputs/``), the one saved last.
+    ``inputs/``), the one saved or run last. A run counts from when it was asked for
+    (:func:`run_requests.asked`), and only the run of ``step`` that wrote its result: one
+    that failed, was cancelled or did not run the step leaves the earlier result.
 
     A file in a stored version (``inputs/``, also a stored workflow's folder) is never written
-    in place, so its ``inputs/index.json`` time is when it was saved: with both recorded, the
-    later opens. A step's file outside ``inputs/`` has only its file time, which a copy or an
-    unzip can change, unless the run's record settles it: the step's file unchanged since its
-    run (the digest the run recorded) and the study's stored after the run ended means the
-    study's was saved later. Otherwise the later by file time opens, and ``notes`` names the
-    one opened and the one not when the study's opens, or was stored during or after the run."""
+    in place, so its ``inputs/index.json`` time is when it was saved. The step's file was saved
+    before its run or edited after it, so it is the later when the study's was stored no later
+    than the run was asked for; and unchanged since its run (the digest the run recorded), the
+    run is the last thing done to it. Otherwise the later by file time opens (a copy or an unzip
+    can change that), and ``notes`` names the one opened and the one not when the study's opens
+    or was stored after the run was asked for."""
     if not stored or os.path.realpath(stored) == os.path.realpath(own):
         return own
     stored_time = _iso_time(working_dir.stored_at(stored))
     if stored_time is None:
         return own
+    ran = _iso_time(run_requests.asked(run_dir, step))
     own_time = _iso_time(working_dir.stored_at(own))
     if own_time is not None:
-        return stored if stored_time > own_time else own
-    finished = _iso_time(step.get("finished")) or 0
+        return stored if stored_time > max(own_time, ran or 0) else own
+    if ran is not None and stored_time <= ran:
+        return own
     recorded = ((step.get("inputs") or {}).get(key) or {}).get("sha256")
-    if stored_time > finished and recorded and _sha256(own) == recorded:
+    if ran is not None and recorded and _sha256(own) == recorded:
         return stored
     try:
         own_time = os.path.getmtime(own)
     except OSError:
         return stored
     newer, other = (stored, own) if stored_time > own_time else (own, stored)
-    started = _iso_time(step.get("started")) or finished
-    if newer == stored or stored_time >= started:
+    if newer == stored or ran is None or stored_time > ran:
         notes.append(
             f"the {key} of step {step.get('step')}: opened {newer}, the later saved by its "
             f"file time (a copy or an unzip can change that), not {other}")

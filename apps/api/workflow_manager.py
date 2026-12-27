@@ -53,6 +53,7 @@ import uuid
 from pathlib import Path
 
 import ca_run_history
+import run_requests
 from ca_imports import CaImportError, ca_from, ca_import, ensure_ca_path
 from calibration import (
     _warn_no_mpiexec,
@@ -502,6 +503,8 @@ class WorkflowJob:
         self.proc: subprocess.Popen | None = None
         self.config_path: str | None = None
         self.started_at = time.time()
+        # when the run was asked for, recorded for each step that finishes (run_requests)
+        self.asked = run_requests.now()
         self.lock = threading.Lock()
 
 
@@ -1438,6 +1441,7 @@ class WorkflowManager:
         left)."""
         if len([s for s in (from_step, only, to_step, stale_only) if s]) > 1:
             raise WorkflowError("give one of from_step, only, to_step and stale_only")
+        asked = run_requests.now()
         with self._lock:
             if not self.loaded:
                 raise WorkflowError("no workflow is open")
@@ -1465,6 +1469,7 @@ class WorkflowManager:
             os.makedirs(self.output_dir, exist_ok=True)
             config_path = write_run_config(config, "workflow_config.json")
             job = WorkflowJob(uuid.uuid4().hex, self.output_dir)
+            job.asked = asked
             job.config_path = config_path
             job.first_step = only or from_step or None
             # queued from the start: each of run_steps is a run of its own, naming only itself
@@ -1532,6 +1537,9 @@ class WorkflowManager:
             job.step_info[step] = {"kind": event.get("kind"), "started_at": time.time()}
         elif kind == "step_finished":
             job.step_states[step] = "done"
+            if step and job.output_dir:
+                result = ca_run_history.step_result(os.path.join(job.output_dir, step))
+                run_requests.record(job.output_dir, step, job.asked, (result or {}).get("started"))
             job.current_step = None
             job.step_info.setdefault(step, {}).update(
                 best_cost=event.get("best_cost"), duration_s=event.get("duration_s"))
@@ -1741,6 +1749,7 @@ def record_study_step(step: dict | None, lines: list[str], code: int,
 
         job = WorkflowJob("panel", step["run_dir"])
         job.first_step, job.started_at = step["step"], started_at
+        job.asked = run_requests.at(started_at)
         for line in lines:
             if line.startswith(EVENT_MARKER):
                 try:

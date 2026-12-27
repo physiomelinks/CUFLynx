@@ -41,6 +41,16 @@ elsewhere. The old name, "Outputs directory", survives only in the aliases below
   through `step_inputs.to_step`. `SaveHint.vue` says in the editor which file a save writes
   (`GET /api/workflow/step_input/save`). A file picked for a step in its inspector opens the
   step's tab again (`open_in`), and a rename carries to its tabs (`_rename_open_step`).
+- **Reopening opens the input saved or run last** (`load_outputs._saved_last`): of the shown
+  step's own obs_data / params_for_id and the study's newest in `inputs/`. A run counts from
+  when it was asked for, only for a step it ran that finished. CA's `started` comes seconds
+  later and CA has no field for it, so **CUFLynx writes `<workflow run dir>/cuflynx_run_requests.json`**
+  (`run_requests`): `{step: {"asked", "started"}}`, written atomically on each
+  `step_finished` (`WorkflowManager._apply_event`; a tab or panel run replays its events in
+  `record_study_step`, asked at the job's `started_at`). It holds no results and nothing of
+  CA's (#210 allows it); its `asked` counts only while its `started` is the step result's, and
+  a missing, corrupt or unwritable file falls back to `started`. It travels with the working
+  dir, so a moved or zipped one keeps it. Never write into `step_result.json`.
 - **Load finds the model by its prefix** (`load_outputs._study`): the open model's, the
   manifest's or the calibrated model's, else the study workflow step's. A folder with no run at
   all (no run dir, step, result or `generated_models/`) whose working dir stores models of one
