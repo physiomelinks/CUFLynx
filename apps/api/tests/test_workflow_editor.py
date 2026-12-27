@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
 import pytest
@@ -538,7 +539,8 @@ def test_changing_a_step_the_open_outside_workflow_lost_changes_no_workflow(
     assert changed == set()
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+@pytest.mark.skipif(sys.platform.startswith("win") or os.geteuid() == 0,
+                    reason="root, or Windows, writes into a chmod 0o555 folder")
 def test_a_workflow_in_a_read_only_folder_refuses_run_only_and_configure(
         client, fake_runs, tmp_path):
     """Run only or Configure of a step whose workflow's folder is read-only: a 422 naming
