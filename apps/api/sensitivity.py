@@ -100,7 +100,8 @@ def _step_empty_cell_lines(result: dict | None) -> list:
     reads, which libcuflynx writes in the same order."""
     from local_sensitivity import empty_cell_lines, empty_cells  # noqa: PLC0415
 
-    absolute = ca_run_history.local_sensitivity((result or {}).get("sensitivity_dir"), "absolute")
+    absolute = ca_run_history._local_matrix(os.path.join(
+        (result or {}).get("sensitivity_dir") or "", ca_run_history.LOCAL_SA_FILES["absolute"]))
     if not absolute:
         return []
     table = absolute["indices"]["local"]

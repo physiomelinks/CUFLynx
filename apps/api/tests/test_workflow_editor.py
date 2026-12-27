@@ -839,6 +839,40 @@ def test_a_shared_fit_parts_inputs_and_settings_are_its_tabs(client, fake_runs, 
     assert two["dt"] == 0.25 and two["optimiser_options"]["num_calls_to_function"] == 9
 
 
+@pytest.mark.parametrize("edited", ["together/part-1", "alone"])
+def test_a_file_a_shared_fit_part_reads_is_not_overwritten_for_another(
+        client, fake_runs, tmp_path, edited):
+    """An edit for a part, or for a step, of a file that another part reads too is written to a
+    file of its own; edited again, that file is overwritten."""
+    path, _, _ = _shared_fit_of_two_calibrations(client, tmp_path / "w")
+    raw = study_workflow.read_raw(path)
+    one, two = raw["steps"][0]["parts"]
+    shared = Path(path).parent / "both.json"
+    shared.write_bytes((shared.parent / one["obs_data"]).read_bytes())
+    two["obs_data"] = "both.json"
+    if edited == "alone":
+        raw["steps"].append({**two, "id": "alone"})
+    else:
+        one["obs_data"] = "both.json"
+    study_workflow._write_raw(path, raw)
+    assert client.post("/api/workflow/load", json={"path": path}).status_code == 200
+    before = shared.read_bytes()
+
+    own = None
+    for value in (998.0, 999.0):
+        doc = json.loads(before)
+        doc["data_items"][0]["value"] = value
+        r = client.post("/api/workflow/step_input", json={
+            "step_id": edited, "role": "obs_data", "content": json.dumps(doc)})
+        assert r.status_code == 200, r.text
+        assert own in (None, r.json()["path"])
+        own = r.json()["path"]
+        assert json.loads(Path(own).read_text()) == doc
+    assert Path(own) != shared and shared.read_bytes() == before
+    raw = study_workflow.read_raw(path)
+    assert raw["steps"][0]["parts"][1]["obs_data"] == "both.json"
+
+
 def test_a_model_box_keeps_parameters_chosen_by_hand(client, fake_runs, tmp_path):
     """CA #686: a model box's Choose parameters is a reduction chosen by hand, of the study's
     params_for_id entries ticked (named as CA labels them), with its reason; the file is kept

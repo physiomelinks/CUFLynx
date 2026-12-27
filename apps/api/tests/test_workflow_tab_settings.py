@@ -1,6 +1,7 @@
 """A workflow tab runs live as its step's runs do: with the func files its workflow names
 (not the working dir's) and its step's output step and solver settings (T-0311)."""
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -138,3 +139,68 @@ def test_a_model_with_its_own_dt_is_built_and_run_with_it(fake_helper, monkeypat
                                sim_time=1e-4, pre_time=0.0, outputs=[])
     assert built == [1e-6]
     assert times[-1][0] == 1e-6
+
+
+def _tab_with_warm_up(monkeypatch, pre_times):
+    record = main._ModelRecord("m", LV_MODEL_PATH, None)
+    record.obs_data = SimpleNamespace(protocol_info={"pre_times": pre_times, "sim_times": [[1]]})
+    monkeypatch.setitem(main._models, "m", record)
+    monkeypatch.setattr(main.engine, "model_settings", {})
+    monkeypatch.setattr(main.engine, "solver", "CVODE_myokit")
+    monkeypatch.setattr(main.engine, "_solver_info", {"MaximumStep": 1e-3})
+
+
+def test_a_tab_says_when_its_warm_up_is_millions_of_steps(monkeypatch):
+    """#735, Q-0775: a 1e6 s warm-up at the 1e-3 step cap is a billion steps."""
+    _tab_with_warm_up(monkeypatch, [600_000.0, 400_000.0])
+    warning = main._warmup_warning("m")
+    assert "1,000,000,000 solver steps at MaximumStep 0.001" in warning
+    assert warning == ("Slow plots: the protocol's warm-up of 1e+06 s takes about 1,000,000,000 "
+                       "solver steps at MaximumStep 0.001 (Settings → Max step). A larger step "
+                       "is faster but can step over a short stimulus.")
+
+    main.engine.set_model_settings("m", solver_info={"MaximumStep": 1e-2})
+    warning = main._warmup_warning("m")
+    assert "MaximumStep 0.01 (this step's solver_info)" in warning
+    assert "Settings" not in warning
+
+
+def test_an_offline_warm_up_counts(monkeypatch):
+    """The first live run spends the offline warm-up too: 1e6 s at 1e-3 says so."""
+    _tab_with_warm_up(monkeypatch, [0.0])
+    main._models["m"].obs_data.protocol_info["offline_pre_time"] = 1e6
+    warning = main._warmup_warning("m")
+    assert warning.startswith("Slow plots: the protocol's offline warm-up of 1e+06 s takes about "
+                              "1,000,000,000 solver steps")
+    main._models["m"].obs_data.protocol_info["pre_times"] = [500.0]
+    assert "warm-up of 500 s and offline warm-up of 1e+06 s take" in main._warmup_warning("m")
+
+
+def test_a_short_warm_up_or_no_cap_says_nothing(monkeypatch):
+    _tab_with_warm_up(monkeypatch, [500.0])   # 500,000 steps: under a million
+    assert main._warmup_warning("m") is None
+    _tab_with_warm_up(monkeypatch, [0.0])
+    assert main._warmup_warning("m") is None
+    _tab_with_warm_up(monkeypatch, [1e6])
+    monkeypatch.setattr(main.engine, "run_solver_info", lambda solver, model_id=None: {})
+    assert main._warmup_warning("m") is None
+    main._models["m"].obs_data = None
+    assert main._warmup_warning("m") is None
+
+
+def test_the_tab_route_returns_the_warning_each_time(monkeypatch):
+    """Not from the cached view: Settings' Max step may change between two opens."""
+    monkeypatch.setattr(main, "_workflow_view", lambda req: {"model_id": "m"})
+    monkeypatch.setattr(main, "_drop_superseded", lambda model_id: None)
+    monkeypatch.setattr(main, "_warmup_warning", lambda model_id: f"slow {model_id}")
+    assert main.workflow_view(main.WorkflowViewRequest(view="kinetics"))["warmup_warning"] == "slow m"
+
+
+def test_the_warning_route_follows_a_max_step_change(monkeypatch):
+    """A page asks again after Settings change: the answer follows Max step both ways."""
+    _tab_with_warm_up(monkeypatch, [1e6])
+    assert "MaximumStep 0.001" in main.get_warmup_warning("m")["warmup_warning"]
+    monkeypatch.setattr(main.engine, "_solver_info", {"MaximumStep": 1.0})
+    assert main.get_warmup_warning("m") == {"warmup_warning": None}
+    monkeypatch.setattr(main.engine, "_solver_info", {"MaximumStep": 1e-3})
+    assert main.get_warmup_warning("m")["warmup_warning"] is not None

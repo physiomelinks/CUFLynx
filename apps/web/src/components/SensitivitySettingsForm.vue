@@ -8,6 +8,7 @@
 import { reactive, watch, computed } from 'vue'
 import Select from 'primevue/select'
 import InputNumber from 'primevue/inputnumber'
+import SciNumberInput from './SciNumberInput.vue'
 import InputText from 'primevue/inputtext'
 import Checkbox from 'primevue/checkbox'
 import SettingsSections from './SettingsSections.vue'
@@ -406,10 +407,16 @@ defineExpose({ applySettings, buildSettings, coresInvalid, settings, optionValue
           </label>
           <label v-else class="field">
             <span :title="opt.description">{{ optionLabel(opt.name) }}</span>
-            <InputNumber
+            <!-- floats in scientific notation: a cost convergence of 1e-12 must not show as 0.0 -->
+            <SciNumberInput
+              v-if="opt.type === 'float'"
               v-model="optionValues[opt.name]"
-              :min-fraction-digits="opt.type === 'float' ? 1 : undefined"
-              :max-fraction-digits="opt.type === 'float' ? 10 : undefined"
+              class="p-inputtext p-component p-inputtext-sm"
+              :data-testid="'sa-opt-' + opt.name"
+            />
+            <InputNumber
+              v-else
+              v-model="optionValues[opt.name]"
               size="small"
               :data-testid="'sa-opt-' + opt.name"
             />
