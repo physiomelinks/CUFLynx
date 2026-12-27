@@ -631,3 +631,18 @@ def test_a_drop_on_another_steps_tab_is_not_the_reopened_studys(tmp_path):
         assert load_outputs._study_input(other, "params_for_id", str(wf), "fit", "m", str(work)) == study
     assert load_outputs._study_input(kir, "params_for_id", str(wf), "kir", "m", str(work)) == kir
     assert load_outputs._study_input(kir, "params_for_id", str(wf), "fit", None, str(work)) is None
+
+
+def test_save_to_step_after_a_drop_writes_the_steps_file_and_it_opens(tab):
+    """After a drop opened on the tab, the editor's Save to step still writes the step's own
+    file, and the tab opens that file again (it is now saved after the drop)."""
+    _drop_params(tab, 5.0)
+    assert _tab_max(tab.open()) == 5.0
+    params = tab.own("params_for_id")
+    params["params"][0]["max"] = 9.0
+    saved = tab.save_params(params, for_step=True)
+    assert saved["filename"] == "mine_params_for_id.json"
+    assert tab.own("params_for_id")["params"][0]["max"] == 9.0
+    reply = tab.open()
+    assert _tab_max(reply) == 9.0
+    assert not any("dropped on its tab" in w for w in reply["warnings"])

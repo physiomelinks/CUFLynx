@@ -7219,6 +7219,15 @@ def workflow_step_move(req: WorkflowStepMoveRequest) -> dict:
     return _reopen_edited(path)
 
 
+def _bind_tab_dir(result: dict, config_outputs_dir: str | None) -> None:
+    """Give an opened tab's study the working dir, here and not in the cached view, which the
+    warm-up builds with none: a drop on the tab is stored there, and the last one opens again
+    (:func:`_open_stored_drops`)."""
+    record = _models[result["model_id"]]
+    record.working_dir = record.working_dir or _working_dir_arg(config_outputs_dir)
+    _open_stored_drops(record, result)
+
+
 @app.post("/api/workflow/view")
 def workflow_view(req: WorkflowViewRequest) -> dict:
     """Load one tab of the workflow -- a step, the target, or a library module no step uses
@@ -7226,11 +7235,7 @@ def workflow_view(req: WorkflowViewRequest) -> dict:
     if req.module is not None:
         req.view = _workflow_http(workflow.module_view, req.module)
     result = _workflow_view(req)
-    # Here, not in the cached view, which the warm-up builds with no working dir: a drop on
-    # the tab is stored there, and the last one opens again.
-    record = _models[result["model_id"]]
-    record.working_dir = record.working_dir or _working_dir_arg(req.config_outputs_dir)
-    _open_stored_drops(record, result)
+    _bind_tab_dir(result, req.config_outputs_dir)
     _drop_superseded(result["model_id"])
     # Here, not in the cached view: Settings' Max step may have changed since.
     result["warmup_warning"] = _warmup_warning(result["model_id"])
