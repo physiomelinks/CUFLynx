@@ -140,6 +140,8 @@ describe('CostSensitivityBar (#188)', () => {
     expect(badge.text()).toContain('differenced')
     expect(badge.attributes('title')).toContain('arbitrary sign')
     expect(badge.attributes('title')).toContain('no CVODES sensitivities')
+    // the backend may well have them: the reason given is the cause
+    expect(badge.attributes('title')).not.toContain('cannot')
   })
 
   it('says nothing when the sensitivities came from the solve', () => {

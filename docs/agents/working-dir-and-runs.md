@@ -41,6 +41,26 @@ elsewhere. The old name, "Outputs directory", survives only in the aliases below
   through `step_inputs.to_step`. `SaveHint.vue` says in the editor which file a save writes
   (`GET /api/workflow/step_input/save`). A file picked for a step in its inspector opens the
   step's tab again (`open_in`), and a rename carries to its tabs (`_rename_open_step`).
+- **Reopening opens the input saved or run last** (`load_outputs._saved_last`): of the shown
+  step's own obs_data / params_for_id and the study's newest in `inputs/`. A run counts from
+  when it was asked for, only for a step it ran that finished. CA's `started` comes seconds
+  later and CA has no field for it, so **CUFLynx writes `<workflow run dir>/cuflynx_run_requests.json`**
+  (`run_requests`): `{step: {"asked", "started"}}`, written atomically on each
+  `step_finished` (`WorkflowManager._apply_event`; a tab or panel run replays its events in
+  `record_study_step`, asked at the job's `started_at`). It holds no results and nothing of
+  CA's (#210 allows it); its `asked` counts only while its `started` is the step result's, and
+  a missing, corrupt or unwritable file falls back to `started`. It travels with the working
+  dir, so a moved or zipped one keeps it. Never write into `step_result.json`.
+  **Only a save counts**: `inputs/index.json`'s `stored` is when a version was saved, so CUFLynx
+  keeping what a study already holds (a reopen's import, `_bind_working_dir` on a run or reopen)
+  stores with `working_dir.store(..., saved=False)`, which hands back a content already stored
+  without stamping it. A stored copy with the step's file's bytes opens the step's file, no note.
+- **Load finds the model by its prefix** (`load_outputs._study`): the open model's, the
+  manifest's or the calibrated model's, else the study workflow step's. A folder with no run at
+  all (no run dir, step, result or `generated_models/`) whose working dir stores models of one
+  name opens that model, also over another open one (`_with_stored_model`,
+  `working_dir.stored_models`); a folder with results never opens a model stored beside them.
+  When no model opens, `study.no_model` gives the reason the Load message shows (#742).
 - **Which version is current** is the record's (`working_model`, `obs_path`, `params_path`,
   the paths a run is given and the manifest records), or for a file kept per working dir
   (funcs, `user_model.py`, the variable mapping) `working_dir.latest` (libcuflynx's

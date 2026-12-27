@@ -162,6 +162,8 @@ def test_modifiers_come_back_with_their_resolved_baselines(tmp_path):
     (tmp_path / "param_modifiers.json").write_text(json.dumps([
         {"index": 0, "name": "C_scale", "modifier": "scale",
          "targets": ["heart/C", "aorta/C"], "baselines": [1e-8, 2e-8],
+         "inputs": {"ref": "a/r", "rest": ["a/s", "a/t"]},
+         "resolved_inputs": {"ref": 4.0, "rest": [5.0, 6.0]},
          "affine": {"a": [1e-8, 2e-8], "b": [0.0, 0.0]}},
     ]))
     mods = crh.modifiers(str(tmp_path))
@@ -172,6 +174,7 @@ def test_modifiers_come_back_with_their_resolved_baselines(tmp_path):
         "targets": ["heart/C", "aorta/C"],
         "operation": "scale",
         "baselines": [1e-8, 2e-8],
+        "inputs": {"a/r": 4.0, "a/s": 5.0, "a/t": 6.0},
         "affine": {"a": [1e-8, 2e-8], "b": [0.0, 0.0]},
         "theta": 1.2,
     }

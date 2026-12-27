@@ -218,6 +218,29 @@ def test_reset_takes_the_previous_ca_directory_off_sys_path(tmp_path, monkeypatc
         ca_imports.reset_cache()
 
 
+def test_reset_survives_a_module_vanishing_while_it_purges(monkeypatch):
+    """Another thread's failed import takes its half-built module out of
+    ``sys.modules`` whenever it fails, which can be between the purge's snapshot
+    of the names and its reaching that name (CI run 51853353913: KeyError in a
+    test teardown). Dropping the first entry here removes the second the same way."""
+    root = "cuflynx_reset_race_root"
+    first, second = f"{root}.first", f"{root}.second"
+
+    class _RemovesSecondWhenDropped:
+        def __del__(self):
+            sys.modules.pop(second, None)
+
+    monkeypatch.setattr(ca_imports, "_ca_module_roots", lambda: frozenset({root}))
+    sys.modules[first] = _RemovesSecondWhenDropped()
+    sys.modules[second] = types.ModuleType(second)
+    try:
+        ca_imports.reset_cache()
+        assert first not in sys.modules and second not in sys.modules
+    finally:
+        sys.modules.pop(first, None)
+        sys.modules.pop(second, None)
+
+
 def test_a_name_that_is_not_a_ca_package_is_left_alone(layouts):
     """A name that is neither one of CA's top-level packages nor in
     RELOCATED_MODULES must not acquire a ``libcuflynx.`` prefix — there is no

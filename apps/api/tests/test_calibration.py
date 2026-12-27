@@ -858,24 +858,24 @@ def test_calibration_saves_calibrated_model_that_reloads_with_best_fit(
 
 
 # --- issues #65 / #83: gradient descent can start from a chosen point ---
-def test_apply_start_point_overrides_param_init():
-    """_apply_start_point replaces CA's param_init (the sp_minimize x0, seeded from
-    the model defaults) with the supplied {qname: value} map, in param_id_info order,
-    in the [value] shape CA reads x0 from. Params absent from the map keep their
-    model-default init."""
+def test_apply_start_point_overrides_the_start_ca_reads():
+    """_apply_start_point puts the supplied {qname: value} map into the start CA's run reads
+    (ParamID.initial_param_vals), in param_id_info order. Params absent from the map keep
+    their model-default start."""
     import calibration_runner
 
     class _Pid:
         param_id_info = {"param_names": [["a/x"], ["b/y"], ["c/z"]]}
-        param_init = [[1.0], [2.0], [3.0]]  # model defaults
+
+        def initial_param_vals(self):
+            return [1.0, 2.0, 3.0]  # model defaults
 
     class _CVS:
         param_id = _Pid()
 
     cvs = _CVS()
     calibration_runner._apply_start_point(cvs, {"a/x": 5.0, "c/z": 9.0}, "previous best fit")
-    # a/x and c/z start from the supplied map; b/y (not supplied) keeps its default.
-    assert cvs.param_id.param_init == [[5.0], [2.0], [9.0]]
+    assert cvs.param_id.initial_param_vals() == [5.0, 2.0, 9.0]
 
 
 def test_apply_start_point_is_best_effort():

@@ -133,7 +133,7 @@ def discover(
     if not os.path.isdir(root):
         from .errors import ObsExtractError  # noqa: PLC0415 - avoid a cycle at import
 
-        raise ObsExtractError(f"{root}: not a directory")
+        raise ObsExtractError(f"{root}: " + ("not a directory" if os.path.exists(root) else "does not exist"))
 
     wanted = {s.lower() for s in suffixes}
     skip = {str(x) for x in exclude}

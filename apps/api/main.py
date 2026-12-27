@@ -64,10 +64,12 @@ from cellml_meta import CellMLModel, CellMLParseError, parse_cellml
 from py_model_meta import PyModelParseError, looks_like_py_filename, parse_py_model
 import solver_plots
 import mmt_protocol
+import model_derivations
 import myokit_import
 import easyml_import
 import omex_import
 import omex_export
+import bundled_library
 import library_calibration
 import open_link
 from inbox import APP_NAME, MAX_DELIVERY_BYTES, RECEIVE_PORTS, inbox  # noqa: F401 - RECEIVE_PORTS is the contract
@@ -76,7 +78,7 @@ from aadc_check import aadc_status
 import editor_launch
 from version import __version__
 from compiler_check import compiler_status
-from engine import LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
+from engine import DEFAULT_SOLVER, LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
 from examples import EXAMPLE_MODELS, media_type as example_media_type
 from local_sensitivity import local_gradient_sources
 import ca_imports
@@ -100,6 +102,7 @@ import cost_sensitivity
 from obs_series import compute_output_series
 import params_json
 import ca_run_history
+import calibrated_cellml
 import load_outputs
 import study_manifest
 import step_inputs
@@ -177,6 +180,12 @@ app.add_middleware(WorkingDirAliases)
 @app.exception_handler(working_dir.WorkingDirUnavailable)
 async def _working_dir_unavailable(_request: Request, exc: Exception) -> JSONResponse:
     """A CA too old to store a working dir's inputs: say which CA is needed, from any route."""
+    return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+
+@app.exception_handler(model_derivations.ModelDerivationsError)
+async def _model_derivations_missing(_request: Request, exc: Exception) -> JSONResponse:
+    """A model that would run without its Python derivations: refused, from any route."""
     return JSONResponse(status_code=422, content={"detail": str(exc)})
 
 app.add_middleware(
@@ -316,6 +325,11 @@ class _ModelRecord:
         #: The working dir this study's inputs are kept in, once one is known
         #: (:func:`_bind_working_dir`). Until then they are in the uploads dir.
         self.working_dir: str | None = None
+        #: The inputs the user saved (dropped, uploaded or saved in an editor), by kind, each with
+        #: the working dirs it has been stored as saved in (:func:`_store_root`), empty until it
+        #: has. An input read back (a reopen, a step's tab) is not listed. :func:`_bind_working_dir`
+        #: stores an input as saved only in a working dir it has not been stored as saved in yet.
+        self.saved_inputs: dict[str, set[str]] = {}
         #: The model as kept in the working dir (``inputs/model/<prefix>.cellml``).
         self.working_model: Path | None = None
         #: A workflow step's tab: the step and its own obs_data and params_for_id, which the
@@ -327,6 +341,13 @@ class _ModelRecord:
         #: step's tab in the Workflow tab -- as ``{"results_dir", "step", "workflow"}``.
         #: Its best fit is the previous best fit until this session calibrates.
         self.opened_calibration: dict | None = None
+        #: The modifiers of the finished calibrations whose fitted values this model may hold
+        #: (``load_outputs.modifier_runs``), for a tab of a workflow; None for a study, whose
+        #: are its working dir's.
+        self.modifier_runs: list[dict] | None = None
+        #: ``{qname: value}`` of the targets and inputs of the modifiers whose baselines are a
+        #: finished run's, as that run started from them (:func:`_param_entries`). A run is given the model at them (:func:`_run_model_file`).
+        self.run_baselines: dict[str, float] = {}
         # the study workflow's own target, when the study is one of its steps opened as the
         # study (/api/workflow/view): what runs from it name as their model -- its CellML or
         # external model file, or (study_model) a module array target, paths made absolute
@@ -340,6 +361,29 @@ class _ModelRecord:
 
 # In-memory registry of uploaded models (process-scoped session store).
 _models: dict[str, _ModelRecord] = {}
+
+
+def _uploaded_model_dir(model_id: str) -> Path:
+    """The folder of an uploaded model that came with other files it runs from."""
+    return UPLOAD_DIR / model_id / "model"
+
+
+def _save_uploaded_model(model_id: str, raw: bytes, filename: str,
+                         archive: dict[str, bytes] | None = None,
+                         member: str | None = None) -> tuple[Path, str]:
+    """Keep an uploaded CellML model, called ``filename`` by the user; its path and the study's
+    prefix. One with Python derivations goes in a folder of its own, with the files of
+    ``archive`` (beside ``member``) they run from."""
+    name = f"{_display_stem(Path(filename).stem, 'model')}.cellml"
+    files = model_derivations.members_from_archive(archive or {}, member or filename, raw, name)
+    path = UPLOAD_DIR / f"{model_id}.cellml"
+    if files:
+        path = _uploaded_model_dir(model_id) / name
+        for relative, blob in files.items():
+            (path.parent / relative).parent.mkdir(parents=True, exist_ok=True)
+            (path.parent / relative).write_bytes(blob)
+    path.write_bytes(raw)
+    return path, _remember_prefix(model_id, filename)
 
 
 def _get_model(model_id: str) -> _ModelRecord:
@@ -359,6 +403,8 @@ def _get_model(model_id: str) -> _ModelRecord:
             (".py", parse_py_model, PyModelParseError),
         ):
             path = UPLOAD_DIR / f"{model_id}{suffix}"
+            if not path.is_file() and suffix == ".cellml":
+                path = next(_uploaded_model_dir(model_id).glob("*.cellml"), path)
             if not path.is_file():
                 continue
             try:
@@ -495,22 +541,40 @@ def _study_file(record: "_ModelRecord", suffix: str) -> Path:
     return _study_dir(record.model_id) / f"{_record_prefix(record)}{suffix}"
 
 
-def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes) -> Path:
+def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
+                      saved: bool = True) -> Path:
     """Write a study's obs_data / params_for_id (named by :func:`_study_file`); the path
     a run is given.
 
     The session's copy, and once the record has a working dir, a version of it stored
     there (``working_dir.store``): a new content gets a new dated folder and the earlier
-    version stays where it is.
+    version stays where it is. ``saved=False`` (a reopen reading back what the folder holds)
+    leaves a content stored before at the time it was saved.
     """
     path = _study_file(record, suffix)
     path.write_bytes(data)
-    own = _unedited_step_file(record, _input_kind(suffix), path)
+    kind = _input_kind(suffix)
+    own = _unedited_step_file(record, kind, path)
+    if own is not None or not saved:
+        record.saved_inputs.pop(kind, None)
+    else:
+        record.saved_inputs[kind] = set()
     if own is not None:
         return own
     if record.working_dir:
-        return working_dir.store(record.working_dir, _input_kind(suffix), path)
+        stored = working_dir.store(record.working_dir, kind, path, saved=saved)
+        if saved:
+            record.saved_inputs[kind].add(_store_root(record.working_dir))
+        return stored
     return path
+
+
+def _store_root(directory: str) -> str:
+    """The folder ``directory``'s inputs are stored in, resolved: the one-copy working dir it
+    is inside, or itself. Two spellings of one working dir (a trailing slash, ``~``, a link)
+    give the same root."""
+    directory = os.path.expanduser(directory)
+    return os.path.realpath(working_dir.one_copy(directory) or directory)
 
 
 def _model_file(record: "_ModelRecord") -> str:
@@ -645,10 +709,100 @@ def _keep_generated_model(record: "_ModelRecord", directory: str, config: dict) 
     results name the model they were made with, or a new workflow with it as the target."""
     if not record.generated_model:
         return
-    kept = working_dir.store(directory, "model", record.path, f"{_record_prefix(record)}.cellml")
+    kept = model_derivations.store(directory, record.path, f"{_record_prefix(record)}.cellml")
     for key in ("model_path", "cellml_path", "cellml_model_path"):
         if config.get(key) == str(record.path):
             config[key] = str(kept)
+def _param_entries(record: "_ModelRecord", data: bytes | str,
+                   directory: str | None = None) -> list:
+    """The slider entries of the params_for_id ``data`` on this model. Where the model holds
+    the fitted values of a finished calibration, a modifier's baselines are that run's and its
+    slider starts at the fitted theta (``record.run_baselines`` keeps them for the runs)."""
+    directory = directory or record.working_dir
+    runs = record.modifier_runs
+    if record.path.suffix == ".py" and record.model_id not in engine.external_parameters:
+        runs = []  # its values are its class's, which a run cannot be given others for
+    elif runs is None:
+        runs = load_outputs.study_modifier_runs(directory)
+    entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids,
+                                  directory, modifier_runs=runs)
+    record.run_baselines = {q: value for e in entries for q, value in e.run_values.items()}
+    return entries
+
+
+def _refresh_param_entries(record: "_ModelRecord", result: dict) -> None:
+    """Read an opened study's params_for_id again, once the runs its model comes from are
+    known (``modifier_runs``, ``working_dir``)."""
+    params = result.get("params_for_id") or {}
+    if params.get("params"):
+        params["params"] = [e.as_dict() for e in
+                            _param_entries(record, record.params_path.read_bytes())]
+
+
+def _run_model_file(record: "_ModelRecord") -> str:
+    """The model file a run is given: :func:`_model_file`, with the targets and inputs
+    of a modifier whose baselines are a finished run's at that run's starting values
+    (``record.run_baselines``). CA applies theta to the values of the model it is given, so the
+    fitted ones would be scaled a second time."""
+    source = Path(_model_file(record))
+    if not record.run_baselines or source.suffix != ".cellml":
+        return str(source)
+    text, report = calibrated_cellml.substitute_values(
+        source.read_text(encoding="utf-8"), record.run_baselines)
+    if report["unresolved"]:
+        raise HTTPException(status_code=422, detail=(
+            f"the model has no constant for {', '.join(report['unresolved'])}, so the "
+            f"modifier's baselines of its calibration cannot be set for this run"))
+    return _keep_run_input(record, text.encode("utf-8"), "baselines.cellml", model=source)
+
+
+def _opened_model_point(record: "_ModelRecord") -> dict[str, float] | None:
+    """The opened model's value of each parameter to calibrate (a modifier's theta), when the
+    model a run is given holds others (:func:`_run_model_file`); else None."""
+    if not record.run_baselines:
+        return None
+    entries = _param_entries(record, record.params_path.read_bytes())
+    return {e.qname: e.initial_value for e in entries if e.initial_value is not None}
+
+
+def _keep_run_input(record: "_ModelRecord", data: bytes, suffix: str,
+                    model: Path | None = None) -> str:
+    """Keep a model input made for a run beside the study's model; its path. ``model`` is the
+    model ``data`` is a copy of, whose Python derivation files go with it."""
+    name = f"{_record_prefix(record)}_{suffix}"
+    if record.working_dir and model:
+        return str(model_derivations.store(record.working_dir, model, name, data))
+    if record.working_dir:
+        return str(working_dir.store(record.working_dir, "model", data, name))
+    kept = UPLOAD_DIR / "run_inputs" / record.model_id / name
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_bytes(data)
+    if model:
+        model_derivations.copy(model, kept)
+    return str(kept)
+
+
+def _run_model_path(record: "_ModelRecord", configured: str | None) -> str:
+    """The model path of a run's config: :func:`_run_model_file` in the engine's format. The
+    *configured* working dir decides which copy of an external_python model every tier runs."""
+    source = _run_model_file(record)
+    same = source == _model_file(record)
+    return resolve_model_path(
+        source, engine.model_type, output_dir=configured or None,
+        model_id=record.model_id if same else f"{record.model_id}_baselines")
+
+
+def _run_solver_info(record: "_ModelRecord") -> dict:
+    """The solver settings of a run's config, with the values file of an external Python
+    model; ``record.run_baselines`` are set in it, as :func:`_run_model_file` does."""
+    info = engine.with_external_parameters(
+        engine.solver_info_for(record.model_id), record.model_id)
+    path = info.get("external_parameters_file")
+    if not path or not record.run_baselines:
+        return info
+    data = _workflow_http(workflow_manager.with_parameter_values, path, record.run_baselines)
+    return {**info, "external_parameters_file":
+            _keep_run_input(record, data, "baselines_parameters.json")}
 
 
 def _bind_working_dir(record: "_ModelRecord", directory: str | None) -> None:
@@ -672,8 +826,8 @@ def _bind_working_dir(record: "_ModelRecord", directory: str | None) -> None:
         if generated:
             pass
         elif record.path.suffix == ".cellml":
-            record.working_model = working_dir.store(
-                directory, "model", record.path, f"{prefix}.cellml")
+            record.working_model = model_derivations.store(
+                directory, record.path, f"{prefix}.cellml")
         elif record.path.suffix == ".py":
             # An external_python model is the study's user_model.py (inputs/funcs/),
             # which is what runs once it exists.
@@ -685,10 +839,16 @@ def _bind_working_dir(record: "_ModelRecord", directory: str | None) -> None:
             working_dir.store(directory, "model", source, f"{prefix}{source.suffix}")
         if record.archive_path and Path(record.archive_path).is_file() and not generated:
             working_dir.store(directory, "model", record.archive_path, f"{prefix}.omex")
+        root = _store_root(directory)
         for kind, attr in step_inputs.ATTRS.items():
             current = getattr(record, attr)
             if current is not None and Path(current).is_file() and not _on_step_file(record, kind):
-                setattr(record, attr, working_dir.store(directory, kind, current))
+                # a file the user saved counts as saved in the first working dir it is
+                # stored in; one read back, or stored here before, keeps its time
+                saved = kind in record.saved_inputs and root not in record.saved_inputs[kind]
+                setattr(record, attr, working_dir.store(directory, kind, current, saved=saved))
+                if saved:
+                    record.saved_inputs[kind].add(root)
     except OSError as exc:
         raise _fs_error(exc, "copy the study's inputs into", Path(directory),
                         user_dir=True) from exc
@@ -751,6 +911,9 @@ class SimulateRequest(BaseModel):
     # names are skipped instead of failing the run (#150). Used when saving a run
     # so it covers plots that do not exist yet.
     best_effort_outputs: bool = False
+    # The page (presence client id) asking, so its live run stops when it leaves or
+    # reloads (#735).
+    page: str | None = Field(default=None, max_length=64)
 
 class ProtocolRunRequest(BaseModel):
     model_id: str
@@ -758,6 +921,7 @@ class ProtocolRunRequest(BaseModel):
     params: dict[str, float] = Field(default_factory=dict)
     outputs: list[str] | None = None
     config_outputs_dir: str = ""
+    page: str | None = Field(default=None, max_length=64)  # see SimulateRequest
 
 
 # ---------------------------------------------------------------------------
@@ -787,8 +951,10 @@ def presence_beat(client: str = Query(..., min_length=1, max_length=64)) -> dict
 
 @app.post("/api/presence/leave")
 def presence_leave(client: str = Query(..., min_length=1, max_length=64)) -> dict:
-    """A tab is going away (``pagehide``) -- possibly only to reload."""
+    """A tab is going away (``pagehide``) -- possibly only to reload. Its live run
+    stops: nobody is left to see it, and a reload would otherwise wait for it (#735)."""
     presence.leave(client)
+    engine.cancel_live(page=client)
     return {"ok": True}
 
 
@@ -1009,6 +1175,8 @@ def _config_payload(output_dir: str = "") -> dict:
         "phlynx_url": _phlynx_url,
         # Where calibration workflows find their library modules.
         "module_library_dirs": list(_module_library_dirs),
+        # The library libcuflynx looks in after those (bundled_library.status).
+        "pinned_module_library": bundled_library.status(),
         # Current backend solver selection (engine is the source of truth). dt is
         # carried in solver_info for the UI but stored separately on the engine.
         "generated_model_format": engine.model_type,
@@ -1398,6 +1566,8 @@ def export_pipeline_route(req: ExportPipelineRequest) -> dict:
             if model_source.name != wanted:
                 model_path = Path(staging) / wanted
                 shutil.copyfile(model_source, model_path)
+                if not external_model:
+                    model_derivations.copy(model_source, model_path)
             inp = export_pipeline.build_user_inputs(
                 file_prefix=file_prefix,
                 model_type=engine.model_type,
@@ -1420,6 +1590,11 @@ def export_pipeline_route(req: ExportPipelineRequest) -> dict:
                 **_export_emulator(req),
             )
             files = export_pipeline.write_bundle(inp, str(export_dir))
+            if not external_model:
+                # CA's bundle copies the model file alone.
+                bundled = next(name for name in files if name.endswith(model_path.name))
+                files += [path.relative_to(export_dir).as_posix() for path in
+                          model_derivations.copy(model_path, export_dir / bundled)]
     except export_pipeline.ExportPipelineError as exc:
         # A malformed setting is the client's to fix: report it rather than a bare
         # 500 with no detail (issue #133).
@@ -1880,15 +2055,14 @@ async def upload_model(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     model_id = uuid.uuid4().hex
-    path = UPLOAD_DIR / f"{model_id}.cellml"
-    path.write_bytes(raw)
+    path, prefix = _save_uploaded_model(model_id, raw, converted_from or only_name)
     if source_bytes is not None and source_suffix is not None:
         _save_model_source(model_id, source_suffix, source_bytes)
     # The file the user dropped names the study, whatever the CellML calls itself
     # inside. A .mmt converted at the door keeps its own stem for the same reason:
     # the study is the thing the user has a name for.
     _models[model_id] = _ModelRecord(
-        model_id, path, meta, _remember_prefix(model_id, converted_from or only_name))
+        model_id, path, meta, prefix)
     _bind_working_dir(_models[model_id], _working_dir_arg(output_dir or ""))
 
     return {
@@ -2079,19 +2253,19 @@ def _unpack_workflow(files: dict[str, bytes], directory: Path) -> Path:
 
 def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
                          params: tuple[str, bytes] | None, result: dict,
-                         drop_missing: bool = False) -> None:
+                         drop_missing: bool = False, saved: bool = True) -> None:
     """Give a loaded study its obs_data and params_for_id (each ``(name, bytes)`` or None),
     filling ``result["obs_data"]`` / ``result["params_for_id"]`` as an import reports them
     and adding the obs_data's warnings to ``result["warnings"]``. A part that fails to
     parse is reported in its slot without losing the other. With ``drop_missing``, the
     params_for_id loses the targets the model has no variable for, and a warning names
-    them (#525)."""
+    them (#525). ``saved``: see :func:`_write_study_file`."""
     if obs:
         name, blob = obs
         try:
             parsed = parse_obs_data(json.loads(blob))
             record.obs_data = parsed
-            record.obs_path = _write_study_file(record, "_obs_data.json", blob)
+            record.obs_path = _write_study_file(record, "_obs_data.json", blob, saved)
             result["obs_data"] = {
                 "filename": name,
                 **parsed.summary(),
@@ -2113,9 +2287,8 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
                     f"{'it was' if len(dropped) == 1 else 'they were'} removed from the "
                     "parameters to calibrate.")
         try:
-            entries = parse_params_for_id(blob, record.meta.initial_values, record.meta.component_ids,
-                                          record.working_dir)
-            record.params_path = _save_params_file(record, blob)
+            entries = _param_entries(record, blob)
+            record.params_path = _save_params_file(record, blob, saved)
             result["params_for_id"] = {
                 "filename": name,
                 "params": [e.as_dict() for e in entries],
@@ -2125,13 +2298,14 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
 
 
 def import_omex_bytes(data: bytes, output_dir: str | None = None,
-                      source: str = "archive", bind: bool = True) -> dict:
+                      source: str = "archive", bind: bool = True, saved: bool = True) -> dict:
     """Load an archive's bytes, whatever delivered them.
 
     Split out from the upload route so the PhLynx inbox loads a study through the
     **same** code, rather than growing a second importer beside it: an archive
     that arrived over localhost has to behave exactly like one that was dropped,
-    and the way to guarantee that is for there to be one body.
+    and the way to guarantee that is for there to be one body. ``saved=False``: a reopen,
+    reading back what the working dir holds (:func:`_write_study_file`).
     """
     try:
         parts = omex_import.unpack(data)
@@ -2157,12 +2331,12 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
         mmt_bytes = raw_by_name[only_name]
         scratch = _conversion_dir(out_dir)
         try:
-            cellml_bytes, saved = myokit_import.cellml_from_myokit(
+            cellml_bytes, converted = myokit_import.cellml_from_myokit(
                 mmt_bytes, filename=only_name, out_dir=scratch
             )
         except myokit_import.MyokitImportError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        _keep_conversion(out_dir, only_name, scratch, saved)
+        _keep_conversion(out_dir, only_name, scratch, converted)
         converted_from = only_name
         source_suffix, source_bytes = ".mmt", mmt_bytes
         protocol = _protocol_from_mmt(mmt_bytes, only_name, _obs_input_dir(out_dir))
@@ -2215,12 +2389,11 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     model_id = uuid.uuid4().hex
-    path = UPLOAD_DIR / f"{model_id}.cellml"
-    path.write_bytes(raw)
+    path, prefix = _save_uploaded_model(
+        model_id, raw, converted_from or parts["master"], parts["members"], parts["master"])
     if source_bytes is not None and source_suffix is not None:
         _save_model_source(model_id, source_suffix, source_bytes)
-    _models[model_id] = _ModelRecord(
-        model_id, path, meta, _remember_prefix(model_id, converted_from or parts["master"]))
+    _models[model_id] = _ModelRecord(model_id, path, meta, prefix)
     # The archive itself, whole. Everything CUFLynx does not understand -- the
     # manifest, SED-ML, `simulation.json`, PhLynx's `flow.json` -- has to come
     # back untouched when the study is sent on (#287), and it cannot come back
@@ -2318,7 +2491,7 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
     # perfectly good archive, and refusing it would be worse than loading what is
     # there. A part that fails to parse is reported without losing the rest.
     _attach_study_inputs(_models[model_id], parts["obs"], parts["params"], result,
-                         drop_missing=True)
+                         drop_missing=True, saved=saved)
 
     # A calibration workflow in the archive is kept (the upload dir) and offered,
     # not opened: opening one replaces the study with the workflow's own tabs,
@@ -2343,6 +2516,12 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
             settings_store.load().get("module_library_dirs") or [])
         if origin is not None:
             result["calibration_workflow"]["origin"] = origin
+        differs = workflow_origin.model_differs(
+            str(path), result["calibration_workflow"]["path"],
+            ((parts.get("study") or {}).get("manifest") or {}).get("study_name") or "",
+            settings_store.load().get("module_library_dirs") or [])
+        if differs is not None:
+            result["calibration_workflow"]["model_differs"] = differs
         result["calibration_workflow"]["select_steps"] = _select_steps(
             result["calibration_workflow"]["path"])
     elif parts.get("calibration_workflow"):
@@ -2556,6 +2735,7 @@ def phlynx_send(req: PhlynxSendRequest):
             cellml_text=record.path.read_bytes().decode("utf-8"),
             values=values,
             source_archive=archive,
+            model_path=record.path,
             obs_bytes=record.obs_path.read_bytes() if record.obs_path else None,
             obs_name=f"{stem}_obs_data.json",
             params_bytes=record.params_path.read_bytes() if record.params_path else None,
@@ -2697,15 +2877,16 @@ def workflow_export(output_dir: str = "") -> Response:
                 "the target is an external Python model, and an exported archive carries a "
                 "CellML model: share the workflow's folder (the workflow file, the model's "
                 ".py and the files its steps name) instead"))
-        cellml = Path(target.get("flat_model_path") or target["model_path"]).read_text(
-            encoding="utf-8")
+        model_path = Path(target.get("flat_model_path") or target["model_path"])
+        cellml = model_path.read_text(encoding="utf-8")
         name = _workflow_http(workflow.describe).get("workflow", {}).get("workflow_name") \
             or "workflow"
         funcs, study = _study_for_archive(name, output_dir)
         workflow_files = _packed_workflow()
         study["workflow_origin"] = _workflow_origin(workflow_files)
         blob, _report = omex_export.build_archive(
-            cellml_text=cellml, values={}, model_name=f"{name}.cellml", study=study,
+            cellml_text=cellml, values={}, model_name=f"{name}.cellml",
+            model_path=model_path, study=study,
             funcs=funcs, workflow_files=workflow_files)
     except omex_export.OmexExportError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -3040,6 +3221,47 @@ def _adopt_step_settings(model_id: str, view: str) -> None:
         solver_info=solver_info if step_solver in (None, engine.solver) else None)
 
 
+#: Warm-up steps at the step cap past which a workflow tab says why its plots are slow:
+#: about a million Myokit steps is minutes of solving (#735, Q-0775).
+WARMUP_STEPS_WARN = 1e6
+
+
+def _warmup_warning(model_id: str) -> str | None:
+    """Why a workflow tab's plots will be slow, when its protocol's warm-ups
+    (``protocol_info.pre_times``, before what is plotted, and ``offline_pre_time``, once
+    before the first live run) take more than :data:`WARMUP_STEPS_WARN` steps at the
+    MaximumStep its live runs use; None otherwise. Names where that cap comes from: the
+    step's own solver_info, or Settings' Max step."""
+    record = _models.get(model_id)
+    protocol_info = getattr(getattr(record, "obs_data", None), "protocol_info", None) or {}
+    warm_up = sum(float(t or 0) for t in protocol_info.get("pre_times") or [])
+    try:
+        offline = float(protocol_info.get("offline_pre_time") or 0)
+        max_step = float(engine.run_solver_info(engine.solver, model_id).get("MaximumStep"))
+    except (TypeError, ValueError):
+        return None
+    if max_step <= 0 or (warm_up + offline) / max_step <= WARMUP_STEPS_WARN:
+        return None
+    warm_ups = ([f"warm-up of {warm_up:g} s"] if warm_up > 0 else []) + (
+        [f"offline warm-up of {offline:g} s"] if offline > 0 else [])
+    own = (engine.model_settings.get(model_id, {}).get("solver_info") or {}).get("MaximumStep")
+    return (
+        f"Slow plots: the protocol's {' and '.join(warm_ups)} "
+        f"{'take' if len(warm_ups) > 1 else 'takes'} about "
+        f"{(warm_up + offline) / max_step:,.0f} solver steps at MaximumStep {max_step:g} ("
+        + ("this step's solver_info). " if own is not None else "Settings → Max step). ")
+        + "A larger step is faster but can step over a short stimulus."
+    )
+
+
+@app.get("/api/models/{model_id}/warmup_warning")
+def get_warmup_warning(model_id: str) -> dict:
+    """``{"warmup_warning": str | None}``: :func:`_warmup_warning` now, for a page whose
+    Settings' Max step has changed since it opened the tab."""
+    _get_model(model_id)
+    return {"warmup_warning": _warmup_warning(model_id)}
+
+
 def _funcs_source(record, output_dir: str | None):
     """Where the live tier finds ``record``'s user funcs (``user_funcs.external_path``'s
     ``base_dir``): a workflow tab's own files, which its runs use, else the working dir."""
@@ -3103,18 +3325,13 @@ def _live_run_stopped(exc: LiveRunStopped) -> HTTPException:
 
 
 @app.post("/api/simulate/cancel")
-def simulate_cancel() -> dict:
-    """Stop the live run in flight. Only a run in the simulation worker can be
-    stopped (an interpreter chosen in Settings); ``cancelled`` says whether one was."""
-    if engine.cancel_live():
+def simulate_cancel(page: str | None = Query(None, max_length=64)) -> dict:
+    """Stop the live run in flight (with ``page``, only that page's). A run in the
+    simulation worker or an in-process Myokit run can be stopped; ``cancelled`` says
+    whether one was."""
+    if engine.cancel_live(page=page):
         return {"cancelled": True}
-    reason = (
-        "No live run is in progress."
-        if engine.uses_worker()
-        else "Live runs in the app's own interpreter cannot be stopped; "
-        "choose a Python interpreter in Settings to make them stoppable."
-    )
-    return {"cancelled": False, "reason": reason}
+    return {"cancelled": False, "reason": "No stoppable live run is in progress."}
 
 
 @app.post("/api/simulate")
@@ -3147,6 +3364,7 @@ def simulate(req: SimulateRequest) -> dict:
             outputs=outputs,
             best_effort_outputs=req.best_effort_outputs,
             live=True,
+            page=req.page,
         )
     except LiveRunStopped as exc:
         raise _live_run_stopped(exc) from exc
@@ -3205,6 +3423,7 @@ def protocol_run(req: ProtocolRunRequest) -> dict:
             params=req.params,
             outputs=outputs,
             live=True,
+            page=req.page,
         )
     except LiveRunStopped as exc:
         raise _live_run_stopped(exc) from exc
@@ -3764,7 +3983,8 @@ def obs_extract_run(req: ObsExtractRunRequest) -> dict:
         meta = _get_model(req.model_id).meta
         variables = {"params": meta.params, "odes": meta.odes,
                      "algebraic": meta.algebraic, "all_names": meta.all_names,
-                     "aliases": meta.aliases, "units": meta.units}
+                     "aliases": meta.aliases, "units": meta.units,
+                     "initial_values": meta.initial_values}
     output_dir = _obs_extract_dir(req.output_dir)
     try:
         job_id = obs_extract_jobs.start(
@@ -4645,6 +4865,8 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
     model_path = study.get("model")
     if model_path:
         take(model_path, os.path.basename(model_path))
+        if os.path.isfile(model_path):
+            members.update(model_derivations.members(model_path, os.path.basename(model_path)))
     take(study.get("obs_data"), "study_obs_data.json")
     take(study.get("params_for_id"), "study_params_for_id.json")
 
@@ -4663,7 +4885,10 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
         for name, blob in members.items():
             zf.writestr(name, blob)
 
-    result = import_omex_bytes(buf.getvalue(), req.dir, source="run directory", bind=False)
+    result = import_omex_bytes(buf.getvalue(), req.dir, source="run directory", bind=False,
+                               saved=False)
+    # which of a step's files and newer stored inputs opened, when only file times told
+    result["warnings"] = list(result.get("warnings") or []) + list(study.get("input_notes") or [])
     # The model is already in the working dir: run it from there rather than from a copy.
     record = _models[result["model_id"]]
     if model_path and working_dir.is_inside(req.dir, model_path):
@@ -4674,6 +4899,7 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
     stored_archive = _stored_study_archive(req.dir, record, model_path)
     if stored_archive is not None:
         record.archive_path = _save_model_archive(record.model_id, stored_archive.read_bytes())
+    _refresh_param_entries(record, result)
     # Where each part came from, so the UI can say which run it reopened rather
     # than implying the user dropped these files.
     result["study_paths"] = {
@@ -4753,7 +4979,7 @@ def load_params(req: LoadParamsRequest) -> dict:
     return {"values": values}
 
 
-def _save_params_file(record: "_ModelRecord", data: bytes | str) -> Path:
+def _save_params_file(record: "_ModelRecord", data: bytes | str, saved: bool = True) -> Path:
     """Persist an uploaded params_for_id as ``<study>_params_for_id.json``.
 
     **A CSV is converted on the way in** (:func:`params_json.csv_to_file_text`, CA's
@@ -4769,7 +4995,7 @@ def _save_params_file(record: "_ModelRecord", data: bytes | str) -> Path:
         raw = params_json.csv_to_file_text(raw).encode()
     # Named after the study, like the obs_data beside it -- see `_study_file`.
     _study_file(record, "_params_for_id.csv").unlink(missing_ok=True)
-    return _write_study_file(record, "_params_for_id.json", raw)
+    return _write_study_file(record, "_params_for_id.json", raw, saved)
 
 
 @app.post("/api/params_for_id/upload")
@@ -4792,28 +5018,23 @@ async def upload_params_for_id(
     else:
         data = await request.body()
 
-    initial_values: dict[str, float] = {}
-    component_ids = None
+    record = _models.get(model_id)
     funcs_dir = _working_dir_arg(output_dir)
-    if model_id and model_id in _models:
-        initial_values = _models[model_id].meta.initial_values
-        component_ids = _models[model_id].meta.component_ids
-        funcs_dir = funcs_dir or _models[model_id].working_dir
-
     try:
-        entries = parse_params_for_id(data, initial_values, component_ids, funcs_dir)
+        entries = (_param_entries(record, data, funcs_dir) if record
+                   else parse_params_for_id(data, funcs_dir=funcs_dir))
     except ParamsForIdError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    if model_id and model_id in _models:
+    if record:
         if output_dir:
-            _models[model_id].working_dir = _working_dir_arg(output_dir)
-        saved = _save_to_step(_models[model_id], "params_for_id",
+            record.working_dir = funcs_dir
+        saved = _save_to_step(record, "params_for_id",
                               data if isinstance(data, str) else data.decode("utf-8-sig")
                               ) if for_step else None
         if saved:
             return {"params": [e.as_dict() for e in entries], **_step_saved(saved)}
-        _models[model_id].params_path = _save_params_file(_models[model_id], data)
+        record.params_path = _save_params_file(record, data)
 
     raw = data if isinstance(data, bytes) else data.encode()
     saved_path = _save_edited_copy(output_dir, filename, raw, "params_for_id")
@@ -4877,6 +5098,16 @@ def _study_note(text: str) -> str:
     return f"Study workflow: {text}"
 
 
+def _chosen_solver_info() -> dict:
+    """The app's solver tuning that the user set in Settings: the keys that differ from CA's
+    defaults for the solver."""
+    from engine import default_solver_info  # noqa: PLC0415
+
+    defaults = default_solver_info(engine.solver)
+    return {key: value for key, value in (engine.solver_info or {}).items()
+            if defaults.get(key) != value}
+
+
 def _configuring(settings: dict | None) -> bool:
     """Whether a panel run only sets its step up in the study workflow, without running it
     (``workflow_target.configure_only``: the Workflow view's Configure dialog). The step then
@@ -4886,14 +5117,16 @@ def _configuring(settings: dict | None) -> bool:
 
 
 def _configured(config: dict, what: str) -> dict:
-    """The answer of a run that only set its steps up: ``{configured: [step ids]}``, or a
+    """The answer of a run that only set its steps up: ``{configured: [step ids]}``, with
+    ``notices`` for the user when setting them up left something out (``study_notices``), or a
     422 when the run would not be a workflow step (a direct run has no step to set up)."""
     steps = config.get("configured_steps")
     if not steps:
         why = " ".join(config.get("log_preamble") or []) or "it runs outside the study workflow"
         raise HTTPException(status_code=422, detail=(
             f"this {what} cannot be set up as a workflow step without running it: {why}"))
-    return {"configured": steps}
+    notices = config.get("study_notices")
+    return {"configured": steps, **({"notices": notices} if notices else {})}
 
 
 #: The arrow a run asking for the previous best fit takes instead when it is only set up:
@@ -5073,7 +5306,7 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
     # the CellML the workflow's model is, for a model type CA generates from it; a study
     # opened from a study workflow's step runs as that workflow's own target
     study_target = getattr(record, "study_target", None)
-    config.setdefault("cellml_model_path", study_target or _model_file(record))
+    config.setdefault("cellml_model_path", study_target or _run_model_file(record))
     if study_target:
         config["study_target_path"] = study_target
     # a step of a module-array workflow opened as the study: its runs are on that target
@@ -5136,6 +5369,19 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
     if edit and wanted.get("mode") == "edit":
         plan.keep_settings = True
         plan.sent = set(config.get("settings") or {})
+        if isinstance(wanted.get("edited"), list):
+            # the panel says what the user changed: the step's file changes only by that
+            plan.edited = set(wanted["edited"])
+            # the app's Settings write only the solver tuning the user set there, not CA's
+            # defaults, and only to a step on their solver
+            plan.app_solver = _chosen_solver_info() if wanted.get("app_solver") else {}
+            solver = plan.runs_with().get("solver") or DEFAULT_SOLVER
+            if plan.app_solver and solver != engine.solver:
+                plan.app_solver = {}
+                said = (f"step {edit} runs with solver {solver}, so the solver settings chosen "
+                        f"in Settings (for {engine.solver}) are not written to it.")
+                notes.append(_study_note(said))
+                config.setdefault("study_notices", []).append(said[0].upper() + said[1:])
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:
@@ -5758,17 +6004,10 @@ def calibration_run(req: CalibrationRequest) -> dict:
     output_dir = configured
     config = {
         "model_id": req.model_id,
-        # The *configured* working dir, not the temp fallback below it: that is
-        # where the study keeps its own copy of an external_python model, and the
-        # runner must resolve the same file the live engine does.
-        "model_path": resolve_model_path(
-            _model_file(record), engine.model_type, model_id=req.model_id,
-            output_dir=configured or None,
-        ),
+        "model_path": _run_model_path(record, configured),
         "model_type": engine.model_type,
         "solver": engine.solver,
-        "solver_info": engine.with_external_parameters(
-            engine.solver_info_for(req.model_id), req.model_id),
+        "solver_info": _run_solver_info(record),
         "obs_path": str(record.obs_path),
         "params_path": str(record.params_path),
         # CUFLynx-authored operation/cost funcs, saved under the output dir; CA
@@ -5783,9 +6022,10 @@ def calibration_run(req: CalibrationRequest) -> dict:
         "workflow_target": req.settings.get("workflow_target"),
         # The original uploaded CellML, so the runner can save a calibrated copy
         # with best-fit values baked in (issue #114), independent of model_type.
-        "cellml_path": _model_file(record),
+        "cellml_path": _run_model_file(record),
         "current_params": req.current_params,
         "best_fit_params": best_fit_params,
+        "model_params": _opened_model_point(record),
         # Global random seed (Settings popup); None => non-deterministic run.
         "seed": _analysis_seed,
         # Evaluate the trained emulator instead of the solver when the
@@ -6021,9 +6261,11 @@ def _workflow_http(fn, *args, **kwargs):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False) -> dict:
+def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False,
+                        dropped_libraries: list[str] | None = None) -> dict:
     """Open the workflow at ``path``. An ``uploaded`` one is described with
-    ``upload_hint`` while files it names relative to its own folder are not there."""
+    ``upload_hint`` while files it names relative to its own folder are not there, and
+    naming the relative module library folders taken out of it (``dropped_libraries``)."""
     loaded = _workflow_http(workflow.load, path, "", list(_module_library_dirs))
     output_dir = workflow_manager.default_output_dir(
         path, outputs_dir, loaded["name"], str(UPLOAD_DIR))
@@ -6032,6 +6274,7 @@ def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False) -> 
     if uploaded:
         workflow.upload_missing = workflow_manager.missing_relative_files(
             path, list(_module_library_dirs))
+        workflow.upload_libraries = list(dropped_libraries or [])
     return _workflow_http(workflow.describe)
 
 
@@ -6094,7 +6337,7 @@ def workflow_new(req: WorkflowNewRequest) -> dict:
     _bind_working_dir(record, working)
     model_type = engine.model_type
     model_path = getattr(record, "study_target", None) or (
-        str(record.path) if model_type == "external_python" else _model_file(record))
+        str(record.path) if model_type == "external_python" else _run_model_file(record))
     if model_path == str(record.path) and record.generated_model:
         config = {"model_path": model_path}
         _keep_generated_model(record, working, config)
@@ -6123,20 +6366,26 @@ async def workflow_upload(file: UploadFile = File(...), config_outputs_dir: str 
     uploaded workflow must name its steps' files (and any module library) by absolute
     path, or be packed with them (an OMEX). One that names files relative to its own folder
     still opens, with ``upload_hint`` naming the missing files and saying to open it with
-    Browse instead; library modules are also looked up in the libraries set in Settings.
+    Browse instead. Module library folders it names relative to its own folder are taken
+    out of the kept copy (never searched) and named too; library modules are looked up in
+    the libraries set in Settings.
     """
     blob = await file.read()
     try:
-        json.loads(blob)
+        raw = json.loads(blob)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"not a JSON file: {exc}") from exc
+    dropped = workflow_manager.drop_relative_libraries(raw)
+    if dropped:
+        blob = json.dumps(raw, indent=2).encode()
     work = _working_dir_arg(config_outputs_dir)
     stem = _display_stem(Path(file.filename or "").stem, "workflow")
     directory = _workflow_input_dir(uuid.uuid4().hex)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / workflow_manager.WORKFLOW_FILE_NAME
     path.write_bytes(blob)
-    return _open_workflow_file(str(_keep_workflow(work, stem, path)), work or "", uploaded=True)
+    return _open_workflow_file(str(_keep_workflow(work, stem, path)), work or "", uploaded=True,
+                               dropped_libraries=dropped)
 
 
 @app.post("/api/workflow/close")
@@ -6793,8 +7042,7 @@ def workflow_reduction_adopt(req: WorkflowReductionAdoptRequest) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     data = (json.dumps(doc, indent=1) + "\n").encode()
     try:
-        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids,
-                                      record.working_dir)
+        entries = _param_entries(record, data)
     except ParamsForIdError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     record.params_path = _save_params_file(record, data)
@@ -6954,6 +7202,8 @@ def workflow_view(req: WorkflowViewRequest) -> dict:
         req.view = _workflow_http(workflow.module_view, req.module)
     result = _workflow_view(req)
     _drop_superseded(result["model_id"])
+    # Here, not in the cached view: Settings' Max step may have changed since.
+    result["warmup_warning"] = _warmup_warning(result["model_id"])
     return result
 
 
@@ -7047,6 +7297,14 @@ def _ca_view(req: WorkflowViewRequest, key: tuple | None) -> tuple[dict, Path | 
     return view, None
 
 
+def _values_steps(view: str) -> set[str]:
+    """The steps whose values of its own parameters the tab of a step shows: itself and the
+    one it is analysed at (``result_from``). Another earlier step's are its model's own."""
+    step_id = view.partition("/")[0]
+    steps = {s.get("id"): s for s in study_workflow.read_raw(workflow.path).get("steps") or []}
+    return {step_id, (steps.get(step_id) or {}).get("result_from")}
+
+
 def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     view, work_dir = _ca_view(req, key)
     if req.inputs_from:
@@ -7075,6 +7333,10 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     finally:
         if work_dir is not None:
             shutil.rmtree(work_dir, ignore_errors=True)
+    record = _models[result["model_id"]]
+    record.modifier_runs = load_outputs.modifier_runs(
+        workflow.output_dir, None if req.view == "target" else _values_steps(req.view))
+    _refresh_param_entries(record, result)
     _workflow_view_models[result["model_id"]] = workflow.path
     workflow.view_models[result["model_id"]] = req.view
     _adopt_step_settings(result["model_id"], req.inputs_from or req.view)
@@ -7292,7 +7554,9 @@ def _load_cellml_view(view: dict, prefix: str) -> dict:
     """A CellML view, packed with its inputs and loaded as an archive."""
     members: dict[str, bytes] = {}
     # The flat model: the generated one imports its _modules / _units files.
-    members[f"{prefix}.cellml"] = Path(view.get("flat_model_path") or view["model_path"]).read_bytes()
+    model_path = Path(view.get("flat_model_path") or view["model_path"])
+    members[f"{prefix}.cellml"] = model_path.read_bytes()
+    members.update(model_derivations.members(model_path, f"{prefix}.cellml"))
     for part in _view_inputs(view, prefix):
         if part:
             members[part[0]] = part[1]
@@ -7300,7 +7564,8 @@ def _load_cellml_view(view: dict, prefix: str) -> dict:
     with zipfile.ZipFile(buf, "w") as zf:
         for name, blob in members.items():
             zf.writestr(name, blob)
-    return import_omex_bytes(buf.getvalue(), None, source="calibration workflow")
+    # the workflow's files, read back: not a save of the user's (:func:`_bind_working_dir`)
+    return import_omex_bytes(buf.getvalue(), None, source="calibration workflow", saved=False)
 
 
 def _load_external_view(view: dict, prefix: str, output_dir: str) -> dict:
@@ -7355,7 +7620,7 @@ def _load_external_view(view: dict, prefix: str, output_dir: str) -> dict:
         "external_parameters_file": values_path,
         "external_parameters": {k: meta.initial_values[k] for k in meta.params},
     }
-    _attach_study_inputs(record, *_view_inputs(view, prefix), result)
+    _attach_study_inputs(record, *_view_inputs(view, prefix), result, saved=False)
     return result
 
 
@@ -7799,17 +8064,10 @@ def _sensitivity_config(req: SensitivityRequest, study: bool = False) -> dict:
     if req.settings.get("method") == "local":
         num_cores = 1
     config = {
-        # The *configured* working dir, not the temp fallback below it: that is
-        # where the study keeps its own copy of an external_python model, and the
-        # runner must resolve the same file the live engine does.
-        "model_path": resolve_model_path(
-            _model_file(record), engine.model_type, model_id=req.model_id,
-            output_dir=configured or None,
-        ),
+        "model_path": _run_model_path(record, configured),
         "model_type": engine.model_type,
         "solver": engine.solver,
-        "solver_info": engine.with_external_parameters(
-            engine.solver_info_for(req.model_id), req.model_id),
+        "solver_info": _run_solver_info(record),
         "obs_path": str(record.obs_path),
         "params_path": str(record.params_path),
         # CUFLynx-authored operation/cost funcs, saved under the output dir; CA
@@ -8159,16 +8417,10 @@ def emulator_train(req: EmulatorTrainRequest) -> dict:
     configured = _require_working_dir(req.settings, record)
     output_dir = configured
     config = {
-        # See the calibration config: the configured working dir decides which
-        # copy of an external_python model every tier runs.
-        "model_path": resolve_model_path(
-            _model_file(record), engine.model_type, model_id=req.model_id,
-            output_dir=configured or None,
-        ),
+        "model_path": _run_model_path(record, configured),
         "model_type": engine.model_type,
         "solver": engine.solver,
-        "solver_info": engine.with_external_parameters(
-            engine.solver_info_for(req.model_id), req.model_id),
+        "solver_info": _run_solver_info(record),
         "obs_path": str(record.obs_path),
         "params_path": str(record.params_path),
         "operation_funcs_external_path": user_func_path("operation", configured or None),
@@ -8525,8 +8777,7 @@ def param_reduction_adopt(req: AdoptReductionRequest) -> dict:
                             detail="this reduction wrote no reduced_params_for_id.json")
     data = Path(path).read_bytes()
     try:
-        entries = parse_params_for_id(data, record.meta.initial_values, record.meta.component_ids,
-                                      record.working_dir)
+        entries = _param_entries(record, data)
     except ParamsForIdError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     record.params_path = _save_params_file(record, data)
@@ -8616,17 +8867,10 @@ def uq_run(req: UQRequest) -> dict:
     output_dir = configured
     config = {
         "model_id": req.model_id,
-        # The *configured* working dir, not the temp fallback below it: that is
-        # where the study keeps its own copy of an external_python model, and the
-        # runner must resolve the same file the live engine does.
-        "model_path": resolve_model_path(
-            _model_file(record), engine.model_type, model_id=req.model_id,
-            output_dir=configured or None,
-        ),
+        "model_path": _run_model_path(record, configured),
         "model_type": engine.model_type,
         "solver": engine.solver,
-        "solver_info": engine.with_external_parameters(
-            engine.solver_info_for(req.model_id), req.model_id),
+        "solver_info": _run_solver_info(record),
         "obs_path": str(record.obs_path),
         "params_path": str(record.params_path),
         # CUFLynx-authored operation/cost funcs, saved under the output dir; CA

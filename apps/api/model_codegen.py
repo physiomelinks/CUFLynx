@@ -16,12 +16,13 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+import model_derivations
 import user_funcs
 from ca_imports import ca_from
 from engine import _ensure_ca_on_path
 
-# Generated modules live next to the uploads, keyed by model + format so the two
-# python backends don't clobber each other.
+# Generated modules live next to the uploads, each in a folder named for the model + format, so
+# the two python backends don't clobber each other and each has its Python derivation files.
 GEN_DIR = Path(tempfile.gettempdir()) / "cuflynx_generated"
 
 # (abspath(cellml), casadi_compat) -> generated .py path.
@@ -47,14 +48,16 @@ def generate_python_model(cellml_path: str, *, casadi_compat: bool, module_name:
     _ensure_ca_on_path()
     PythonGenerator = ca_from("generators.PythonGenerator", "PythonGenerator")
 
-    GEN_DIR.mkdir(parents=True, exist_ok=True)
+    folder = GEN_DIR / module_name
+    folder.mkdir(parents=True, exist_ok=True)
     gen = PythonGenerator(
         str(cellml_path),
-        output_dir=str(GEN_DIR),
+        output_dir=str(folder),
         module_name=module_name,
         casadi_compat=bool(casadi_compat),
     )
     py_path = gen.generate()
+    model_derivations.copy(cellml_path, py_path)
     _cache[key] = py_path
     return py_path
 

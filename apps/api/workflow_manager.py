@@ -53,6 +53,7 @@ import uuid
 from pathlib import Path
 
 import ca_run_history
+import run_requests
 from ca_imports import CaImportError, ca_from, ca_import, ensure_ca_path
 from calibration import (
     _warn_no_mpiexec,
@@ -194,6 +195,24 @@ def external_parameter_values(path: str) -> dict[str, float]:
         raise WorkflowError(f"cannot read the step's values {path}: {exc}") from exc
 
 
+def with_parameter_values(path: str, values: dict[str, float]) -> bytes:
+    """The external Python model's values file ``path`` with ``values``
+    (``{component/variable: value}``) in it, the file itself unchanged."""
+    read, leaves, separator, write = _ca_from_parameters_file(
+        "read_parameters_file", "leaves", "SEPARATOR", "write_parameters_file")
+    try:
+        doc = read(path)
+        for place, leaf in leaves(doc):
+            if separator.join(place) in values:
+                leaf["value"] = values[separator.join(place)]
+        with tempfile.TemporaryDirectory() as scratch:
+            out = os.path.join(scratch, os.path.basename(path))
+            write(out, doc)
+            return Path(out).read_bytes()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise WorkflowError(f"cannot set the baselines in the step's values {path}: {exc}") from exc
+
+
 def set_parameter_values(path: str, values: dict[str, float]) -> list[str]:
     """Write ``values`` (``{qname: value}``, as the target's generated model names them:
     ``parameters/C_aortic_root``, ``parameters_global/R``) into the parameters file ``path``
@@ -297,10 +316,42 @@ def ca_workflow(name: str):
         raise WorkflowUnavailable(NEEDS_CA) from exc
 
 
-#: Shown on an uploaded workflow whose files, named relative to its own folder, are not there.
-UPLOAD_HINT = ("This workflow names its files relative to its own folder, which an upload "
-               "does not carry, so these are not found: {files}. Open it with Browse (the "
-               "folder icon next to Open), or upload an OMEX that packs its files.")
+def upload_hint(missing: list[str], libraries: list[str]) -> str | None:
+    """Shown on an uploaded workflow naming files (``missing``) or module library folders
+    (``libraries``, taken out of it by :func:`drop_relative_libraries`) relative to its own
+    folder; None when it names neither."""
+    if not (missing or libraries):
+        return None
+    hint = []
+    if missing:
+        hint.append("This workflow names its files relative to its own folder, which an upload "
+                    f"does not carry, so these are not found: {', '.join(missing)}.")
+    if libraries:
+        hint.append("Its module library folders, named relative to its own folder, are not "
+                    f"searched ({', '.join(libraries)}): library modules come from the "
+                    "libraries set in Settings.")
+    hint.append("Open it with Browse (the folder icon next to Open), or upload an OMEX that "
+                "packs its files.")
+    return " ".join(hint)
+
+
+def drop_relative_libraries(raw) -> list[str]:
+    """Take the module library folders an uploaded workflow ``raw`` names relative to its own
+    folder out of it, and return them. In an upload's folder they name nothing, or whatever
+    folder a ``../`` climbs to (the home folder, say), which CA would search for modules.
+    Relative as CA reads an entry (``resolve_library_entry``): stripped, with ``~`` expanded.
+    A blank entry stays as it is: CA reads one of spaces or a tab as the upload's own folder,
+    and refuses an empty one, as it would without CUFLynx."""
+    dirs = raw.get("module_library_dirs") if isinstance(raw, dict) else None
+    if isinstance(dirs, str):
+        dirs = [dirs]
+    if not isinstance(dirs, list):
+        return []
+    dropped = [d for d in dirs if isinstance(d, str) and d.strip()
+               and not os.path.isabs(os.path.expanduser(d.strip()))]
+    if dropped:
+        raw["module_library_dirs"] = [d for d in dirs if d not in dropped]
+    return dropped
 
 
 def missing_relative_files(path: str, module_library_dirs: list[str]) -> list[str]:
@@ -369,9 +420,11 @@ def _ca_call(name: str, *args, **kwargs):
     CA raises its own ``WorkflowError`` (a ``ValueError``) with the reason in the
     message, e.g. "step "rest" takes fixed values from "fit_a", which it does not
     depend on" -- which is exactly what the user needs to read, so it is passed
-    through verbatim rather than wrapped in a CUFLynx sentence.
+    through verbatim rather than wrapped in a CUFLynx sentence. A JSON parse error in a
+    step's input file names the file, found through the workflow file (the first argument,
+    when it is a path): :func:`workflow_runner.error_reason`.
     """
-    from workflow_runner import unset_parameters  # noqa: PLC0415
+    from workflow_runner import error_reason, unset_parameters  # noqa: PLC0415
 
     from engine import _tee_stdout  # noqa: PLC0415
 
@@ -383,7 +436,10 @@ def _ca_call(name: str, *args, **kwargs):
         unset = unset_parameters(exc)
         if unset:
             raise UnsetParameters(str(exc), **unset) from exc
-        raise WorkflowError(str(exc)) from exc
+        path = args[0] if args and isinstance(args[0], str) else None
+        # workflow_model(path, view, ...) reads that step's files: name only those
+        step = args[1] if name == "workflow_model" and len(args) > 1 else None
+        raise WorkflowError(error_reason(exc, path, step)) from exc
     except SystemExit as exc:
         # CA's model parsers print the reason and call exit(): in the server that would
         # stop the whole app, so it is the request's error instead
@@ -447,6 +503,8 @@ class WorkflowJob:
         self.proc: subprocess.Popen | None = None
         self.config_path: str | None = None
         self.started_at = time.time()
+        # when the run was asked for, recorded for each step that finishes (run_requests)
+        self.asked = run_requests.now()
         self.lock = threading.Lock()
 
 
@@ -488,8 +546,10 @@ class WorkflowManager:
         self.view_models: dict[str, str] = {}
         # a library module's tab (module_view) -> its model {module_type, version, parameterisation}
         self.module_views: dict[str, dict] = {}
-        # an uploaded workflow's files named relative to its folder and not there (UPLOAD_HINT)
+        # an uploaded workflow's files named relative to its folder and not there (upload_hint)
         self.upload_missing: list[str] = []
+        # its module library folders named relative to its folder, taken out of it on upload
+        self.upload_libraries: list[str] = []
         # the copy of a stored version ``_edit`` is writing into, while it does
         self._edit_root: str | None = None
         # the Draw figures form's last Plot: its folder and {name: path} of the files drawn
@@ -507,6 +567,7 @@ class WorkflowManager:
             self.view_models = {}
             self.module_views = {}
             self.upload_missing = []
+            self.upload_libraries = []
         if job and job.proc and job.proc.poll() is None:
             job.proc.terminate()
 
@@ -551,6 +612,7 @@ class WorkflowManager:
         self.output_dir = os.path.abspath(output_dir) if output_dir else None
         self.module_library_dirs = list(module_library_dirs)
         self.upload_missing = []
+        self.upload_libraries = []
         return {"name": name}
 
     def load_run(self, run_dir: str, module_library_dirs: list[str]) -> dict:
@@ -593,8 +655,9 @@ class WorkflowManager:
         # an edit of a step's file writes it into the workflow's folder: rechecked each time
         folder = os.path.dirname(path)
         missing = [f for f in self.upload_missing if not os.path.exists(os.path.join(folder, f))]
-        if missing:
-            out["upload_hint"] = UPLOAD_HINT.format(files=", ".join(missing))
+        hint = upload_hint(missing, self.upload_libraries)
+        if hint:
+            out["upload_hint"] = hint
         try:
             with open(path) as fh:
                 out["workflow"] = json.load(fh)
@@ -1378,6 +1441,7 @@ class WorkflowManager:
         left)."""
         if len([s for s in (from_step, only, to_step, stale_only) if s]) > 1:
             raise WorkflowError("give one of from_step, only, to_step and stale_only")
+        asked = run_requests.now()
         with self._lock:
             if not self.loaded:
                 raise WorkflowError("no workflow is open")
@@ -1405,6 +1469,7 @@ class WorkflowManager:
             os.makedirs(self.output_dir, exist_ok=True)
             config_path = write_run_config(config, "workflow_config.json")
             job = WorkflowJob(uuid.uuid4().hex, self.output_dir)
+            job.asked = asked
             job.config_path = config_path
             job.first_step = only or from_step or None
             # queued from the start: each of run_steps is a run of its own, naming only itself
@@ -1472,6 +1537,9 @@ class WorkflowManager:
             job.step_info[step] = {"kind": event.get("kind"), "started_at": time.time()}
         elif kind == "step_finished":
             job.step_states[step] = "done"
+            if step and job.output_dir:
+                result = ca_run_history.step_result(os.path.join(job.output_dir, step))
+                run_requests.record(job.output_dir, step, job.asked, (result or {}).get("started"))
             job.current_step = None
             job.step_info.setdefault(step, {}).update(
                 best_cost=event.get("best_cost"), duration_s=event.get("duration_s"))
@@ -1681,6 +1749,7 @@ def record_study_step(step: dict | None, lines: list[str], code: int,
 
         job = WorkflowJob("panel", step["run_dir"])
         job.first_step, job.started_at = step["step"], started_at
+        job.asked = run_requests.at(started_at)
         for line in lines:
             if line.startswith(EVENT_MARKER):
                 try:

@@ -5,7 +5,7 @@
  * varies across them, `pooled_vs_exp_name` against each item's experiment.
  */
 import { nameDataItemForPlotting } from '@physiomelinks/protocol-kit'
-import { modelFeatureFor, obsModelVar, POOLED_PLOT_TYPES, POOLED_VS_EXP_NAME, overlayPlotTypes, unitForVars } from './plot'
+import { constantLineRange, modelFeatureFor, obsModelVar, POOLED_PLOT_TYPES, POOLED_VS_EXP_NAME, overlayPlotTypes, unitForVars } from './plot'
 
 // A params_to_change value that is a trace or shape name: the key cannot be an x axis.
 const TRACE = Symbol('trace')
@@ -34,6 +34,32 @@ function rawInput(paramsToChange, key, { exp, sub }) {
   if (Array.isArray(value)) value = value[sub]
   if (value == null || Number.isNaN(value)) return null
   return typeof value === 'number' ? value : TRACE
+}
+
+/**
+ * The params_to_change keys with a null or absent value in some sub-experiment. A live run asks for them as outputs, so
+ * `pooledCells` can read the value each had.
+ */
+export function nullInputs(protocol) {
+  const inputs = protocol?.params_to_change ?? {}
+  return Object.keys(inputs).filter((key) =>
+    (protocol.sim_times ?? []).some((subs, exp) =>
+      (Array.isArray(subs) ? subs : [subs]).some((_, sub) => rawInput(inputs, key, { exp, sub }) === null)))
+}
+
+/**
+ * The value an input held through one sub-experiment of a run, or null when the run has no trace of it or it moved (a
+ * state). The sample at a sub-experiment's start is the end of the one before.
+ */
+function heldValue(run, key, sub, subexpTimes) {
+  const time = run?.time ?? []
+  const values = run?.outputs?.[key]
+  if (!time.length || values?.length !== time.length) return null
+  const { lo, hi } = constantLineRange({ subexperiment_idx: sub },
+    { xMin: time[0], xMax: time[time.length - 1], subexpTimes })
+  const slack = 1e-6 * (hi - lo)
+  const held = values.filter((_, i) => time[i] > lo + slack && time[i] <= hi + slack)
+  return held.length && Number.isFinite(held[0]) && held.every((v) => v === held[0]) ? held[0] : null
 }
 
 /** The closest spacing of `xs`, 1 for a single x. */
@@ -67,7 +93,7 @@ function experimentLayout(points, experimentLabels) {
  * Where each of a pooled figure's `points` (`{ exp, sub }`) goes, by libcuflynx's rule (`pooled_layout`).
  *
  * For `pooled`, x is `plotVs`, else the first params_to_change entry that is a number or null (the model's value,
- * `modelValue(key)`) at every point and differs between them, else the experiment. The other entries that vary and are
+ * `modelValue(key, point)`) at every point and differs between them, else the experiment. The other entries that vary and are
  * not fixed by x make the series, labelled `k = v, ...`.
  *
  * @returns {{xs: Array<number|null>, xLabel: string, ticks: Array<{value: number, label: string}>|null,
@@ -81,9 +107,11 @@ export function pooledLayout(kind, points, paramsToChange, modelValue, { experim
   for (const key of Object.keys(paramsToChange ?? {})) {
     const raw = points.map((point) => rawInput(paramsToChange, key, point))
     if (raw.includes(TRACE)) continue
-    const model = raw.includes(null) ? modelValue(key) : null
     candidates.set(key, {
-      values: raw.map((v) => v ?? (Number.isFinite(model) ? model : null)),
+      values: raw.map((v, i) => {
+        const value = v ?? modelValue(key, points[i])
+        return Number.isFinite(value) ? value : null
+      }),
       fromModel: raw.map((v) => v == null),
     })
   }
@@ -132,7 +160,8 @@ export function pooledLayout(kind, points, paramsToChange, modelValue, { experim
  * @param {Array<{time: number[], outputs: Object}>} experiments
  * @param {Object} [options]
  * @param {Object} [options.units] - Units by variable.
- * @param {function(string): number} [options.modelValue] - The model's value of a parameter.
+ * @param {function(string): number} [options.modelValue] - The model's value of a parameter, for a null input whose
+ *   value in its sub-experiment `experiments` does not give.
  */
 export function pooledCells(obsData, items, experiments, { units = {}, modelValue = () => null } = {}) {
   const protocol = obsData?.protocol_info ?? {}
@@ -141,7 +170,9 @@ export function pooledCells(obsData, items, experiments, { units = {}, modelValu
       exp: Number(item.experiment_idx ?? 0),
       sub: Number(item.subexperiment_idx ?? 0),
     }))
-    const featureLayout = pooledLayout(kind, points, protocol.params_to_change, modelValue, {
+    const inputValue = (key, { exp, sub }) =>
+      heldValue(experiments?.[exp], key, sub, protocol.sim_times?.[exp] ?? []) ?? modelValue(key)
+    const featureLayout = pooledLayout(kind, points, protocol.params_to_change, inputValue, {
       experimentLabels: protocol.experiment_labels,
       plotVs: members.find((item) => item.plot_vs)?.plot_vs,
     })

@@ -257,6 +257,134 @@ def test_saving_an_earlier_content_again_makes_it_the_current_version(client, tm
     assert main._models[model_id].obs_path.read_text() == first.read_text()
 
 
+def test_keeping_a_content_already_stored_is_no_save(tmp_path):
+    """``saved=False`` hands back the stored copy of a content the working dir holds, as a
+    file or as bytes, without making it the latest; a save (the default) does."""
+    first = working_dir.store(tmp_path, "obs_data", b'{"a": 1}', "o.json")
+    later = working_dir.store(tmp_path, "obs_data", b'{"a": 2}', "o.json")
+    for source in (first, first.read_bytes()):
+        assert working_dir.store(tmp_path, "obs_data", source, "o.json", saved=False) == first
+        assert working_dir.latest(tmp_path, "obs_data", "o.json") == later
+    new = working_dir.store(tmp_path, "obs_data", b'{"a": 3}', "o.json", saved=False)
+    assert new not in (first, later) and working_dir.latest(tmp_path, "obs_data", "o.json") == new
+    working_dir.store(tmp_path, "obs_data", first)
+    assert working_dir.latest(tmp_path, "obs_data", "o.json") == first
+
+
+def test_a_content_stored_in_another_working_dir_is_kept_here_too(tmp_path):
+    """``saved=False`` hands back only what this working dir holds: a file stored in another
+    is copied in."""
+    a, b = tmp_path / "A", tmp_path / "B"
+    first = working_dir.store(a, "obs_data", b'{"a": 1}', "o.json")
+    kept = working_dir.store(b, "obs_data", first, saved=False)
+    assert b in kept.parents and kept.read_bytes() == first.read_bytes()
+    assert working_dir.latest(b, "obs_data", "o.json") == kept
+
+
+def test_a_study_bound_to_another_working_dir_keeps_its_inputs_there(client, tmp_path):
+    a, b = tmp_path / "A", tmp_path / "B"
+    record = main._models[_study(client, a)]
+    assert a in record.obs_path.parents and a in record.params_path.parents
+    main._bind_working_dir(record, str(b))
+    assert b in Path(record.obs_path).parents and b in Path(record.params_path).parents
+
+
+def _params_upload(client, model_id, alpha_max, work=None):
+    """A params_for_id dropped on the study (naming ``work`` when given), alpha's max set."""
+    text = LV_PARAMS_CSV_PATH.read_text().replace("alpha, 0.1, 7,", f"alpha, 0.1, {alpha_max},")
+    resp = client.post("/api/params_for_id/upload",
+                       params={"model_id": model_id, **({"working_dir": str(work)} if work else {})},
+                       files={"file": ("p.csv", text, "text/csv")})
+    assert resp.status_code == 200, resp.text
+
+
+def _latest_alpha_max(work):
+    """alpha's max in the params_for_id stored in ``work`` last: the one a reopen opens."""
+    params = json.loads(working_dir.latest(work, "params_for_id").read_text())["params"]
+    return next(p["max"] for p in params if p["targets"] == ["Lotka_Volterra_module/alpha"])
+
+
+def _input_stamps(work):
+    """When each stored obs_data and params_for_id was saved (the model is not an input)."""
+    versions = json.loads((Path(work) / "inputs" / "index.json").read_text())["versions"]
+    return {v["folder"]: v.get("stored") for v in versions
+            if v.get("kind") in ("obs_data", "params_for_id")}
+
+
+@pytest.mark.parametrize("dropped_in", ["no working dir", "another working dir"])
+def test_a_file_dropped_before_the_working_dir_is_chosen_counts_as_saved_there(
+        client, tmp_path, dropped_in):
+    """W holds 9, then 5 saved after it. Another study is given 9 with no working dir chosen,
+    or with A chosen, and then used in W: 9 is the input saved last in W."""
+    work, other = tmp_path / "W", tmp_path / "A"
+    first = _study(client, work)
+    _params_upload(client, first, 9, work)
+    _params_upload(client, first, 5, work)
+    assert _latest_alpha_max(work) == 5
+    record = main._models[_study(client, other if dropped_in == "another working dir" else None)]
+    _params_upload(client, record.model_id, 9)
+    main._bind_working_dir(record, str(work))
+    assert _latest_alpha_max(work) == 9
+    # bound again (the next run), it is no new save: a later save in W stays the latest
+    _params_upload(client, first, 5, work)
+    main._bind_working_dir(record, str(work))
+    assert _latest_alpha_max(work) == 5
+
+
+def test_a_drop_before_another_input_names_the_working_dir_counts_as_saved_there(
+        client, tmp_path):
+    """The params_for_id dropped with no working dir, then an obs_data uploaded naming W (which
+    sets the study's working dir without storing the params_for_id there), then a run."""
+    work = tmp_path / "W"
+    first = _study(client, work)
+    _params_upload(client, first, 9, work)
+    _params_upload(client, first, 5, work)
+    record = main._models[_study(client)]
+    _params_upload(client, record.model_id, 9)
+    resp = client.post("/api/obs_data/upload", params={"working_dir": str(work)},
+                       json={"model_id": record.model_id,
+                             "obs_data": json.loads(LV_OBS_DATA_PATH.read_text())})
+    assert resp.status_code == 200, resp.text
+    main._bind_working_dir(record, str(work))
+    assert _latest_alpha_max(work) == 9
+
+
+def test_a_study_moved_to_another_working_dir_and_back_is_no_new_save(client, tmp_path):
+    """9 dropped in A, then 5 saved in A from another study; the first study used in W and
+    then in A again: 9 was stored as saved in A already, so 5 stays the latest there."""
+    first_dir, work = tmp_path / "A", tmp_path / "W"
+    record = main._models[_study(client, first_dir)]
+    other = _study(client, first_dir)
+    _params_upload(client, record.model_id, 9, first_dir)
+    _params_upload(client, other, 5, first_dir)
+    main._bind_working_dir(record, str(work))
+    assert _latest_alpha_max(work) == 9
+    main._bind_working_dir(record, str(first_dir))
+    assert _latest_alpha_max(first_dir) == 5
+
+
+@pytest.mark.parametrize("spelled", ["as chosen", "with a trailing slash"])
+def test_reopening_a_study_whose_model_is_outside_the_folder_is_no_save(
+        client, tmp_path, monkeypatch, spelled):
+    """A reopen binds the inputs it read to W again (its model is not in W): twice, with W
+    spelled either way, no stored time changes. A run from that window after 5 was saved in
+    another keeps 5 the latest: the window's 9 was read back, not saved."""
+    work = tmp_path / "W"
+    first = _study(client, work)
+    _params_upload(client, first, 9, work)
+    before = _input_stamps(work)
+    monkeypatch.setattr(main.working_dir, "is_inside", lambda *_: False)
+    directory = str(work) + ("/" if spelled == "with a trailing slash" else "")
+    for _ in range(2):
+        study = client.post("/api/working-dir/study", json={"dir": directory})
+        assert study.status_code == 200, study.text
+        reopened = main._models[study.json()["model_id"]]
+        assert reopened.saved_inputs == {} and _input_stamps(work) == before
+    _params_upload(client, first, 5, work)
+    main._bind_working_dir(reopened, directory)
+    assert _latest_alpha_max(work) == 5
+
+
 def test_saved_parameter_sets_go_to_saved_params(client, tmp_path):
     work = tmp_path / "W"
     resp = client.post("/api/params/save", json={

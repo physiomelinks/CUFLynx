@@ -255,6 +255,42 @@ def test_an_uploaded_workflow_naming_files_by_relative_path_says_to_open_it_with
     assert "upload_hint" not in r.json()
 
 
+@pytest.mark.parametrize("named", [["../../../../..", "modules"], "../../../../.."])
+def test_an_uploaded_workflow_s_relative_library_folders_are_named_not_searched(
+        client, monkeypatch, tmp_path, named):
+    """A module library folder an upload names relative to its own folder would be the folder
+    a "../" climbs to from the uploads folder (the home folder): it is taken out of the kept
+    copy, so CA never searches it, and named; absolute ones stay, as do "~" ones, which CA
+    expands from the home folder, an absolute one padded with spaces, which CA strips, and a
+    blank one, left for CA to read as it would without CUFLynx (#770)."""
+    calls = _fake_ca(monkeypatch)
+    absolute = str(tmp_path / "lib")
+    kept_libraries = ["~/lib", f" {absolute} ", ""]
+    libraries = named + kept_libraries if isinstance(named, list) else named
+    steps = [{**s, **{k: str(tmp_path / s[k]) for k in ("model", "obs_data", "params_for_id")
+                      if isinstance(s.get(k), str)}} for s in WORKFLOW["steps"]]
+    for s in steps:
+        for k in ("obs_data", "params_for_id"):
+            Path(s[k]).write_text("{}")
+    uploaded = {**WORKFLOW, "module_library_dirs": libraries, "steps": steps}
+    r = client.post("/api/workflow/upload",
+                    files={"file": ("calibration_workflow.json", json.dumps(uploaded),
+                                    "application/json")})
+    assert r.status_code == 200, r.text
+    kept = json.loads(Path(r.json()["path"]).read_text())
+    assert kept["module_library_dirs"] == (kept_libraries if isinstance(named, list) else [])
+    assert kept["steps"] == steps
+    assert calls[0] == ("load", r.json()["path"], [])
+    dropped = ", ".join(named) if isinstance(named, list) else named
+    assert r.json()["upload_hint"] == (
+        f"Its module library folders, named relative to its own folder, are not searched "
+        f"({dropped}): library modules come from the libraries set in Settings. Open it with "
+        "Browse (the folder icon next to Open), or upload an OMEX that packs its files.")
+    assert client.get("/api/workflow").json()["upload_hint"] == r.json()["upload_hint"]
+    r = client.post("/api/workflow/load", json={"path": r.json()["path"]})
+    assert "upload_hint" not in r.json()
+
+
 def test_a_file_given_for_a_step_naming_one_outside_the_upload_goes_beside_it(
         client, monkeypatch, tmp_path):
     """An uploaded workflow is a stored version: a step's "../" file is not overwritten
@@ -1019,6 +1055,150 @@ def test_the_runner_reports_ca_s_unset_parameters(monkeypatch, tmp_path, capsys)
     assert workflow_runner.unset_parameters(ValueError("x")) is None
 
 
+def _truncated_input(tmp_path):
+    """A workflow whose step "fit" names a truncated obs_data, a shared fit step "both" whose
+    part "b" names a truncated params_for_id, and CA's parse error for the first."""
+    folder = tmp_path / "wf"
+    (folder / "inputs").mkdir(parents=True)
+    (folder / "inputs" / "obs.json").write_text("{\n")
+    (folder / "inputs" / "params.json").write_text('\ufeff{"params": [', encoding="utf-8")
+    (folder / "inputs" / "good.json").write_text("{}")
+    path = folder / "calibration_workflow.json"
+    path.write_text(json.dumps({"steps": [
+        {"id": "first", "obs_data": "inputs/good.json"},
+        {"id": "fit", "obs_data": "inputs/obs.json"},
+        {"id": "both", "parts": [{"id": "b", "params_for_id": "inputs/params.json"}]}]}))
+    try:
+        json.loads("{\n")
+    except json.JSONDecodeError as exc:
+        return str(path), exc
+
+
+def test_a_json_error_names_the_step_input_it_is_in(tmp_path):
+    """CA reads a step's obs_data or params_for_id with a bare json.load: the error names the
+    file (as the workflow names it) and the step; any other error is passed on (#783)."""
+    import workflow_runner
+
+    path, exc = _truncated_input(tmp_path)
+    reason = workflow_runner.error_reason(exc, path)
+    assert reason == (f'step "fit": its obs_data inputs/obs.json is not valid JSON: {exc}')
+    try:
+        json.loads('{"params": [')
+    except json.JSONDecodeError as in_part:
+        assert workflow_runner.error_reason(in_part, path).startswith(
+            'step "both/b": its params_for_id inputs/params.json is not valid JSON: ')
+    try:
+        json.loads("[1,")
+    except json.JSONDecodeError as elsewhere:  # no step input has this text
+        assert workflow_runner.error_reason(elsewhere, path) == str(elsewhere)
+    assert workflow_runner.error_reason(exc, None) == str(exc)
+    assert workflow_runner.error_reason(ValueError("x"), path) == "x"
+
+
+def test_a_ca_call_and_a_run_name_the_step_input_that_is_not_json(
+        monkeypatch, tmp_path, capsys):
+    import workflow_manager
+    import workflow_runner
+
+    path, exc = _truncated_input(tmp_path)
+
+    def read(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(workflow_manager, "ca_workflow", lambda name: read)
+    with pytest.raises(workflow_manager.WorkflowError, match=r"its obs_data inputs/obs.json"):
+        workflow_manager._ca_call("workflow_model", path, "fit")
+    monkeypatch.setattr(workflow_runner, "run", read)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"workflow": path}))
+    assert workflow_runner.main(["runner", str(config)]) == 1
+    assert (f'{workflow_runner.FAIL_MARKER} step "fit": its obs_data inputs/obs.json is not '
+            f'valid JSON: {exc}') in capsys.readouterr().out.splitlines()
+
+
+def test_a_run_s_failed_step_names_the_step_input_that_is_not_json(
+        monkeypatch, tmp_path, capsys):
+    """CA's step_failed event, emitted while it handles the step's error, names the file too:
+    the run's error is taken from it."""
+    import workflow_runner
+
+    path, exc = _truncated_input(tmp_path)
+
+    def run_workflow(workflow, progress, **kwargs):
+        for error in (exc, ValueError("other")):
+            try:
+                raise error
+            except Exception as handled:
+                progress({"event": "step_failed", "step": "fit", "error": str(handled)})
+        progress({"event": "step_failed", "step": "fit", "error": "outside"})
+
+    monkeypatch.setattr(workflow_runner, "ensure_ca_path", lambda: None)
+    monkeypatch.setattr(workflow_runner, "ca_from", lambda *a: run_workflow)
+    workflow_runner.run({"workflow": path, "output_dir": str(tmp_path), "only": "fit"})
+    errors = [json.loads(ln[len(workflow_runner.EVENT_MARKER):])["error"]
+              for ln in capsys.readouterr().out.splitlines()]
+    assert errors == [f"its obs_data inputs/obs.json is not valid JSON: {exc}",
+                      "other", "outside"]
+
+
+def _two_steps(tmp_path, cal_1: str, cal_2: str, cal_1_text: str, cal_2_text: str) -> str:
+    """A workflow of steps cal-1 and cal-2 naming obs_data ``cal_1`` and ``cal_2``."""
+    folder = tmp_path / "two"
+    folder.mkdir()
+    for name, text in ((cal_1, cal_1_text), (cal_2, cal_2_text)):
+        (folder / name).write_text(text)
+    path = folder / "calibration_workflow.json"
+    path.write_text(json.dumps({"steps": [{"id": "cal-1", "obs_data": cal_1},
+                                          {"id": "cal-2", "obs_data": cal_2}]}))
+    return str(path)
+
+
+@pytest.mark.parametrize("files", [
+    ("obs.json", "obs.json", "{\n", "{\n"),  # one broken file both steps name
+    ("obs_a.json", "obs_b.json", "", ""),    # each step its own empty file
+], ids=["shared", "both-empty"])
+def test_opening_or_running_a_step_names_its_own_file_not_another_step_s(
+        monkeypatch, tmp_path, capsys, files):
+    """Two steps' broken files can have the same text: opening or running cal-2 names cal-2
+    and cal-2's file, never cal-1's."""
+    import workflow_manager
+    import workflow_runner
+
+    path = _two_steps(tmp_path, *files)
+    try:
+        json.loads(files[3])
+    except json.JSONDecodeError as exc:
+        broken = exc
+    named = f'its obs_data {files[1]} is not valid JSON: {broken}'
+
+    def read(*args, **kwargs):
+        raise broken
+
+    monkeypatch.setattr(workflow_manager, "ca_workflow", lambda name: read)
+    with pytest.raises(workflow_manager.WorkflowError) as opened:
+        workflow_manager._ca_call("workflow_model", path, "cal-2")
+    assert str(opened.value) == f'step "cal-2": {named}'
+
+    def run_workflow(workflow, progress, **kwargs):
+        try:
+            raise broken
+        except Exception as handled:
+            progress({"event": "step_failed", "step": "cal-2", "error": str(handled)})
+            raise
+
+    monkeypatch.setattr(workflow_runner, "ensure_ca_path", lambda: None)
+    monkeypatch.setattr(workflow_runner, "ca_from", lambda *a: run_workflow)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"workflow": path, "output_dir": str(tmp_path),
+                                  "only": "cal-2"}))
+    assert workflow_runner.main(["runner", str(config)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    event = next(json.loads(ln[len(workflow_runner.EVENT_MARKER):]) for ln in lines
+                 if ln.startswith(workflow_runner.EVENT_MARKER))
+    assert event["error"] == named
+    assert f'{workflow_runner.FAIL_MARKER} step "cal-2": {named}' in lines
+
+
 def test_a_one_core_run_never_starts_mpi(tmp_path, requires_ca):
     """Starting MPI can abort the process (a network card reporting speed 0), after the run
     has saved its results. The mpi4py here aborts on import, as that one does."""
@@ -1458,6 +1638,36 @@ def test_a_real_workflow_uploaded_away_from_its_files_names_them(
     assert named and all((source.parent / f).is_file() for f in named)
     raw = json.loads(source.read_text())
     assert {s["obs_data"] for s in raw["steps"] if "obs_data" in s} <= set(named)
+
+
+@pytest.mark.integration
+def test_a_real_uploaded_workflow_climbing_to_its_library_searches_nothing_above_it(
+        client, requires_simulation, tmp_path, monkeypatch):
+    """CA's chain_rest names its library "../../../../..": uploaded with no working dir,
+    that is the folder five levels above the uploads folder, which CA must not walk (#770)."""
+    try:
+        from ca_imports import ca_from
+
+        build = ca_from("external_testing.workflow_library", "build_workflow_library")
+    except ImportError:
+        pytest.skip("this circulatory_autogen has no calibration workflows (CA #541)")
+    paths = build(str(tmp_path / "library"))
+    assert client.post("/api/config", json={"module_library_dirs": [paths["modules"]]}
+                       ).status_code == 200
+    source = Path(paths["chain_rest"])
+    climb = json.loads(source.read_text())["module_library_dirs"]
+    assert any(".." in d for d in climb)
+    walked, walk = [], os.walk
+    monkeypatch.setattr(os, "walk", lambda top, *a, **k: walked.append(
+        os.path.abspath(top)) or walk(top, *a, **k))
+    r = client.post("/api/workflow/upload",
+                    files={"file": ("calibration_workflow.json", source.read_bytes(),
+                                    "application/json")})
+    assert r.status_code == 200, r.text
+    folder = Path(r.json()["path"]).parent
+    above = [w for w in walked if folder.is_relative_to(w)]
+    assert not above, above
+    assert all(d in r.json()["upload_hint"] for d in climb)
 
 
 @pytest.mark.integration

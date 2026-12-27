@@ -126,7 +126,7 @@ def _run(client, kind, payload) -> dict:
     r = client.post(f"/api/{kind}/run", json=payload)
     assert r.status_code == 200, r.text
     job_id = r.json()["job_id"]
-    deadline = time.time() + 30
+    deadline = time.time() + 180  # a first run compiles the model
     while time.time() < deadline:
         s = client.get(f"/api/{kind}/{job_id}/status").json()
         if s["state"] != "running":
@@ -1331,7 +1331,7 @@ def test_an_emulation_step_keeps_the_quality_the_user_accepts(
     r = client.post("/api/emulator/train", json={"model_id": model_id, "settings": {
         "working_dir": str(work), "num_train_samples": 16, "min_r2": 0.5}})
     assert r.status_code == 200, r.text
-    deadline = time.time() + 30
+    deadline = time.time() + 180  # a first run compiles the model
     while client.get(f"/api/emulator/{r.json()['job_id']}/status").json()["state"] == "running":
         assert time.time() < deadline, "emulator training did not finish"
         time.sleep(0.05)

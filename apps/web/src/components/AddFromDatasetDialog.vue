@@ -170,10 +170,22 @@ async function swapChannels(d) {
   await onScan()
 }
 
-/** "1, 5, 13" -> the recording's own sweeps; no numbers means the group's. */
-function setSweeps(d, text) {
-  const sweeps = (text.match(/\d+/g) ?? []).map(Number)
-  d.sweep_indices = sweeps.length ? sweeps : null
+const MAX_RANGE = 10000
+
+/** "1-3, 5" -> the recording's own sweeps, each once; no numbers means the group's. */
+function setSweeps(d, input) {
+  const sweeps = new Set()
+  for (const [, from, to] of input.value.matchAll(/(\d+)(?:\s*[-\u2013]\s*(\d+))?/g)) {
+    const [low, high] = [Number(from), Number(to ?? from)].sort((a, b) => a - b)
+    for (let i = low; i <= Math.min(high, low + MAX_RANGE); i++) sweeps.add(i)
+  }
+  d.sweep_indices = sweeps.size ? [...sweeps].sort((a, b) => a - b) : null
+  input.value = (d.sweep_indices ?? []).join(', ')
+}
+/** The chosen sweeps a recording does not have; none when its count is not known. */
+function missingSweeps(d) {
+  const count = scanRowFor(d.case_name)?.sweep_count
+  return count == null ? [] : (d.sweep_indices ?? []).filter((i) => i >= count)
 }
 
 const usedCount = computed(() => datasets.value.filter((d) => d.used).length)
@@ -200,7 +212,7 @@ const unconfirmedUnits = computed(() => {
 
 const canExtract = computed(
   () => usedCount.value > 0 && usedGroups.value > 0 && !unconfirmedUnits.value.length
-    && !extract.running.value,
+    && !extract.running.value && !extract.scanning.value,
 )
 
 /** Whether an operation is measured over a sub-range of the stimulus window.
@@ -243,14 +255,18 @@ watch(
   { immediate: true },
 )
 
-async function onScan() {
-  if (!root.value.trim()) return
-  localError.value = ''
-  const found = await extract.rescan({
+function scanFolder() {
+  return extract.rescan({
     root: root.value.trim(),
     model_id: props.modelId ?? '',
     reader_opts: readerOpts(),
   })
+}
+
+async function onScan() {
+  if (!root.value.trim()) return
+  localError.value = ''
+  const found = await scanFolder()
   if (!found) return
   config.value = mergeScan(config.value, found)
 }
@@ -383,6 +399,85 @@ function setCurrentScale(input) {
   config.value.model_binding.current_command_scale = Number(input.value)
 }
 
+// obs_extract's own defaults (config.py), shown rather than left blank: a
+// threshold above the smallest step drops that step from every recording.
+const DEFAULT_STIM_THRESHOLDS = { current_threshold: 10.0, voltage_threshold: 5.0 }
+
+function stimThreshold(kind) {
+  return config.value?.preprocess?.stim_detect?.[kind] ?? DEFAULT_STIM_THRESHOLDS[kind]
+}
+
+/** On leaving the field, as for the current scale; empty goes back to the default. */
+function setStimThreshold(kind, input) {
+  if (input.value === '') input.value = DEFAULT_STIM_THRESHOLDS[kind]
+  const preprocess = (config.value.preprocess ??= {})
+  const detect = (preprocess.stim_detect ??= { ...DEFAULT_STIM_THRESHOLDS })
+  detect[kind] = Number(input.value)
+}
+
+function setProvenance(field, value) {
+  config.value.provenance = { ...(config.value.provenance ?? {}), [field]: value }
+}
+
+/**
+ * Every extracted item's `data_reference` is built from the source text, so an
+ * empty one gives data whose origin nothing records. Said out loud, but not a
+ * bar to extracting: the recordings may be a user's own unpublished work.
+ */
+const provenanceMissing = computed(
+  () => !!config.value && !(config.value.provenance?.source_text ?? '').trim(),
+)
+
+/**
+ * A feature's standard deviation: `fraction` of the measured value, or
+ * `absolute` in the feature's own unit. A value belongs to its mode, so a
+ * change of mode starts from that mode's default. A config file can also give a
+ * bare number (absolute) or `sweep_spread`.
+ */
+const DEFAULT_STD = { fraction: 0.1, absolute: 1 }
+
+function stdOf(feature) {
+  const std = feature.std
+  if (typeof std === 'number') return { mode: 'absolute', value: std }
+  const mode = std?.mode ?? 'fraction'
+  return { mode, value: std?.value ?? DEFAULT_STD[mode] }
+}
+function setStdMode(feature, mode) {
+  feature.std = { mode, value: DEFAULT_STD[mode] }
+}
+function setStdValue(feature, input) {
+  const { mode } = stdOf(feature)
+  // The cost divides by it, so it has to be above zero.
+  if (!(Number(input.value) > 0)) input.value = DEFAULT_STD[mode]
+  feature.std = { mode, value: Number(input.value) }
+}
+function setWeight(feature, input) {
+  // A negative weight would reward a bad fit.
+  if (input.value === '' || Number(input.value) < 0) input.value = 1
+  feature.weight = Number(input.value)
+}
+
+/**
+ * The parameter a group's recordings were made with set to something other than
+ * the model's own value -- a drug, say, where every recording in the folder was
+ * made in it. Equal pre and stimulus values hold it there for the whole
+ * experiment, while the groups that leave it alone keep the model's value.
+ */
+function setModulatedParameter(group, value) {
+  if ((value || null) === group.modulated_parameter) return
+  // The values are the old parameter's, not this one's.
+  Object.assign(group, {
+    modulated_parameter: value || null, param_pre_value: 'auto', param_stim_value: 'auto',
+  })
+}
+/** A number, or empty for `auto`, the model's own value. */
+function setModulatedValue(group, field, input) {
+  group[field] = input.value === '' ? 'auto' : Number(input.value)
+}
+function modulatedValue(value) {
+  return value == null || value === 'auto' ? '' : value
+}
+
 function toggleGroup(key) {
   expanded.value[key] = !expanded.value[key]
 }
@@ -474,7 +569,12 @@ async function onLoadConfig(path) {
     root.value = loaded?.source?.root ?? ''
   } catch (e) {
     localError.value = e?.response?.data?.detail || String(e)
+    return
   }
+  // What the recordings hold (their sweeps, channels) is not in the config. The config
+  // stays as saved: only Scan adds recordings to it.
+  extract.scan.value = null
+  if (root.value.trim()) await scanFolder()
 }
 
 function onExtract() {
@@ -627,6 +727,62 @@ function onBrowsed(path) {
         <Button label="Add modifier" icon="pi pi-plus" size="small" text
                 data-testid="obsx-modifier-add" @click="addModifier" />
 
+        <!-- Where the recordings came from -->
+        <h3 class="obsx-section">Where the recordings came from</h3>
+        <p class="obsx-hint">
+          Written into every extracted item, so a calibration can say what each
+          number was measured from.
+        </p>
+        <Message v-if="provenanceMissing" severity="warn" :closable="false"
+                 data-testid="obsx-provenance-missing">
+          No source: the extracted items will have nothing recording where the data came from.
+        </Message>
+        <div class="obsx-binding">
+          <label title="Whose recordings these are: a paper, a dataset, or the experimenter">
+            <span>Source</span>
+            <input type="text" placeholder="Author (year), patch-clamp recordings"
+                   data-testid="obsx-provenance-source"
+                   :value="config.provenance?.source_text ?? ''"
+                   @input="setProvenance('source_text', $event.target.value)" />
+          </label>
+          <label>
+            <span>Species</span>
+            <input type="text" placeholder="rat (Wistar)"
+                   data-testid="obsx-provenance-species"
+                   :value="config.provenance?.species ?? ''"
+                   @input="setProvenance('species', $event.target.value)" />
+          </label>
+          <label title="Where in the body the recordings were made">
+            <span>Tissue or location</span>
+            <input type="text" placeholder="stellate ganglion"
+                   data-testid="obsx-provenance-location"
+                   :value="config.provenance?.location ?? ''"
+                   @input="setProvenance('location', $event.target.value)" />
+          </label>
+        </div>
+
+        <!-- Stimulus detection -->
+        <h3 class="obsx-section">Stimulus detection</h3>
+        <p class="obsx-hint">
+          How large a step counts as the stimulus. A threshold above the smallest
+          step leaves that step out of every recording, so it has to be below the
+          smallest one: 7 pA for steps that start at 10.
+        </p>
+        <div class="obsx-binding">
+          <label>
+            <span>Current threshold (pA)</span>
+            <input type="number" step="any" data-testid="obsx-stim-current"
+                   :value="stimThreshold('current_threshold')"
+                   @change="setStimThreshold('current_threshold', $event.target)" />
+          </label>
+          <label>
+            <span>Voltage threshold (mV)</span>
+            <input type="number" step="any" data-testid="obsx-stim-voltage"
+                   :value="stimThreshold('voltage_threshold')"
+                   @change="setStimThreshold('voltage_threshold', $event.target)" />
+          </label>
+        </div>
+
         <!-- Groups -->
         <h3 class="obsx-section">
           Recordings ({{ usedCount }} of {{ datasets.length }} selected)
@@ -702,6 +858,28 @@ function onBrowsed(path) {
                        @change="group.include_pre_stim_zerofrequency = $event.target.checked" />
                 include pre-stim zero frequency
               </label>
+              <label class="obsx-modulated"
+                     title="A parameter these recordings were made with away from the model's own value, such as a drug every recording in the folder was made in. Give the same value before and during the stimulus to hold it there throughout; empty is the model's own value.">
+                parameter set for these recordings
+                <SearchableSelect
+                  :model-value="group.modulated_parameter ?? ''"
+                  :options="paramNames"
+                  data-testid="obsx-group-modulated"
+                  @update:model-value="setModulatedParameter(group, $event)"
+                />
+                <template v-if="group.modulated_parameter">
+                  before
+                  <input type="number" step="any" class="obsx-range" placeholder="auto"
+                         data-testid="obsx-group-param-pre"
+                         :value="modulatedValue(group.param_pre_value)"
+                         @change="setModulatedValue(group, 'param_pre_value', $event.target)" />
+                  during
+                  <input type="number" step="any" class="obsx-range" placeholder="auto"
+                         data-testid="obsx-group-param-stim"
+                         :value="modulatedValue(group.param_stim_value)"
+                         @change="setModulatedValue(group, 'param_stim_value', $event.target)" />
+                </template>
+              </label>
             </div>
             <!-- Features -->
             <div v-for="(feature, i) in group.features" :key="i" class="obsx-feature"
@@ -750,6 +928,39 @@ function onBrowsed(path) {
                 :value="feature.unit"
                 @input="feature.unit = $event.target.value"
               />
+              <template v-if="feature.operation !== 'series'">
+                <label class="obsx-inline"
+                       title="The spread the cost measures this feature's error against: a fraction of the measured value, or an amount in the feature's own unit.">
+                  sd
+                  <select
+                    :value="stdOf(feature).mode"
+                    data-testid="obsx-feature-std-mode"
+                    @change="setStdMode(feature, $event.target.value)"
+                  >
+                    <option value="fraction">fraction</option>
+                    <option value="absolute">absolute</option>
+                    <option v-if="stdOf(feature).mode === 'sweep_spread'" value="sweep_spread">
+                      spread of sweeps
+                    </option>
+                  </select>
+                  <input
+                    v-if="stdOf(feature).mode !== 'sweep_spread'"
+                    type="number" step="any" min="0" class="obsx-range"
+                    data-testid="obsx-feature-std"
+                    :value="stdOf(feature).value"
+                    @change="setStdValue(feature, $event.target)"
+                  />
+                </label>
+                <label class="obsx-inline" title="How much this feature counts in the cost; 0 leaves it out of the fit">
+                  weight
+                  <input
+                    type="number" step="any" min="0" class="obsx-range"
+                    data-testid="obsx-feature-weight"
+                    :value="feature.weight ?? 1"
+                    @change="setWeight(feature, $event.target)"
+                  />
+                </label>
+              </template>
               <label class="obsx-confirm" title="The extraction will not run until every unit is confirmed">
                 <input
                   type="checkbox"
@@ -808,11 +1019,16 @@ function onBrowsed(path) {
               </select>
               <input
                 type="text" class="obsx-sweeps" placeholder="group's sweeps"
-                title="Sweeps to extract, counted from 0, e.g. 1, 5, 13"
+                title="Sweeps to extract, counted from 0, e.g. 1-3, 5, 13"
                 :value="(d.sweep_indices ?? []).join(', ')"
                 data-testid="obsx-dataset-sweeps"
-                @change="setSweeps(d, $event.target.value)"
+                @change="setSweeps(d, $event.target)"
               />
+              <span v-if="missingSweeps(d).length" class="obsx-warn"
+                    data-testid="obsx-dataset-sweeps-missing">
+                no sweep {{ missingSweeps(d).join(', ') }}: counted from 0, the last is
+                {{ scanRowFor(d.case_name).sweep_count - 1 }}
+              </span>
               <Button label="Preview" size="small" text data-testid="obsx-preview"
                       :disabled="!scanRowFor(d.case_name)?.readable"
                       @click="onPreview(d.case_name)" />
@@ -965,6 +1181,20 @@ function onBrowsed(path) {
   gap: 0.35rem;
   align-items: center;
   font-size: 0.85rem;
+}
+/* A feature now carries its spread and weight as well, which is more than one
+   line at a narrow width. */
+.obsx-feature {
+  flex-wrap: wrap;
+}
+.obsx-modulated {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.8rem;
+}
+.obsx-modulated select {
+  min-width: 10rem;
 }
 .obsx-group-settings {
   flex-wrap: wrap;

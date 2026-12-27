@@ -101,7 +101,7 @@ function groupTitle(s) {
       return ab[1] ? `${q} = θ × ${ab[0]} ${ab[1] < 0 ? '−' : '+'} ${Math.abs(ab[1])}` : `${q} = θ × ${ab[0]}`
     })
     return (s.operation ?? 'scale') === 'scale'
-      ? `θ multiplies each target's model default:\n${lines.join('\n')}`
+      ? `θ multiplies each target's baseline:\n${lines.join('\n')}`
       : `${s.operation} sets each target from θ:\n${lines.join('\n')}`
   }
   if (members.length === 1) return members[0]

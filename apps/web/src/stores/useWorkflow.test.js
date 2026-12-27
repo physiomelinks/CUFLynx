@@ -374,6 +374,17 @@ describe('useWorkflow', () => {
     expect(wf.error.value).toContain('not in the working dir')
   })
 
+  it('keeps what an archive\'s workflow says of its model while it is the open one', async () => {
+    const wf = useWorkflow()
+    wf.offered.value = { path: '/up/wf.json', model_differs: { file: 'm.cellml' } }
+    loadWorkflow.mockResolvedValueOnce({ ...DESCRIBED, path: '/up/wf.json' })
+    await wf.open({ path: '/up/wf.json' })
+    expect(wf.offered.value.model_differs.file).toBe('m.cellml')
+    loadWorkflow.mockResolvedValueOnce({ ...DESCRIBED, path: '/w/other.json' })
+    await wf.open({ path: '/w/other.json' })
+    expect(wf.offered.value).toBe(null)
+  })
+
   it('says which workflow is opening while it opens, and nothing once it has', async () => {
     let answer
     loadWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
@@ -472,6 +483,33 @@ describe('useWorkflow', () => {
     expect(result.model_id).toBe('m1')
     expect(wf.selected.value).toBe('rest')
     expect(wf.view.value.fixed[0].model_name).toBe('p_mod_A')
+  })
+
+  it('keeps a run\'s notices until the next run (T-2224)', async () => {
+    runWorkflow.mockResolvedValue({ job_id: 'j1' })
+    getWorkflowStatus.mockResolvedValue({ state: 'done', lines: [], next_offset: 0 })
+    getWorkflow.mockResolvedValue(DESCRIBED)
+    const wf = useWorkflow({ intervalMs: 10 })
+    await wf.run({ only: 'fit_a', notices: ['not written'] })
+    expect(wf.jobNotices.value).toEqual(['not written'])
+    expect(runWorkflow).toHaveBeenCalledWith(expect.not.objectContaining({ notices: expect.anything() }))
+    await wf.run({ only: 'fit_a' })
+    expect(wf.jobNotices.value).toEqual([])
+  })
+
+  it('drops a run\'s notices when another workflow is shown (#766)', async () => {
+    runWorkflow.mockResolvedValue({ job_id: 'j1' })
+    getWorkflowStatus.mockResolvedValue({ state: 'done', lines: [], next_offset: 0 })
+    getWorkflow.mockResolvedValue(DESCRIBED)
+    const wf = useWorkflow({ intervalMs: 10 })
+    await wf.refresh()
+    await wf.run({ only: 'fit_a', notices: ['not written'] })
+    await wf.refresh()
+    expect(wf.jobNotices.value).toEqual(['not written'])
+    // a Load of the working dir shows another workflow through refresh, not open
+    getWorkflow.mockResolvedValue({ ...DESCRIBED, path: '/w/copy_calibration_workflow.json' })
+    await wf.refresh()
+    expect(wf.jobNotices.value).toEqual([])
   })
 
   it('runs, follows each step, and re-reads CA\'s record when done', async () => {
