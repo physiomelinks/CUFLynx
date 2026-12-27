@@ -572,9 +572,12 @@ const numCores = ref(1)
 const coresBarInvalid = computed(() => (numCores.value || 1) > 1 && !mpiexecAvailable.value)
 
 // Where the "Edit" button sends a study (Settings popup, developer setting).
-// Blank = the production PhLynx that `lib/examples.js` names. Persisted
-// server-side via /api/config, so it survives a restart.
+// Blank = the server's default (phlynx.com in a released app, staging in a test or
+// dev build). Persisted server-side via /api/config, so it survives a restart.
 const phlynxUrl = ref('')
+const phlynxDefaultUrl = ref('')
+// Where Send to PhLynx and Open PhLynx go: the setting, else the server's default.
+const phlynxTarget = computed(() => phlynxUrl.value || phlynxDefaultUrl.value)
 
 // Module libraries a calibration workflow's library modules are found in (Settings).
 // Persisted server-side via /api/config.
@@ -619,6 +622,7 @@ function applyConfigPayload(c) {
   serverNumCores = numCores.value
   phlynxUrl.value = c.phlynx_url ?? ''
   serverPhlynxUrl = phlynxUrl.value
+  phlynxDefaultUrl.value = c.phlynx_default_url ?? ''
   moduleLibraryDirs.value = [...(c.module_library_dirs ?? [])]
   pinnedModuleLibrary.value = c.pinned_module_library ?? null
   packaged.value = c.packaged ?? false
@@ -5211,7 +5215,7 @@ watch(() => obs.obsData.value, scheduleRun)
           v-model:working-dir="workingDir"
           @load-working-dir="loadOutputsFromDirectory"
           :model-id="model.modelId.value"
-          :phlynx-url="phlynxUrl"
+          :phlynx-url="phlynxTarget"
           :current-params="loadedParamsRaw"
           :model-variables="model.variables.value"
           :model-name="model.name.value"
@@ -5602,27 +5606,30 @@ watch(() => obs.obsData.value, scheduleRun)
         <!--
           Developer setting. phlynx.com serves PhLynx's `main`, so the exchange
           cannot be checked against a PhLynx branch without pointing "Edit"
-          somewhere else. Blank is production, which is what every ordinary user
-          wants -- hence the hint rather than a prominent control.
+          somewhere else. Blank is the server's default: production in a released
+          app, which is what every ordinary user wants -- hence the hint rather than a
+          prominent control.
         -->
         <label class="settings-row">
           <span
             class="settings-label"
-            title="Where the Edit button sends a study. Leave blank for the production PhLynx at phlynx.com."
+            :title="`Where the Edit button sends a study. Leave blank for ${phlynxDefaultUrl || 'the default'}.`"
           >
             PhLynx URL (developer)
           </span>
           <InputText
             v-model="phlynxUrl"
             size="small"
-            placeholder="https://www.phlynx.com"
+            :placeholder="phlynxDefaultUrl"
             data-testid="phlynx-url-input"
           />
         </label>
         <p class="settings-hint">
-          Where <strong>Edit</strong> sends a study. Leave blank for the production
-          PhLynx. Set it to a dev server (e.g. <code>http://localhost:5174</code>) to
-          check the exchange against a PhLynx branch before it is merged.
+          Where <strong>Edit</strong> sends a study. Leave blank for
+          <code data-testid="phlynx-default-url">{{ phlynxDefaultUrl }}</code>: the public
+          PhLynx in a released app, staging in a test or dev build. Set it to a dev
+          server (e.g. <code>http://localhost:5174</code>) to check the exchange
+          against a PhLynx branch before it is merged.
         </p>
 
         <hr class="settings-sep" />
