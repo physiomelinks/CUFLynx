@@ -657,11 +657,11 @@ def reduction_options(options: dict, add_reduction) -> tuple[dict, list[str]]:
     return kwargs, left_out
 
 
-def next_id(builder, label: str, working_dir: str) -> str:
-    """``<label>-<n>``: one more than any step (or step directory) of that label."""
+def next_id(builder, label: str, runs: str) -> str:
+    """``<label>-<n>``: one more than any step of that label, or step directory in the
+    workflow's run directory ``runs``, so a new step never takes a deleted one's results."""
     pattern = re.compile(rf"{re.escape(label)}-(\d+)")
     taken = list(builder.steps)
-    runs = run_dir(None, builder.name, working_dir)
     if os.path.isdir(runs):
         taken += os.listdir(runs)
     numbers = [int(m.group(1)) for s in taken if (m := pattern.fullmatch(s))]
@@ -934,7 +934,7 @@ class Plan:
         return step_id
 
     def new_id(self, label: str) -> str:
-        return next_id(self.builder, label, self.working_dir)
+        return next_id(self.builder, label, self.run_dir)
 
     def add_set(self, kind: str, entries: list[dict]) -> str | None:
         """A set step of ``entries``, its id labelled by ``kind`` (:data:`LABELS`). It is only

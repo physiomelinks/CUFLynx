@@ -487,6 +487,29 @@ def test_an_outside_workflow_of_the_same_name_leaves_the_working_dirs_runs_alone
     assert own_file.read_bytes() == before[1]
 
 
+def test_a_new_step_of_an_outside_workflow_never_takes_a_deleted_steps_results(
+        client, fake_runs, tmp_path):
+    """A step of an outside workflow deleted after it ran leaves its folder in that
+    workflow's own run directory: the next new step is numbered past it (#812)."""
+    from main import workflow  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    ext = _external_copy(work)
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    (Path(workflow.output_dir) / "calibration-2").mkdir(parents=True)
+    model = json.loads(ext.read_text())["steps"][-1]["model"]
+    draft = client.post("/api/workflow/draft", json={"col": 1, "row": 0, "model": model})
+    status = _calibrate(client, model_id, work, workflow_target={
+        "mode": "new_step", "draft": draft.json()["draft"], "workflow": str(ext)})
+    assert status["state"] == "done", status["lines"]
+    assert [s["id"] for s in json.loads(ext.read_text())["steps"]] == [
+        "calibration-1", "calibration-3"]
+
+
 def test_an_action_box_sets_values_by_hand(client, fake_runs, tmp_path):
     work = tmp_path / "w"
     model_id = _setup(client)
