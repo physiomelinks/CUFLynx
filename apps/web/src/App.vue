@@ -1128,6 +1128,13 @@ async function writeStepSettings(form, settings, where) {
 
 /** What the last writeStepSettings left out of the step, for the user (`notices`). */
 let stepNotices = []
+// The step whose run gave the Workflow store's jobNotices: its own tab shows them too (#766).
+const noticesStep = ref(null)
+const stepJobNotices = computed(() => {
+  const step = editingStep.value
+  return step && step.id === noticesStep.value && stepPanel(step.kind) === leftTab.value
+    ? wf.jobNotices.value : []
+})
 
 /**
  * Run `save` with the study's params_for_id cut to the entries `keep` names (a new stored
@@ -1517,6 +1524,7 @@ async function onRunWorkflow(which, settings = null) {
     // a run that also made the calibration it starts from wrote two steps: run both
     if (run.only && steps.length > 1) run = { ...run, only: '', toStep: steps.at(-1) }
     run = { ...run, notices: stepNotices }
+    noticesStep.value = step.id
   }
   wf.run(run)
 }
@@ -4489,6 +4497,18 @@ watch(() => obs.obsData.value, scheduleRun)
           </div>
         </div>
 
+        <!-- capped and scrolling on its own, so the settings below always keep room -->
+        <div v-if="stepJobNotices.length" class="step-job-notices" data-testid="step-job-notices">
+          <Message
+            v-for="(notice, i) in stepJobNotices"
+            :key="i"
+            severity="warn"
+            :closable="false"
+            data-testid="step-job-notice"
+          >
+            {{ notice }}
+          </Message>
+        </div>
         <div
           v-if="leftTab !== 'params' && analysisEmpty"
           class="left-pane left-pane-empty"
@@ -6132,6 +6152,15 @@ watch(() => obs.obsData.value, scheduleRun)
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+.step-job-notices {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 7.5rem;
+  overflow-y: auto;
+  margin: 0.5rem 0.75rem 0;
 }
 .left-pane-empty {
   padding: 1rem;

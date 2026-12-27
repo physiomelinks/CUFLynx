@@ -5318,6 +5318,17 @@ describe('App.vue runs of the step open for editing', () => {
     await flushPromises()
     expect(api.runWorkflow).toHaveBeenCalled()
     expect(wrapper.vm.wf.jobNotices.value).toEqual([notice])
+    // shown in the step's own tab too, not only in the Workflow view (#766)
+    await wrapper.vm.$nextTick()
+    // (shallowMount stubs the Message, so its text is read from the state it shows)
+    // in one capped wrapper, so several notices never take the settings' room (#766)
+    expect(wrapper.findAll('[data-testid="step-job-notices"] [data-testid="step-job-notice"]'))
+      .toHaveLength(1)
+    expect(wrapper.find('[data-testid="step-job-notices"]').classes()).toContain('step-job-notices')
+    expect(wrapper.vm.stepJobNotices).toEqual([notice])
+    wrapper.vm.leftTab = 'uq'
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="step-job-notice"]').exists()).toBe(false)
   })
 
   it("the panel's split Run with its Cores cleared names no cores", async () => {
