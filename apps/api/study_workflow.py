@@ -949,12 +949,18 @@ class Plan:
         beside it instead (so its relative paths resolve the same), which is compared with it
         and removed. A run that leaves it as it was goes on with it untouched; one that would
         change it is refused (StudyWorkflowError), with the builder's data and functions files
-        and its record of them put back as they were."""
+        and its record of them put back as they were. In a read-only folder, where no
+        temporary file can be made, every run is refused."""
         if _locked_mode(self.path) is None:
             return self._write(self.path)
         real, directory = self.path, os.fspath(self.builder.directory)
         files = _builder_files(directory)
-        handle, temp = tempfile.mkstemp(prefix=".", suffix=".json", dir=directory)
+        try:
+            handle, temp = tempfile.mkstemp(prefix=".", suffix=".json", dir=directory)
+        except OSError as exc:
+            raise StudyWorkflowError(
+                f"{real} and its folder {directory} are read-only, so the changes were not "
+                f"saved: make the folder and the file writable and save again") from exc
         os.close(handle)
         own = self.builder._path
         kept = False

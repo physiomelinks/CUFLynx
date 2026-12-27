@@ -752,3 +752,26 @@ def test_run_only_on_a_read_only_workflow_runs_only_when_it_leaves_the_file_as_i
         assert untouched()
     finally:
         real.chmod(0o644)
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+@pytest.mark.parametrize("edited", [["num_calls_to_function"], []])
+def test_run_only_on_a_read_only_workflow_in_a_read_only_folder_is_refused(
+        client, fake_runs, tmp_path, edited):
+    """A read-only workflow file in a read-only folder, where nothing can be written beside
+    it, refuses a run with a message naming the folder, changed or not (#813)."""
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    before, files = path.read_bytes(), sorted(p.name for p in path.parent.rglob("*"))
+    path.chmod(0o444)
+    path.parent.chmod(0o555)
+    try:
+        r = _run_only(client, model_id, work, path, edited, num_calls_to_function=90)
+        assert r.status_code == 422, r.text
+        detail = r.json()["detail"]
+        assert "read-only" in detail and f"folder {path.parent}" in detail
+        assert path.read_bytes() == before and path.stat().st_mode & 0o777 == 0o444
+        assert sorted(p.name for p in path.parent.rglob("*")) == files
+    finally:
+        path.parent.chmod(0o755)
+        path.chmod(0o644)
