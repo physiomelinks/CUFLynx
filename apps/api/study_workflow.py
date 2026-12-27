@@ -695,8 +695,8 @@ def kept_solve(old: dict, new: dict, inherited: dict, solvers_by_type=None) -> t
     writes (:data:`SOLVE_SETTINGS`). When the run changes the step's model_type (its own over
     the workflow's, ``inherited``), its solver and solver_info stay only if its own solver is
     one of ``solvers_by_type`` for the new type; else they are dropped, as they belong to the
-    old backend, and the step runs with its workflow's solver or libcuflynx's default for the
-    new type. The second item says what was dropped ("" when nothing was), for a notice."""
+    old backend (:func:`suited_solver` then says which solver the step runs with). The second
+    item says what was dropped ("" when nothing was), for a notice."""
     out = dict(new)
     for key in SOLVE_SETTINGS:
         if key in old:
@@ -712,7 +712,30 @@ def kept_solve(old: dict, new: dict, inherited: dict, solvers_by_type=None) -> t
     what = (f"its own solver {solver}" + (" and solver options" if "solver_info" in old else "")
             if solver else "its own solver options")
     return out, (f"runs as {now} now (it ran as {was}), so {what} were dropped: they belong to "
-                 f"{was}. It runs with its workflow's solver, or the default for {now}.")
+                 f"{was}.")
+
+
+def suited_solver(settings: dict, inherited: dict, solvers_by_type=None,
+                  default_by_type=None) -> tuple[dict, str]:
+    """A step's own ``settings`` with a solver its model_type can run. A step with no solver of
+    its own runs with its workflow's (``inherited``); when that one is not in
+    ``solvers_by_type`` for the step's model_type, the step is given libcuflynx's default
+    solver for that type (``default_by_type``), and nothing else: the only solver a run ever
+    writes into a step (Q-0777). The second item says which solver the step runs with: why
+    one was written, else (for a step whose own solver was dropped) the workflow's or the
+    default."""
+    now = merged_settings(inherited, settings).get("model_type") or "cellml"
+    if "solver" in settings:
+        return settings, ""
+    solver = (inherited or {}).get("solver")
+    suited = (solvers_by_type or {}).get(now)
+    default = (default_by_type or {}).get(now)
+    if solver and suited is not None and solver not in suited and default:
+        return {**settings, "solver": default}, (
+            f"runs as {now}, which its workflow's solver {solver} cannot run, so the step was "
+            f"given {default}, the default for {now}.")
+    return settings, (f"It runs with its workflow's solver {solver}." if solver
+                      else f"It runs with libcuflynx's default solver for {now}.")
 
 
 def merged_settings(base: dict | None, over: dict | None) -> dict:
@@ -877,8 +900,11 @@ class Plan:
             self.bytes_before = b""
         #: Every step the run runs, in CA's order (set by :meth:`write` when changing a step).
         self.run_steps: list[str] | None = None
-        #: What writing the changed step left out, for the user (:func:`kept_solve`).
+        #: What writing the steps left out or added, for the user (:func:`kept_solve`,
+        #: :func:`suited_solver`).
         self.notices: list[str] = []
+        #: What :func:`kept_solve` dropped from the changed step, by step id.
+        self._dropped: dict[str, str] = {}
 
     def main_id(self, label: str) -> str:
         """The id of the run's own step: the step it changes, else a new ``<label>-<n>``."""
@@ -972,6 +998,8 @@ class Plan:
                 move_before(path, new, self.edit)
             self._keep_drawn(path)
             self._keep_untouched(path)
+        self._suit_solvers(path)
+        if self.edit:
             raw = read_raw(path)
             wanted = set(self.added) | {self.edit} | descendants(raw, self.edit)
             order = [s.id for s in _checked(raw, path).topological_order()]
@@ -998,6 +1026,10 @@ class Plan:
     #: The solvers each model_type can run (``solver_options``' ``solvers_by_format``): a
     #: changed step whose model_type the run changes keeps its own solver only if it is one.
     solvers_by_type: dict | None = None
+    #: libcuflynx's default solver for each model_type (``solver_options``'
+    #: ``default_solver_by_format``): what a step gets when its workflow's solver does not suit
+    #: its model_type (:func:`suited_solver`).
+    default_solver_by_type: dict | None = None
 
     def _keep_untouched(self, path: str) -> None:
         """With :attr:`edited` set, the steps this run neither adds nor changes stay as the
@@ -1085,7 +1117,7 @@ class Plan:
         settings, dropped = kept_solve(old.get("settings") or {}, step.get("settings") or {},
                                        raw.get("settings") or {}, self.solvers_by_type)
         if dropped:
-            self.notices.append(f"Step {self.edit} {dropped}")
+            self._dropped[self.edit] = dropped
         if settings != (step.get("settings") or {}):
             step["settings"] = settings
             changed = True
@@ -1100,6 +1132,32 @@ class Plan:
             # keeps: CA takes one or the other
             step.pop("params_for_id")
             changed = True
+        if changed:
+            _checked(raw, path)
+            _write_raw(path, raw)
+
+    def _suit_solvers(self, path: str) -> None:
+        """Every step this run adds or changes runs with a solver its model_type can run
+        (:func:`suited_solver`), and the notices say which."""
+        if not (self.solvers_by_type and self.default_solver_by_type) and not self._dropped:
+            return  # no solver to check against, and nothing dropped to say
+        raw = read_raw(path)
+        mine = set(self.added) | ({self.edit} if self.edit else set())
+        changed = False
+        for step in raw.get("steps") or []:
+            if step["id"] not in mine:
+                continue
+            settings, said = suited_solver(step.get("settings") or {}, raw.get("settings") or {},
+                                           self.solvers_by_type, self.default_solver_by_type)
+            dropped = self._dropped.get(step["id"])
+            if settings != (step.get("settings") or {}):
+                step["settings"] = settings
+                changed = True
+                if dropped:
+                    self.notices.append(f"Step {step['id']} {dropped}")
+                self.notices.append(f"Step {step['id']} {said}")
+            elif dropped:
+                self.notices.append(f"Step {step['id']} {dropped} {said}")
         if changed:
             _checked(raw, path)
             _write_raw(path, raw)

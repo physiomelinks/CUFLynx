@@ -5126,7 +5126,9 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
             f"instead)."))
     plan = study_workflow.Plan(builder, configured, edit=edit)
     plan.configure_only = _configuring(config)
-    plan.solvers_by_type = get_solver_options()["solvers_by_format"]
+    solvers = get_solver_options()
+    plan.solvers_by_type = solvers["solvers_by_format"]
+    plan.default_solver_by_type = solvers.get("default_solver_by_format")
     if edit and wanted.get("mode") == "edit":
         plan.keep_settings = True
         plan.sent = set(config.get("settings") or {})
