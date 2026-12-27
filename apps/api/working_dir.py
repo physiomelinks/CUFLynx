@@ -157,22 +157,26 @@ def store(working_dir: str | os.PathLike, kind: str, source: str | os.PathLike |
 
 def _held(working_dir: str | os.PathLike, kind: str, source: str | bytes,
           name: str | None) -> Path | None:
-    """The stored file of ``kind`` holding ``source`` (a file or bytes), or None: ``source``
-    itself when it is in a listed version, else the file of that name and content
-    (``inputs/index.json``'s sha256) of a listed version that still exists. None for a
-    folder and when the configured CA predates working dirs."""
+    """The stored file of ``kind`` holding ``source`` (a file or bytes) in this working dir, or
+    None: ``source`` itself when it is in a listed version of ``kind`` of this working dir (or
+    the one-copy working dir it is in), else the file of that name and content
+    (``inputs/index.json``'s sha256) of such a version that still exists. A file stored in
+    another working dir is not held here. None for a folder and when the configured CA
+    predates working dirs."""
     if not isinstance(source, (bytes, bytearray)) and not os.path.isfile(source):
         return None
     try:
         read_index = _ca("read_index")
     except WorkingDirUnavailable:
         return None
-    if not isinstance(source, (bytes, bytearray)) and stored_version(source) is not None:
-        return Path(source)
+    root = Path(one_copy(working_dir) or working_dir)
+    if not isinstance(source, (bytes, bytearray)):
+        found = stored_version(source)
+        if found and found[0].resolve() == root.resolve() and found[1] == _kind(kind):
+            return Path(source)
     data = source if isinstance(source, (bytes, bytearray)) else Path(source).read_bytes()
     file = os.path.basename(name or str(source))
     digest = hashlib.sha256(data).hexdigest()
-    root = Path(one_copy(working_dir) or working_dir)
     for version in read_index(str(root)):
         held = root / str(version.get("folder") or "") / file
         if (version.get("kind") == _kind(kind) and version.get("folder")

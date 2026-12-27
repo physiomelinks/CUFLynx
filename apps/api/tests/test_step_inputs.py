@@ -478,6 +478,24 @@ def test_the_study_copy_kept_again_after_a_tab_save_does_not_hide_it(tab):
     assert _reopen(tab) == (*STEP, [])
 
 
+@pytest.mark.parametrize("runs", [True, False], ids=["window 1 runs", "no run"])
+def test_a_run_from_a_window_holding_an_older_input_opens_that_input(tab, runs):
+    """Window 1 holds V1, window 2 saves V2, then window 1 runs on V1 from the Calibration tab:
+    V1 opens, as the input run last, though its stored copy was not stamped again. With no
+    run, V2 opens, the input saved last."""
+    _ran(tab)
+    v1 = _start(tab)
+    _reopen(tab)
+    window1 = tab.id
+    _reopen(tab)
+    time.sleep(0.01)
+    _study(tab)()
+    tab.id = window1
+    if runs:
+        _ran(tab, from_tab=True)
+    assert v1 != STUDY and _reopen(tab) == (*(v1 if runs else STUDY), [])
+
+
 def test_a_stored_copy_holding_the_steps_bytes_opens_the_steps_file_with_no_note(
         tmp_path, monkeypatch):
     """Even stored after the step's file was saved (a reopen storing the step's content)."""

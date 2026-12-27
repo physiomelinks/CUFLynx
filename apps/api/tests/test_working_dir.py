@@ -271,6 +271,24 @@ def test_keeping_a_content_already_stored_is_no_save(tmp_path):
     assert working_dir.latest(tmp_path, "obs_data", "o.json") == first
 
 
+def test_a_content_stored_in_another_working_dir_is_kept_here_too(tmp_path):
+    """``saved=False`` hands back only what this working dir holds: a file stored in another
+    is copied in."""
+    a, b = tmp_path / "A", tmp_path / "B"
+    first = working_dir.store(a, "obs_data", b'{"a": 1}', "o.json")
+    kept = working_dir.store(b, "obs_data", first, saved=False)
+    assert b in kept.parents and kept.read_bytes() == first.read_bytes()
+    assert working_dir.latest(b, "obs_data", "o.json") == kept
+
+
+def test_a_study_bound_to_another_working_dir_keeps_its_inputs_there(client, tmp_path):
+    a, b = tmp_path / "A", tmp_path / "B"
+    record = main._models[_study(client, a)]
+    assert a in record.obs_path.parents and a in record.params_path.parents
+    main._bind_working_dir(record, str(b))
+    assert b in Path(record.obs_path).parents and b in Path(record.params_path).parents
+
+
 def test_saved_parameter_sets_go_to_saved_params(client, tmp_path):
     work = tmp_path / "W"
     resp = client.post("/api/params/save", json={
