@@ -582,7 +582,10 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
         if saved:
             record.saved_inputs[kind].add(_store_root(record.working_dir))
             _note_drop(record, kind, stored)
-        elif on_tab or tab_drops.holds(record.working_dir, data):
+            if not on_tab:
+                # the study's own file: a reopen's copy of a drop it replaces is the study's again
+                tab_drops.uncopied(record.working_dir, stored)
+        elif on_tab:
             tab_drops.copied(record.working_dir, stored)
         return stored
     return path
@@ -4983,8 +4986,13 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
                                saved=False)
     # which of a step's files and newer stored inputs opened, when only file times told
     result["warnings"] = list(result.get("warnings") or []) + list(study.get("input_notes") or [])
-    # The model is already in the working dir: run it from there rather than from a copy.
+    # A study that opened a file dropped on a step's tab keeps a copy under the study's name:
+    # a drop's too, so reopening the working dir after the drop is undone does not open it.
     record = _models[result["model_id"]]
+    for key, stored in (("obs_data", record.obs_path), ("params_for_id", record.params_path)):
+        if stored and study.get(key) and tab_drops.is_drop(req.dir, study[key]):
+            tab_drops.copied(req.dir, stored)
+    # The model is already in the working dir: run it from there rather than from a copy.
     if model_path and working_dir.is_inside(req.dir, model_path):
         record.working_dir = req.dir
         record.working_model = Path(model_path)

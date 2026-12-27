@@ -705,6 +705,41 @@ def test_dropping_back_after_a_reopen_undoes_a_drop(tab, role):
     assert _reopen(tab)[opened] == own
 
 
+
+def _add_step(tab, step):
+    raw = json.loads(tab.file.read_text())
+    raw["steps"].append({**raw["steps"][0], "id": step})
+    tab.file.write_text(json.dumps(raw))
+
+
+@pytest.mark.parametrize("one_copy", [False, True])
+def test_the_studys_own_file_equal_to_a_drop_opens_on_every_reopen(tab, one_copy):
+    """#800: a file loaded as the study's own with the content of another step's drop is the
+    study's on each reopen, not a drop's from the second on."""
+    _add_step(tab, "kir")
+    _ran(tab)
+    if one_copy:                                # one file per name there
+        working_dir.set_one_copy(tab.work, True)
+    tab.open("kir")
+    _drop_params(tab, 5.0)
+    _reopen(tab)
+    _drop_params(tab, 5.0)                      # on the reopened study: the study's own
+    assert [_reopen(tab)[0] for _ in range(3)] == [5.0, 5.0, 5.0]
+
+
+@pytest.mark.parametrize("one_copy", [False, True])
+def test_a_new_own_file_after_a_reopen_on_a_drop_is_the_studys(tab, one_copy):
+    """#800: the study reopened on the shown step's drop keeps a copy of it under the study's
+    name; a file loaded as the study's own after that opens on the next reopens."""
+    _ran(tab)
+    if one_copy:                                # the copy and the study's own share a name
+        working_dir.set_one_copy(tab.work, True)
+    tab.open()
+    _drop_params(tab, 5.0)
+    assert _reopen(tab)[0] == 5.0
+    _drop_params(tab, 22.0)
+    assert [_reopen(tab)[0] for _ in range(2)] == [22.0, 22.0]
+
 def _other_workflow(tab, max_):
     """A second workflow in the same working dir, with a step of the same id whose own
     params_for_id has ``max_``."""

@@ -73,7 +73,7 @@ def record(working_dir: str | os.PathLike, workflow: str, tab: str, role: str,
 
 def copied(working_dir: str | os.PathLike, stored: str | os.PathLike) -> None:
     """Note that ``stored`` is a copy of a drop a tab stored when it opened it (under the
-    tab's name, which a rename changes), or a reopened study's copy of one (:func:`holds`):
+    tab's name, which a rename changes), or a reopened study's copy of one:
     not the study's either."""
     with _lock:
         found = _read(working_dir)
@@ -81,16 +81,15 @@ def copied(working_dir: str | os.PathLike, stored: str | os.PathLike) -> None:
             _write(working_dir, found)
 
 
-def holds(working_dir: str | os.PathLike, data: bytes) -> bool:
-    """Whether ``data`` is the content of a file dropped on a tab: a reopened study that
-    opened a tab's drop keeps a copy of it under the study's name, which is a drop's too."""
-    for name in _read(working_dir)["files"]:
-        try:
-            if (Path(working_dir) / name).read_bytes() == data:
-                return True
-        except OSError:
-            pass
-    return False
+def uncopied(working_dir: str | os.PathLike, stored: str | os.PathLike) -> None:
+    """Note that ``stored`` is the study's own file again (saved there as the study's): a
+    reopen opens it."""
+    with _lock:
+        found = _read(working_dir)
+        name = _relative(working_dir, stored)
+        if name in found["files"]:
+            found["files"].remove(name)
+            _write(working_dir, found)
 
 
 def _add_file(found: dict, name: str) -> bool:
