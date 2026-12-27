@@ -49,6 +49,7 @@ import os
 import re
 import shutil
 import threading
+from pathlib import Path, PurePath
 
 import ca_run_history
 import settings_store
@@ -246,9 +247,15 @@ def _inside(path: str, folder: str) -> bool:
     """Whether ``path`` is in ``folder``, by the paths as given or by their real paths: a
     folder of the working dir linked in from another place is still inside it, and so is a
     file named through a link to the working dir."""
-    return any(os.path.commonpath([p, f]) == f for p, f in (
+    return any(_within(Path(p), Path(f)) for p, f in (
         (os.path.abspath(path), os.path.abspath(folder)),
         (os.path.realpath(path), os.path.realpath(folder))))
+
+
+def _within(path: PurePath, folder: PurePath) -> bool:
+    """Whether ``path`` is ``folder`` or in it, by their parts (case ignored on Windows); a
+    path on another drive is not in it."""
+    return path == folder or folder in path.parents
 
 
 def _runs_of(folder: str, path: str) -> bool:

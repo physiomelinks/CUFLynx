@@ -1346,6 +1346,23 @@ def test_a_study_folder_linked_in_from_another_place_is_the_working_dirs_own(tmp
     assert study_workflow.list_workflows(str(work)) != []
 
 
+def test_a_workflow_on_another_drive_is_outside_the_working_dir(tmp_path, monkeypatch):
+    """Paths on two Windows drives have no common path (commonpath raises ValueError): a
+    workflow on D: with the working dir on C: is outside it, and its run folder is found."""
+    from pathlib import PureWindowsPath as W
+    assert not study_workflow._within(W("D:/lib/kir_workflow.json"), W("C:/w"))
+    assert study_workflow._within(W("c:/W/workflow/study/calibration_workflow.json"), W("C:/w"))
+    assert not study_workflow._within(W("C:/w2/x.json"), W("C:/w"))
+
+    def other_drive(paths):
+        raise ValueError("Paths don't have the same drive")
+    monkeypatch.setattr(os.path, "commonpath", other_drive)
+    work = tmp_path / "w"
+    outside = _workflow_at(tmp_path / "lib" / "kir_workflow.json", "kir")
+    run = Path(study_workflow.run_dir(outside, "kir", str(work)))
+    assert run.parent.parent == work / "workflow" and run.parent.name.startswith("kir-")
+
+
 def test_an_outside_workflow_never_runs_into_the_working_dirs_workflow_of_its_name(tmp_path):
     """The working dir's workflow "study" keeps <W>/workflow/study/output to itself, also
     when an earlier run of the outside workflow left its results there (#812)."""
