@@ -9,8 +9,8 @@ A file dropped on a step's tab is stored in the working dir's ``inputs/`` like a
 * ``"files"``: every stored file ever dropped on a tab. None of them is the study's own, so
   reopening the working dir never opens one as the study's (``load_outputs._study_input``).
 
-Stored files are named relative to the working dir; in a working dir keeping one copy per input
-a drop's name carries its content's hash (``main._drop_name``), as there one name is one file. A rename or deletion of a step carries to
+Stored files are named relative to the working dir; a drop's name carries its content's hash
+(``main._drop_name``), so it never shares a name with the study's own file. A rename or deletion of a step carries to
 its tabs (:func:`rename`, :func:`delete`). A file that is gone (pruned) opens nothing.
 """
 
@@ -78,17 +78,6 @@ def copied(working_dir: str | os.PathLike, stored: str | os.PathLike) -> None:
     with _lock:
         found = _read(working_dir)
         if _add_file(found, _relative(working_dir, stored)):
-            _write(working_dir, found)
-
-
-def uncopied(working_dir: str | os.PathLike, stored: str | os.PathLike) -> None:
-    """Note that ``stored`` is the study's own file again (saved there as the study's): a
-    reopen opens it."""
-    with _lock:
-        found = _read(working_dir)
-        name = _relative(working_dir, stored)
-        if name in found["files"]:
-            found["files"].remove(name)
             _write(working_dir, found)
 
 

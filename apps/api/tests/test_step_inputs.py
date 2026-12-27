@@ -355,9 +355,11 @@ def _edit(tab, max_, value, **where):
     tab.save_params(params, **{"for_step": True, **where})
 
 
-def _reopen(tab):
-    """The folder opened again as the study: ``(max, value, warnings)``."""
-    r = tab.client.post("/api/working-dir/study", json={"dir": str(tab.work)})
+def _reopen(tab, file_prefix=None):
+    """The folder opened again as the study: ``(max, value, warnings)``. ``file_prefix``: the
+    name of the model open when the page asks (a step's tab gives the step's)."""
+    r = tab.client.post("/api/working-dir/study",
+                        json={"dir": str(tab.work), "file_prefix": file_prefix})
     assert r.status_code == 200, r.text
     tab.id = r.json()["model_id"]
     return r.json()["params_for_id"]["params"][0]["max"], tab.obs()["data_items"][0]["value"], \
@@ -589,7 +591,7 @@ def test_a_drop_on_the_tab_is_stored_and_the_reply_says_where(tab):
     own = tab.own("params_for_id")
     reply = _drop_params(tab, 5.0)
     stored = tab.work / "inputs" / "params_for_id"
-    [kept] = [p for p in stored.rglob("calibration-1_params_for_id.json")]
+    [kept] = [p for p in stored.rglob("calibration-1_params_for_id_*.json")]
     assert json.loads(kept.read_text())["params"][0]["max"] == 5.0
     assert reply["dropped"] == str(kept)
     assert reply["step_file"] == str(tab.file.parent / "mine_params_for_id.json")
@@ -638,9 +640,8 @@ def test_a_drop_on_another_steps_tab_is_not_the_reopened_studys(tmp_path):
     part = store("kir__p_params_for_id.json", '{"a": 2}')
     tab_drops.record(work, str(wf), "kir/p", "params_for_id", part)
     for other in (kir, part):
-        assert load_outputs._study_input(other, "params_for_id", str(wf), "fit", "m", str(work)) == study
-    assert load_outputs._study_input(kir, "params_for_id", str(wf), "kir", "m", str(work)) == kir
-    assert load_outputs._study_input(kir, "params_for_id", str(wf), "fit", None, str(work)) is None
+        assert load_outputs._study_input(other, "params_for_id", str(wf), "fit", str(work)) == study
+    assert load_outputs._study_input(kir, "params_for_id", str(wf), "kir", str(work)) == kir
 
 
 def test_save_to_step_after_a_drop_writes_the_steps_file_and_it_opens(tab):
@@ -739,6 +740,149 @@ def test_a_new_own_file_after_a_reopen_on_a_drop_is_the_studys(tab, one_copy):
     assert _reopen(tab)[0] == 5.0
     _drop_params(tab, 22.0)
     assert [_reopen(tab)[0] for _ in range(2)] == [22.0, 22.0]
+
+
+#: The study's name (its model's), which a step may also have.
+STUDY_NAME = "Lotka_Volterra_forced"
+#: Which input Reopen (``/api/working-dir/study``) opens, after ``actions`` in the working dir
+#: of a study whose shown step is S = calibration-1, with a second step kir (the PR's table,
+#: #800). An action: ``("own", n)`` a file loaded as the reopened study's own; ``("drop", step,
+#: n)`` one dropped on ``step``'s tab; ``("back", step)`` the step's own file dropped back on it;
+#: ``("open", step)`` its tab opened; ``("reopen",)``; ``("delete", step)``; ``("ran",)`` S run;
+#: ``("forget",)`` the drops' record removed, as in a folder from before drops were recorded.
+#: None: S's own file in the workflow.
+REOPEN_RULE = [
+    ([], None),
+    ([("own", 22.0)], 22.0),
+    ([("drop", "calibration-1", 5.0)], 5.0),
+    ([("drop", "calibration-1", 5.0), ("back", "calibration-1")], None),
+    ([("own", 22.0), ("drop", "calibration-1", 5.0), ("reopen",), ("back", "calibration-1")],
+     22.0),
+    ([("drop", "kir", 5.0)], None),
+    ([("own", 22.0), ("drop", "kir", 5.0)], 22.0),
+    ([("own", 22.0), ("drop", "kir", 5.0), ("reopen",), ("delete", "kir")], 22.0),
+    ([("own", 5.0), ("drop", "kir", 5.0)], 5.0),
+    ([("drop", "calibration-1", 5.0), ("own", 22.0)], 22.0),
+    ([("drop", "calibration-1", 5.0), ("own", 22.0), ("drop", "calibration-1", 5.0)], 5.0),
+    ([("drop", "calibration-1", 5.0), ("ran",)], None),
+    ([("own", 22.0), ("ran",)], None),
+    ([("own", 5.0), ("drop", STUDY_NAME, 5.0), ("drop", STUDY_NAME, 9.0), ("open", STUDY_NAME)], 5.0),
+    ([("drop", "kir", 5.0), ("forget",)], 5.0),   # as main: an unrecorded drop is the newest
+]
+#: The same for the workflow's Target tab, which opens the inputs of S, the step on it, as S's
+#: tab does: the study's own file is not the step's.
+TARGET_RULE = [
+    ([], None),
+    ([("own", 22.0)], None),
+    ([("drop", "calibration-1", 5.0)], 5.0),
+    ([("drop", "calibration-1", 5.0), ("back", "calibration-1")], None),
+    ([("drop", "kir", 5.0)], None),
+    ([("drop", "calibration-1", 5.0), ("ran",)], None),
+]
+ROLES = {"params_for_id": (_drop_params, lambda doc: doc["params"][0]["max"], 0, _tab_max),
+         "obs_data": (_drop_obs, lambda doc: doc["data_items"][0]["value"], 1, _tab_value)}
+
+
+def _act(tab, role, actions):
+    """Do ``actions`` (see REOPEN_RULE) on ``role``; the name of the model open after the last."""
+    drop, value, _, _ = ROLES[role]
+    own = value(tab.own(role))
+    prefix = None
+    for action in actions:
+        time.sleep(1.1)                         # stored versions are dated to the second
+        if action[0] in ("own", "reopen"):
+            _reopen(tab, prefix)
+            prefix = None
+            if action[0] == "own":
+                drop(tab, action[1])
+        elif action[0] == "ran":
+            _ran(tab)
+        elif action[0] == "delete":
+            r = tab.client.post("/api/workflow/step/delete", json={"step": action[1], "confirm": True})
+            assert r.status_code == 200, r.text
+        elif action[0] == "forget":
+            (tab.work / "inputs" / tab_drops.FILE).unlink()
+        else:
+            tab.open(action[1])
+            prefix = action[1]
+            if action[0] != "open":
+                drop(tab, action[2] if action[0] == "drop" else own)
+    time.sleep(1.1)
+    return own, prefix
+
+
+def _studys_files(tab):
+    """The bytes of every stored file in ``inputs/`` that is no drop: the user's."""
+    return {p: p.read_bytes() for p in (tab.work / "inputs").rglob("*.json")
+            if p.name != tab_drops.FILE and "index" not in p.name
+            and not tab_drops.is_drop(tab.work, p)}
+
+
+def _rule_tab(tab, one_copy):
+    _add_step(tab, "kir")
+    _add_step(tab, STUDY_NAME)
+    _ran(tab)
+    if one_copy:
+        working_dir.set_one_copy(tab.work, True)
+
+
+@pytest.mark.parametrize("one_copy", [False, True])
+@pytest.mark.parametrize("role", list(ROLES))
+@pytest.mark.parametrize("actions,opens", REOPEN_RULE)
+def test_which_file_reopen_opens(tab, actions, opens, role, one_copy):
+    """#800: each row of the rule, on two Reopens in a row; no Reopen changes or removes a file
+    the user loaded."""
+    _rule_tab(tab, one_copy)
+    own, prefix = _act(tab, role, actions)
+    want = own if opens is None else opens
+    at = ROLES[role][2]
+    before = _studys_files(tab)
+    assert [_reopen(tab, prefix)[at], _reopen(tab)[at]] == [want, want]
+    after = _studys_files(tab)
+    assert {p: after.get(p) for p in before} == before
+
+
+@pytest.mark.parametrize("one_copy", [False, True])
+@pytest.mark.parametrize("role", list(ROLES))
+@pytest.mark.parametrize("actions,opens", TARGET_RULE)
+def test_which_file_the_target_tab_opens(tab, actions, opens, role, one_copy):
+    _rule_tab(tab, one_copy)
+    own, _ = _act(tab, role, actions)
+    assert ROLES[role][3](tab.open("target")) == (own if opens is None else opens)
+
+
+@pytest.mark.parametrize("one_copy", [False, True])
+def test_an_own_file_bound_later_equal_to_an_undone_drop_opens(tab, client, one_copy):
+    """#800: a file loaded before the study had a working dir, stored when it gets one, with
+    the content of a drop undone there, is the study's."""
+    import main  # noqa: PLC0415
+
+    _ran(tab)
+    if one_copy:
+        working_dir.set_one_copy(tab.work, True)
+    own = tab.own("params_for_id")["params"][0]["max"]
+    _drop_params(tab, 5.0)
+    _drop_params(tab, own)
+    time.sleep(1.1)
+    tab.id = _setup(client)
+    _drop_params(tab, 5.0)
+    main._bind_working_dir(main._models[tab.id], str(tab.work))
+    time.sleep(1.1)
+    assert [_reopen(tab)[0] for _ in range(2)] == [5.0, 5.0]
+
+
+def test_the_steps_file_in_inputs_dropped_back_is_no_drop(tmp_path):
+    """#800: a step whose own file is a stored version in ``inputs/``: dropped back (the upload
+    then gives that file), the reply names no drop and no stored note."""
+    import main  # noqa: PLC0415
+
+    own = working_dir.store(tmp_path, "params_for_id", b"{}", name="m_params_for_id.json")
+    record = type("Record", (), {"working_dir": str(tmp_path), "step_files": {
+        "step": "s", "inputs": {"params_for_id": {"own": str(own), "path": own}}}})()
+    assert main._drop_note(record, "params_for_id", own) == {}
+    other = working_dir.store(tmp_path, "params_for_id", b"[]", name="d_params_for_id.json")
+    assert main._drop_note(record, "params_for_id", other)["dropped"] == str(other)
+
 
 def _other_workflow(tab, max_):
     """A second workflow in the same working dir, with a step of the same id whose own
@@ -856,7 +1000,7 @@ def test_a_drop_on_a_part_is_not_the_study_shown_as_the_whole_fit(tmp_path):
     (tmp_path / "fit__p_params_for_id.json").write_text("{}")
     part = str(working_dir.store(work, "params_for_id", tmp_path / "fit__p_params_for_id.json"))
     tab_drops.record(work, str(wf), "fit/p", "params_for_id", part)
-    assert load_outputs._study_input(part, "params_for_id", str(wf), "fit", None, str(work)) is None
+    assert load_outputs._study_input(part, "params_for_id", str(wf), "fit", str(work)) is None
 
 
 def test_a_tab_opened_under_another_working_dir_opens_and_stores_there(tab, tmp_path):

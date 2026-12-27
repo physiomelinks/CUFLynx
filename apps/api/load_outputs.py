@@ -1030,7 +1030,7 @@ def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
             os.path.basename(found["model"]))[0]
     for key in ("obs_data", "params_for_id"):
         study[key] = _study_input(study.get(key), key, workflow_file, source.get("step"),
-                                  study.get("file_prefix"), output_dir)
+                                  output_dir)
     own_wins = source.get("step") in shown
     for key, path in found.items():
         if own_wins and key != "model" and path:
@@ -1043,15 +1043,16 @@ def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
 
 
 def _study_input(path: str | None, key: str, workflow_file: str, source: str | None,
-                 prefix: str | None, output_dir: str | None) -> str | None:
+                 output_dir: str | None) -> str | None:
     """``path``, the newest ``key`` in ``inputs/``, unless it is a file dropped on a workflow
     step's tab (:mod:`tab_drops`), which is never the study's: then the later stored of the
-    file the ``source`` step's tab opens and the study's own (named by ``prefix``), else None."""
+    file the ``source`` step's tab opens and the study's own (the newest stored ``key`` that is
+    no drop, whatever its name), else None."""
     if not path or not output_dir or not tab_drops.is_drop(output_dir, path):
         return path
-    found = [tab_drops.opened(output_dir, workflow_file, source, key) if source else None]
-    own = working_dir.latest(output_dir, key, f"{prefix}_{key}.json") if prefix else None
-    found.append(own if own and not tab_drops.is_drop(output_dir, own) else None)
+    found = [tab_drops.opened(output_dir, workflow_file, source, key) if source else None,
+             working_dir.latest_unless(output_dir, key,
+                                       lambda p: tab_drops.is_drop(output_dir, p))]
     found = [p for p in found if p]
     return str(max(found, key=working_dir.stored_at)) if found else None
 

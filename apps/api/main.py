@@ -330,6 +330,8 @@ class _ModelRecord:
         # Raw input files persisted on disk for circulatory_autogen calibration.
         self.obs_path: Path | None = None
         self.params_path: Path | None = None
+        # roles a reopen is opening from a file dropped on a step's tab (:func:`_write_study_file`)
+        self.from_drops: frozenset[str] = frozenset()
         # The .omex this study was loaded from, kept whole so it can be sent back
         # with every member CUFLynx does not understand intact (#287/#290).
         self.archive_path: Path | None = None
@@ -575,29 +577,27 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
             _note_drop(record, kind, None)
         return own
     if record.working_dir:
-        on_tab = kind in ((record.step_files or {}).get("inputs") or {})
+        # a drop, or a copy of one (a tab's, or a reopen's of the drop it opens): never stored
+        # under the study's own name where one name is one file, and never the study's
+        drop = kind in ((record.step_files or {}).get("inputs") or {}) or (
+            not saved and kind in record.from_drops)
         stored = working_dir.store(record.working_dir, kind, path, saved=saved,
-                                   name=_drop_name(record.working_dir, path, data)
-                                   if saved and on_tab else None)
+                                   name=_drop_name(path, data) if drop else None)
         if saved:
             record.saved_inputs[kind].add(_store_root(record.working_dir))
             _note_drop(record, kind, stored)
-            if not on_tab:
-                # the study's own file: a reopen's copy of a drop it replaces is the study's again
-                tab_drops.uncopied(record.working_dir, stored)
-        elif on_tab:
+        elif drop:
             tab_drops.copied(record.working_dir, stored)
         return stored
     return path
 
 
-def _drop_name(directory: str, path: Path, data: bytes) -> str | None:
-    """The name a file dropped on a step's tab is stored under: its own, but in a working dir
-    keeping one copy per input (where a name is one file) with its content's hash, so another
-    workflow's step of the same id, or a new step given a renamed step's old id, never
-    overwrites it."""
-    if not working_dir.one_copy(directory):
-        return None
+def _drop_name(path: Path, data: bytes) -> str:
+    """The name a file dropped on a step's tab, or a copy of one, is stored under: its own with
+    its content's hash, never the study's own name. In a working dir keeping one copy per input
+    (where a name is one file) another workflow's step of the same id, or a new step given a
+    renamed step's old id, then never overwrites it; and a reopen, which reuses a stored file of
+    the same name and content, never takes a drop for the study's own file or the other way."""
     return f"{path.stem}_{hashlib.sha256(data).hexdigest()[:8]}{path.suffix}"
 
 
@@ -661,9 +661,11 @@ def _drop_note(record: "_ModelRecord", role: str, stored: Path) -> dict:
     """What a file dropped on a step's tab adds to its upload's reply: the file stored in the
     working dir (``dropped``), the step's own (``step_file``), and a short note that the tab
     opens it next time (:func:`_open_stored_drops`), naming its folder in the working dir.
-    Empty for a study of no step, and for a drop that is the step's file (nothing stored)."""
+    Empty for a study of no step, and for a drop that is the step's file (nothing stored, or
+    the step's file is itself in ``inputs/``)."""
     entry = ((record.step_files or {}).get("inputs") or {}).get(role)
-    if entry is None or working_dir.stored_version(stored) is None:
+    if (entry is None or working_dir.stored_version(stored) is None
+            or os.path.realpath(stored) == os.path.realpath(entry["own"])):
         return {}
     folder = os.path.relpath(stored.parent, record.working_dir)
     return {"dropped": str(stored), "step_file": str(entry["own"]), "stored_note": (
@@ -2391,14 +2393,16 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
 
 
 def import_omex_bytes(data: bytes, output_dir: str | None = None,
-                      source: str = "archive", bind: bool = True, saved: bool = True) -> dict:
+                      source: str = "archive", bind: bool = True, saved: bool = True,
+                      from_drops: frozenset[str] = frozenset()) -> dict:
     """Load an archive's bytes, whatever delivered them.
 
     Split out from the upload route so the PhLynx inbox loads a study through the
     **same** code, rather than growing a second importer beside it: an archive
     that arrived over localhost has to behave exactly like one that was dropped,
     and the way to guarantee that is for there to be one body. ``saved=False``: a reopen,
-    reading back what the working dir holds (:func:`_write_study_file`).
+    reading back what the working dir holds (:func:`_write_study_file`); ``from_drops``: the
+    roles it reads from a file dropped on a step's tab, stored as copies of drops.
     """
     try:
         parts = omex_import.unpack(data)
@@ -2583,8 +2587,12 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
     # obs_data and params_for_id are optional: an archive with only a model is a
     # perfectly good archive, and refusing it would be worse than loading what is
     # there. A part that fails to parse is reported without losing the rest.
-    _attach_study_inputs(_models[model_id], parts["obs"], parts["params"], result,
-                         drop_missing=True, saved=saved)
+    _models[model_id].from_drops = from_drops
+    try:
+        _attach_study_inputs(_models[model_id], parts["obs"], parts["params"], result,
+                             drop_missing=True, saved=saved)
+    finally:
+        _models[model_id].from_drops = frozenset()
 
     # A calibration workflow in the archive is kept (the upload dir) and offered,
     # not opened: opening one replaces the study with the workflow's own tabs,
@@ -4982,16 +4990,14 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
         for name, blob in members.items():
             zf.writestr(name, blob)
 
+    # an input that is a file dropped on a step's tab is stored as a drop's copy, not the study's
+    drops = frozenset(key for key in ("obs_data", "params_for_id")
+                      if study.get(key) and tab_drops.is_drop(req.dir, study[key]))
     result = import_omex_bytes(buf.getvalue(), req.dir, source="run directory", bind=False,
-                               saved=False)
+                               saved=False, from_drops=drops)
     # which of a step's files and newer stored inputs opened, when only file times told
     result["warnings"] = list(result.get("warnings") or []) + list(study.get("input_notes") or [])
-    # A study that opened a file dropped on a step's tab keeps a copy under the study's name:
-    # a drop's too, so reopening the working dir after the drop is undone does not open it.
     record = _models[result["model_id"]]
-    for key, stored in (("obs_data", record.obs_path), ("params_for_id", record.params_path)):
-        if stored and study.get(key) and tab_drops.is_drop(req.dir, study[key]):
-            tab_drops.copied(req.dir, stored)
     # The model is already in the working dir: run it from there rather than from a copy.
     if model_path and working_dir.is_inside(req.dir, model_path):
         record.working_dir = req.dir
