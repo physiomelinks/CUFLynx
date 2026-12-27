@@ -1420,19 +1420,48 @@ def test_saving_keeps_the_files_permissions_and_refuses_a_read_only_file(tmp_pat
 
 @pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
                     reason="needs POSIX permissions and a non-root user")
-def test_a_run_refuses_a_read_only_workflow_before_ca_writes_anything(tmp_path):
+def test_a_run_that_would_change_a_read_only_workflow_puts_everything_back(tmp_path):
     path = tmp_path / "calibration_workflow.json"
     path.write_text("{}")
-    path.chmod(0o444)
-    written = []
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "kept.json").write_text("old")
 
     class Builder:
-        name, steps = "study", []
+        name, steps, directory = "study", [], tmp_path
 
         def write(self):
-            written.append(True)
+            path.write_text('{"steps": []}')
+            (tmp_path / "data" / "kept.json").write_text("new")
+            (tmp_path / "data" / "fit_obs_data.json").write_text("{}")
+            (tmp_path / "study_operation_funcs.py").write_text("")
 
     Builder.path = path
+    plan = study_workflow.Plan(Builder(), str(tmp_path))
+    path.chmod(0o444)
     with pytest.raises(study_workflow.StudyWorkflowError, match="read-only"):
-        study_workflow.Plan(Builder(), str(tmp_path)).write()
-    assert written == []
+        plan.write()
+    assert path.read_text() == "{}" and path.stat().st_mode & 0o777 == 0o444
+    assert sorted(p.name for p in tmp_path.rglob("*")) == [
+        "calibration_workflow.json", "data", "kept.json"]
+    assert (tmp_path / "data" / "kept.json").read_text() == "old"
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+def test_a_read_only_file_that_already_holds_the_workflow_is_left_alone(tmp_path):
+    path = tmp_path / "calibration_workflow.json"
+    raw = {"workflow_name": "w", "steps": []}
+    study_workflow._write_raw(str(path), raw)
+    path.chmod(0o444)
+    study_workflow._write_raw(str(path), raw)
+    assert path.stat().st_mode & 0o777 == 0o444
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+def test_copying_a_step_of_a_read_only_workflow_copies_no_data(tmp_path):
+    path = Path(_workflow_at(tmp_path / "calibration_workflow.json", "w"))
+    path.chmod(0o444)
+    with pytest.raises(study_workflow.StudyWorkflowError, match="read-only"):
+        study_workflow.copy_step(str(path), "fit")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["calibration_workflow.json"]

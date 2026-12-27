@@ -1309,6 +1309,12 @@ class WorkflowManager:
             content = _params_for_id_json(content)
         path, new = self._step_input_file(raw, step, step_id, role)
         if new:
+            import study_workflow  # noqa: PLC0415
+
+            try:  # before the new file is written beside it
+                study_workflow._writable_mode(self.path)
+            except study_workflow.StudyWorkflowError as exc:
+                raise WorkflowError(str(exc)) from exc
             named = step.get(role)
             if self._edit_root and named and not working_dir.is_inside(
                     self._edit_root, self._resolve(named)):

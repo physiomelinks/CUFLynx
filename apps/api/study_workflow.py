@@ -41,7 +41,9 @@ file, through CA's builder, and reads ``step_result.json`` back through ``ca_run
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import glob
 import inspect
 import json
 import os
@@ -940,9 +942,38 @@ class Plan:
     def write(self) -> str:
         """Write the workflow. When the run changes a step, the steps it added go just above
         that step, and :attr:`run_steps` is that step, what it now takes from that the run
-        added, and every step below it that takes from it, in CA's order. A read-only workflow
-        file is refused (StudyWorkflowError) before anything is written."""
-        _writable_mode(self.path)
+        added, and every step below it that takes from it, in CA's order.
+
+        A read-only workflow file is written only when the run leaves it as it was (CA's
+        builder rewrites the file on every run, and :meth:`_keep_untouched` puts its bytes
+        back): it is made writable meanwhile, then read-only again. A run that would change
+        it is refused (StudyWorkflowError), with the file and the builder's data and functions
+        files put back as they were."""
+        locked = _locked_mode(self.path)
+        if locked is None:
+            return self._write()
+        real, directory = os.path.realpath(self.path), os.fspath(self.builder.directory)
+        files = _builder_files(directory)
+        try:
+            os.chmod(real, locked | stat.S_IWUSR)
+        except OSError as exc:
+            raise _read_only(self.path) from exc
+        kept = False
+        try:
+            path = self._write()
+            kept = _holds(self.path, self.bytes_before)
+        finally:
+            if not kept:
+                with contextlib.suppress(OSError), open(self.path, "wb") as handle:
+                    handle.write(self.bytes_before)
+                _put_back(files, directory)
+            with contextlib.suppress(OSError):
+                os.chmod(real, locked)
+        if not kept:
+            raise _read_only(self.path)
+        return path
+
+    def _write(self) -> str:
         try:
             if self.edit:
                 self._drop_unused_points()
@@ -1268,6 +1299,22 @@ def _checked(raw: dict, path: str):
         raise StudyWorkflowError(str(exc)) from exc
 
 
+def _locked_mode(path: str) -> int | None:
+    """The permissions of the file ``path`` names (through a symbolic link) when it is
+    read-only; None when it is writable or there is no file yet."""
+    real = os.path.realpath(path)
+    try:
+        mode = stat.S_IMODE(os.stat(real).st_mode)
+    except FileNotFoundError:
+        return None
+    return None if os.access(real, os.W_OK) else mode
+
+
+def _read_only(path: str) -> StudyWorkflowError:
+    return StudyWorkflowError(f"{path} is read-only, so the changes were not saved: make it "
+                              f"writable and save again")
+
+
 def _writable_mode(path: str) -> int | None:
     """The permissions of the file ``path`` names (through a symbolic link); None when there
     is no file yet.
@@ -1275,23 +1322,54 @@ def _writable_mode(path: str) -> int | None:
     Raises:
         StudyWorkflowError: the file is read-only, so a save must not replace it.
     """
-    real = os.path.realpath(path)
+    if _locked_mode(path) is not None:
+        raise _read_only(path)
     try:
-        mode = stat.S_IMODE(os.stat(real).st_mode)
+        return stat.S_IMODE(os.stat(os.path.realpath(path)).st_mode)
     except FileNotFoundError:
         return None
-    if not os.access(real, os.W_OK):
-        raise StudyWorkflowError(f"{path} is read-only, so the changes were not saved: make it "
-                                 f"writable and save again")
-    return mode
+
+
+def _builder_files(directory: str) -> dict[str, bytes]:
+    """The files CA's builder writes beside a workflow (``data/*``, ``*_funcs.py``) and their
+    bytes."""
+    out = {}
+    for name in (*glob.glob(os.path.join(glob.escape(directory), "data", "*")),
+                 *glob.glob(os.path.join(glob.escape(directory), "*_funcs.py"))):
+        if os.path.isfile(name):
+            with open(name, "rb") as handle:
+                out[name] = handle.read()
+    return out
+
+
+def _put_back(files: dict[str, bytes], directory: str) -> None:
+    """The builder's files as :func:`_builder_files` gave them: new ones removed, changed ones
+    rewritten."""
+    for name, data in _builder_files(directory).items():
+        with contextlib.suppress(OSError):
+            if name not in files:
+                os.remove(name)
+            elif files[name] != data:
+                with open(name, "wb") as handle:
+                    handle.write(files[name])
+
+
+def _holds(path: str, data: bytes) -> bool:
+    """Whether the file ``path`` names holds ``data``."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read() == data
+    except OSError:
+        return False
 
 
 def _write_raw(path: str, raw: dict, style: dict | None = None) -> None:
     """Write ``raw`` to ``path`` in the file's own style (:func:`file_style`; ``style`` when
     given), through a symbolic link to the file it points to, keeping that file's permissions.
+    A file that holds it already is left as it is.
 
     Raises:
-        StudyWorkflowError: the file is read-only.
+        StudyWorkflowError: the file is read-only and would change.
     """
     if style is None:
         try:
@@ -1301,6 +1379,8 @@ def _write_raw(path: str, raw: dict, style: dict | None = None) -> None:
             style = file_style(b"")
     text = json.dumps(raw, indent=style["indent"], ensure_ascii=style["ascii"], allow_nan=False)
     data = (style["bom"] + (text + "\n").replace("\n", style["newline"])).encode("utf-8")
+    if _holds(path, data):
+        return
     mode = _writable_mode(path)
     real = os.path.realpath(path)
     tmp = f"{real}.tmp"
@@ -1580,6 +1660,7 @@ def copy_step(path: str, step_id: str) -> str:
     Raises:
         StudyWorkflowError: no such step, or CA refuses the result.
     """
+    _writable_mode(path)
     raw = read_raw(path)
     steps = list(raw.get("steps") or [])
     ids = [s["id"] for s in steps]

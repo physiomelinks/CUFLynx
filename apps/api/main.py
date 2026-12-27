@@ -5540,8 +5540,12 @@ def _study_point(plan, model_id: str, qnames: list, key: str = "result_from") ->
 def _study_start(plan, config: dict, markers: tuple, notes: list) -> None:
     """Write the workflow, point ``config`` at its step and open it in the Workflow tab.
     A run made from a draft gives the new step the draft's place and arrows, checked by CA
-    (a 422 with CA's reason when it refuses one, before anything runs)."""
-    plan.write()
+    (a 422 with CA's reason when it refuses one, before anything runs). A workflow that
+    cannot be written (read-only, say) is a 422 with the reason."""
+    try:
+        plan.write()
+    except study_workflow.StudyWorkflowError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if getattr(plan, "draft", None):
         import workflow_layout  # noqa: PLC0415
 
