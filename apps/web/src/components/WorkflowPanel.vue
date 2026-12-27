@@ -589,7 +589,7 @@ const progressText = computed(() => {
         if the workflow uses library modules its file does not find itself.
       </Message>
       <p v-if="showDetails" class="wf-hint">
-        <template v-if="workingDir">Runs go to <code>{{ `${workingDir}/workflow/<name>/output` }}</code>, beside the workflow.</template>
+        <template v-if="workingDir">Runs go to <code>{{ `${workingDir}/workflow/<name>/output` }}</code>, beside the workflow; a workflow opened from outside the working dir runs in <code>{{ `${workingDir}/workflow/<name>-<code>/output` }}</code>, a folder of its own.</template>
         <template v-else>Runs go to the working dir, once one is set.</template>
       </p>
       <div v-if="blank" class="wf-toolbar">

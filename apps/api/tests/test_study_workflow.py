@@ -13,6 +13,7 @@ import base64
 import io
 import json
 import os
+import sys
 import time
 import zipfile
 from pathlib import Path
@@ -1307,6 +1308,27 @@ def test_a_workflow_from_outside_the_working_dir_runs_in_a_folder_of_its_own(tmp
     assert study_workflow.list_workflows(str(work)) == []
     # with no working dir: output/ beside the file
     assert study_workflow.run_dir(library, "kir") == str(tmp_path / "lib" / "output")
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="symbolic links need privileges")
+def test_a_symbolic_link_changes_no_workflows_run_folder(tmp_path):
+    """The working dir's own workflow runs in its own folder when the working dir or the
+    file is named through a symbolic link, and an outside workflow keeps one folder by its
+    real path or a link's (#812)."""
+    work, link = tmp_path / "w", tmp_path / "L"
+    own = _workflow_at(work / "workflow" / "study" / "calibration_workflow.json", "study")
+    link.symlink_to(work, target_is_directory=True)
+    shared = work / "workflow" / "study" / "output"
+    _ran(shared, own)
+    by_link = str(link / "workflow" / "study" / "calibration_workflow.json")
+    for path, folder in ((own, link), (by_link, work), (by_link, link)):
+        assert os.path.realpath(study_workflow.run_dir(path, "study", str(folder))) == str(shared)
+    outside = _workflow_at(tmp_path / "lib" / "kir_workflow.json", "kir")
+    (tmp_path / "lib_link").symlink_to(tmp_path / "lib", target_is_directory=True)
+    run = study_workflow.run_dir(outside, "kir", str(work))
+    _ran(Path(run), outside)
+    assert study_workflow.run_dir(str(tmp_path / "lib_link" / "kir_workflow.json"), "kir",
+                                  str(work)) == run
 
 
 def test_an_outside_workflow_never_runs_into_the_working_dirs_workflow_of_its_name(tmp_path):

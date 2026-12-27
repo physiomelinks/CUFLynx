@@ -243,7 +243,8 @@ def remember_workflow(working_dir: str, path: str) -> None:
 
 
 def _inside(path: str, folder: str) -> bool:
-    path, folder = os.path.abspath(path), os.path.abspath(folder)
+    """Whether ``path`` is in ``folder``, through any symbolic links."""
+    path, folder = os.path.realpath(path), os.path.realpath(folder)
     return os.path.commonpath([path, folder]) == folder
 
 
@@ -255,16 +256,17 @@ def _runs_of(folder: str, path: str) -> bool:
             ran = json.load(handle).get("workflow_file")
     except (OSError, ValueError, AttributeError):
         return False
-    return isinstance(ran, str) and os.path.abspath(ran) == os.path.abspath(path)
+    return isinstance(ran, str) and os.path.realpath(ran) == os.path.realpath(path)
 
 
 def _outside_home(path: str, name: str, working_dir: str) -> str:
     """Where a workflow file from outside ``working_dir`` keeps its runs in it.
-    ``<W>/workflow/<name>/`` only when its runs there are this file's and no working-dir
-    workflow lives there; else ``<W>/workflow/<name>-<hash of the file's path>/``, its own
+    ``<W>/workflow/<name>/`` only when its finished runs there are this file's (a run
+    stopped part-way has no ``workflow_result.json``) and no working-dir workflow lives
+    there; else ``<W>/workflow/<name>-<hash of the file's path>/``, its own
     (#812). Never a folder whose runs may be another workflow's."""
     shared = os.path.join(working_dir, WORKFLOW_DIR, name)
-    own = f"{shared}-{hashlib.sha1(os.path.abspath(path).encode()).hexdigest()[:8]}"
+    own = f"{shared}-{hashlib.sha1(os.path.realpath(path).encode()).hexdigest()[:8]}"
     if os.path.isdir(own) or os.path.isfile(os.path.join(shared, WORKFLOW_FILE_NAME)):
         return own
     runs = [os.path.join(shared, RUNS_DIR), os.path.join(shared, CA_RUNS_DIR, name)]

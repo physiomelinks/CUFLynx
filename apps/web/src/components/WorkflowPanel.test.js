@@ -619,7 +619,9 @@ describe('WorkflowPanel intro', () => {
     expect(unset.text()).toBe('Runs go to the working dir, once one is set.')
     expect(unset.find('code').exists()).toBe(false)
     const set = runHint(mountPanel({ described: { loaded: false }, tabs: [], workingDir: '/w' }))
-    expect(set.find('code').text()).toBe('/w/workflow/<name>/output')
+    expect(set.findAll('code').map((c) => c.text())).toEqual([
+      '/w/workflow/<name>/output', '/w/workflow/<name>-<code>/output'])
+    expect(set.text()).toContain('opened from outside the working dir')
   })
 })
 
