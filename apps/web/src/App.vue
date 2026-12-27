@@ -18,7 +18,7 @@ import WorkflowView from './components/WorkflowView.vue'
 import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
-import { PANEL_KINDS, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
+import { PANEL_KINDS, changedKeys, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { useLate } from './lib/late'
 import { createStepRuns } from './lib/stepRuns'
 import { workflowFigures } from './lib/workflowFigures'
@@ -62,6 +62,7 @@ import {
 import {
   getVariables,
   getUnitOptions,
+  getWarmupWarning,
   // No `simulate`: a run is a protocol run now, because the run window is the
   // protocol's and a single run has no other way to say how long it lasts.
   runProtocol,
@@ -304,13 +305,18 @@ async function loadOutputsFromDirectory(runDir, workflowPath) {
     const opened = study?.opened
       ? `. Opened ${study.name || 'the study'}${study.calibrated ? ' (calibrated model)' : ''}`
       : ''
+    // inputs found but no model: say why, or the load looks like it opened the study
+    const noModel = !found.study?.model && found.study?.no_model
+      && (found.study.obs_data || found.study.params_for_id)
+      ? `. Opened no model: ${found.study.no_model}` : ''
     const studyFailed = study?.error
       ? `. Could not open ${study.opened ? 'part of ' : ''}the study: ${study.error}`
       : ''
     // what opening it changed (the solver settings it carries): said, not reported as a failure
     const studyNotes = study?.notes?.length ? `. ${study.notes.join(' ').replace(/\.$/, '')}` : ''
     const workflowPart = workflowNote ? `. ${workflowNote}` : ''
-    loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + studyNotes
+    loadedOutputsSummary.value = parts + which + fromSteps + missed + opened + noModel
+      + studyNotes
       + studyFailed
       + workflowPart
     if (!found.found.length) sim.setError(loadedOutputsSummary.value)
@@ -1115,9 +1121,20 @@ async function writeStepSettings(form, settings, where) {
     configure_only: true }
   const made = await start(model.modelId.value, runPayload(kind, settings, target),
     slidersToo ? { ...sliders.analysisDict.value } : null)
+  stepNotices = made?.notices ?? []
   await wf.refresh()
   return made?.configured ?? []
 }
+
+/** What the last writeStepSettings left out of the step, for the user (`notices`). */
+let stepNotices = []
+// The step whose run gave the Workflow store's jobNotices: its own tab shows them too (#766).
+const noticesStep = ref(null)
+const stepJobNotices = computed(() => {
+  const step = editingStep.value
+  return step && step.id === noticesStep.value && stepPanel(step.kind) === leftTab.value
+    ? wf.jobNotices.value : []
+})
 
 /**
  * Run `save` with the study's params_for_id cut to the entries `keep` names (a new stored
@@ -1336,6 +1353,9 @@ let openTab = null
 const studyParams = () => JSON.stringify(sliders.paramDict.value)
 // The workflow box whose study is loading, named in Imports until it arrives.
 const loadingStudy = ref('')
+// Why the open workflow tab's plots will be slow (a long warm-up at the step cap, #735), as
+// `{modelId, text}`: shown while that tab's model is the one loaded.
+const warmupWarning = ref(null)
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
@@ -1353,6 +1373,8 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       if (wf.error.value) sim.setError(wf.error.value)
       return false
     }
+    warmupWarning.value = opened.warmup_warning
+      ? { modelId: opened.model_id, text: opened.warmup_warning } : null
     await onModelLoaded({ ...opened, filename: opened.model_filename })
     if (opened.obs_data && !opened.obs_data.error) {
       onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
@@ -1389,14 +1411,17 @@ async function onSelectWorkflowTab(tabId, options = {}) {
 
 // A workflow run has finished steps since the open tab was opened, so the values fixed in it
 // and what it says is not yet calibrated may be out of date. On the chart the tab is opened
-// again, as a click on its box would; inside a step that waits for the return to the chart. A
+// again, as a click on its box would; inside a step that waits for the return to the chart,
+// unless the open step is one the run finished, so its Analysis shows the new result (#789). A
 // study the user has changed since (a slider, its obs_data) is left until they click a box.
 const tabBehind = ref(false)
 watch(() => wf.jobState.value, (state, before) => {
   if (before === 'running' && state !== 'running'
     && Object.values(wf.jobStates.value).includes('done')) tabBehind.value = true
 })
-watch(() => tabBehind.value && workflowLevel.value === 'chart', (reopen) => {
+// 'chart' or 'step' (not true) so that a reopen skipped inside the step is tried again on the chart.
+watch(() => tabBehind.value && (workflowLevel.value === 'chart' ? 'chart'
+  : !!openTab && wf.jobStates.value[openTab.tabId] === 'done' && 'step'), (reopen) => {
   if (!reopen || !openTab || openTab.options.inputs === false) return
   if (wf.selected.value !== openTab.tabId) return
   if (openTab.params !== studyParams() || openTab.obs !== obs.obsData.value) return
@@ -1474,17 +1499,21 @@ watch(() => wf.stepProgress.value, (p) => {
  * step open for editing, its panel's settings are written to it first when they changed
  * since the panel was filled, or always when that panel's own Run started this (`settings`,
  * its settings then): so the step runs what its panel shows, or the run is refused saying so.
+ * Only the settings the user changed are written (`edited`), and a panel's own Run also
+ * writes the app's solver settings where they differ from the step's (`app_solver`).
  */
 async function onRunWorkflow(which, settings = null) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
   const step = editingStep.value
-  const now = settings ?? (step && filledSettings?.step === step.id ? panelSettingsNow(step) : null)
+  const filled = step && filledSettings?.step === step.id ? filledSettings : null
+  const now = settings ?? (filled ? panelSettingsNow(step) : null)
   let run = which
-  if (step && now && (settings || JSON.stringify(now) !== filledSettings.json)) {
+  if (step && now && (settings || JSON.stringify(now) !== filled.json)) {
     let steps
     try {
       steps = await writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], now,
-        { mode: 'edit', step: step.id })
+        { mode: 'edit', step: step.id, app_solver: !!settings,
+          ...(filled ? { edited: changedKeys(JSON.parse(filled.json), now) } : {}) })
     } catch (e) {
       wf.jobState.value = 'error'
       wf.jobError.value = `Not run: the settings changed in the ${stepPanel(step.kind)} tab were `
@@ -1494,6 +1523,8 @@ async function onRunWorkflow(which, settings = null) {
     await noteFilled(step)
     // a run that also made the calibration it starts from wrote two steps: run both
     if (run.only && steps.length > 1) run = { ...run, only: '', toStep: steps.at(-1) }
+    run = { ...run, notices: stepNotices }
+    noticesStep.value = step.id
   }
   wf.run(run)
 }
@@ -1548,11 +1579,16 @@ function onStepObsSaved({ stepId }) {
   setTimeout(() => onSelectWorkflowTab(stepId))
 }
 
-/** A file the user picked becomes a step's own obs_data or params_for_id. */
+/** A file the user picked becomes a step's own obs_data or params_for_id. The step's tab, when
+ * it is the open study, is opened again on it, so its editors and runs use the picked file. */
 async function onPickStepInput({ stepId, role, file }) {
   try {
     const text = await file.text()
-    await wf.saveStepInput(stepId, role, role === 'obs_data' ? JSON.parse(text) : text)
+    const saved = await wf.saveStepInput(stepId, role, role === 'obs_data' ? JSON.parse(text) : text)
+    const step = workflowFileSteps.value.find((s) => s.id === stepId)
+    if (step && (saved.open_in?.includes(model.modelId.value) || loadingStudy.value === stepId)) {
+      await loadWorkflowStep(step)
+    }
   } catch (e) {
     sim.setError(e instanceof SyntaxError ? `${file.name} is not JSON: ${e.message}` : errorMessage(e))
   }
@@ -1803,8 +1839,21 @@ watch(settingsOpen, (open) => {
   if (!open && solverConfigDirty.value) {
     solverConfigDirty.value = false
     scheduleRun()
+    refreshWarmupWarning()
   }
 })
+
+// The open workflow tab's warm-up warning again, for a Max step changed in Settings.
+async function refreshWarmupWarning() {
+  const modelId = model.modelId.value
+  if (!openTab || !modelId) return
+  try {
+    const text = await getWarmupWarning(modelId)
+    if (model.modelId.value === modelId) warmupWarning.value = text ? { modelId, text } : null
+  } catch {
+    /* keep what is shown */
+  }
+}
 
 // Colour scheme: toggles the `.cellml-dark` class PrimeVue keys off. Persisted.
 const themeOptions = [
@@ -4453,6 +4502,18 @@ watch(() => obs.obsData.value, scheduleRun)
           </div>
         </div>
 
+        <!-- capped and scrolling on its own, so the settings below always keep room -->
+        <div v-if="stepJobNotices.length" class="step-job-notices" data-testid="step-job-notices">
+          <Message
+            v-for="(notice, i) in stepJobNotices"
+            :key="i"
+            severity="warn"
+            :closable="false"
+            data-testid="step-job-notice"
+          >
+            {{ notice }}
+          </Message>
+        </div>
         <div
           v-if="leftTab !== 'params' && analysisEmpty"
           class="left-pane left-pane-empty"
@@ -4673,6 +4734,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :current-step="wf.currentStep.value"
           :job-states="wf.jobStates.value"
           :job-error="wf.jobError.value"
+          :job-notices="wf.jobNotices.value"
           :lines="wf.lines.value"
           :error="wf.error.value"
           :offered="wf.offered.value"
@@ -4814,6 +4876,16 @@ watch(() => obs.obsData.value, scheduleRun)
             data-testid="point-notice-plots"
             @click="centerTab = 'plots'"
           />
+        </Message>
+
+        <Message
+          v-if="warmupWarning && warmupWarning.modelId === model.modelId.value"
+          severity="warn"
+          :closable="false"
+          class="warn-banner"
+          data-testid="warmup-warning"
+        >
+          {{ warmupWarning.text }}
         </Message>
 
         <Message
@@ -5018,7 +5090,21 @@ watch(() => obs.obsData.value, scheduleRun)
               />
             </div>
           </section>
-          <p v-if="plotGroups.length === 0" class="empty-hint">
+          <div
+            v-if="plotGroups.length === 0 && sim.status.value === 'cancelled' && model.modelId.value"
+            class="saved-view"
+            data-testid="run-cancelled"
+          >
+            <p>The run was cancelled before it gave a result. Simulate to run the model at these values.</p>
+            <Button
+              label="Simulate"
+              icon="pi pi-play"
+              size="small"
+              data-testid="run-cancelled-simulate"
+              @click="runSimulation"
+            />
+          </div>
+          <p v-else-if="plotGroups.length === 0" class="empty-hint">
             Upload a CellML model and run a simulation.
           </p>
           </template>
@@ -5101,6 +5187,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :notice="backendFallbackNotice"
           :info="loadedOutputsSummary"
           :activity="workflowActivityLabel"
+          :has-plots="plotGroups.length > 0"
           @cancel="cancelSimulation"
         />
       </section>
@@ -6070,6 +6157,15 @@ watch(() => obs.obsData.value, scheduleRun)
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+.step-job-notices {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 7.5rem;
+  overflow-y: auto;
+  margin: 0.5rem 0.75rem 0;
 }
 .left-pane-empty {
   padding: 1rem;

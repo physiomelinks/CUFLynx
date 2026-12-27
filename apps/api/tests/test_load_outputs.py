@@ -15,6 +15,7 @@ import pytest
 
 import ca_run_history
 import load_outputs
+import working_dir
 
 
 def write_run(directory, name, *, chain=True, best=True, when=None):
@@ -989,6 +990,197 @@ def test_a_run_with_no_input_copies_reads_them_from_the_working_dirs_inputs(tmp_
 
     assert "/inputs/obs_data/" in Path(study["obs_data"]).as_posix()
     assert "/inputs/params_for_id/" in Path(study["params_for_id"]).as_posix()
+
+
+def _store_inputs_and_models(directory, *model_names):
+    """A working dir holding stored models (as ``model_names``), obs_data and params_for_id,
+    with no run and no manifest (#742)."""
+    from conftest import RESOURCES_DIR  # noqa: PLC0415
+
+    try:
+        from ca_imports import ca_from, ensure_ca_path
+        ensure_ca_path()
+        store_input = ca_from("utilities.cuflynx_study", "store_input")
+    except Exception:  # noqa: BLE001
+        pytest.skip("this circulatory_autogen has no working-dir inputs/")
+    for name in model_names:
+        store_input(str(directory), "model", str(RESOURCES_DIR / "Lotka_Volterra_forced.cellml"),
+                    name)
+    store_input(str(directory), "obs_data", str(RESOURCES_DIR / "Lotka_Volterra_obs_data.json"))
+    store_input(str(directory), "params_for_id",
+                str(RESOURCES_DIR / "Lotka_Volterra_params_for_id.csv"))
+
+
+@pytest.mark.unit
+def test_inputs_with_no_run_open_the_one_stored_model(tmp_path):
+    """No prefix from a model, manifest or calibrated model: the stored model's name is it."""
+    _store_inputs_and_models(tmp_path, "lv.cellml", "lv.omex")
+
+    found = load_outputs.load_outputs(str(tmp_path))
+    study = found["study"]
+
+    assert "/inputs/model/" in Path(study["model"]).as_posix()
+    assert Path(study["model"]).name == "lv.cellml"
+    assert study["file_prefix"] == "lv" and study["no_model"] is None
+    assert study["obs_data"] and study["params_for_id"]
+
+
+@pytest.mark.unit
+def test_inputs_with_models_of_two_names_open_none_and_say_why(tmp_path):
+    _store_inputs_and_models(tmp_path, "lv.cellml", "other.cellml")
+
+    study = load_outputs.load_outputs(str(tmp_path))["study"]
+
+    assert study["model"] is None and study["file_prefix"] is None
+    assert study["no_model"] == ("the working dir stores models of several names "
+                                 "(lv, other), so none was chosen")
+    assert study["obs_data"] and study["params_for_id"]
+
+
+@pytest.mark.unit
+def test_inputs_with_no_model_say_the_folder_holds_none(tmp_path):
+    _store_inputs_and_models(tmp_path)
+    study = load_outputs.load_outputs(str(tmp_path))["study"]
+    assert study["model"] is None and study["no_model"] == "the folder holds no model"
+
+
+@pytest.mark.unit
+def test_inputs_with_no_run_open_the_stored_model_over_another_open_one(tmp_path):
+    """Load passes the open model's prefix; a folder with no run opens its own model, as a
+    folder with a run opens its own study (#742)."""
+    _store_inputs_and_models(tmp_path, "lv.cellml")
+    study = load_outputs.load_outputs(str(tmp_path), file_prefix="other")["study"]
+    assert Path(study["model"]).name == "lv.cellml" and study["file_prefix"] == "lv"
+
+
+@pytest.mark.unit
+def test_a_folder_with_a_run_opens_no_model_stored_beside_it(tmp_path):
+    """Results that name no model never get a stored one: it may be another study's."""
+    _store_inputs_and_models(tmp_path, "lv.cellml")
+    write_run(tmp_path, "genetic_algorithm_heart_heart_obs_data", chain=False)
+
+    for prefix in (None, "other"):
+        study = load_outputs.load_outputs(str(tmp_path), file_prefix=prefix)["study"]
+        assert study["model"] is None
+    assert load_outputs.load_outputs(str(tmp_path))["study"]["no_model"] == (
+        "the folder holds more than a stored model, obs_data and params_for_id (a run, a "
+        "workflow or other files) and names no model, so the stored lv.cellml was not opened "
+        "beside them")
+
+
+@pytest.mark.unit
+def test_a_folder_with_generated_models_opens_no_model_stored_beside_them(tmp_path):
+    _store_inputs_and_models(tmp_path, "lv.cellml")
+    (tmp_path / "generated_models" / "heart").mkdir(parents=True)
+    assert load_outputs.load_outputs(str(tmp_path))["study"]["model"] is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("left_by_a_run", [
+    "workflow/study/output/sweep-1/step_result.json",
+    "workflow/study/output/simulate-1/step_result.json",
+    "profile_likelihood/alpha/profile.csv",
+    # a finished calibration step whose workflow file is gone
+    "workflow/study/output/calibration-1/step_result.json",
+    "notes.txt",
+    # a workflow opened from an archive or an uploaded file runs inside inputs/
+    "inputs/workflows/study/2026-12-27_035012/output/new-1/step_result.json",
+    "inputs/workflows/study/2026-12-27_035012/calibration_workflow.json",
+])
+def test_a_folder_holding_more_than_stored_inputs_opens_no_stored_model(tmp_path, left_by_a_run):
+    """Only a folder holding nothing but ``inputs/`` has no run: anything else may be a
+    run's (sweep, simulate or identifiability steps fill no panel), so an edited model of
+    the study's name stored later is not opened over it."""
+    _store_inputs_and_models(tmp_path, "lv.cellml")
+    path = tmp_path / left_by_a_run
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+
+    for prefix in (None, "other"):
+        study = load_outputs.load_outputs(str(tmp_path), file_prefix=prefix)["study"]
+        assert study["model"] is None
+        # also with another model open: the open model's name is not the stored one's
+        assert study["no_model"].startswith("the folder holds more than a stored model, ")
+        assert study["no_model"].endswith("so the stored lv.cellml was not opened beside them")
+
+
+@pytest.mark.unit
+def test_a_workflow_run_in_the_one_copy_roots_inputs_opens_no_stored_model(tmp_path):
+    """A study inside a one-copy working dir stores its workflows in the root's inputs/."""
+    _store_inputs_and_models(tmp_path)
+    try:
+        working_dir.set_one_copy(tmp_path, True)
+    except working_dir.WorkingDirUnavailable:
+        pytest.skip("this circulatory_autogen keeps no one copy")
+    study_dir = tmp_path / "study"
+    study_dir.mkdir()
+    from conftest import RESOURCES_DIR  # noqa: PLC0415
+    working_dir.store(study_dir, "model", RESOURCES_DIR / "Lotka_Volterra_forced.cellml",
+                      "lv.cellml")
+    assert Path(load_outputs.load_outputs(str(study_dir))["study"]["model"]).name == "lv.cellml"
+
+    step = tmp_path / "inputs/workflows/study/2026-12-27_035012/output/new-1/step_result.json"
+    step.parent.mkdir(parents=True)
+    step.write_text("{}")
+    for prefix in (None, "other"):
+        assert load_outputs.load_outputs(str(study_dir), file_prefix=prefix)["study"]["model"] is None
+
+
+@pytest.mark.unit
+def test_hidden_files_beside_stored_inputs_still_open_the_stored_model(tmp_path):
+    _store_inputs_and_models(tmp_path, "lv.cellml")
+    (tmp_path / ".DS_Store").write_text("")
+    assert Path(load_outputs.load_outputs(str(tmp_path))["study"]["model"]).name == "lv.cellml"
+
+
+@pytest.mark.unit
+def test_a_study_step_opens_its_own_model_not_an_edited_one_stored_later(tmp_path, monkeypatch):
+    """A step's model stays the study's model after an edited model of its name is stored."""
+    from conftest import RESOURCES_DIR  # noqa: PLC0415
+    _store_inputs_and_models(tmp_path, "Lotka_Volterra_forced.cellml")
+    step_model = str(RESOURCES_DIR / "Lotka_Volterra_forced.cellml")
+    step = {"step": "sa", "finished": "2026-12-27T00:00:00",
+            "model": {"cellml_model_path": step_model}, "inputs": {}}
+    monkeypatch.setattr(load_outputs, "latest_study_steps", lambda _d: {"local": step})
+    monkeypatch.setattr(load_outputs, "_study_step_sections", lambda *_a: {})
+
+    study = load_outputs.load_outputs(str(tmp_path))["study"]
+
+    assert study["model"] == step_model
+
+
+@pytest.mark.unit
+def test_stored_models_leave_out_baseline_copies_and_view_parameters(tmp_path):
+    """A run's ``_baselines`` copies and a view's ``_parameters.json`` are stored as kind
+    model too; they are not models of another name."""
+    _store_inputs_and_models(tmp_path, "lv.cellml", "lv_baselines.cellml",
+                             "lv_baselines_parameters.json", "lv_parameters.json")
+    assert working_dir.stored_models(tmp_path) == ["lv.cellml"]
+    assert Path(load_outputs.load_outputs(str(tmp_path))["study"]["model"]).name == "lv.cellml"
+
+
+@pytest.mark.unit
+def test_stored_models_are_read_from_the_one_copy_working_dir_a_folder_is_in(tmp_path):
+    _store_inputs_and_models(tmp_path)
+    study_dir = tmp_path / "study"
+    study_dir.mkdir()
+    try:
+        working_dir.set_one_copy(tmp_path, True)
+    except working_dir.WorkingDirUnavailable:
+        pytest.skip("this circulatory_autogen keeps no one copy")
+    from conftest import RESOURCES_DIR  # noqa: PLC0415
+    working_dir.store(study_dir, "model", RESOURCES_DIR / "Lotka_Volterra_forced.cellml",
+                      "lv.cellml")
+
+    assert working_dir.stored_models(study_dir) == ["lv.cellml"]
+    assert Path(load_outputs.load_outputs(str(study_dir))["study"]["model"]).name == "lv.cellml"
+
+
+@pytest.mark.unit
+def test_an_omex_only_working_dir_names_the_stored_omex(tmp_path):
+    _store_inputs_and_models(tmp_path, "lv.omex")
+    assert load_outputs.load_outputs(str(tmp_path))["study"]["no_model"] == (
+        "the working dir stores only lv.omex, and Load opens a CellML model")
 
 
 @pytest.mark.unit
