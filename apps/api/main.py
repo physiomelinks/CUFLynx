@@ -160,9 +160,23 @@ app = FastAPI(title="CUFLynx API", version=__version__)
 #: The Vite dev server's page, which is CUFLynx's own.
 DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
-#: Origins whose pages may read the API's answers: the dev server, and PhLynx, which finds a
-#: running CUFLynx and hands it a study through the inbox (#287). An explicit list, never ``*``.
-ALLOWED_ORIGINS = [*DEV_ORIGINS, "https://www.phlynx.com", "https://phlynx.com"]
+#: Where Send to PhLynx and Open PhLynx go when the PhLynx URL setting is blank
+#: (:func:`phlynx_default_url`): the public PhLynx in a released app, staging in every test
+#: and dev build, so a test rig never sends a study to the public site (Q-0791).
+PHLYNX_RELEASE_URL = "https://www.phlynx.com"
+PHLYNX_STAGING_URL = "https://staging.phlynx.com"
+
+
+def allowed_origins() -> list[str]:
+    """Origins whose pages may read the API's answers: the dev server, and PhLynx, which finds a
+    running CUFLynx and hands it a study through the inbox (#287). Staging PhLynx too in every
+    test and dev build, never in a released app. An explicit list, never ``*``."""
+    staging = [] if runtime_paths.is_release_build() else [PHLYNX_STAGING_URL]
+    return [*DEV_ORIGINS, PHLYNX_RELEASE_URL, "https://phlynx.com", *staging]
+
+
+#: :func:`allowed_origins` for this process: a build is released or not from its start.
+ALLOWED_ORIGINS = allowed_origins()
 
 #: All that a page other than CUFLynx's own may ask for, whatever its origin: whether CUFLynx
 #: is running, and a delivery, which then waits for the user's answer in CUFLynx's dialog.
@@ -833,13 +847,6 @@ _analysis_seed: int | None = None
 
 #: Cores (MPI ranks) runs use unless a panel overrides it (the top bar's Cores).
 _num_cores: int = 1
-
-#: Where Send to PhLynx and Open PhLynx go when the PhLynx URL setting is blank
-#: (:func:`phlynx_default_url`): the public PhLynx in a released app, staging in every test
-#: and dev build, so a test rig never sends a study to the public site (Q-0791).
-PHLYNX_RELEASE_URL = "https://www.phlynx.com"
-PHLYNX_STAGING_URL = "https://staging.phlynx.com"
-
 
 def phlynx_default_url() -> str:
     """:data:`PHLYNX_RELEASE_URL` in a released app, else :data:`PHLYNX_STAGING_URL`."""

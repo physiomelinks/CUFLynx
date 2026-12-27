@@ -58,3 +58,41 @@ def test_only_a_tag_build_is_marked_released():
     spec = (_REPO / "packaging/cuflynx.spec").read_text()
     assert 'os.environ.get("CUFLYNX_RELEASE_BUILD") == "1"' in spec
     assert f'"build" / "{runtime_paths.RELEASE_MARKER}"' in spec
+
+
+def _allowed(client, origin: str) -> str | None:
+    """The origin the server lets a page of ``origin`` read /api/health as, if any."""
+    return client.get("/api/health", headers={"Origin": origin}).headers.get(
+        "access-control-allow-origin")
+
+
+def test_a_test_build_lets_staging_phlynx_reach_cuflynx(client):
+    """A page on staging PhLynx reads /api/health of a dev or test build, as PhLynx does to find
+    a running CUFLynx; www.phlynx.com still does too."""
+    assert _allowed(client, "https://staging.phlynx.com") == "https://staging.phlynx.com"
+    assert _allowed(client, "https://www.phlynx.com") == "https://www.phlynx.com"
+    assert _allowed(client, "https://example.com") is None
+
+
+def test_a_frozen_test_build_allows_staging_phlynx(frozen):
+    assert "https://staging.phlynx.com" in main.allowed_origins()
+
+
+def test_a_released_app_refuses_staging_phlynx(frozen):
+    (frozen / runtime_paths.RELEASE_MARKER).write_text("released")
+    origins = main.allowed_origins()
+    assert "https://staging.phlynx.com" not in origins
+    assert {"https://www.phlynx.com", "https://phlynx.com"} <= set(origins)
+
+
+def test_only_a_v_tag_publishes_and_the_smoke_test_checks_the_default():
+    """The publish job runs on the same refs as the release marker, and every platform's smoke
+    test checks that the built app's PhLynx default (and staging's access) matches its ref."""
+    workflow = yaml.safe_load((_REPO / ".github/workflows/release.yml").read_text())
+    assert workflow["jobs"]["release"]["if"] == "startsWith(github.ref, 'refs/tags/v')"
+    smoke = next(s for s in workflow["jobs"]["build"]["steps"]
+                 if "phlynx_default_url" in s.get("run", ""))
+    assert "if" not in smoke, "the smoke test runs on every platform"
+    for expected in ("https://www.phlynx.com", "https://staging.phlynx.com", "refs/tags/v",
+                     "access-control-allow-origin"):
+        assert expected in smoke["run"]

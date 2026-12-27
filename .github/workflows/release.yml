@@ -418,6 +418,20 @@ jobs:
           if not library.get("downloaded"):
               sys.exit(f"the shipped module library is not in libcuflynx's cache: {library}")
           print(f"module library OK, physiome-modules {library['tag']}")
+          # A v* tag's build is the released app: www.phlynx.com by default, and pages on
+          # staging PhLynx refused. Every other build: staging, which may reach it (Q-0791).
+          import os, urllib.request
+          released = os.environ.get("GITHUB_REF", "").startswith("refs/tags/v")
+          want = "https://www.phlynx.com" if released else "https://staging.phlynx.com"
+          if d.get("phlynx_default_url") != want:
+              sys.exit(f"PhLynx default is {d.get('phlynx_default_url')}, not {want}")
+          request = urllib.request.Request("http://127.0.0.1:8123/api/health",
+                                           headers={"Origin": "https://staging.phlynx.com"})
+          with urllib.request.urlopen(request) as answer:
+              allowed = answer.headers.get("access-control-allow-origin")
+          if (allowed == "https://staging.phlynx.com") == released:
+              sys.exit(f"staging PhLynx {'reaches' if allowed else 'cannot reach'} this build")
+          print(f"PhLynx OK: {want}, staging {'refused' if released else 'allowed'}")
           PY
 
           # Point it at circulatory_autogen, exactly as a user does in Settings.
@@ -665,7 +679,7 @@ jobs:
     # Downloads and re-uploads the ~420 MB binaries, twice if the first publish fails;
     # ~30 seconds each when the network behaves.
     timeout-minutes: 30
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
