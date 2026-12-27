@@ -432,6 +432,66 @@ def test_when_both_changed_after_the_run_the_one_saved_last_opens_and_is_named(t
     assert (f"opened {own}" in warned[0]) == (last == "tab")
 
 
+def _start(tab):
+    return (tab.own("params_for_id")["params"][0]["max"],
+            tab.own("obs_data")["data_items"][0]["value"])
+
+
+@pytest.mark.parametrize("reopened", [False, True], ids=["", "reopened before the tab save"])
+def test_reopening_again_and_again_opens_the_tab_save_with_no_note(tab, reopened):
+    """A reopen stores the inputs it opens without counting as a save, so the tab's edit
+    after the run opens every time, with no note."""
+    _ran(tab)
+    if reopened:
+        _reopen(tab)
+        tab.open()
+    _tab(tab)()
+    assert _reopen(tab) == (*STEP, [])
+    assert _reopen(tab) == (*STEP, [])
+
+
+def test_the_runs_values_saved_back_in_the_study_after_a_tab_save_open(tab):
+    """A save is a save even of a content inputs/ holds already (here the run's, stored by a
+    reopen): it opens over the tab's edit before it."""
+    _ran(tab)
+    start = _start(tab)
+    _reopen(tab)
+    tab.open()
+    _tab(tab)()
+    time.sleep(0.01)
+    _study(tab, value=start[1], max_=start[0])()
+    assert _reopen(tab)[:2] == start
+
+
+def test_the_study_copy_kept_again_after_a_tab_save_does_not_hide_it(tab):
+    """CUFLynx keeping an inputs/ copy it already holds (another window's study bound to the
+    working dir again, as a run or a reopen binds it) is no save: the tab's edit opens."""
+    import main  # noqa: PLC0415
+
+    _ran(tab)
+    _reopen(tab)
+    window = main._models[tab.id]
+    tab.open()
+    _tab(tab)()
+    time.sleep(0.01)
+    main._bind_working_dir(window, str(tab.work))
+    assert _reopen(tab) == (*STEP, [])
+
+
+def test_a_stored_copy_holding_the_steps_bytes_opens_the_steps_file_with_no_note(
+        tmp_path, monkeypatch):
+    """Even stored after the step's file was saved (a reopen storing the step's content)."""
+    own, stored = tmp_path / "own.json", tmp_path / "stored.json"
+    own.write_text("{}")
+    stored.write_text("{}")
+    monkeypatch.setattr(load_outputs.working_dir, "stored_at",
+                        lambda path: "2999-01-01T00:00:00" if path == str(stored) else "")
+    notes = []
+    assert load_outputs._saved_last("obs_data", str(own), str(stored), {"step": "s"}, notes) \
+        == str(own)
+    assert notes == []
+
+
 def test_a_run_with_no_record_counts_from_when_it_started(tab):
     """A run made before the record, or by another program: CA's ``started`` stands in, so a
     save while it prepared counts as before it."""

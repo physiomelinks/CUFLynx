@@ -955,8 +955,12 @@ def _saved_last(key: str, own: str, stored: str | None, step: dict, notes: list,
     than the run was asked for; and unchanged since its run (the digest the run recorded), the
     run is the last thing done to it. Otherwise the later by file time opens (a copy or an unzip
     can change that), and ``notes`` names the one opened and the one not when the study's opens
-    or was stored after the run was asked for."""
+    or was stored after the run was asked for. A stored copy holding the step's file's bytes
+    is the step's file: it opens with no note."""
     if not stored or os.path.realpath(stored) == os.path.realpath(own):
+        return own
+    digest = _sha256(own)
+    if digest and digest == _sha256(stored):
         return own
     stored_time = _iso_time(working_dir.stored_at(stored))
     if stored_time is None:

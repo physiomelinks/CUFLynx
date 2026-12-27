@@ -536,13 +536,15 @@ def _study_file(record: "_ModelRecord", suffix: str) -> Path:
     return _study_dir(record.model_id) / f"{_record_prefix(record)}{suffix}"
 
 
-def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes) -> Path:
+def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
+                      saved: bool = True) -> Path:
     """Write a study's obs_data / params_for_id (named by :func:`_study_file`); the path
     a run is given.
 
     The session's copy, and once the record has a working dir, a version of it stored
     there (``working_dir.store``): a new content gets a new dated folder and the earlier
-    version stays where it is.
+    version stays where it is. ``saved=False`` (a reopen reading back what the folder holds)
+    leaves a content stored before at the time it was saved.
     """
     path = _study_file(record, suffix)
     path.write_bytes(data)
@@ -550,7 +552,7 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes) -> Path:
     if own is not None:
         return own
     if record.working_dir:
-        return working_dir.store(record.working_dir, _input_kind(suffix), path)
+        return working_dir.store(record.working_dir, _input_kind(suffix), path, saved=saved)
     return path
 
 
@@ -819,7 +821,7 @@ def _bind_working_dir(record: "_ModelRecord", directory: str | None) -> None:
         for kind, attr in step_inputs.ATTRS.items():
             current = getattr(record, attr)
             if current is not None and Path(current).is_file() and not _on_step_file(record, kind):
-                setattr(record, attr, working_dir.store(directory, kind, current))
+                setattr(record, attr, working_dir.store(directory, kind, current, saved=False))
     except OSError as exc:
         raise _fs_error(exc, "copy the study's inputs into", Path(directory),
                         user_dir=True) from exc
@@ -2224,19 +2226,19 @@ def _unpack_workflow(files: dict[str, bytes], directory: Path) -> Path:
 
 def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
                          params: tuple[str, bytes] | None, result: dict,
-                         drop_missing: bool = False) -> None:
+                         drop_missing: bool = False, saved: bool = True) -> None:
     """Give a loaded study its obs_data and params_for_id (each ``(name, bytes)`` or None),
     filling ``result["obs_data"]`` / ``result["params_for_id"]`` as an import reports them
     and adding the obs_data's warnings to ``result["warnings"]``. A part that fails to
     parse is reported in its slot without losing the other. With ``drop_missing``, the
     params_for_id loses the targets the model has no variable for, and a warning names
-    them (#525)."""
+    them (#525). ``saved``: see :func:`_write_study_file`."""
     if obs:
         name, blob = obs
         try:
             parsed = parse_obs_data(json.loads(blob))
             record.obs_data = parsed
-            record.obs_path = _write_study_file(record, "_obs_data.json", blob)
+            record.obs_path = _write_study_file(record, "_obs_data.json", blob, saved)
             result["obs_data"] = {
                 "filename": name,
                 **parsed.summary(),
@@ -2259,7 +2261,7 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
                     "parameters to calibrate.")
         try:
             entries = _param_entries(record, blob)
-            record.params_path = _save_params_file(record, blob)
+            record.params_path = _save_params_file(record, blob, saved)
             result["params_for_id"] = {
                 "filename": name,
                 "params": [e.as_dict() for e in entries],
@@ -2269,13 +2271,14 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
 
 
 def import_omex_bytes(data: bytes, output_dir: str | None = None,
-                      source: str = "archive", bind: bool = True) -> dict:
+                      source: str = "archive", bind: bool = True, saved: bool = True) -> dict:
     """Load an archive's bytes, whatever delivered them.
 
     Split out from the upload route so the PhLynx inbox loads a study through the
     **same** code, rather than growing a second importer beside it: an archive
     that arrived over localhost has to behave exactly like one that was dropped,
-    and the way to guarantee that is for there to be one body.
+    and the way to guarantee that is for there to be one body. ``saved=False``: a reopen,
+    reading back what the working dir holds (:func:`_write_study_file`).
     """
     try:
         parts = omex_import.unpack(data)
@@ -2461,7 +2464,7 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
     # perfectly good archive, and refusing it would be worse than loading what is
     # there. A part that fails to parse is reported without losing the rest.
     _attach_study_inputs(_models[model_id], parts["obs"], parts["params"], result,
-                         drop_missing=True)
+                         drop_missing=True, saved=saved)
 
     # A calibration workflow in the archive is kept (the upload dir) and offered,
     # not opened: opening one replaces the study with the workflow's own tabs,
@@ -4855,7 +4858,8 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
         for name, blob in members.items():
             zf.writestr(name, blob)
 
-    result = import_omex_bytes(buf.getvalue(), req.dir, source="run directory", bind=False)
+    result = import_omex_bytes(buf.getvalue(), req.dir, source="run directory", bind=False,
+                               saved=False)
     # which of a step's files and newer stored inputs opened, when only file times told
     result["warnings"] = list(result.get("warnings") or []) + list(study.get("input_notes") or [])
     # The model is already in the working dir: run it from there rather than from a copy.
@@ -4948,7 +4952,7 @@ def load_params(req: LoadParamsRequest) -> dict:
     return {"values": values}
 
 
-def _save_params_file(record: "_ModelRecord", data: bytes | str) -> Path:
+def _save_params_file(record: "_ModelRecord", data: bytes | str, saved: bool = True) -> Path:
     """Persist an uploaded params_for_id as ``<study>_params_for_id.json``.
 
     **A CSV is converted on the way in** (:func:`params_json.csv_to_file_text`, CA's
@@ -4964,7 +4968,7 @@ def _save_params_file(record: "_ModelRecord", data: bytes | str) -> Path:
         raw = params_json.csv_to_file_text(raw).encode()
     # Named after the study, like the obs_data beside it -- see `_study_file`.
     _study_file(record, "_params_for_id.csv").unlink(missing_ok=True)
-    return _write_study_file(record, "_params_for_id.json", raw)
+    return _write_study_file(record, "_params_for_id.json", raw, saved)
 
 
 @app.post("/api/params_for_id/upload")

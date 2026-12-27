@@ -257,6 +257,20 @@ def test_saving_an_earlier_content_again_makes_it_the_current_version(client, tm
     assert main._models[model_id].obs_path.read_text() == first.read_text()
 
 
+def test_keeping_a_content_already_stored_is_no_save(tmp_path):
+    """``saved=False`` hands back the stored copy of a content the working dir holds, as a
+    file or as bytes, without making it the latest; a save (the default) does."""
+    first = working_dir.store(tmp_path, "obs_data", b'{"a": 1}', "o.json")
+    later = working_dir.store(tmp_path, "obs_data", b'{"a": 2}', "o.json")
+    for source in (first, first.read_bytes()):
+        assert working_dir.store(tmp_path, "obs_data", source, "o.json", saved=False) == first
+        assert working_dir.latest(tmp_path, "obs_data", "o.json") == later
+    new = working_dir.store(tmp_path, "obs_data", b'{"a": 3}', "o.json", saved=False)
+    assert new not in (first, later) and working_dir.latest(tmp_path, "obs_data", "o.json") == new
+    working_dir.store(tmp_path, "obs_data", first)
+    assert working_dir.latest(tmp_path, "obs_data", "o.json") == first
+
+
 def test_saved_parameter_sets_go_to_saved_params(client, tmp_path):
     work = tmp_path / "W"
     resp = client.post("/api/params/save", json={

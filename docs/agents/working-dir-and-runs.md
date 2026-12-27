@@ -51,6 +51,10 @@ elsewhere. The old name, "Outputs directory", survives only in the aliases below
   CA's (#210 allows it); its `asked` counts only while its `started` is the step result's, and
   a missing, corrupt or unwritable file falls back to `started`. It travels with the working
   dir, so a moved or zipped one keeps it. Never write into `step_result.json`.
+  **Only a save counts**: `inputs/index.json`'s `stored` is when a version was saved, so CUFLynx
+  keeping what a study already holds (a reopen's import, `_bind_working_dir` on a run or reopen)
+  stores with `working_dir.store(..., saved=False)`, which hands back a content already stored
+  without stamping it. A stored copy with the step's file's bytes opens the step's file, no note.
 - **Load finds the model by its prefix** (`load_outputs._study`): the open model's, the
   manifest's or the calibrated model's, else the study workflow step's. A folder with no run at
   all (no run dir, step, result or `generated_models/`) whose working dir stores models of one
