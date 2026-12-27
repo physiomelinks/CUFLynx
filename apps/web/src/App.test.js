@@ -5005,6 +5005,31 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
         vi.useRealTimers()
       }
     })
+
+    it('a reopen skipped inside the step still waits when the next run fails', async () => {
+      const { getWorkflowStatus } = await import('./lib/api')
+      const wrapper = await atChart()
+      await wrapper.vm.onSelectWorkflowTab('calib-1')
+      await flushPromises()
+      wrapper.vm.workflowLevel = 'step'
+      openWorkflowView.mockClear()
+      const was = wrapper.vm.sliders.paramDict.value['m/a']
+      wrapper.vm.sliders.setValue('m/a', 1.5) // moved during the run: no reopen
+      getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+        step_states: { 'calib-1': 'done' } })
+      await wrapper.vm.wf.run({ only: 'calib-1' })
+      await flushPromises()
+      wrapper.vm.sliders.setValue('m/a', was)
+      // the next run fails before any step is done
+      getWorkflowStatus.mockResolvedValueOnce({ state: 'error', lines: [], next_offset: 0,
+        step_states: { 'calib-1': 'error' } })
+      await wrapper.vm.wf.run({ only: 'calib-1' })
+      await flushPromises()
+      expect(openWorkflowView).not.toHaveBeenCalled()
+      wrapper.vm.workflowLevel = 'chart'
+      await flushPromises()
+      expect(openWorkflowView).toHaveBeenCalledTimes(1)
+    })
   })
 
   // T-1052: the left column is Parameters and the Step tab
