@@ -4954,6 +4954,50 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
       await flushPromises()
       expect(openWorkflowView).toHaveBeenCalledTimes(1)
     })
+
+    // #789: Run only from a step's own tab shows its new result there
+    it('inside the step the run finished, opens it again at once', async () => {
+      const { getWorkflowStatus } = await import('./lib/api')
+      const wrapper = await atChart()
+      const outputs = (label) => ({ ...study('calib-1'), workflow_view: { view: 'calib-1',
+        step_outputs: { found: [], missing: [], sensitivity: { local: {
+          indices: [[label]], param_names: ['m/a'], output_names: ['y'] } } } } })
+      openWorkflowView.mockResolvedValueOnce(outputs('before'))
+      await wrapper.vm.onSelectWorkflowTab('calib-1')
+      await flushPromises()
+      wrapper.vm.workflowLevel = 'step'
+      openWorkflowView.mockClear()
+      openWorkflowView.mockResolvedValue(outputs('after'))
+      getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+        step_states: { 'calib-1': 'done' } })
+      await wrapper.vm.wf.run({ only: 'calib-1' })
+      await flushPromises()
+      expect(openWorkflowView).toHaveBeenCalledTimes(1)
+      expect(openWorkflowView).toHaveBeenCalledWith('calib-1', expect.anything(), {})
+      expect(wrapper.vm.sa.results.value.map((r) => r.indices)).toEqual([[['after']]])
+      expect(wrapper.vm.workflowLevel).toBe('step')
+    })
+
+    it('inside the step the run finished, a skipped reopen is tried again back on the chart',
+      async () => {
+        const { getWorkflowStatus } = await import('./lib/api')
+        const wrapper = await atChart()
+        await wrapper.vm.onSelectWorkflowTab('calib-1')
+        await flushPromises()
+        wrapper.vm.workflowLevel = 'step'
+        openWorkflowView.mockClear()
+        const was = wrapper.vm.sliders.paramDict.value['m/a']
+        wrapper.vm.sliders.setValue('m/a', 1.5) // moved during the run: no reopen
+        getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+          step_states: { 'calib-1': 'done' } })
+        await wrapper.vm.wf.run({ only: 'calib-1' })
+        await flushPromises()
+        expect(openWorkflowView).not.toHaveBeenCalled()
+        wrapper.vm.sliders.setValue('m/a', was) // moved back, then back to the chart
+        wrapper.vm.workflowLevel = 'chart'
+        await flushPromises()
+        expect(openWorkflowView).toHaveBeenCalledTimes(1)
+      })
   })
 
   // T-1052: the left column is Parameters and the Step tab
@@ -5303,6 +5347,17 @@ describe('App.vue runs of the step open for editing', () => {
     await flushPromises()
     expect(api.runWorkflow).toHaveBeenCalled()
     expect(wrapper.vm.wf.jobNotices.value).toEqual([notice])
+    // shown in the step's own tab too, not only in the Workflow view (#766)
+    await wrapper.vm.$nextTick()
+    // (shallowMount stubs the Message, so its text is read from the state it shows)
+    // in one capped wrapper, so several notices never take the settings' room (#766)
+    expect(wrapper.findAll('[data-testid="step-job-notices"] [data-testid="step-job-notice"]'))
+      .toHaveLength(1)
+    expect(wrapper.find('[data-testid="step-job-notices"]').classes()).toContain('step-job-notices')
+    expect(wrapper.vm.stepJobNotices).toEqual([notice])
+    wrapper.vm.leftTab = 'uq'
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="step-job-notice"]').exists()).toBe(false)
   })
 
   it("the panel's split Run with its Cores cleared names no cores", async () => {
