@@ -43,6 +43,7 @@ old place of each file (``user_funcs/``, ``generated_models/`` and the top level
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -51,10 +52,16 @@ from ca_imports import CaImportError, ca_from
 
 INPUTS = "inputs"
 
+INDEX = "index.json"
+
+#: The kinds an upload stores; a run never writes into their folders.
+UPLOAD_KINDS = ("model", "obs_data", "params_for_id")
+
 #: Kinds of input, each a folder of ``inputs/``. ``workflows`` and ``generated_models``
-#: take a subfolder (``workflows/<wf>``).
-KINDS = ("model", "obs_data", "params_for_id", "user_inputs", "funcs", "system", "emulator",
-         "workflows", "generated_models", "variable_mapping", "obs_extraction")
+#: take a subfolder (``workflows/<wf>``); a workflow opened from an archive or upload runs
+#: in ``workflows/<wf>/<stamp>/output``.
+KINDS = UPLOAD_KINDS + ("user_inputs", "funcs", "system", "emulator", "workflows",
+                        "generated_models", "variable_mapping", "obs_extraction")
 
 #: Where each kind lived in a folder written before the dated layout, relative to the
 #: working dir. ``""`` is the working dir itself.
@@ -123,20 +130,59 @@ def is_inside(working_dir: str | os.PathLike, path: str | os.PathLike) -> bool:
 
 
 def store(working_dir: str | os.PathLike, kind: str, source: str | os.PathLike | bytes,
-          name: str | None = None) -> Path:
+          name: str | None = None, saved: bool = True) -> Path:
     """Store ``source`` (a file, a folder or bytes) as an input of ``kind``; its path.
 
     libcuflynx's ``store_input``: a new content goes into a new
     ``<W>/inputs/<kind>/<yyyy-mm-dd_HHMMSS>/`` folder, a content stored before reuses
-    its folder, and either way it becomes the :func:`latest` of its kind and name.
-    ``name`` is the file name to store it under (required for bytes; for a folder, the
-    file within it the version is of). A source already in the working dir is used where
-    it is. Raises :class:`WorkingDirUnavailable` when the configured CA predates it.
+    its folder, and either way it becomes the :func:`latest` of its kind and name, its
+    ``stored`` time now. ``name`` is the file name to store it under (required for bytes;
+    for a folder, the file within it the version is of). A source already in the working
+    dir is used where it is. Raises :class:`WorkingDirUnavailable` when the configured CA
+    predates it.
+
+    ``saved=False`` is for CUFLynx keeping what a study already has (a reopen, a run binding
+    its inputs), which is not the user saving it: a file the working dir already holds
+    (:func:`_held`) is returned as it is, its ``stored`` time left at when it was saved.
     """
     if not isinstance(source, (bytes, bytearray)):
         source = str(source)
+    if not saved:
+        held = _held(working_dir, kind, source, name)
+        if held is not None:
+            return held
     relative = _ca("store_input")(str(working_dir), _kind(kind), source, name)
     return Path(working_dir) / relative
+
+
+def _held(working_dir: str | os.PathLike, kind: str, source: str | bytes,
+          name: str | None) -> Path | None:
+    """The stored file of ``kind`` holding ``source`` (a file or bytes) in this working dir, or
+    None: ``source`` itself when it is in a listed version of ``kind`` of this working dir (or
+    the one-copy working dir it is in), else the file of that name and content
+    (``inputs/index.json``'s sha256) of such a version that still exists. A file stored in
+    another working dir is not held here. None for a folder and when the configured CA
+    predates working dirs."""
+    if not isinstance(source, (bytes, bytearray)) and not os.path.isfile(source):
+        return None
+    try:
+        read_index = _ca("read_index")
+    except WorkingDirUnavailable:
+        return None
+    root = Path(one_copy(working_dir) or working_dir)
+    if not isinstance(source, (bytes, bytearray)):
+        found = stored_version(source)
+        if found and found[0].resolve() == root.resolve() and found[1] == _kind(kind):
+            return Path(source)
+    data = source if isinstance(source, (bytes, bytearray)) else Path(source).read_bytes()
+    file = os.path.basename(name or str(source))
+    digest = hashlib.sha256(data).hexdigest()
+    for version in read_index(str(root)):
+        held = root / str(version.get("folder") or "") / file
+        if (version.get("kind") == _kind(kind) and version.get("folder")
+                and (version.get("files") or {}).get(file) == digest and held.is_file()):
+            return Path(working_dir) / os.path.relpath(held, working_dir)
+    return None
 
 
 def latest(working_dir: str | os.PathLike, kind: str, name: str | None = None) -> Path | None:
@@ -152,12 +198,37 @@ def latest(working_dir: str | os.PathLike, kind: str, name: str | None = None) -
     return Path(found) if found else None
 
 
+MODEL_SUFFIXES = (".cellml", ".omex")
+
+
+def stored_models(working_dir: str | os.PathLike) -> list[str]:
+    """The file names of the models (``.cellml``, ``.omex``) the working dir stores and still
+    holds, sorted and each once, from the index :func:`latest` reads (that of the one-copy
+    working dir it is in, else its own). Left out: the ``<name>_baselines`` copies a run keeps
+    of its input, and the other files stored as kind ``model`` (a view's parameters). []
+    when the configured CA predates working dirs."""
+    try:
+        read_index = _ca("read_index")
+    except WorkingDirUnavailable:
+        return []
+    root = Path(one_copy(working_dir) or working_dir)
+    names = set()
+    for v in read_index(str(root)):
+        file = os.path.basename(str(v.get("file") or ""))
+        stem, suffix = os.path.splitext(file)
+        if (v.get("kind") == "model" and v.get("folder") and suffix in MODEL_SUFFIXES
+                and not stem.endswith("_baselines")
+                and (root / str(v["folder"]) / file).exists()):
+            names.add(file)
+    return sorted(names)
+
+
 def stored_version(path: str | os.PathLike) -> tuple[Path, str, Path] | None:
     """``(working dir, kind, folder)`` of the stored version holding ``path``, or None when
     ``path`` is not in one (``inputs/index.json`` of the working dir it is in)."""
     target = Path(path).resolve()
     for parent in target.parents:
-        if parent.name == INPUTS and (parent / "index.json").is_file():
+        if parent.name == INPUTS and (parent / INDEX).is_file():
             try:
                 read_index = _ca("read_index")
             except WorkingDirUnavailable:
