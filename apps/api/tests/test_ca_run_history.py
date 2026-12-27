@@ -303,6 +303,29 @@ def test_local_sensitivities_round_trip_through_cas_csv_format(tmp_path):
     assert data["indices"]["local"]["min/m/y"]["a/b"] is None
 
 
+def test_relative_file_is_libcuflynxs_unsigned_relative_sensitivity():
+    """|p| dY/dp / |Y| from the signed (p / Y) dY/dp: sign flips with p and Y; zero at
+    p = 0 as libcuflynx writes it; a missing value stays missing (#746)."""
+    signed = {"pos": {"a": 0.5, "neg_p": 0.5, "zero_p": 0.5, "failed": None},
+              "neg_y": {"a": 0.5, "neg_p": 0.5, "zero_p": 0.5, "failed": None},
+              "zero_y": {"a": None, "neg_p": None, "zero_p": None, "failed": None}}
+    got = crh.local_relative_from_signed(
+        signed, ["a", "neg_p", "zero_p", "failed"], [2.0, -3.0, 0.0, 1.0],
+        {"pos": 4.0, "neg_y": -4.0, "zero_y": 0.0})
+    assert got == {"pos": {"a": 0.5, "neg_p": -0.5, "zero_p": 0.0, "failed": None},
+                   "neg_y": {"a": -0.5, "neg_p": 0.5, "zero_p": -0.0, "failed": None},
+                   "zero_y": {"a": None, "neg_p": None, "zero_p": None, "failed": None}}
+
+
+def test_local_sensitivity_reads_the_signed_file_before_the_relative_one(tmp_path):
+    """A result reopened shows the signed values the heatmap showed; one from an earlier
+    CUFLynx, whose relative file held them, still opens (#746)."""
+    crh.write_local_sensitivity(str(tmp_path), "relative", {"y": {"a": 0.25}}, ["y"])
+    assert crh.local_sensitivity(str(tmp_path))["indices"]["local"] == {"y": {"a": 0.25}}
+    crh.write_local_sensitivity(str(tmp_path), "signed", {"y": {"a": -0.25}}, ["y"])
+    assert crh.local_sensitivity(str(tmp_path))["indices"]["local"] == {"y": {"a": -0.25}}
+
+
 def test_no_sensitivity_files_reads_as_none(tmp_path):
     assert crh.sobol_indices(str(tmp_path)) is None
     assert crh.local_sensitivity(str(tmp_path)) is None

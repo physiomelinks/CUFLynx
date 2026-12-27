@@ -402,6 +402,13 @@ export function useWorkflow(options = {}) {
   // Every time the chart is set, counted: a re-read answered after an edit is out of date.
   let shown = 0
   watch(described, () => { shown += 1 }, { flush: 'sync' })
+  // a run's notices are of the workflow it ran: another workflow shown drops them (#766)
+  let noticesOf = null
+  watch(() => described.value?.path, (path) => {
+    if (!path) return
+    if (noticesOf && path !== noticesOf) jobNotices.value = []
+    noticesOf = path
+  }, { flush: 'sync' })
 
   // The workflow the server still had open when the page loaded, until it is used here
   // (`touch`: a step opened or run; an edit or another workflow sets the chart anew).

@@ -50,6 +50,7 @@ export function useSensitivity(options = {}) {
   // a short description of where it came from (current / best fit / bounds).
   const nominal = computed(() => selected.value?.nominal ?? null)
   const nominalSource = computed(() => selected.value?.nominalSource ?? null)
+  const mayBeWrong = computed(() => selected.value?.mayBeWrong === true)
   // The outputs that are prediction features (include_prediction_items), for a tag.
   const predictionOutputs = computed(() => selected.value?.predictionOutputs ?? [])
 
@@ -162,6 +163,8 @@ export function useSensitivity(options = {}) {
         nominal: payload.nominal ?? null,
         nominalSource: payload.nominal_source ?? null,
         predictionOutputs: payload.prediction_outputs ?? [],
+        // a reopened local result from before the fix of #741 that can be wrong (#747)
+        mayBeWrong: payload.may_be_wrong === true,
       },
     ]
     selectedId.value = id
@@ -233,6 +236,7 @@ export function useSensitivity(options = {}) {
     outputNames,
     nominal,
     nominalSource,
+    mayBeWrong,
     predictionOutputs,
     error,
     running,

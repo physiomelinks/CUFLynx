@@ -1084,7 +1084,8 @@ async function onConfigureStep(stepId) {
 /**
  * The dialog's Save: the run its tab would make, with workflow_target.configure_only, so the
  * step is written and nothing runs; Save and run now then runs it (and a calibration it made
- * first) in the workflow. '' when done, else why not.
+ * first) in the workflow. Either shows the answer's notices (the solver a step was given or
+ * lost) in the Workflow view and the step's tab. '' when done, else why not.
  */
 async function saveConfigured({ form, settings, run, fit = null }) {
   const box = configureBox.value
@@ -1104,8 +1105,13 @@ async function saveConfigured({ form, settings, run, fit = null }) {
     return errorMessage(e)
   }
   wf.useDefault()
+  // what setting the step up left out or gave it: in the Workflow view and the step's tab
+  noticesStep.value = steps.at(-1) ?? null
   if (run && steps.length) {
-    onRunWorkflow(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) })
+    onRunWorkflow({ ...(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) }),
+      notices: stepNotices })
+  } else {
+    wf.jobNotices.value = stepNotices
   }
   return ''
 }
@@ -1128,6 +1134,13 @@ async function writeStepSettings(form, settings, where) {
 
 /** What the last writeStepSettings left out of the step, for the user (`notices`). */
 let stepNotices = []
+// The step whose run gave the Workflow store's jobNotices: its own tab shows them too (#766).
+const noticesStep = ref(null)
+const stepJobNotices = computed(() => {
+  const step = editingStep.value
+  return step && step.id === noticesStep.value && stepPanel(step.kind) === leftTab.value
+    ? wf.jobNotices.value : []
+})
 
 /**
  * Run `save` with the study's params_for_id cut to the entries `keep` names (a new stored
@@ -1405,14 +1418,17 @@ async function onSelectWorkflowTab(tabId, options = {}) {
 
 // A workflow run has finished steps since the open tab was opened, so the values fixed in it
 // and what it says is not yet calibrated may be out of date. On the chart the tab is opened
-// again, as a click on its box would; inside a step that waits for the return to the chart. A
+// again, as a click on its box would; inside a step that waits for the return to the chart,
+// unless the open step is one the run finished, so its Analysis shows the new result (#789). A
 // study the user has changed since (a slider, its obs_data) is left until they click a box.
 const tabBehind = ref(false)
 watch(() => wf.jobState.value, (state, before) => {
   if (before === 'running' && state !== 'running'
     && Object.values(wf.jobStates.value).includes('done')) tabBehind.value = true
 })
-watch(() => tabBehind.value && workflowLevel.value === 'chart', (reopen) => {
+// 'chart' or 'step' (not true) so that a reopen skipped inside the step is tried again on the chart.
+watch(() => tabBehind.value && (workflowLevel.value === 'chart' ? 'chart'
+  : !!openTab && wf.jobStates.value[openTab.tabId] === 'done' && 'step'), (reopen) => {
   if (!reopen || !openTab || openTab.options.inputs === false) return
   if (wf.selected.value !== openTab.tabId) return
   if (openTab.params !== studyParams() || openTab.obs !== obs.obsData.value) return
@@ -1490,8 +1506,8 @@ watch(() => wf.stepProgress.value, (p) => {
  * step open for editing, its panel's settings are written to it first when they changed
  * since the panel was filled, or always when that panel's own Run started this (`settings`,
  * its settings then): so the step runs what its panel shows, or the run is refused saying so.
- * Only the settings the user changed are written (`edited`), and a panel's own Run also
- * writes the app's solver settings where they differ from the step's (`app_solver`).
+ * Only the settings the user changed are written (`edited`); the app's solver settings never
+ * are (the step runs with its own and the workflow's).
  */
 async function onRunWorkflow(which, settings = null) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
@@ -1503,7 +1519,7 @@ async function onRunWorkflow(which, settings = null) {
     let steps
     try {
       steps = await writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], now,
-        { mode: 'edit', step: step.id, app_solver: !!settings,
+        { mode: 'edit', step: step.id,
           ...(filled ? { edited: changedKeys(JSON.parse(filled.json), now) } : {}) })
     } catch (e) {
       wf.jobState.value = 'error'
@@ -1515,6 +1531,7 @@ async function onRunWorkflow(which, settings = null) {
     // a run that also made the calibration it starts from wrote two steps: run both
     if (run.only && steps.length > 1) run = { ...run, only: '', toStep: steps.at(-1) }
     run = { ...run, notices: stepNotices }
+    noticesStep.value = step.id
   }
   wf.run(run)
 }
@@ -1569,11 +1586,16 @@ function onStepObsSaved({ stepId }) {
   setTimeout(() => onSelectWorkflowTab(stepId))
 }
 
-/** A file the user picked becomes a step's own obs_data or params_for_id. */
+/** A file the user picked becomes a step's own obs_data or params_for_id. The step's tab, when
+ * it is the open study, is opened again on it, so its editors and runs use the picked file. */
 async function onPickStepInput({ stepId, role, file }) {
   try {
     const text = await file.text()
-    await wf.saveStepInput(stepId, role, role === 'obs_data' ? JSON.parse(text) : text)
+    const saved = await wf.saveStepInput(stepId, role, role === 'obs_data' ? JSON.parse(text) : text)
+    const step = workflowFileSteps.value.find((s) => s.id === stepId)
+    if (step && (saved.open_in?.includes(model.modelId.value) || loadingStudy.value === stepId)) {
+      await loadWorkflowStep(step)
+    }
   } catch (e) {
     sim.setError(e instanceof SyntaxError ? `${file.name} is not JSON: ${e.message}` : errorMessage(e))
   }
@@ -4487,6 +4509,18 @@ watch(() => obs.obsData.value, scheduleRun)
           </div>
         </div>
 
+        <!-- capped and scrolling on its own, so the settings below always keep room -->
+        <div v-if="stepJobNotices.length" class="step-job-notices" data-testid="step-job-notices">
+          <Message
+            v-for="(notice, i) in stepJobNotices"
+            :key="i"
+            severity="warn"
+            :closable="false"
+            data-testid="step-job-notice"
+          >
+            {{ notice }}
+          </Message>
+        </div>
         <div
           v-if="leftTab !== 'params' && analysisEmpty"
           class="left-pane left-pane-empty"
@@ -5121,6 +5155,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :param-labels="paramLabels"
             :nominal="sa.nominal.value"
             :nominal-source="sa.nominalSource.value"
+            :may-be-wrong="sa.mayBeWrong.value"
             :prediction-outputs="sa.predictionOutputs.value"
             :saved-results="sa.results.value"
             :selected-result-id="sa.selectedId.value"
@@ -6130,6 +6165,15 @@ watch(() => obs.obsData.value, scheduleRun)
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+.step-job-notices {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 7.5rem;
+  overflow-y: auto;
+  margin: 0.5rem 0.75rem 0;
 }
 .left-pane-empty {
   padding: 1rem;
