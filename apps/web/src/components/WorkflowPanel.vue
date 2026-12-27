@@ -58,6 +58,8 @@ const props = defineProps({
   provenance: { type: Object, default: null },
   // Set the workflow's description (async; '' when done, else why not); null: not editable.
   saveDescription: { type: Function, default: null },
+  // Write the run as the library model's parameter set (async; '' when done, else why not); null: not offered.
+  saveParameterSet: { type: Function, default: null },
 })
 const emit = defineEmits([
   'open',
@@ -125,6 +127,48 @@ const calibratedTitle = computed(() =>
     : "A complete run writes the merged values as <name>_calibrated_parameters.json beside the target's parameters file",
 )
 const running = computed(() => props.jobState === 'running')
+// A workflow in a library model's parameterisations/<set>/ folder writes that set (libcuflynx's
+// default-set writer): shown while the set is not the workflow's result for its inputs now.
+const parameterSet = computed(() => props.described?.parameter_set ?? null)
+const setName = computed(() =>
+  parameterSet.value?.parameterisation === 'default' ? "the model's default set"
+  : `the model's ${parameterSet.value?.parameterisation} set`)
+const setStale = computed(() => {
+  const reasons = parameterSet.value?.stale ?? []
+  const shown = reasons.slice(0, 3)
+  if (reasons.length > shown.length) shown.push(`${reasons.length - shown.length} more`)
+  return shown.join('; ')
+})
+const runComplete = computed(() => !!props.described?.status?.complete)
+const canSaveSet = computed(() => runComplete.value && !running.value && !props.busy && !savingSet.value)
+const savingSet = ref(false)
+const setError = ref('')
+const savedSet = ref('')
+// the set's files a save replaces, asked about before any is overwritten
+const confirmingSet = ref(false)
+const setReplaces = computed(() => (parameterSet.value?.replaces ?? []).map(baseName))
+watch(() => props.described?.path, () => {
+  setError.value = ''
+  savedSet.value = ''
+  confirmingSet.value = false
+})
+// Save asks first when the set's files exist; only Replace sends replace
+function askOrSave() {
+  if (setReplaces.value.length) confirmingSet.value = true
+  else saveSet(false)
+}
+async function saveSet(replace) {
+  confirmingSet.value = false
+  savingSet.value = true
+  setError.value = ''
+  const path = parameterSet.value.parameters
+  try {
+    setError.value = (await props.saveParameterSet(replace)) || ''
+    savedSet.value = setError.value ? '' : path
+  } finally {
+    savingSet.value = false
+  }
+}
 const workflow = computed(() => props.described?.workflow ?? {})
 const steps = computed(() => props.tabs.filter((t) => t.kind === 'step'))
 const selectedStep = computed(() =>
@@ -734,6 +778,48 @@ const progressText = computed(() => {
       </Message>
 
       <Message
+        v-if="parameterSet?.stale?.length && saveParameterSet"
+        severity="info"
+        :closable="false"
+        data-testid="workflow-parameter-set"
+      >
+        <span>
+          {{ setName[0].toUpperCase() + setName.slice(1) }} (<code>{{ baseName(parameterSet.parameters) }}</code>)
+          is out of date: {{ setStale }}.
+        </span>
+        <Button
+          :label="`Save this run as ${setName}`"
+          icon="pi pi-save"
+          size="small"
+          text
+          :disabled="!canSaveSet || confirmingSet"
+          :title="runComplete
+            ? `Writes ${baseName(parameterSet.parameters)} and its calibration record from this run`
+            : 'Run every step first: the set is written from a complete, current run'"
+          data-testid="workflow-parameter-set-save"
+          @click="askOrSave"
+        />
+        <span v-if="confirmingSet" class="wf-set-confirm" data-testid="workflow-parameter-set-confirm">
+          Saving replaces {{ setReplaces.join(' and ') }}<template v-if="parameterSet.summary_only">:
+          the calibration record {{ setReplaces.at(-1) }} was written by hand, not by a workflow run, and is lost</template>.
+          <Button label="Replace" severity="warn" size="small" :disabled="!canSaveSet"
+                  data-testid="workflow-parameter-set-replace" @click="saveSet(true)" />
+          <Button label="Cancel" severity="secondary" size="small" text
+                  data-testid="workflow-parameter-set-cancel" @click="confirmingSet = false" />
+        </span>
+        <span v-if="setError" class="wf-desc-error" data-testid="workflow-parameter-set-error">{{ setError }}</span>
+      </Message>
+      <Message
+        v-if="savedSet && !parameterSet?.stale?.length"
+        severity="success"
+        closable
+        data-testid="workflow-parameter-set-saved"
+        @close="savedSet = ''"
+      >
+        Saved this run as {{ setName }}: <code>{{ baseName(savedSet) }}</code>, with its calibration record.
+      </Message>
+
+      <Message
         v-if="unset"
         severity="warn"
         :closable="false"
@@ -1100,6 +1186,13 @@ const progressText = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
+}
+.wf-set-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
 }
 .wf-desc-error {
   color: var(--p-red-500, #e84a5f);

@@ -78,12 +78,13 @@ from aadc_check import aadc_status
 import editor_launch
 from version import __version__
 from compiler_check import compiler_status
-from engine import DEFAULT_SOLVER, LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
+from engine import LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
 from examples import EXAMPLE_MODELS, media_type as example_media_type
 from local_sensitivity import local_gradient_sources
 import ca_imports
 import export_pipeline
 import schema_checks
+import solver_yield
 from optimiser_budget import default_method as default_param_id_method
 from model_codegen import resolve_model_path, reset_cache as reset_codegen
 from obs_data import (
@@ -246,6 +247,14 @@ async def _refuse_other_pages(request: Request, call_next):
         return JSONResponse(status_code=403, content={
             "detail": "only CUFLynx's own page may use this route"})
     return await call_next(request)
+
+
+@app.middleware("http")
+async def _count_requests(request: Request, call_next):
+    """Count the requests being served, so an in-process solve pauses for them
+    (:mod:`solver_yield`)."""
+    with solver_yield.request():
+        return await call_next(request)
 
 
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
@@ -5098,16 +5107,6 @@ def _study_note(text: str) -> str:
     return f"Study workflow: {text}"
 
 
-def _chosen_solver_info() -> dict:
-    """The app's solver tuning that the user set in Settings: the keys that differ from CA's
-    defaults for the solver."""
-    from engine import default_solver_info  # noqa: PLC0415
-
-    defaults = default_solver_info(engine.solver)
-    return {key: value for key, value in (engine.solver_info or {}).items()
-            if defaults.get(key) != value}
-
-
 def _configuring(settings: dict | None) -> bool:
     """Whether a panel run only sets its step up in the study workflow, without running it
     (``workflow_target.configure_only``: the Workflow view's Configure dialog). The step then
@@ -5352,22 +5351,16 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
             f"instead)."))
     plan = study_workflow.Plan(builder, configured, edit=edit)
     plan.configure_only = _configuring(config)
+    solvers = get_solver_options()
+    plan.solvers_by_type = solvers["solvers_by_format"]
+    plan.default_solver_by_type = solvers.get("default_solver_by_format")
+    plan.solver_aliases_by_type = solvers.get("solver_aliases_by_format")
     if edit and wanted.get("mode") == "edit":
         plan.keep_settings = True
         plan.sent = set(config.get("settings") or {})
         if isinstance(wanted.get("edited"), list):
             # the panel says what the user changed: the step's file changes only by that
             plan.edited = set(wanted["edited"])
-            # the app's Settings write only the solver tuning the user set there, not CA's
-            # defaults, and only to a step on their solver
-            plan.app_solver = _chosen_solver_info() if wanted.get("app_solver") else {}
-            solver = plan.runs_with().get("solver") or DEFAULT_SOLVER
-            if plan.app_solver and solver != engine.solver:
-                plan.app_solver = {}
-                said = (f"step {edit} runs with solver {solver}, so the solver settings chosen "
-                        f"in Settings (for {engine.solver}) are not written to it.")
-                notes.append(_study_note(said))
-                config.setdefault("study_notices", []).append(said[0].upper() + said[1:])
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:
@@ -5383,12 +5376,10 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
 
 
 def _study_settings(config: dict, settings: dict, extra: dict) -> dict:
-    """A step's settings: the solve and user funcs this run is given, and ``extra``."""
-    from calibration_runner import _solver_info_from_config  # noqa: PLC0415
-
+    """A step's settings: its model type, the user funcs this run is given, and ``extra``
+    (never the app's solver settings: :func:`study_workflow.step_settings`)."""
     out = study_workflow.step_settings(
-        model_type=config["model_type"], solver=config["solver"],
-        solver_info=_solver_info_from_config(config, settings), dt=settings.get("dt"),
+        model_type=config["model_type"],
         funcs={**user_func_paths(config["output_dir"], include_modules=False),
                **config.get("step_funcs", {})},
         debug=bool(settings.get("DEBUG")), extra=extra)
@@ -5542,6 +5533,9 @@ def _study_start(plan, config: dict, markers: tuple, notes: list) -> None:
     A run made from a draft gives the new step the draft's place and arrows, checked by CA
     (a 422 with CA's reason when it refuses one, before anything runs)."""
     plan.write()
+    for said in getattr(plan, "notices", ()):
+        notes.append(_study_note(said[0].lower() + said[1:]))
+        config.setdefault("study_notices", []).append(said)
     if getattr(plan, "draft", None):
         import workflow_layout  # noqa: PLC0415
 
@@ -7795,6 +7789,21 @@ def workflow_values(req: WorkflowValuesRequest) -> dict:
     return _workflow_http(workflow.describe)
 
 
+class WorkflowParameterSetRequest(BaseModel):
+    # the user agreed to replace the set's files that exist (the describe's ``replaces``)
+    replace: bool = False
+
+
+@app.post("/api/workflow/parameter_set")
+def workflow_parameter_set(req: WorkflowParameterSetRequest | None = None) -> dict:
+    """Write the open workflow's complete run as the library model's parameter set it belongs to
+    (``parameterisations/<set>/<set>_parameters.json`` and its calibration record: libcuflynx's
+    ``write_default_set``). Refused (409) when those files exist, unless ``replace``. Returns the
+    workflow described again."""
+    return _with_warm_up(_workflow_http(workflow.write_parameter_set,
+                                        replace=bool(req and req.replace)))
+
+
 @app.post("/api/workflow/run")
 def workflow_run(req: WorkflowRunRequest) -> dict:
     """Run the open workflow with CA: all of it, from a step, one step, or up to a step."""
@@ -8071,6 +8080,8 @@ def _sensitivity_config(req: SensitivityRequest, study: bool = False) -> dict:
         "current_params": req.current_params,
         # Global random seed (Settings popup); None => non-deterministic run.
         "seed": _analysis_seed,
+        # recorded with a direct local result, which is judged by it when reopened
+        "cuflynx_version": __version__,
         # Evaluate the trained emulator instead of the solver when the Emulator
         # tab's tick box is on (CA #333).
         **_emulator_run_config(req.model_id, req.settings),
