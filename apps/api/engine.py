@@ -742,9 +742,10 @@ _HINTS = (
         ("uses variables that have no value",),
         "A variable the model uses has no value in the CellML (named above) — a "
         "problem in the model, not a solver setting, so nothing in Settings changes it. "
-        "Give it an initial_value or an equation in the CellML, or set it from the run: "
-        "as a parameter in params_for_id or a protocol input in the obs_data, as the "
-        "message says.",
+        "Give it an initial_value or an equation in the CellML: that fixes every run. "
+        "Setting it as a parameter in params_for_id or a protocol input in the obs_data "
+        "runs only the live simulation; calibration and sensitivity runs still need the "
+        "value in the CellML.",
     ),
     (
         # A model with no variable of integration (#511). Myokit binds `time` only to

@@ -123,7 +123,11 @@ def test_a_variable_with_no_value_is_hinted_as_a_model_problem(client):
     detail = _simulate(client, RaisingHelper(ValueError(UNSET_MSG))).json()["detail"]
     assert "c.inflow_conversion, used by c.R" in detail
     hint = detail.splitlines()[-1]
-    assert "Give it an initial_value or an equation in the CellML" in hint
+    assert "Give it an initial_value or an equation in the CellML: that fixes every run" in hint
+    # a parameter or protocol input runs the live simulation only: calibration and
+    # sensitivity refuse the model (libcuflynx reads its constants from the CellML)
+    assert "runs only the live simulation" in hint
+    assert "calibration and sensitivity runs still need the value in the CellML" in hint
     assert "MaximumStep" not in hint and "rtol" not in hint
 
 
