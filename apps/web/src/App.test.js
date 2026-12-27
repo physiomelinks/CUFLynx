@@ -5297,8 +5297,9 @@ describe('App.vue runs of the step open for editing', () => {
     const [, payload] = writes(api)[0]
     expect(payload.num_calls_to_function).toBe(5)
     expect(payload.workflow_target).toMatchObject(
-      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true,
-        app_solver: true })
+      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true })
+    // the app's solver settings are never the step's (Q-0777)
+    expect(payload.workflow_target).not.toHaveProperty('app_solver')
     // only what changed since the panel was filled is the step's to write (T-2224)
     expect(payload.workflow_target.edited).toContain('num_calls_to_function')
     expect(payload.workflow_target.edited).not.toContain('param_id_method')
@@ -5310,8 +5311,7 @@ describe('App.vue runs of the step open for editing', () => {
 
   it("the panel's split Run shows what setting the step up left out (T-2224)", async () => {
     const { wrapper, api } = await openStep()
-    const notice = 'Step calibration-1 runs with solver CVODE_myokit, so the solver settings '
-      + 'chosen in Settings (for BE_batched_c) are not written to it.'
+    const notice = 'This run changes step calibration-1 of workflow study.'
     api.startCalibration.mockResolvedValueOnce({ configured: ['calibration-1'], notices: [notice] })
     wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_calls_to_function: 5 },
       { only: 'calibration-1', writeCalibrated: false })
@@ -5348,7 +5348,7 @@ describe('App.vue runs of the step open for editing', () => {
     expect(writes(api)).toHaveLength(1)
     expect(writes(api)[0][1].num_calls_to_function).toBe(5)
     expect(writes(api)[0][1].workflow_target).toMatchObject(
-      { edited: ['num_calls_to_function'], app_solver: false })
+      { edited: ['num_calls_to_function'] })
     expect(api.runWorkflow).toHaveBeenCalledWith(expect.objectContaining({ only: 'calibration-1' }))
     // written once: a second run with nothing changed since writes nothing
     api.startCalibration.mockClear()

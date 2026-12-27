@@ -78,7 +78,7 @@ from aadc_check import aadc_status
 import editor_launch
 from version import __version__
 from compiler_check import compiler_status
-from engine import DEFAULT_SOLVER, LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
+from engine import LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
 from examples import EXAMPLE_MODELS, media_type as example_media_type
 from local_sensitivity import local_gradient_sources
 import ca_imports
@@ -4896,16 +4896,6 @@ def _study_note(text: str) -> str:
     return f"Study workflow: {text}"
 
 
-def _chosen_solver_info() -> dict:
-    """The app's solver tuning that the user set in Settings: the keys that differ from CA's
-    defaults for the solver."""
-    from engine import default_solver_info  # noqa: PLC0415
-
-    defaults = default_solver_info(engine.solver)
-    return {key: value for key, value in (engine.solver_info or {}).items()
-            if defaults.get(key) != value}
-
-
 def _configuring(settings: dict | None) -> bool:
     """Whether a panel run only sets its step up in the study workflow, without running it
     (``workflow_target.configure_only``: the Workflow view's Configure dialog). The step then
@@ -5142,16 +5132,6 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
         if isinstance(wanted.get("edited"), list):
             # the panel says what the user changed: the step's file changes only by that
             plan.edited = set(wanted["edited"])
-            # the app's Settings write only the solver tuning the user set there, not CA's
-            # defaults, and only to a step on their solver
-            plan.app_solver = _chosen_solver_info() if wanted.get("app_solver") else {}
-            solver = plan.runs_with().get("solver") or DEFAULT_SOLVER
-            if plan.app_solver and solver != engine.solver:
-                plan.app_solver = {}
-                said = (f"step {edit} runs with solver {solver}, so the solver settings chosen "
-                        f"in Settings (for {engine.solver}) are not written to it.")
-                notes.append(_study_note(said))
-                config.setdefault("study_notices", []).append(said[0].upper() + said[1:])
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:
@@ -5167,12 +5147,10 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
 
 
 def _study_settings(config: dict, settings: dict, extra: dict) -> dict:
-    """A step's settings: the solve and user funcs this run is given, and ``extra``."""
-    from calibration_runner import _solver_info_from_config  # noqa: PLC0415
-
+    """A step's settings: its model type, the user funcs this run is given, and ``extra``
+    (never the app's solver settings: :func:`study_workflow.step_settings`)."""
     out = study_workflow.step_settings(
-        model_type=config["model_type"], solver=config["solver"],
-        solver_info=_solver_info_from_config(config, settings), dt=settings.get("dt"),
+        model_type=config["model_type"],
         funcs={**user_func_paths(config["output_dir"], include_modules=False),
                **config.get("step_funcs", {})},
         debug=bool(settings.get("DEBUG")), extra=extra)

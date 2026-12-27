@@ -1499,8 +1499,8 @@ watch(() => wf.stepProgress.value, (p) => {
  * step open for editing, its panel's settings are written to it first when they changed
  * since the panel was filled, or always when that panel's own Run started this (`settings`,
  * its settings then): so the step runs what its panel shows, or the run is refused saying so.
- * Only the settings the user changed are written (`edited`), and a panel's own Run also
- * writes the app's solver settings where they differ from the step's (`app_solver`).
+ * Only the settings the user changed are written (`edited`); the app's solver settings never
+ * are (the step runs with its own and the workflow's).
  */
 async function onRunWorkflow(which, settings = null) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
@@ -1512,7 +1512,7 @@ async function onRunWorkflow(which, settings = null) {
     let steps
     try {
       steps = await writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], now,
-        { mode: 'edit', step: step.id, app_solver: !!settings,
+        { mode: 'edit', step: step.id,
           ...(filled ? { edited: changedKeys(JSON.parse(filled.json), now) } : {}) })
     } catch (e) {
       wf.jobState.value = 'error'

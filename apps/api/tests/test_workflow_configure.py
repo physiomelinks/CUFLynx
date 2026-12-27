@@ -373,15 +373,15 @@ def test_a_uq_step_keeps_its_own_cost(client, fake_runs, tmp_path):
     assert {i["cost_type"] for i in obs["data_items"]} == {"gaussian_MLE_robust"}
 
 
-def test_a_run_from_a_step_tab_solves_as_the_tab_does(client, fake_runs, tmp_path):
-    """The tab is simulated with its step's dt and solver_info: so is its run."""
+def test_a_new_step_takes_no_solve_from_the_tabs_settings(client, fake_runs, tmp_path):
+    """The dt and solver_info a tab is simulated with live are not written into the step its
+    run makes: it runs with the workflow's (Q-0777)."""
     work = tmp_path / "w"
     model_id = _setup(client)
     main.engine.set_model_settings(model_id, dt=0.5, solver_info={"rtol": 1e-5})
     assert _calibrate(client, model_id, work)["state"] == "done"
     settings = _steps(work)["calibration-1"]["settings"]
-    assert settings["dt"] == 0.5
-    assert settings["solver_info"]["rtol"] == 1e-5
+    assert not {"solver", "solver_info", "dt"} & set(settings)
 
 
 def test_kept_settings():
@@ -390,23 +390,24 @@ def test_kept_settings():
            "sa_options": {"method": "sobol", "seed": 1}, "UQ_options": {"method": "mcmc", "a": 1}}
     new = {"dt": 0.1, "sa_options": {"method": "sobol", "num_samples": 8},
            "UQ_options": {"method": "laplace"}}
-    assert study_workflow.kept_settings(old, new) == {
-        "dt": 0.1, "note": 3, "sa_options": {"method": "sobol", "seed": 1, "num_samples": 8},
+    # the step's own solve is kept: a run never writes one (Q-0777)
+    assert study_workflow.kept_settings(old, new, sent={"dt"}) == {
+        "solver": "CVODE", "dt": 0.5, "note": 3, "sa_options": {"method": "sobol", "seed": 1, "num_samples": 8},
         "UQ_options": {"method": "laplace"}}
 
 
-def _run_only(client, model_id, work, path, edited, app_solver=False, configure_only=True,
-              **settings):
-    """The Calibration panel's Run only <step>, saying which of its settings the user changed."""
+def _run_only(client, model_id, work, path, edited, configure_only=True, **settings):
+    """The Calibration panel's Run only <step>, saying which of its settings the user changed
+    (``edited`` None: an older client's, which says nothing of it)."""
+    target = {"mode": "edit", "step": "calibration-1", "workflow": str(path),
+              "configure_only": configure_only}
+    if edited is not None:
+        target["edited"] = edited
     return client.post("/api/calibration/run", json={
         "model_id": model_id, "current_params": SLIDERS,
         "settings": {"config_outputs_dir": str(work), "param_id_method": "CMA-ES",
                      "num_calls_to_function": 70, "cost_convergence": 1e-4, "dt": 0.01,
-                     **settings,
-                     "workflow_target": {"mode": "edit", "step": "calibration-1",
-                                         "workflow": str(path),
-                                         "configure_only": configure_only,
-                                         "edited": edited, "app_solver": app_solver}}})
+                     **settings, "workflow_target": target}})
 
 
 def _inheriting_step(client, tmp_path):
@@ -461,60 +462,55 @@ def test_an_unchanged_run_only_leaves_the_workflow_file_as_it_was(client, fake_r
     step, and leaves the file byte for byte, indent included (T-2224)."""
     model_id, work, path = _inheriting_step(client, tmp_path)
     before = path.read_bytes()
-    main.engine.solver_info = {**main.engine.solver_info}
-    r = _run_only(client, model_id, work, path, [], app_solver=True)
+    main.engine.solver_info = {**main.engine.solver_info, "rtol": 1e-3}
+    r = _run_only(client, model_id, work, path, [])
     assert r.status_code == 200, r.text
     assert path.read_bytes() == before
 
 
+def _own_solver(path):
+    """Gives calibration-1 its own solver, solver_info and dt in the workflow file."""
+    raw = json.loads(path.read_text())
+    step = next(s for s in raw["steps"] if s["id"] == "calibration-1")
+    step["settings"].update(solver="CVODE_myokit", solver_info={"rtol": 1e-6}, dt=0.5)
+    path.write_text(json.dumps(raw, indent=2) + "\n")
+
+
 def test_a_run_only_writes_only_what_the_user_changed(client, fake_runs, tmp_path):
     """An edited setting is the step's own, one set back to the workflow's is inherited again,
-    and the app's solver setting the user chose is written; the file keeps its indent."""
+    and the app's solver settings are never written: the step keeps its own (Q-0777); the file
+    keeps its indent."""
     model_id, work, path = _inheriting_step(client, tmp_path)
-    solver_before = _steps(work)["calibration-1"]["settings"]["solver_info"]
+    _own_solver(path)
     main.engine.solver_info = {**main.engine.solver_info, "rtol": 1e-3}
-    r = _run_only(client, model_id, work, path, ["num_calls_to_function"], app_solver=True,
+    r = _run_only(client, model_id, work, path, ["num_calls_to_function"],
                   num_calls_to_function=90)
     assert r.status_code == 200, r.text
     text = path.read_text()
     assert text.startswith('{\n  "')
     step = _steps(work)["calibration-1"]["settings"]
     assert step["optimiser_options"] == {"num_calls_to_function": 90}
-    assert step["solver_info"] == {**solver_before, "rtol": 1e-3}
+    assert (step["solver"], step["solver_info"], step["dt"]) == ("CVODE_myokit", {"rtol": 1e-6}, 0.5)
+    assert "notices" not in r.json()
 
     r = _run_only(client, model_id, work, path, ["cost_convergence"], cost_convergence=1e-12)
     assert r.status_code == 200, r.text
     assert "cost_convergence" not in _steps(work)["calibration-1"]["settings"]["optimiser_options"]
 
 
-def test_the_apps_solver_settings_skip_a_step_on_another_solver(client, fake_runs, tmp_path):
-    """Settings' solver options belong to their solver: a step on another one keeps its
-    solver_info (which that solver might refuse); the user is told, and the run's log says so
-    (T-2224)."""
-    model_id, work, path = _inheriting_step(client, tmp_path)
-    raw = json.loads(path.read_text())
-    step = next(s for s in raw["steps"] if s["id"] == "calibration-1")
-    step["settings"]["solver"] = "casadi_integrator"
-    path.write_text(json.dumps(raw, indent=2) + "\n")
-    before, runs = path.read_bytes(), len(fake_runs())
+def test_the_apps_solver_settings_are_never_written_into_a_step(client, fake_runs, tmp_path):
+    """A new step gets no solver, solver_info or dt from the app's Settings, and a run that
+    rewrites a step's settings in full (no ``edited``) keeps the step's own (Q-0777)."""
     main.engine.solver_info = {**main.engine.solver_info, "rtol": 1e-3}
-    # a Run only sets the step up first: that answer tells the user
-    r = _run_only(client, model_id, work, path, [], app_solver=True)
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    step = _steps(work)["calibration-1"]["settings"]
+    assert not {"solver", "solver_info", "dt"} & set(step)
+    _own_solver(path)
+    r = _run_only(client, model_id, work, path, None, num_calls_to_function=90)
     assert r.status_code == 200, r.text
-    assert r.json()["notices"] == [
-        f"Step calibration-1 runs with solver casadi_integrator, so the solver settings chosen "
-        f"in Settings (for {main.engine.solver}) are not written to it."]
-    assert "notices" not in _run_only(client, model_id, work, path, []).json()
-    assert path.read_bytes() == before
-    r = _run_only(client, model_id, work, path, [], app_solver=True, configure_only=False)
-    assert r.status_code == 200, r.text
-    assert path.read_bytes() == before
-    deadline = time.time() + 60
-    while len(fake_runs()) == runs and time.time() < deadline:
-        time.sleep(0.05)
-    log = " ".join(fake_runs()[-1]["log_preamble"])
-    assert "runs with solver casadi_integrator" in log
-    assert f"(for {main.engine.solver})" in log
+    step = _steps(work)["calibration-1"]["settings"]
+    assert step["optimiser_options"]["num_calls_to_function"] == 90
+    assert (step["solver"], step["solver_info"], step["dt"]) == ("CVODE_myokit", {"rtol": 1e-6}, 0.5)
 
 
 def _uq_step(client, tmp_path):
@@ -591,13 +587,6 @@ def test_kept_obs_data():
     assert not study_workflow.kept_obs_data({"data_items": [{"variable": "x"}]}, new, {})
 
 
-def test_the_apps_chosen_solver_settings_are_those_off_cas_defaults():
-    from engine import default_solver_info
-    defaults = default_solver_info(main.engine.solver)
-    main.engine.solver_info = {**defaults, "rtol": 1e-3}
-    assert main._chosen_solver_info() == {"rtol": 1e-3}
-
-
 INHERITED = {"optimiser_options": {"cost_convergence": 1e-12, "num_calls_to_function": 6400},
              "solver_info": {"rtol": 1e-8}, "dt": 0.01}
 
@@ -671,10 +660,10 @@ def test_own_settings_under_debug(inherited, own, new, edited, expected):
     assert study_workflow.own_settings(inherited, own, new, edited) == expected
 
 
-def test_own_settings_write_the_apps_solver_settings_only_where_they_differ():
-    new = {"solver_info": {"rtol": 1e-8, "atol": 1e-6, "MaximumStep": 0.001}}
-    assert study_workflow.own_settings(INHERITED, {}, new, [], {"rtol": 1e-8, "atol": 1e-6}) \
-        == {"solver_info": {"atol": 1e-6}}
+def test_own_settings_keep_the_steps_solver_info():
+    new = {"solver_info": {"rtol": 1e-3}}
+    assert study_workflow.own_settings(INHERITED, {"solver_info": {"rtol": 1e-6}}, new, []) \
+        == {"solver_info": {"rtol": 1e-6}}
     assert study_workflow.own_settings(INHERITED, {}, new, []) == {}
 
 

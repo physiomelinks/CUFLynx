@@ -634,26 +634,19 @@ def next_id(builder, label: str, working_dir: str) -> str:
     return f"{label}-{max(numbers, default=0) + 1}"
 
 
-def step_settings(*, model_type: str, solver: str | None, solver_info: dict | None,
-                  dt: float | None, funcs: dict, debug: bool = False,
+def step_settings(*, model_type: str, funcs: dict, debug: bool = False,
                   extra: dict | None = None) -> dict:
-    """A step's settings: the solve and the user funcs the run is given, and ``extra``.
+    """A step's settings: its model type, the user funcs the run is given, and ``extra``.
 
-    Per step rather than the workflow's, so changing the solver for one run does not make
-    every earlier step stale. An external model's solver is CA's to set (``external_inputs``),
-    and so is the values file each step's model is generated with.
+    The app's solver, ``solver_info`` and ``dt`` (its Settings) are never written: a step runs
+    with its own and the workflow's, so runs in and outside the app agree. An external model's
+    solver is CA's to set (``external_inputs``), and so is the values file each step's model is
+    generated with.
     """
     out: dict = {}
     if model_type != "external_python" and runs_from_cellml(model_type):
         # CA generates this backend from the step's CellML; without it the step runs as cellml
         out["model_type"] = model_type or "cellml"
-        if solver:
-            out["solver"] = solver
-    if solver_info:
-        out["solver_info"] = {k: v for k, v in solver_info.items()
-                              if k != "external_parameters_file"}
-    if dt not in (None, ""):
-        out["dt"] = float(dt)
     if debug:
         out["DEBUG"] = True
     for key, path in funcs.items():
@@ -664,19 +657,24 @@ def step_settings(*, model_type: str, solver: str | None, solver_info: dict | No
 
 
 #: The settings a run always decides itself: one it does not write is off, or the default.
-RUN_SETTINGS = ("model_type", "solver", "solver_info", "dt", "pre_time", "sim_time", "DEBUG",
-                "emulator_settings")
+RUN_SETTINGS = ("model_type", "pre_time", "sim_time", "DEBUG", "emulator_settings")
+#: The solve settings a run never writes (:func:`step_settings`): a step keeps its own.
+SOLVE_SETTINGS = ("solver", "solver_info", "dt")
 
 
 def kept_settings(old: dict, new: dict, sent=()) -> dict:
     """``new``, a changed step's settings as the run gives them, with those of ``old`` it does
-    not give: the options of the same method (an optimiser's ``cost_type`` and ``seed``, which
-    the panel does not show) and any other key but the run's own (:data:`RUN_SETTINGS`, its
-    funcs files, the ``debug_`` copies). ``sent``: the options the panel sent, which it decides
-    even where the run writes none (one emptied, or a box unticked)."""
+    not give: its solve (:data:`SOLVE_SETTINGS`), the options of the same method (an optimiser's
+    ``cost_type`` and ``seed``, which the panel does not show) and any other key but the run's
+    own (:data:`RUN_SETTINGS`, its funcs files, the ``debug_`` copies). ``sent``: the options
+    the panel sent, which it decides even where the run writes none (one emptied, or a box
+    unticked)."""
     out = dict(new)
     for key, value in old.items():
-        if key == "solver_info" or key.startswith("debug_"):
+        if key in SOLVE_SETTINGS:
+            out[key] = copy.deepcopy(value)
+            continue
+        if key.startswith("debug_"):
             continue
         given = new.get(key)
         if isinstance(value, dict) and isinstance(given, dict):
@@ -704,7 +702,7 @@ def merged_settings(base: dict | None, over: dict | None) -> dict:
     return out
 
 
-def own_settings(inherited: dict, own: dict, new: dict, edited, app_solver=None) -> dict:
+def own_settings(inherited: dict, own: dict, new: dict, edited) -> dict:
     """A changed step's own settings when its panel's run writes only what the user changed.
 
     ``own`` (the step's settings before) with, from ``new`` (the run's settings in full), only
@@ -714,9 +712,8 @@ def own_settings(inherited: dict, own: dict, new: dict, edited, app_solver=None)
     workflow's (``inherited``) is removed so the step inherits it again. A ``debug_<block>``
     takes the edits of its block (from the run's ``debug_`` copy, or its block when it writes
     none), where the step runs with one (libcuflynx puts it over, or in place of, the block
-    under DEBUG); one the step does not have is not added. ``solver_info``
-    is no panel's: it changes only by ``app_solver`` (the app's Settings), whose keys the run
-    gives are written where they differ from what the step runs with now."""
+    under DEBUG); one the step does not have is not added. ``solver_info`` is no panel's: the
+    step keeps its own."""
     edited = set(edited) | ({"fd_rel_step"} if "rel_step" in edited else set())
     plain = {k for k in edited if "." not in k}
     dotted = {}
@@ -759,11 +756,6 @@ def own_settings(inherited: dict, own: dict, new: dict, edited, app_solver=None)
                 out.pop(key)
         elif key in plain and key in inherited and value == base:
             out.pop(key)
-    now = runs_with.get("solver_info") or {}
-    given = new.get("solver_info") or {}
-    for key in app_solver or {}:
-        if key in given and given[key] != now.get(key):
-            out.setdefault("solver_info", {})[key] = copy.deepcopy(given[key])
     return out
 
 
@@ -976,8 +968,6 @@ class Plan:
     #: (``workflow_target.edited``): when set, the step's own settings change only by those
     #: (:func:`own_settings`) and its obs_data and params_for_id only when their content did.
     edited: set | None = None
-    #: The app's solver settings, written to the step where they differ (a panel's own Run).
-    app_solver: dict | None = None
 
     def _keep_untouched(self, path: str) -> None:
         """With :attr:`edited` set, the steps this run neither adds nor changes stay as the
@@ -1039,7 +1029,7 @@ class Plan:
                 changed = True
         if self.keep_settings and self.edited is not None:
             settings = own_settings(raw.get("settings") or {}, old.get("settings") or {},
-                                    step.get("settings") or {}, self.edited, self.app_solver)
+                                    step.get("settings") or {}, self.edited)
             if settings != step.get("settings"):
                 if settings or "settings" in old:
                     step["settings"] = settings
