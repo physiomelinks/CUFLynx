@@ -78,7 +78,7 @@ from aadc_check import aadc_status
 import editor_launch
 from version import __version__
 from compiler_check import compiler_status
-from engine import LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
+from engine import DEFAULT_SOLVER, LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
 from examples import EXAMPLE_MODELS, media_type as example_media_type
 from local_sensitivity import local_gradient_sources
 import ca_imports
@@ -737,6 +737,9 @@ class SimulateRequest(BaseModel):
     # names are skipped instead of failing the run (#150). Used when saving a run
     # so it covers plots that do not exist yet.
     best_effort_outputs: bool = False
+    # The page (presence client id) asking, so its live run stops when it leaves or
+    # reloads (#735).
+    page: str | None = Field(default=None, max_length=64)
 
 class ProtocolRunRequest(BaseModel):
     model_id: str
@@ -744,6 +747,7 @@ class ProtocolRunRequest(BaseModel):
     params: dict[str, float] = Field(default_factory=dict)
     outputs: list[str] | None = None
     config_outputs_dir: str = ""
+    page: str | None = Field(default=None, max_length=64)  # see SimulateRequest
 
 
 # ---------------------------------------------------------------------------
@@ -773,8 +777,10 @@ def presence_beat(client: str = Query(..., min_length=1, max_length=64)) -> dict
 
 @app.post("/api/presence/leave")
 def presence_leave(client: str = Query(..., min_length=1, max_length=64)) -> dict:
-    """A tab is going away (``pagehide``) -- possibly only to reload."""
+    """A tab is going away (``pagehide``) -- possibly only to reload. Its live run
+    stops: nobody is left to see it, and a reload would otherwise wait for it (#735)."""
     presence.leave(client)
+    engine.cancel_live(page=client)
     return {"ok": True}
 
 
@@ -3040,6 +3046,47 @@ def _adopt_step_settings(model_id: str, view: str) -> None:
         solver_info=solver_info if step_solver in (None, engine.solver) else None)
 
 
+#: Warm-up steps at the step cap past which a workflow tab says why its plots are slow:
+#: about a million Myokit steps is minutes of solving (#735, Q-0775).
+WARMUP_STEPS_WARN = 1e6
+
+
+def _warmup_warning(model_id: str) -> str | None:
+    """Why a workflow tab's plots will be slow, when its protocol's warm-ups
+    (``protocol_info.pre_times``, before what is plotted, and ``offline_pre_time``, once
+    before the first live run) take more than :data:`WARMUP_STEPS_WARN` steps at the
+    MaximumStep its live runs use; None otherwise. Names where that cap comes from: the
+    step's own solver_info, or Settings' Max step."""
+    record = _models.get(model_id)
+    protocol_info = getattr(getattr(record, "obs_data", None), "protocol_info", None) or {}
+    warm_up = sum(float(t or 0) for t in protocol_info.get("pre_times") or [])
+    try:
+        offline = float(protocol_info.get("offline_pre_time") or 0)
+        max_step = float(engine.run_solver_info(engine.solver, model_id).get("MaximumStep"))
+    except (TypeError, ValueError):
+        return None
+    if max_step <= 0 or (warm_up + offline) / max_step <= WARMUP_STEPS_WARN:
+        return None
+    warm_ups = ([f"warm-up of {warm_up:g} s"] if warm_up > 0 else []) + (
+        [f"offline warm-up of {offline:g} s"] if offline > 0 else [])
+    own = (engine.model_settings.get(model_id, {}).get("solver_info") or {}).get("MaximumStep")
+    return (
+        f"Slow plots: the protocol's {' and '.join(warm_ups)} "
+        f"{'take' if len(warm_ups) > 1 else 'takes'} about "
+        f"{(warm_up + offline) / max_step:,.0f} solver steps at MaximumStep {max_step:g} ("
+        + ("this step's solver_info). " if own is not None else "Settings → Max step). ")
+        + "A larger step is faster but can step over a short stimulus."
+    )
+
+
+@app.get("/api/models/{model_id}/warmup_warning")
+def get_warmup_warning(model_id: str) -> dict:
+    """``{"warmup_warning": str | None}``: :func:`_warmup_warning` now, for a page whose
+    Settings' Max step has changed since it opened the tab."""
+    _get_model(model_id)
+    return {"warmup_warning": _warmup_warning(model_id)}
+
+
 def _funcs_source(record, output_dir: str | None):
     """Where the live tier finds ``record``'s user funcs (``user_funcs.external_path``'s
     ``base_dir``): a workflow tab's own files, which its runs use, else the working dir."""
@@ -3103,18 +3150,13 @@ def _live_run_stopped(exc: LiveRunStopped) -> HTTPException:
 
 
 @app.post("/api/simulate/cancel")
-def simulate_cancel() -> dict:
-    """Stop the live run in flight. Only a run in the simulation worker can be
-    stopped (an interpreter chosen in Settings); ``cancelled`` says whether one was."""
-    if engine.cancel_live():
+def simulate_cancel(page: str | None = Query(None, max_length=64)) -> dict:
+    """Stop the live run in flight (with ``page``, only that page's). A run in the
+    simulation worker or an in-process Myokit run can be stopped; ``cancelled`` says
+    whether one was."""
+    if engine.cancel_live(page=page):
         return {"cancelled": True}
-    reason = (
-        "No live run is in progress."
-        if engine.uses_worker()
-        else "Live runs in the app's own interpreter cannot be stopped; "
-        "choose a Python interpreter in Settings to make them stoppable."
-    )
-    return {"cancelled": False, "reason": reason}
+    return {"cancelled": False, "reason": "No stoppable live run is in progress."}
 
 
 @app.post("/api/simulate")
@@ -3147,6 +3189,7 @@ def simulate(req: SimulateRequest) -> dict:
             outputs=outputs,
             best_effort_outputs=req.best_effort_outputs,
             live=True,
+            page=req.page,
         )
     except LiveRunStopped as exc:
         raise _live_run_stopped(exc) from exc
@@ -3205,6 +3248,7 @@ def protocol_run(req: ProtocolRunRequest) -> dict:
             params=req.params,
             outputs=outputs,
             live=True,
+            page=req.page,
         )
     except LiveRunStopped as exc:
         raise _live_run_stopped(exc) from exc
@@ -4852,6 +4896,16 @@ def _study_note(text: str) -> str:
     return f"Study workflow: {text}"
 
 
+def _chosen_solver_info() -> dict:
+    """The app's solver tuning that the user set in Settings: the keys that differ from CA's
+    defaults for the solver."""
+    from engine import default_solver_info  # noqa: PLC0415
+
+    defaults = default_solver_info(engine.solver)
+    return {key: value for key, value in (engine.solver_info or {}).items()
+            if defaults.get(key) != value}
+
+
 def _configuring(settings: dict | None) -> bool:
     """Whether a panel run only sets its step up in the study workflow, without running it
     (``workflow_target.configure_only``: the Workflow view's Configure dialog). The step then
@@ -4861,14 +4915,16 @@ def _configuring(settings: dict | None) -> bool:
 
 
 def _configured(config: dict, what: str) -> dict:
-    """The answer of a run that only set its steps up: ``{configured: [step ids]}``, or a
+    """The answer of a run that only set its steps up: ``{configured: [step ids]}``, with
+    ``notices`` for the user when setting them up left something out (``study_notices``), or a
     422 when the run would not be a workflow step (a direct run has no step to set up)."""
     steps = config.get("configured_steps")
     if not steps:
         why = " ".join(config.get("log_preamble") or []) or "it runs outside the study workflow"
         raise HTTPException(status_code=422, detail=(
             f"this {what} cannot be set up as a workflow step without running it: {why}"))
-    return {"configured": steps}
+    notices = config.get("study_notices")
+    return {"configured": steps, **({"notices": notices} if notices else {})}
 
 
 #: The arrow a run asking for the previous best fit takes instead when it is only set up:
@@ -5083,6 +5139,19 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
     if edit and wanted.get("mode") == "edit":
         plan.keep_settings = True
         plan.sent = set(config.get("settings") or {})
+        if isinstance(wanted.get("edited"), list):
+            # the panel says what the user changed: the step's file changes only by that
+            plan.edited = set(wanted["edited"])
+            # the app's Settings write only the solver tuning the user set there, not CA's
+            # defaults, and only to a step on their solver
+            plan.app_solver = _chosen_solver_info() if wanted.get("app_solver") else {}
+            solver = plan.runs_with().get("solver") or DEFAULT_SOLVER
+            if plan.app_solver and solver != engine.solver:
+                plan.app_solver = {}
+                said = (f"step {edit} runs with solver {solver}, so the solver settings chosen "
+                        f"in Settings (for {engine.solver}) are not written to it.")
+                notes.append(_study_note(said))
+                config.setdefault("study_notices", []).append(said[0].upper() + said[1:])
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:
@@ -6875,6 +6944,8 @@ def workflow_view(req: WorkflowViewRequest) -> dict:
         req.view = _workflow_http(workflow.module_view, req.module)
     result = _workflow_view(req)
     _drop_superseded(result["model_id"])
+    # Here, not in the cached view: Settings' Max step may have changed since.
+    result["warmup_warning"] = _warmup_warning(result["model_id"])
     return result
 
 
