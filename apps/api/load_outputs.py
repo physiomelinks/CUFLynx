@@ -28,6 +28,7 @@ import study_workflow
 import working_dir
 import mcmc_progress
 import run_requests
+import tab_drops
 
 #: What a caller can ask for, and the order the summary lists them in.
 SECTIONS = ("calibration", "progress", "sensitivity", "uq", "emulator")
@@ -1043,24 +1044,16 @@ def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
 
 def _study_input(path: str | None, key: str, workflow_file: str, source: str | None,
                  prefix: str | None, output_dir: str | None) -> str | None:
-    """``path``, the newest ``key`` in ``inputs/``, unless it is a file dropped on the tab of a
-    step other than ``source`` (stored as ``<step>_<key>.json``, a shared fit's part as
-    ``<step>__<part>_<key>.json``), which that tab opens: then the later stored of the
-    ``source`` step's tab's and the study's own (named by ``prefix``), else None."""
-    if not path or not output_dir:
+    """``path``, the newest ``key`` in ``inputs/``, unless it is a file dropped on a workflow
+    step's tab (:mod:`tab_drops`), which is never the study's: then the later stored of the
+    file the ``source`` step's tab opens and the study's own (named by ``prefix``), else None."""
+    if not path or not output_dir or not tab_drops.is_drop(output_dir, path):
         return path
-    name = os.path.basename(path)
-    try:
-        steps = {s.get("id") for s in study_workflow.read_raw(workflow_file).get("steps") or []
-                 if isinstance(s, dict)} - {source, None}
-    except (OSError, ValueError):
-        return path
-    if not any(name == f"{s}_{key}.json" or (name.startswith(f"{s}__") and name.endswith(f"_{key}.json"))
-               for s in map(str, steps)):
-        return path
-    found = [p for p in (working_dir.latest(output_dir, key, f"{n}_{key}.json")
-                         for n in {source, prefix} if n) if p]
-    return str(max(found, key=lambda p: working_dir.stored_at(p))) if found else None
+    found = [tab_drops.opened(output_dir, workflow_file, source, key) if source else None]
+    own = working_dir.latest(output_dir, key, f"{prefix}_{key}.json") if prefix else None
+    found.append(own if own and not tab_drops.is_drop(output_dir, own) else None)
+    found = [p for p in found if p]
+    return str(max(found, key=working_dir.stored_at)) if found else None
 
 
 def _sha256(path: str) -> str | None:

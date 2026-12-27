@@ -109,6 +109,7 @@ import study_manifest
 import step_inputs
 import step_variables
 import study_workflow
+import tab_drops
 from params_for_id import ParamsForIdError, drop_missing_targets, parse_params_for_id
 import saved_runs
 from param_io import ParamIOError, load_param_values, save_param_values
@@ -569,13 +570,24 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
     else:
         record.saved_inputs[kind] = set()
     if own is not None:
+        if saved:
+            _note_drop(record, kind, None)
         return own
     if record.working_dir:
         stored = working_dir.store(record.working_dir, kind, path, saved=saved)
         if saved:
             record.saved_inputs[kind].add(_store_root(record.working_dir))
+            _note_drop(record, kind, stored)
         return stored
     return path
+
+
+def _note_drop(record: "_ModelRecord", role: str, stored: Path | None) -> None:
+    """Record that a step's tab now opens ``stored`` as its ``role``, a file dropped on it, or
+    the step's own file again (None) (:mod:`tab_drops`)."""
+    files = record.step_files or {}
+    if record.working_dir and role in (files.get("inputs") or {}):
+        tab_drops.record(record.working_dir, files["workflow"], files["step"], role, stored)
 
 
 def _store_root(directory: str) -> str:
@@ -627,41 +639,47 @@ def _open_on_step_files(record: "_ModelRecord", view: dict, step_id: str) -> Non
 
 
 def _drop_note(record: "_ModelRecord", role: str, stored: Path) -> dict:
-    """What a file dropped on a step's tab adds to its upload's reply: where it was stored in
-    the working dir, and that the tab opens it next time (:func:`_open_stored_drops`). Empty
-    for a study of no step, and for a drop that is the step's file (nothing stored)."""
+    """What a file dropped on a step's tab adds to its upload's reply: the file stored in the
+    working dir (``dropped``), the step's own (``step_file``), and a short note that the tab
+    opens it next time (:func:`_open_stored_drops`), naming its folder in the working dir.
+    Empty for a study of no step, and for a drop that is the step's file (nothing stored)."""
     entry = ((record.step_files or {}).get("inputs") or {}).get(role)
     if entry is None or working_dir.stored_version(stored) is None:
         return {}
-    return {"stored_note": (
-        f"Stored in {stored}. Step {record.step_files['step']}'s tab opens it next time, also "
-        f"after Reopen; the workflow's file {entry['own']} is unchanged.")}
+    folder = os.path.relpath(stored.parent, record.working_dir)
+    return {"dropped": str(stored), "step_file": str(entry["own"]), "stored_note": (
+        f"Stored in {folder}{os.sep}. Step {record.step_files['step']}'s tab opens it next "
+        "time; the workflow's own file is unchanged.")}
 
 
 def _open_stored_drops(record: "_ModelRecord", result: dict) -> None:
-    """Open on a step's tab the obs_data or params_for_id last dropped on it, stored in the
-    working dir as ``<tab>_<role>.json`` (:func:`_write_study_file`), when it was saved after
-    the step's own file and the step's last run (:func:`load_outputs.saved_last`). The tab is
-    then as it was after the drop, and ``result`` says which file opened."""
+    """Open on a step's tab the obs_data or params_for_id last dropped on it in this working
+    dir (:mod:`tab_drops`), when it was saved after the step's own file and the step's last
+    run (:func:`load_outputs.saved_last`); ``result``'s part then names it as ``dropped``. A
+    tab with no such drop opens the step's own file, also when it held a drop before (one
+    dropped back, or another working dir's)."""
     files = record.step_files or {}
     if not record.working_dir or not files.get("inputs"):
         return
-    parts = {}
+    parts, dropped = {}, {}
     for role, entry in files["inputs"].items():
-        stored = working_dir.latest(record.working_dir, role, _study_file(record, f"_{role}.json").name)
-        if stored is None:
-            continue
+        stored = tab_drops.opened(record.working_dir, files["workflow"], files["step"], role)
         notes: list = []
-        if load_outputs.saved_last(role, entry["own"], str(stored), files["result"], notes,
-                                   workflow.output_dir) != str(stored):
-            continue
-        parts[role] = (stored.name, stored.read_bytes())
-        result["warnings"].extend([f"step {files['step']}: opened the {role} dropped on its tab, "
-                                   f"{stored}; the workflow's file {entry['own']} is unchanged",
-                                   *notes])
+        if stored is not None and load_outputs.saved_last(
+                role, entry["own"], str(stored), files["result"], notes,
+                workflow.output_dir) == str(stored):
+            parts[role], dropped[role] = (stored.name, stored.read_bytes()), str(stored)
+            result["warnings"].extend([
+                f"step {files['step']}: opened the {role} dropped on its tab, {stored}; the "
+                f"workflow's file {entry['own']} is unchanged", *notes])
+        elif Path(getattr(record, step_inputs.ATTRS[role])) != Path(entry["path"]):
+            parts[role] = (Path(entry["own"]).name, Path(entry["path"]).read_bytes())
     if parts:
         _attach_study_inputs(record, parts.get("obs_data"), parts.get("params_for_id"), result,
                              saved=False)
+    for role, path in dropped.items():
+        if isinstance(result.get(role), dict) and not result[role].get("error"):
+            result[role]["dropped"] = path
 
 
 def _on_step_file(record: "_ModelRecord", role: str) -> dict | None:
@@ -737,6 +755,13 @@ def _records_of_step(path: str, step_id: str) -> list["_ModelRecord"]:
     """The studies that are a tab of step ``step_id`` (or a part of it) of workflow ``path``."""
     return [r for r in list(_models.values()) if r.step_files and r.step_files["workflow"] == path
             and (r.step_files["step"] == step_id or r.step_files["step"].startswith(f"{step_id}/"))]
+
+
+def _drop_dirs(path: str, step_id: str) -> set[str]:
+    """The working dirs whose drops on tabs of step ``step_id`` of workflow ``path`` a rename
+    or deletion changes: the one the workflow was opened with and its open tabs'."""
+    return {d for d in [workflow.opened_in, *(r.working_dir for r in _records_of_step(path, step_id))]
+            if d}
 
 
 def _rename_open_step(path: str, old: str, new: str) -> None:
@@ -6645,6 +6670,9 @@ def workflow_step_delete(req: WorkflowStepDeleteRequest) -> dict:
                 import workflow_layout  # noqa: PLC0415
 
                 workflow_layout.forget(path, result.get("deleted") or [req.step])
+                for step in result.get("deleted") or [req.step]:
+                    for directory in _drop_dirs(path, step):
+                        tab_drops.delete(directory, path, step)
         except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     described = _reopen_edited(path) if result["applied"] else _workflow_http(workflow.describe)
@@ -6698,6 +6726,8 @@ def workflow_step_rename(req: WorkflowStepRenameRequest) -> dict:
             import workflow_layout  # noqa: PLC0415
 
             workflow_layout.rename(path, req.step, req.to.strip())
+            for directory in _drop_dirs(path, req.step):
+                tab_drops.rename(directory, path, req.step, req.to.strip())
             _rename_open_step(path, req.step, req.to.strip())
         except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -7220,11 +7250,12 @@ def workflow_step_move(req: WorkflowStepMoveRequest) -> dict:
 
 
 def _bind_tab_dir(result: dict, config_outputs_dir: str | None) -> None:
-    """Give an opened tab's study the working dir, here and not in the cached view, which the
-    warm-up builds with none: a drop on the tab is stored there, and the last one opens again
+    """Give an opened tab's study the working dir it is opened with (kept when none is
+    given), here and not in the cached view, which the warm-up builds with none: a drop on
+    the tab is stored there, and that working dir's last one opens
     (:func:`_open_stored_drops`)."""
     record = _models[result["model_id"]]
-    record.working_dir = record.working_dir or _working_dir_arg(config_outputs_dir)
+    record.working_dir = _working_dir_arg(config_outputs_dir) or record.working_dir
     _open_stored_drops(record, result)
 
 
