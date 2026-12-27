@@ -713,27 +713,42 @@ def test_files_of_the_same_json_are_the_same_content(tmp_path):
 
 @pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
                     reason="needs POSIX permissions and a non-root user")
-@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("style", ["cuflynx", "windows", "link"])
 def test_run_only_on_a_read_only_workflow_runs_only_when_it_leaves_the_file_as_it_was(
-        client, fake_runs, tmp_path, windows):
+        client, fake_runs, tmp_path, style):
     """A read-only workflow file runs a step that changes nothing in it, also in another
-    style, and stays read-only byte for byte; a run that would change it is refused with a
-    message naming it, and nothing is left behind (#813)."""
+    style or opened through a symbolic link, and is never written to (same inode, times and
+    bytes; the link stays a link); a run that would change it is refused with a message
+    naming it, and nothing is left behind (#813)."""
     model_id, work, path = _inheriting_step(client, tmp_path)
-    if windows:
+    if style == "windows":
         _windows_style(path)
+    real = path
+    if style == "link":
+        real = path.with_name("kept_workflow.json")
+        path.rename(real)
+        path.symlink_to(real.name)
     before, files = path.read_bytes(), sorted(p.name for p in path.parent.rglob("*"))
-    path.chmod(0o444)
+    real.chmod(0o444)
+
+    def untouched():
+        now = os.stat(real)
+        return (path.read_bytes() == before and now.st_mode & 0o777 == 0o444
+                and path.is_symlink() == (style == "link")
+                and (now.st_ino, now.st_mtime_ns, now.st_ctime_ns) == (
+                    stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns))
+
+    stat = os.stat(real)
     try:
         r = _run_only(client, model_id, work, path, ["num_calls_to_function"],
                       num_calls_to_function=90)
         assert r.status_code == 422, r.text
         assert "read-only" in r.json()["detail"] and str(path) in r.json()["detail"]
-        assert path.read_bytes() == before and path.stat().st_mode & 0o777 == 0o444
+        assert untouched()
         assert sorted(p.name for p in path.parent.rglob("*")) == files
 
         r = _run_only(client, model_id, work, path, [])
         assert r.status_code == 200, r.text
-        assert path.read_bytes() == before and path.stat().st_mode & 0o777 == 0o444
+        assert untouched()
     finally:
-        path.chmod(0o644)
+        real.chmod(0o644)

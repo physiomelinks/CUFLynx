@@ -1425,25 +1425,83 @@ def test_a_run_that_would_change_a_read_only_workflow_puts_everything_back(tmp_p
     path.write_text("{}")
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "kept.json").write_text("old")
+    record = tmp_path / ".workflow_builder_files.json"
+    record.write_text('{"version": 1, "workflows": {}}')
 
     class Builder:
         name, steps, directory = "study", [], tmp_path
 
+        def __init__(self):
+            self._path = str(path)
+
+        @property
+        def path(self):
+            return Path(self._path)
+
         def write(self):
-            path.write_text('{"steps": []}')
+            Path(self._path).write_text('{"steps": []}')
             (tmp_path / "data" / "kept.json").write_text("new")
             (tmp_path / "data" / "fit_obs_data.json").write_text("{}")
             (tmp_path / "study_operation_funcs.py").write_text("")
+            record.write_text('{"version": 1, "workflows": {"x": {}}}')
 
-    Builder.path = path
-    plan = study_workflow.Plan(Builder(), str(tmp_path))
+    builder = Builder()
+    plan = study_workflow.Plan(builder, str(tmp_path))
     path.chmod(0o444)
+    before = path.stat()
     with pytest.raises(study_workflow.StudyWorkflowError, match="read-only"):
         plan.write()
-    assert path.read_text() == "{}" and path.stat().st_mode & 0o777 == 0o444
+    after = path.stat()
+    assert path.read_text() == "{}" and after.st_mode & 0o777 == 0o444
+    assert (after.st_ino, after.st_mtime_ns, after.st_ctime_ns) == (
+        before.st_ino, before.st_mtime_ns, before.st_ctime_ns)
+    assert builder.path == path
     assert sorted(p.name for p in tmp_path.rglob("*")) == [
-        "calibration_workflow.json", "data", "kept.json"]
+        ".workflow_builder_files.json", "calibration_workflow.json", "data", "kept.json"]
     assert (tmp_path / "data" / "kept.json").read_text() == "old"
+    assert record.read_text() == '{"version": 1, "workflows": {}}'
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+def test_a_run_that_leaves_a_read_only_workflow_as_it_was_records_its_files_under_its_name(
+        tmp_path):
+    """The builder writes a temporary file in place of a read-only workflow; what it records
+    for that file goes to the workflow's own name, and the temporary file is removed."""
+    path = tmp_path / "calibration_workflow.json"
+    path.write_text("{}")
+    record = tmp_path / ".workflow_builder_files.json"
+    record.write_text(json.dumps({"version": 1, "workflows": {
+        "calibration_workflow.json": {"data/a.json": "1"}, "other.json": {"x": "2"}}}))
+
+    class Builder:
+        name, steps, directory = "study", [], tmp_path
+
+        def __init__(self):
+            self._path = str(path)
+
+        @property
+        def path(self):
+            return Path(self._path)
+
+        def write(self):
+            Path(self._path).write_text("{}")
+            (tmp_path / "data").mkdir()
+            (tmp_path / "data" / "fit_obs_data.json").write_text("{}")
+            data = json.loads(record.read_text())
+            data["workflows"][os.path.basename(self._path)] = {"data/fit_obs_data.json": "3"}
+            record.write_text(json.dumps(data))
+
+    path.chmod(0o444)
+    before = path.stat()
+    assert study_workflow.Plan(Builder(), str(tmp_path)).write() == str(path)
+    after = path.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert json.loads(record.read_text())["workflows"] == {
+        "calibration_workflow.json": {"data/a.json": "1", "data/fit_obs_data.json": "3"},
+        "other.json": {"x": "2"}}
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        ".workflow_builder_files.json", "calibration_workflow.json", "data"]
 
 
 @pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),

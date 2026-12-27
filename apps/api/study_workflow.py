@@ -50,6 +50,7 @@ import os
 import re
 import shutil
 import stat
+import tempfile
 import threading
 
 import ca_run_history
@@ -944,43 +945,47 @@ class Plan:
         that step, and :attr:`run_steps` is that step, what it now takes from that the run
         added, and every step below it that takes from it, in CA's order.
 
-        A read-only workflow file is written only when the run leaves it as it was (CA's
-        builder rewrites the file on every run, and :meth:`_keep_untouched` puts its bytes
-        back): it is made writable meanwhile, then read-only again. A run that would change
-        it is refused (StudyWorkflowError), with the file and the builder's data and functions
-        files put back as they were."""
-        locked = _locked_mode(self.path)
-        if locked is None:
-            return self._write()
-        real, directory = os.path.realpath(self.path), os.fspath(self.builder.directory)
+        A read-only workflow file is never written to: the builder writes a temporary file
+        beside it instead (so its relative paths resolve the same), which is compared with it
+        and removed. A run that leaves it as it was goes on with it untouched; one that would
+        change it is refused (StudyWorkflowError), with the builder's data and functions files
+        and its record of them put back as they were."""
+        if _locked_mode(self.path) is None:
+            return self._write(self.path)
+        real, directory = self.path, os.fspath(self.builder.directory)
         files = _builder_files(directory)
-        try:
-            os.chmod(real, locked | stat.S_IWUSR)
-        except OSError as exc:
-            raise _read_only(self.path) from exc
+        handle, temp = tempfile.mkstemp(prefix=".", suffix=".json", dir=directory)
+        os.close(handle)
+        own = self.builder._path
         kept = False
         try:
-            path = self._write()
-            kept = _holds(self.path, self.bytes_before)
+            self.builder._path = temp
+            try:
+                self._write(temp)
+            finally:
+                self.builder._path = own
+            with open(temp, "rb") as written:
+                kept = _holds(real, written.read())
+            if kept:
+                _rename_record(directory, temp, real)
         finally:
-            if not kept:
-                with contextlib.suppress(OSError), open(self.path, "wb") as handle:
-                    handle.write(self.bytes_before)
-                _put_back(files, directory)
             with contextlib.suppress(OSError):
-                os.chmod(real, locked)
+                os.remove(temp)
+            if not kept:
+                _put_back(files, directory)
         if not kept:
-            raise _read_only(self.path)
-        return path
+            raise _read_only(real)
+        return real
 
-    def _write(self) -> str:
+    def _write(self, path: str) -> str:
+        """Write the workflow to ``path`` (the builder writes to its own path, which
+        :meth:`write` points at ``path``)."""
         try:
             if self.edit:
                 self._drop_unused_points()
             self.builder.write()
         except (ValueError, OSError) as exc:
             raise StudyWorkflowError(f"the study workflow was not written: {exc}") from exc
-        path = self.path
         if self.edit:
             new = [s for s in self.added if s not in self.before]
             if new:
@@ -1330,12 +1335,19 @@ def _writable_mode(path: str) -> int | None:
         return None
 
 
+def _record_path(directory: str) -> str:
+    """CA's record of the files its builder wrote into ``directory``, by workflow file
+    name."""
+    return os.path.join(directory, ca_from("calibration_workflow.builder", "WRITTEN_FILES"))
+
+
 def _builder_files(directory: str) -> dict[str, bytes]:
-    """The files CA's builder writes beside a workflow (``data/*``, ``*_funcs.py``) and their
-    bytes."""
+    """The files CA's builder writes beside a workflow (``data/*``, ``*_funcs.py`` and its
+    record of them, :func:`_record_path`) and their bytes."""
     out = {}
     for name in (*glob.glob(os.path.join(glob.escape(directory), "data", "*")),
-                 *glob.glob(os.path.join(glob.escape(directory), "*_funcs.py"))):
+                 *glob.glob(os.path.join(glob.escape(directory), "*_funcs.py")),
+                 _record_path(directory)):
         if os.path.isfile(name):
             with open(name, "rb") as handle:
                 out[name] = handle.read()
@@ -1352,6 +1364,21 @@ def _put_back(files: dict[str, bytes], directory: str) -> None:
             elif files[name] != data:
                 with open(name, "wb") as handle:
                     handle.write(files[name])
+
+
+def _rename_record(directory: str, temp: str, path: str) -> None:
+    """Give the workflow file ``path`` what CA's builder recorded (:func:`_record_path`) for
+    the temporary file ``temp`` it wrote in its place, written as the builder writes it."""
+    record_path = _record_path(directory)
+    try:
+        with open(record_path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        entry = record["workflows"].pop(os.path.basename(temp))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return
+    record["workflows"].setdefault(os.path.basename(path), {}).update(entry)
+    with open(record_path, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, indent=1, sort_keys=True) + "\n")
 
 
 def _holds(path: str, data: bytes) -> bool:
