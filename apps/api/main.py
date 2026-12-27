@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import errno
+import hashlib
 import io
 import json
 import copy
@@ -574,14 +575,27 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
             _note_drop(record, kind, None)
         return own
     if record.working_dir:
-        stored = working_dir.store(record.working_dir, kind, path, saved=saved)
+        on_tab = kind in ((record.step_files or {}).get("inputs") or {})
+        stored = working_dir.store(record.working_dir, kind, path, saved=saved,
+                                   name=_drop_name(record.working_dir, path, data)
+                                   if saved and on_tab else None)
         if saved:
             record.saved_inputs[kind].add(_store_root(record.working_dir))
             _note_drop(record, kind, stored)
-        elif kind in ((record.step_files or {}).get("inputs") or {}):
+        elif on_tab or tab_drops.holds(record.working_dir, data):
             tab_drops.copied(record.working_dir, stored)
         return stored
     return path
+
+
+def _drop_name(directory: str, path: Path, data: bytes) -> str | None:
+    """The name a file dropped on a step's tab is stored under: its own, but in a working dir
+    keeping one copy per input (where a name is one file) with its content's hash, so another
+    workflow's step of the same id, or a new step given a renamed step's old id, never
+    overwrites it."""
+    if not working_dir.one_copy(directory):
+        return None
+    return f"{path.stem}_{hashlib.sha256(data).hexdigest()[:8]}{path.suffix}"
 
 
 def _note_drop(record: "_ModelRecord", role: str, stored: Path | None) -> None:

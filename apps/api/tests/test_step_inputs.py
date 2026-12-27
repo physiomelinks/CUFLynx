@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 import time
 
 import load_outputs
@@ -14,6 +15,7 @@ import pytest
 import run_requests
 import step_inputs
 import tab_drops
+import working_dir
 from conftest import LV_MODEL_PATH
 from test_study_workflow import _calibrate, _run, _setup, _steps, fake_runs  # noqa: F401
 from test_workflow_view import described  # noqa: F401
@@ -212,7 +214,6 @@ def test_the_editor_is_told_the_file_a_save_writes(tab):
 
 
 def test_the_editor_is_told_a_stored_workflow_gets_a_new_version(tab, monkeypatch):
-    import working_dir
 
     monkeypatch.setattr(working_dir, "stored_version", lambda path: (tab.work, "workflows", tab.file.parent))
     assert _save_target(tab)["mode"] == "version"
@@ -621,7 +622,6 @@ def test_the_tab_opened_again_opens_the_drop_until_the_step_runs(tab):
 def test_a_drop_on_another_steps_tab_is_not_the_reopened_studys(tmp_path):
     """Reopen opens the shown step's inputs: a file dropped on another step's tab is that tab's
     (the study's own stored one, if any, is kept)."""
-    import working_dir  # noqa: PLC0415
 
     work = tmp_path / "w"
     wf = tmp_path / "wf.json"
@@ -688,6 +688,23 @@ def test_dropping_the_steps_own_file_back_undoes_a_drop(tab):
     assert _reopen(tab)[:2] == (own_max, own_value)
 
 
+@pytest.mark.parametrize("role", ["params_for_id", "obs_data"])
+def test_dropping_back_after_a_reopen_undoes_a_drop(tab, role):
+    """#800: the study reopened on a drop keeps a copy of it under the study's name; once the
+    step's own file is dropped back, the next reopen opens that, not the copy."""
+    _ran(tab)
+    drop, opened, at = ((_drop_params, 0, ("params", "max")) if role == "params_for_id"
+                        else (_drop_obs, 1, ("data_items", "value")))
+    own = tab.own(role)[at[0]][0][at[1]]
+    drop(tab, 5.0)
+    time.sleep(1.1)                             # stored versions are dated to the second
+    assert _reopen(tab)[opened] == 5.0
+    tab.open()
+    time.sleep(1.1)
+    assert "dropped" not in drop(tab, own)
+    assert _reopen(tab)[opened] == own
+
+
 def _other_workflow(tab, max_):
     """A second workflow in the same working dir, with a step of the same id whose own
     params_for_id has ``max_``."""
@@ -704,7 +721,10 @@ def _load(tab, file):
     assert r.status_code == 200, r.text
 
 
-def test_a_step_of_the_same_id_in_another_workflow_opens_its_own_drop(tab):
+@pytest.mark.parametrize("one_copy", [False, True])
+def test_a_step_of_the_same_id_in_another_workflow_opens_its_own_drop(tab, one_copy):
+    if one_copy:                                # one file per name there (#800)
+        working_dir.set_one_copy(tab.work, True)
     own = tab.own("params_for_id")["params"][0]["max"]
     other = _other_workflow(tab, 44.0)
     _drop_params(tab, 5.0)
@@ -733,6 +753,34 @@ def test_a_renamed_step_keeps_its_drop_and_no_other_takes_it(tab):
     raw["steps"].append({**raw["steps"][0], "id": "calibration-1"})
     tab.file.write_text(json.dumps(raw))
     assert _tab_max(tab.open()) == own
+
+
+@pytest.mark.parametrize("one_copy", [False, True])
+def test_a_new_step_given_a_renamed_steps_id_keeps_its_drop_apart(tab, one_copy):
+    if one_copy:                                # one file per name there (#800)
+        working_dir.set_one_copy(tab.work, True)
+    _drop_params(tab, 5.0)
+    _rename(tab, "calibration-1", "human")
+    raw = json.loads(tab.file.read_text())
+    raw["steps"].append({**raw["steps"][0], "id": "calibration-1"})
+    tab.file.write_text(json.dumps(raw))
+    tab.open()
+    _drop_params(tab, 6.0)
+    assert _tab_max(tab.open()) == 6.0
+    assert _tab_max(tab.open("human")) == 5.0
+
+
+def test_drops_recorded_at_once_are_all_kept(tmp_path):
+    """#800: views, renames and uploads record drops from different threads."""
+    def drop(i):
+        tab_drops.record(tmp_path, str(tmp_path / "wf.json"), f"s{i}", "obs_data",
+                         tmp_path / f"s{i}.json")
+    threads = [threading.Thread(target=drop, args=(i,)) for i in range(16)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(json.loads((tmp_path / "inputs" / tab_drops.FILE).read_text())["files"]) == 16
 
 
 def test_a_drop_after_a_rename_with_the_tab_open_is_the_renamed_steps(tab):
@@ -767,7 +815,6 @@ def test_another_steps_drop_is_not_the_study_after_a_rename_or_delete(tab, chang
 
 
 def test_a_drop_on_a_part_is_not_the_study_shown_as_the_whole_fit(tmp_path):
-    import working_dir  # noqa: PLC0415
 
     work, wf = tmp_path / "w", tmp_path / "wf.json"
     wf.write_text(json.dumps({"steps": [{"id": "fit"}]}))
