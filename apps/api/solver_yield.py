@@ -32,7 +32,7 @@ PAUSE_MAX_S = 0.1
 # (counting duration as 0): run(duration, log, log_interval, log_times, sensitivities,
 # apd_variable, apd_threshold, progress, msg) and pre(duration, progress, msg), the offline
 # warm-up of a protocol's offline_pre_time
-_PROGRESS_POSITIONS = {"run": 7, "pre": 1}
+PROGRESS_POSITIONS = {"run": 7, "pre": 1}
 
 _lock = threading.Lock()
 _in_flight = 0  # HTTP requests being served
@@ -122,7 +122,7 @@ def install() -> None:
         return
 
     reporter = type("PauseReporter", (Pause, myokit.ProgressReporter), {})
-    for name, position in _PROGRESS_POSITIONS.items():
+    for name, position in PROGRESS_POSITIONS.items():
         solve = getattr(myokit.Simulation, name)
         if not getattr(solve, "shares_gil", False):
             setattr(myokit.Simulation, name, _shared(solve, position, reporter))
