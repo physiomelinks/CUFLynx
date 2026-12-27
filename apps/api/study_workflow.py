@@ -427,10 +427,12 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
     model: a library module's or a module array's step has no CellML of the study's), or
     ``keep`` (the run makes a step of it on a model of its own: a library module's new step,
     #649), or is of this model; else the working dir's latest workflow of this model; else a
-    new one. ``elsewhere``: ``path`` is the open workflow, in no working dir, and has ``step``.
+    new one. ``elsewhere``: ``path`` is the open workflow, in no working dir: the run changes
+    its ``step``, never another workflow's.
 
     Raises:
-        StudyWorkflowError: the run changes ``step`` and no workflow here is of this model.
+        StudyWorkflowError: the run changes ``step`` and no workflow here is of this model,
+            or ``elsewhere`` and ``path`` has no ``step``.
     """
     (Builder,) = _ca("WorkflowBuilder")
     if new:
@@ -441,6 +443,8 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
         builder = Builder.load(asked)
         if any(s["id"] == step for s in file_steps(builder)):
             return builder, None
+        if elsewhere:
+            raise StudyWorkflowError(f"the open workflow {asked} has no step {step!r} to change")
     if keep and asked in files:
         return Builder.load(asked), None
     if asked in files:

@@ -5363,7 +5363,7 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
             f"steps that take from it (choose a new step in the Workflow view to add one "
             f"instead)."))
     plan = study_workflow.Plan(builder, configured, edit=edit)
-    if elsewhere:
+    if elsewhere and os.path.abspath(os.fspath(builder.path)) == workflow.path:
         _keep_opened_run(plan)
     plan.configure_only = _configuring(config)
     if edit and wanted.get("mode") == "edit":
@@ -5554,8 +5554,14 @@ def _study_point(plan, model_id: str, qnames: list, key: str = "result_from") ->
 def _study_start(plan, config: dict, markers: tuple, notes: list) -> None:
     """Write the workflow, point ``config`` at its step and open it in the Workflow tab.
     A run made from a draft gives the new step the draft's place and arrows, checked by CA
-    (a 422 with CA's reason when it refuses one, before anything runs)."""
-    plan.write()
+    (a 422 with CA's reason when it refuses one, before anything runs). A workflow file
+    that cannot be written (such as one in a read-only folder) is a 422 naming it."""
+    try:
+        plan.write()
+    except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=(
+            f"nothing ran: the workflow {plan.path} could not be written "
+            f"({exc.__cause__ or exc})")) from exc
     if getattr(plan, "draft", None):
         import workflow_layout  # noqa: PLC0415
 

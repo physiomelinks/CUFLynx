@@ -499,6 +499,72 @@ def test_changing_a_step_no_workflow_has_leaves_no_new_workflow(client, fake_run
     assert not list(empty.glob("workflow/*"))
 
 
+def _files(folder: Path) -> dict:
+    """``{relative path: bytes}`` of every file under ``folder``."""
+    return {str(f.relative_to(folder)): f.read_bytes() for f in folder.rglob("*") if f.is_file()}
+
+
+def _edit(client, model_id, work, ext, **target):
+    return client.post("/api/calibration/run", json={"model_id": model_id, "settings": {
+        "config_outputs_dir": str(work), "num_calls_to_function": 33, "workflow_target": {
+            "mode": "edit", "step": "calibration-1", "workflow": str(ext), **target}}})
+
+
+def test_changing_a_step_the_open_outside_workflow_lost_changes_no_workflow(
+        client, fake_runs, tmp_path):
+    """Run only a step the open outside workflow's file no longer has, which the working
+    dir's workflow has: refused, and neither workflow's file or results change (#728)."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    ext, run_dir = _external_copy(work), tmp_path / "ext_run"
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(run_dir)})
+    assert r.status_code == 200, r.text
+    status = _calibrate(client, model_id, work, workflow_target={
+        "mode": "edit", "step": "calibration-1", "workflow": str(ext)})
+    assert status["state"] == "done", status["lines"]
+    data = json.loads(ext.read_text())
+    data["steps"] = []
+    ext.write_text(json.dumps(data))
+    before = _files(tmp_path)
+    assert any(k.startswith("ext_run/") for k in before)
+
+    r = _edit(client, model_id, work, ext)
+    assert r.status_code == 422, r.text
+    assert "calibration-1" in r.json()["detail"] and str(ext) in r.json()["detail"]
+    # the input store's index only notes when the run's inputs were last given
+    changed = {k for k, v in _files(tmp_path).items() ^ before.items()} - {"w/inputs/index.json"}
+    assert changed == set()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+def test_a_workflow_in_a_read_only_folder_refuses_run_only_and_configure(
+        client, fake_runs, tmp_path):
+    """Run only or Configure of a step whose workflow's folder is read-only: a 422 naming
+    the workflow file, and the file is unchanged, for an outside workflow and the working
+    dir's own (#728)."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    ext = _external_copy(work)
+    own = _workflow_dir(work) / "calibration_workflow.json"
+    for path, run_dir in ((ext, tmp_path / "ext_run"), (own, "")):
+        r = client.post("/api/workflow/load", json={"path": str(path), "run_dir": "",
+                                                    "config_outputs_dir": str(run_dir or work)})
+        assert r.status_code == 200, r.text
+        for configure in (True, False):
+            before = path.read_bytes()
+            path.parent.chmod(0o555)
+            try:
+                r = _edit(client, model_id, work, path, configure_only=configure)
+            finally:
+                path.parent.chmod(0o755)
+            assert r.status_code == 422, r.text
+            assert str(path) in r.json()["detail"] and "nothing ran" in r.json()["detail"]
+            assert path.read_bytes() == before
+
+
 def test_an_action_box_sets_values_by_hand(client, fake_runs, tmp_path):
     work = tmp_path / "w"
     model_id = _setup(client)
