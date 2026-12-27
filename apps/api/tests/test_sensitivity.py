@@ -84,6 +84,7 @@ def _run_local_runner(monkeypatch, tmp_path, gradient_method):
             "gradient_method": settings.get("gradient_method"),
             "nominal": [],
             "nominal_source": "test",
+            "nominal_features": {},
         }
 
     monkeypatch.setattr(ls, "compute_local_sensitivity", fake_compute)

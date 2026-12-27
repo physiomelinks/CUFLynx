@@ -164,9 +164,12 @@ function rangePoints(r) {
   return r?.points ?? 5
 }
 
-/** A sweep's runs: every combination (grid), or each parameter's points in turn. */
+/** A sweep's runs: every combination (grid), or each axis's points in turn. A `zip` group is
+ * one axis (its members take the same number of values), counted where its first member is. */
 function sweepRuns(sweep) {
-  const counts = Object.values(sweep?.parameters ?? {}).map(rangePoints)
+  const later = new Set((sweep?.zip ?? []).flatMap((group) => group.slice(1)))
+  const counts = Object.entries(sweep?.parameters ?? {}).filter(([name]) => !later.has(name))
+    .map(([, r]) => rangePoints(r))
   if (!counts.length) return 1
   return sweep.design === 'one_at_a_time' ? counts.reduce((a, b) => a + b, 0)
     : counts.reduce((a, b) => a * b, 1)

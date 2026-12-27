@@ -12,6 +12,7 @@ singleton (see ``tests/conftest.py``); no Myokit required for the unit tier.
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import math
 import os
@@ -98,6 +99,78 @@ class LiveRunStopped(RuntimeError):
     def __init__(self, reason: str):
         super().__init__(f"the live run was {reason}")
         self.reason = reason
+
+
+def _stop_reporter(stop: threading.Event):
+    """A Myokit progress reporter that ends the run once ``stop`` is set."""
+    import myokit  # noqa: PLC0415 - only a Myokit run gets here
+
+    class _Stop(myokit.ProgressReporter):
+        def enter(self, msg=None):
+            pass
+
+        def exit(self):
+            pass
+
+        def update(self, progress):
+            return not stop.is_set()
+
+    return _Stop()
+
+
+# The stop event of the live request this thread is running (see Engine._live_run).
+_thread_live_stop = threading.local()
+
+
+def _hook_stop(sim_class) -> None:
+    """Give ``sim_class``'s ``run`` and ``pre`` a stop reporter while the calling thread runs
+    a live request. On the class, because libcuflynx rebuilds a helper's simulation part way
+    through a run when a traced input is bound; no other thread or call is affected."""
+    if sim_class.__dict__.get("_cuflynx_stop_hook"):
+        return
+    for name in ("run", "pre"):
+        original = getattr(sim_class, name)
+
+        @functools.wraps(original)
+        def hooked(self, *args, _original=original, **kwargs):
+            stop = getattr(_thread_live_stop, "event", None)
+            if stop is not None and "progress" not in kwargs:
+                kwargs["progress"] = _stop_reporter(stop)
+            return _original(self, *args, **kwargs)
+
+        setattr(sim_class, name, hooked)
+    sim_class._cuflynx_stop_hook = True
+
+
+class _LiveRequest:
+    """A page's live run, from the request's arrival until it returns: ``stop`` is set to
+    stop it, and ``unstoppable`` while it solves in a way that cannot be stopped."""
+
+    def __init__(self, page: str | None):
+        self.page = page
+        self.stop = threading.Event()
+        self.unstoppable = False
+
+
+def _registers_live_request(method):
+    """Turn a run method's ``live``/``page`` arguments into a registered ``req``
+    (:class:`_LiveRequest`, or None for a run that is not live) for the whole call, waiting
+    on locks and building the model included, so :meth:`Engine.cancel_live` reaches it."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, live: bool = False, page: str | None = None, **kwargs):
+        if not live:
+            return method(self, *args, req=None, **kwargs)
+        req = _LiveRequest(page)
+        with self._live_lock:
+            self._live_requests.append(req)
+        try:
+            return method(self, *args, req=req, **kwargs)
+        finally:
+            with self._live_lock:
+                self._live_requests.remove(req)
+
+    return wrapper
 
 
 # ---------------------------------------------------------------------------
@@ -305,19 +378,20 @@ def _unlogged_outputs(var2idx, outputs):
     return [v for v in outputs if v != "time" and _resolve_output_key(var2idx, v) is None]
 
 
-def _evaluated_outputs(extra_by_sub, protocol_info, names):
+def _evaluated_outputs(extra_by_sub, protocol_info, names, dt):
     """The `names` read per sub-experiment after `time` (see :func:`_run_protocol_by_sub`).
 
     Returns ``(by_sub, by_exp)``: ``{(e, s): {name: series}}``, a constant spread over its
-    segment's samples, and one ``{name: series}`` per experiment, its segments joined the way
-    :func:`join_subexperiments` joins them (each later segment's first sample dropped).
+    segment's recorded samples, and one ``{name: series}`` per experiment, its segments joined
+    by libcuflynx's ``join_segments``, as :func:`join_subexperiments` joins the logged traces.
     """
     import numpy as np  # noqa: PLC0415 - only on the simulation path
 
+    join_segments = ca_from("protocol_runners.predictions", "join_segments")
+    sim_times = protocol_info.get("sim_times") or []
     by_sub = {}
     by_exp = []
     for exp_idx, n_sub in enumerate(_sub_counts(protocol_info)):
-        joined: dict = {}
         for sub_idx in range(n_sub):
             row = (extra_by_sub or {}).get((exp_idx, sub_idx))
             if not row or len(row) < len(names) + 1:
@@ -326,16 +400,16 @@ def _evaluated_outputs(extra_by_sub, protocol_info, names):
             values = {}
             for name, entry in zip(names, row[1:]):
                 series = np.asarray(entry, dtype=float).ravel()
-                if series.size == 1 and n > 1:
-                    series = np.full(n, series[0])
-                values[name] = [float(v) for v in series]
-                joined[name] = joined.get(name, []) + (values[name][1:] if name in joined else values[name])
+                values[name] = [float(v) for v in (np.full(n, series[0]) if series.size == 1 else series)]
             by_sub[(exp_idx, sub_idx)] = values
-        by_exp.append(joined)
+        segments = [[by_sub[(exp_idx, s)][name] for name in names] if (exp_idx, s) in by_sub else None
+                    for s in range(n_sub)]
+        joined = join_segments(segments, sim_times[exp_idx], dt) if exp_idx < len(sim_times) else None
+        by_exp.append({name: [float(v) for v in series] for name, series in zip(names, joined or [])})
     return by_sub, by_exp
 
 
-def _merge_evaluated(experiments, subexperiments, extra_by_sub, protocol_info, names):
+def _merge_evaluated(experiments, subexperiments, extra_by_sub, protocol_info, names, dt):
     """Add the `names` read through the helper to a protocol run's two payloads.
 
     A joined trace whose length is not the experiment's clock is left out rather than drawn
@@ -343,7 +417,7 @@ def _merge_evaluated(experiments, subexperiments, extra_by_sub, protocol_info, n
     """
     if not names or not extra_by_sub:
         return
-    by_sub, by_exp = _evaluated_outputs(extra_by_sub, protocol_info, names)
+    by_sub, by_exp = _evaluated_outputs(extra_by_sub, protocol_info, names, dt)
     for exp, values in zip(experiments, by_exp):
         for name, series in values.items():
             if len(series) == len(exp["time"]):
@@ -969,6 +1043,9 @@ class SimulationEngine:
         # model runs with: a calibration workflow step's values (set_external_parameters).
         self.external_parameters: dict[str, str] = {}
         self._lock = threading.Lock()
+        # The live requests in progress (see _registers_live_request): what cancel_live stops.
+        self._live_requests: list[_LiveRequest] = []
+        self._live_lock = threading.Lock()
         # Starting a worker is serialised apart from running one: two requests
         # that both find the worker stopped must not start two.
         self._worker_start_lock = threading.Lock()
@@ -1231,7 +1308,8 @@ class SimulationEngine:
             self._worker = worker
         return worker
 
-    def _worker_call(self, op: str, extra: dict, live: bool = False, **payload) -> dict:
+    def _worker_call(self, op: str, extra: dict, live: bool = False,
+                     req: _LiveRequest | None = None, **payload) -> dict:
         """One request, with the reply turned back into today's error text.
 
         The worker returns the captured solver output and a fallback reason and
@@ -1239,17 +1317,19 @@ class SimulationEngine:
         place rather than being reimplemented on the far side of a pipe.
 
         ``live`` marks the plots' own run: a newer one may stop it, and so may
-        ``cancel_live`` (``LiveRunStopped``).
+        ``cancel_live`` through ``req`` (``LiveRunStopped``), also before it is sent.
         """
-        from sim_worker import WorkerError, WorkerGone, WorkerStopped  # noqa: PLC0415
+        from sim_worker import WorkerError, WorkerGone, WorkerSkipped, WorkerStopped  # noqa: PLC0415
 
         for attempt in (0, 1):
             worker = self._acquire_worker(payload.get("model_id"))
             if worker is None:
                 return {}
             try:
-                reply = worker.call(op, live=live, **payload)
+                reply = worker.call(op, live=live, stop=req and req.stop, **payload)
                 break
+            except WorkerSkipped as exc:
+                raise LiveRunStopped(exc.reason) from exc
             except WorkerStopped as exc:
                 self._forget_worker(worker)
                 raise LiveRunStopped(exc.reason) from exc
@@ -1275,14 +1355,56 @@ class SimulationEngine:
         if self._worker is worker:
             self._worker = None
 
-    def cancel_live(self) -> bool:
-        """Stop the live run in flight, if the worker is running one.
+    def cancel_live(self, page: str | None = None) -> bool:
+        """Stop the live runs in progress (with ``page``, only that page's); whether any was.
 
-        Only a worker can be stopped: an in-process run holds this process, so
-        with no interpreter chosen in Settings this returns False.
+        A run still waiting (for the engine, its model or the worker) never starts. A worker's
+        run is interrupted, and an in-process Myokit run stopped through its progress reporter
+        (:meth:`_live_run`); another solver's in-process run cannot be stopped once solving.
         """
+        with self._live_lock:
+            stoppable = [r for r in self._live_requests
+                         if page in (None, r.page) and not r.unstoppable]
+            for req in stoppable:
+                req.stop.set()
         worker = self._worker
-        return bool(worker is not None and worker.interrupt("cancelled"))
+        for req in stoppable:
+            if worker is not None:
+                worker.interrupt_for(req.stop, "cancelled")
+        return bool(stoppable)
+
+    @contextlib.contextmanager
+    def _live_run(self, req: _LiveRequest | None, helper):
+        """Solve ``req``'s in-process run so that :meth:`cancel_live` can stop it.
+
+        Raises ``LiveRunStopped`` if it was stopped while waiting. Myokit asks a progress
+        reporter whether to go on, and libcuflynx's helper gives ``simulation.run`` and the
+        offline warm-up's ``simulation.pre`` none, so one is laid over both (``_hook_stop``);
+        the helper catches Myokit's ``SimulationCancelledError`` as a failed run. A warm-up
+        stopped part way is run again by the next run: libcuflynx forgets the old end state
+        before it starts one. Any other solver's run is marked unstoppable while it solves.
+        """
+        if req is None:
+            yield
+            return
+        sim = getattr(helper, "simulation", None)
+        myokit_run = type(sim).__module__.startswith("myokit")
+        with self._live_lock:
+            self._raise_if_stopped(req.stop)
+            req.unstoppable = not myokit_run
+        if myokit_run:
+            _hook_stop(type(sim))
+            _thread_live_stop.event = req.stop
+        try:
+            yield
+        finally:
+            _thread_live_stop.event = None
+            req.unstoppable = False
+
+    @staticmethod
+    def _raise_if_stopped(stop: threading.Event | None) -> None:
+        if stop is not None and stop.is_set():
+            raise LiveRunStopped("cancelled")
 
     # ------------------------------------------------------------------
     # Failure reporting (issue #138)
@@ -1422,6 +1544,7 @@ class SimulationEngine:
     # ------------------------------------------------------------------
     # Single run
     # ------------------------------------------------------------------
+    @_registers_live_request
     def simulate(
         self,
         model_id: str,
@@ -1431,8 +1554,11 @@ class SimulationEngine:
         pre_time: float,
         outputs: list[str],
         best_effort_outputs: bool = False,
-        live: bool = False,
+        req: _LiveRequest | None = None,
     ) -> dict:
+        """One run; ``live=True, page=...`` (see _registers_live_request) marks the plots'
+        own run, which cancel_live can stop."""
+        live = req is not None
         # The worker first, and without live_backend(): its fallback answers
         # "what can *this* process import", which is the wrong question once the
         # model runs somewhere else. The worker gets the configured backend and
@@ -1443,6 +1569,7 @@ class SimulationEngine:
             "simulate",
             {"sim_time": sim_time, "pre_time": pre_time},
             live=live,
+            req=req,
             model_id=model_id,
             model_path=str(model_path),
             params=params or {},
@@ -1495,20 +1622,24 @@ class SimulationEngine:
 
             # CA's helper swallows the solver error and returns False, so the
             # only record of *why* is what it printed (issue #138).
+            stop = req and req.stop
             try:
                 # Warnings are the other half of what CA has to say -- the
                 # stiffness check that names a wrong-looking trace as wrong is a
                 # warning, not a print (#175).
-                with _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
+                with self._live_run(req, helper), \
+                        _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
                     _force_solver_warnings()
                     ok = helper.run()
             except Exception as exc:  # noqa: BLE001 - re-raised with context below
+                self._raise_if_stopped(stop)
                 raise SimulationError(
                     self.describe_exception(
                         exc, tee.getvalue(), sim_time=sim_time, pre_time=pre_time
                     )
                 ) from exc
             if ok is False:
+                self._raise_if_stopped(stop)
                 raise SimulationError(
                     self.failure_message(
                         _solver_reason(tee.getvalue()),
@@ -1556,6 +1687,7 @@ class SimulationEngine:
     # ------------------------------------------------------------------
     # Multi-experiment protocol
     # ------------------------------------------------------------------
+    @_registers_live_request
     def run_protocol(
         self,
         model_id: str,
@@ -1563,8 +1695,10 @@ class SimulationEngine:
         protocol_info: dict,
         params: dict[str, float],
         outputs: list[str],
-        live: bool = False,
+        req: _LiveRequest | None = None,
     ) -> dict:
+        """Every experiment of ``protocol_info``; ``live``/``page`` as in simulate()."""
+        live = req is not None
         # See simulate(): the worker runs the configured backend, and the
         # in-process fallback below is for when there is no worker.
         plots_token, plots_dir = self._new_plot_run(model_id)
@@ -1572,6 +1706,7 @@ class SimulationEngine:
             "run_protocol",
             {"experiments": _n_experiments(protocol_info)},
             live=live,
+            req=req,
             model_id=model_id,
             model_path=str(model_path),
             protocol_info=protocol_info,
@@ -1623,9 +1758,11 @@ class SimulationEngine:
             # run_protocols raises a bare "Protocol simulation failed." while the
             # helper prints the actual solver error, so without capturing stdout
             # this reached the browser as a bodyless 500 (issue #138).
+            stop = req and req.stop
             try:
                 # See simulate(): CA's stiffness check is a warning, not a print.
-                with _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
+                with self._live_run(req, getattr(runner, "sim_helper", None)), \
+                        _warnings.catch_warnings(record=True) as caught, _tee_stdout() as tee:
                     _force_solver_warnings()
                     # CA's own executor rather than run_protocols: it is what
                     # paramID scores from, and it keeps the subexperiments
@@ -1646,6 +1783,7 @@ class SimulationEngine:
                             self.dt_for(model_id)
                         )
             except Exception as exc:  # noqa: BLE001 - re-raised with context below
+                self._raise_if_stopped(stop)
                 raise SimulationError(
                     self.describe_exception(
                         exc, tee.getvalue(), experiments=_n_experiments(protocol_info)
@@ -1680,7 +1818,8 @@ class SimulationEngine:
             if results_by_sub is not None
             else []
         )
-        _merge_evaluated(experiments, subexperiments, time_by_sub, protocol_info, evaluated)
+        _merge_evaluated(experiments, subexperiments, time_by_sub, protocol_info, evaluated,
+                         self.dt_for(model_id))
 
         out: dict = {"experiments": experiments}
         if subexperiments:

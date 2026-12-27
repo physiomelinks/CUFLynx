@@ -367,6 +367,8 @@ export function useWorkflow(options = {}) {
   const currentStep = ref(null)
   const lines = ref([])
   const jobError = ref('')
+  // What setting the run's step up left out, for the user (the configure answer's notices)
+  const jobNotices = ref([])
   let jobId = null
   let offset = 0
   let timer = null
@@ -399,6 +401,13 @@ export function useWorkflow(options = {}) {
   // Every time the chart is set, counted: a re-read answered after an edit is out of date.
   let shown = 0
   watch(described, () => { shown += 1 }, { flush: 'sync' })
+  // a run's notices are of the workflow it ran: another workflow shown drops them (#766)
+  let noticesOf = null
+  watch(() => described.value?.path, (path) => {
+    if (!path) return
+    if (noticesOf && path !== noticesOf) jobNotices.value = []
+    noticesOf = path
+  }, { flush: 'sync' })
 
   // The workflow the server still had open when the page loaded, until it is used here
   // (`touch`: a step opened or run; an edit or another workflow sets the chart anew).
@@ -566,6 +575,7 @@ export function useWorkflow(options = {}) {
     jobStates.value = {}
     jobErrors.value = {}
     jobWarnings.value = {}
+    jobNotices.value = []
     stepInfo.value = {}
     stepProgress.value = null
     currentStep.value = null
@@ -574,9 +584,10 @@ export function useWorkflow(options = {}) {
   }
 
   async function run({ fromStep = '', only = '', toStep = '', staleOnly = false,
-    numCores = null, writeCalibrated = false } = {}) {
+    numCores = null, writeCalibrated = false, notices = [] } = {}) {
     touch()
     resetJob()
+    jobNotices.value = notices
     jobState.value = 'running'
     try {
       const { job_id } = await runWorkflow({ fromStep, only, toStep, staleOnly, numCores,
@@ -945,6 +956,7 @@ export function useWorkflow(options = {}) {
     jobStates,
     jobErrors,
     jobWarnings,
+    jobNotices,
     results,
     stepInfo,
     stepProgress,
