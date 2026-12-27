@@ -190,11 +190,11 @@ def test_an_input_file_that_cannot_be_read_is_named_with_its_reason(
     and why (#799), on opening the workflow and on reloading the Workflow view."""
     obs = workflow_file.parent / "fit_a_obs_data.json"
     obs.write_text("{}")
-    outputs = tmp_path / "outputs"
-    (outputs / "workflow" / "demo" / "output").mkdir(parents=True)
-    load = {"path": str(workflow_file), "config_outputs_dir": str(outputs)}
+    load = {"path": str(workflow_file), "config_outputs_dir": str(tmp_path / "outputs")}
     _fake_ca(monkeypatch)
-    assert client.post("/api/workflow/load", json=load).status_code == 200
+    opened = client.post("/api/workflow/load", json=load)
+    assert opened.status_code == 200, opened.text
+    Path(opened.json()["output_dir"]).mkdir(parents=True)   # a run directory: CA's status is asked
     _fake_ca(monkeypatch, status_reads=[obs])
     obs.chmod(0)
     try:
