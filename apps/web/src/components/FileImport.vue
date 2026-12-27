@@ -52,6 +52,9 @@ const props = defineProps({
   loadedFilename: { type: String, default: null },
   // For the obs_data Edit dialog: the loaded obs filename, for versioning.
   loadedObsFilename: { type: String, default: null },
+  // The stored path of a file dropped on a workflow step's tab that this row shows, else null.
+  loadedObsDropped: { type: String, default: null },
+  loadedParamsDropped: { type: String, default: null },
   // Where "Edit" sends the study. Blank = the production PhLynx; set from the
   // developer setting so the exchange can be checked against a PhLynx branch.
   phlynxUrl: { type: String, default: '' },
@@ -404,6 +407,18 @@ async function attachParams(file) {
   const data = await uploadParamsForId(file, props.modelId)
   emit('params-loaded', { ...data, filename: file.name })
   return data
+}
+
+// The notice after a drop on a workflow step's tab (else none), its full paths in a tooltip.
+const noticeTitle = ref('')
+function showStoredNote(reply) {
+  notice.value = reply?.stored_note || ''
+  noticeTitle.value = reply?.dropped
+    ? `Stored: ${reply.dropped}\nThe workflow's own file: ${reply.step_file}` : ''
+}
+
+function droppedTitle(path) {
+  return `Dropped on this tab and stored as ${path}. Run in the Workflow view uses the workflow's own file.`
 }
 
 // When a model is loaded, attach the obs/params queued for it, once.
@@ -933,7 +948,7 @@ async function onObsDrop(event) {
     if (props.modelId) {
       // where a drop on a workflow step's tab was stored; else '', as the notice may
       // describe the obs_data this one replaces
-      notice.value = (await attachObs(obsData, file.name))?.stored_note || ''
+      showStoredNote(await attachObs(obsData, file.name))
     } else {
       pendingObs.value = { obsData, filename: file.name }
       notice.value = 'obs_data queued — it will attach once a CellML model is loaded.'
@@ -969,7 +984,7 @@ async function onParamsDrop(event) {
   }
   try {
     if (props.modelId) {
-      notice.value = (await attachParams(file))?.stored_note || ''
+      showStoredNote(await attachParams(file))
     } else {
       pendingParams.value = file
       notice.value =
@@ -1057,7 +1072,9 @@ async function onParamsDrop(event) {
       >
         <template v-if="obsLoaded">
           <i class="pi pi-check" />
-          <span class="dz-loaded" data-testid="obs-loaded">{{ shownObsFilename }}</span>
+          <span class="dz-loaded" data-testid="obs-loaded" :title="shownObsFilename">{{ shownObsFilename }}</span>
+          <span v-if="loadedObsDropped" class="dz-dropped" data-testid="obs-dropped"
+                :title="droppedTitle(loadedObsDropped)">dropped</span>
           <small>drop another to replace</small>
         </template>
         <template v-else>
@@ -1090,7 +1107,9 @@ async function onParamsDrop(event) {
       >
         <template v-if="paramsLoaded">
           <i class="pi pi-check" />
-          <span class="dz-loaded" data-testid="params-loaded">{{ shownParamsFilename }}</span>
+          <span class="dz-loaded" data-testid="params-loaded" :title="shownParamsFilename">{{ shownParamsFilename }}</span>
+          <span v-if="loadedParamsDropped" class="dz-dropped" data-testid="params-dropped"
+                :title="droppedTitle(loadedParamsDropped)">dropped</span>
           <small>drop another to replace</small>
         </template>
         <template v-else>
@@ -1143,6 +1162,7 @@ async function onParamsDrop(event) {
       severity="info"
       class="import-notice"
       data-testid="import-notice"
+      :title="noticeTitle || undefined"
       :closable="false"
     >
       {{ notice }}
@@ -1587,6 +1607,14 @@ async function onParamsDrop(event) {
 }
 .dropzone.compact small {
   margin-top: 0;
+}
+.dz-dropped {
+  flex: none;
+  padding: 0 0.35rem;
+  border-radius: 0.6rem;
+  font-size: 0.75rem;
+  background: var(--p-highlight-background, #e0e7ff);
+  color: var(--p-highlight-color, #3730a3);
 }
 .dz-loaded {
   font-weight: 600;

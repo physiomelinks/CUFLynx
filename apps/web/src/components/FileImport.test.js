@@ -583,19 +583,39 @@ describe('FileImport', () => {
     ['params-drop', () => new File(['{"params":[]}'], 'p.json', { type: 'application/json' })],
     ['obs-drop', () => jsonFile('o.json', '{"protocol_info":{}}')],
   ])('%s on a step tab says where the file was stored', async (box, file) => {
-    const note = 'Stored in /w/inputs/params_for_id/x/kir_params_for_id.json. Step kir…'
-    uploadParamsForId.mockResolvedValue({ params: [], stored_note: note })
-    uploadObsData.mockResolvedValue({ model_id: 'kir-tab', stored_note: note })
+    const note = "Stored in inputs/params_for_id/x/. Step kir's tab opens it next time; …"
+    const paths = { dropped: '/w/inputs/x/kir_p.json', step_file: '/wf/krapivinsky1998_p.json' }
+    uploadParamsForId.mockResolvedValue({ params: [], stored_note: note, ...paths })
+    uploadObsData.mockResolvedValue({ model_id: 'kir-tab', stored_note: note, ...paths })
     const wrapper = mount(FileImport, { props: { modelId: 'kir-tab' }, global: { stubs } })
     await wrapper.find(`[data-testid="${box}"]`).trigger('drop', { dataTransfer: { files: [file()] } })
     await flushPromises()
-    expect(wrapper.find('[data-testid="import-notice"]').text()).toBe(note)
+    const shown = wrapper.find('[data-testid="import-notice"]')
+    expect(shown.text()).toBe(note)
+    expect(shown.attributes('title')).toBe(
+      "Stored: /w/inputs/x/kir_p.json\nThe workflow's own file: /wf/krapivinsky1998_p.json")
+    const event = box === 'params-drop' ? 'params-loaded' : 'obs-data-loaded'
+    expect(wrapper.emitted(event).at(-1)[0].dropped).toBe('/w/inputs/x/kir_p.json')
 
     uploadParamsForId.mockResolvedValue({ params: [] })
     uploadObsData.mockResolvedValue({ model_id: 'kir-tab' })
     await wrapper.find(`[data-testid="${box}"]`).trigger('drop', { dataTransfer: { files: [file()] } })
     await flushPromises()
     expect(wrapper.find('[data-testid="import-notice"]').exists()).toBe(false)
+  })
+
+  // #800: a row showing a file dropped on a step's tab is labelled, with the stored path as tooltip
+  it.each([
+    ['obs', { loadedObsFilename: 'kir_obs_data.json', loadedObsDropped: '/w/inputs/a/kir_obs_data.json' }],
+    ['params', { loadedFilename: 'kir_params_for_id.json', loadedParamsDropped: '/w/inputs/a/kir_params_for_id.json' }],
+  ])('the %s row says a dropped file is open', async (row, props) => {
+    const wrapper = mount(FileImport, { props: { modelId: 'kir-tab', ...props }, global: { stubs } })
+    const label = wrapper.find(`[data-testid="${row}-dropped"]`)
+    expect(label.text()).toBe('dropped')
+    expect(label.attributes('title')).toContain('/w/inputs/a/kir_')
+    expect(wrapper.find(`[data-testid="${row}-loaded"]`).attributes('title')).toMatch(/^kir_.*\.json$/)
+    await wrapper.setProps({ loadedObsDropped: null, loadedParamsDropped: null })
+    expect(wrapper.find(`[data-testid="${row}-dropped"]`).exists()).toBe(false)
   })
 
   it('test_params_dropped_before_model_is_queued_then_attached', async () => {
