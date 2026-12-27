@@ -108,6 +108,25 @@ def test_hint_matches_the_kind_of_failure(client, printed, expected):
     assert expected in detail
 
 
+#: CVODE_myokit's refusal from libcuflynx 0.9.4 (CA #1127), for a variable named so that
+#: the nan/inf, convergence and units needles would match it too.
+UNSET_MSG = (
+    "the CellML model uses variables that have no value (no initial_value and no equation): "
+    "c.inflow_conversion, used by c.R. Give each an initial_value or an equation in the "
+    "CellML, or set it as a parameter or protocol input before the run; Myokit would run "
+    "it as 0."
+)
+
+
+def test_a_variable_with_no_value_is_hinted_as_a_model_problem(client):
+    """Not the generic "smaller MaximumStep or looser rtol/atol": no setting helps."""
+    detail = _simulate(client, RaisingHelper(ValueError(UNSET_MSG))).json()["detail"]
+    assert "c.inflow_conversion, used by c.R" in detail
+    hint = detail.splitlines()[-1]
+    assert "Give it an initial_value or an equation in the CellML" in hint
+    assert "MaximumStep" not in hint and "rtol" not in hint
+
+
 def test_says_so_plainly_when_the_solver_gave_no_reason(client):
     """A silent False must not be dressed up as a diagnosed failure."""
     resp = _simulate(client, FailingHelper(""))
