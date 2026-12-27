@@ -14,7 +14,7 @@ import {
   removeModifier,
 } from '../lib/paramsCsv'
 import { rowsToDoc, versionedJsonName } from '../lib/paramsJson'
-import { useOneCopy } from '../lib/oneCopy'
+import SaveHint from './SaveHint.vue'
 import { evalPriorDefault, formatPriorDefault } from '../lib/priorDefaults'
 import { uploadParamsForId, getConfig } from '../lib/api'
 
@@ -36,8 +36,6 @@ const props = defineProps({
   workingDir: { type: String, default: '' },
 })
 const emit = defineEmits(['update:visible', 'saved'])
-// a save overwrites the input's one copy when the working dir keeps one (#676)
-const oneCopy = useOneCopy(() => props.workingDir, () => props.visible)
 
 const rows = ref([])
 const saving = ref(false)
@@ -374,11 +372,12 @@ async function onSave() {
     const data = await uploadParamsForId(file, props.modelId, {
       filename,
       workingDir: props.workingDir,
+      forStep: true,
     })
     // The baselines travel beside the file rather than in it: CA rejects a
     // params_for_id entry carrying a key it does not know, and a parameter that
     // is not calibrated has no entry there at all. See baselineValues.
-    emit('saved', { ...data, filename, baselines: baselineValues() })
+    emit('saved', { filename, ...data, baselines: baselineValues() })
     emit('update:visible', false)
   } catch (e) {
     error.value = e?.response?.data?.detail || String(e)
@@ -399,14 +398,7 @@ async function onSave() {
   >
     <p class="ep-hint">
       Tick the parameters to include and set their ranges.
-      <template v-if="oneCopy">
-        Saving overwrites this input's one copy in the working dir (git keeps the history)
-        and applies it.
-      </template>
-      <template v-else>
-        Saving writes a new <code>…_yymmdd.json</code> to the output directory (the
-        original is kept) and applies it.
-      </template>
+      <SaveHint role="params_for_id" :model-id="modelId" :working-dir="workingDir" />
       <i
         class="pi pi-info-circle ep-hint-info"
         data-testid="ep-ranges-hint"
