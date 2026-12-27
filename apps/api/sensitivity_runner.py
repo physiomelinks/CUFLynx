@@ -412,11 +412,16 @@ def _run(config: dict) -> dict:
             engine=engine,
             current_params=config.get("current_params"),
         )
-        # Results in circulatory_autogen's own local-sensitivity CSV format, so
-        # the working dir holds one format whichever arm produced them and
-        # the manager reads CA's file rather than a CUFLynx summary (#210).
+        # Results in libcuflynx's own local-sensitivity files and meanings (signed and
+        # relative |p| dY/dp / |Y|), so the working dir holds one format whichever arm produced
+        # them and the manager reads libcuflynx's file rather than a CUFLynx summary (#210).
+        local = payload["indices"]["local"]
+        ca_run_history.write_local_sensitivity(sa_dir, "signed", local, payload["output_names"])
         ca_run_history.write_local_sensitivity(
-            sa_dir, "relative", payload["indices"]["local"], payload["output_names"]
+            sa_dir, "relative",
+            ca_run_history.local_relative_from_signed(
+                local, payload["param_names"], payload["nominal"], payload["nominal_features"]),
+            payload["output_names"],
         )
         # The linearisation point and how it was chosen are CUFLynx's own run
         # metadata, not a result: a few hundred bytes over the pipe the manager

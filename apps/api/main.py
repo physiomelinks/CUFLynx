@@ -105,6 +105,7 @@ import ca_run_history
 import calibrated_cellml
 import load_outputs
 import study_manifest
+import step_inputs
 import step_variables
 import study_workflow
 from params_for_id import ParamsForIdError, drop_missing_targets, parse_params_for_id
@@ -324,8 +325,18 @@ class _ModelRecord:
         #: The working dir this study's inputs are kept in, once one is known
         #: (:func:`_bind_working_dir`). Until then they are in the uploads dir.
         self.working_dir: str | None = None
+        #: The inputs the user saved (dropped, uploaded or saved in an editor), by kind, each with
+        #: the working dirs it has been stored as saved in (:func:`_store_root`), empty until it
+        #: has. An input read back (a reopen, a step's tab) is not listed. :func:`_bind_working_dir`
+        #: stores an input as saved only in a working dir it has not been stored as saved in yet.
+        self.saved_inputs: dict[str, set[str]] = {}
         #: The model as kept in the working dir (``inputs/model/<prefix>.cellml``).
         self.working_model: Path | None = None
+        #: A workflow step's tab: the step and its own obs_data and params_for_id, which the
+        #: tab reads and writes (:func:`_open_on_step_files`).
+        self.step_files: dict | None = None
+        #: The model is one CA generated for a workflow's tab, not a file of the user's.
+        self.generated_model = False
         #: The calibration whose results this study was opened with -- a calibration
         #: step's tab in the Workflow tab -- as ``{"results_dir", "step", "workflow"}``.
         #: Its best fit is the previous best fit until this session calibrates.
@@ -530,19 +541,40 @@ def _study_file(record: "_ModelRecord", suffix: str) -> Path:
     return _study_dir(record.model_id) / f"{_record_prefix(record)}{suffix}"
 
 
-def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes) -> Path:
+def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
+                      saved: bool = True) -> Path:
     """Write a study's obs_data / params_for_id (named by :func:`_study_file`); the path
     a run is given.
 
     The session's copy, and once the record has a working dir, a version of it stored
     there (``working_dir.store``): a new content gets a new dated folder and the earlier
-    version stays where it is.
+    version stays where it is. ``saved=False`` (a reopen reading back what the folder holds)
+    leaves a content stored before at the time it was saved.
     """
     path = _study_file(record, suffix)
     path.write_bytes(data)
+    kind = _input_kind(suffix)
+    own = _unedited_step_file(record, kind, path)
+    if own is not None or not saved:
+        record.saved_inputs.pop(kind, None)
+    else:
+        record.saved_inputs[kind] = set()
+    if own is not None:
+        return own
     if record.working_dir:
-        return working_dir.store(record.working_dir, _input_kind(suffix), path)
+        stored = working_dir.store(record.working_dir, kind, path, saved=saved)
+        if saved:
+            record.saved_inputs[kind].add(_store_root(record.working_dir))
+        return stored
     return path
+
+
+def _store_root(directory: str) -> str:
+    """The folder ``directory``'s inputs are stored in, resolved: the one-copy working dir it
+    is inside, or itself. Two spellings of one working dir (a trailing slash, ``~``, a link)
+    give the same root."""
+    directory = os.path.expanduser(directory)
+    return os.path.realpath(working_dir.one_copy(directory) or directory)
 
 
 def _model_file(record: "_ModelRecord") -> str:
@@ -550,6 +582,137 @@ def _model_file(record: "_ModelRecord") -> str:
     return str(record.working_model or record.path)
 
 
+def _open_on_step_files(record: "_ModelRecord", view: dict, step_id: str) -> None:
+    """Point a step's tab at the step's own obs_data and params_for_id, so the study and its
+    runs use the files the workflow names, and no copy of them goes into ``inputs/``.
+
+    A step shown a copy (:mod:`step_inputs`) keeps it with the session, and its runs in the
+    workflow are given the step's file (:func:`_give_step_files`). A CSV, which CA does not
+    read, is left to the converted copy every upload gets. A tab of no step (a library
+    module's) is a study of its own.
+    """
+    try:
+        own = workflow.step_input_paths(step_id)
+    except workflow_manager.WorkflowError:
+        return
+    place = view.get("place") if view.get("params_for_id_path") != own["params_for_id_path"] else None
+    files = {"workflow": workflow.path, "step": step_id, "place": place, "inputs": {}}
+    for role, attr in step_inputs.ATTRS.items():
+        path, given = own[f"{role}_path"], view.get(f"{role}_path")
+        current = getattr(record, attr)
+        if current is None or not path or not path.lower().endswith(".json"):
+            continue
+        entry = {"own": path, "shown": None}
+        if given == path:
+            entry["path"] = Path(path)
+        else:
+            entry["shown"] = step_inputs.read(current)
+            entry["path"] = _study_dir(record.model_id) / "step" / Path(current).name
+            entry["path"].parent.mkdir(exist_ok=True)
+            shutil.copyfile(current, entry["path"])
+        setattr(record, attr, entry["path"])
+        files["inputs"][role] = entry
+    record.step_files = files
+
+
+def _on_step_file(record: "_ModelRecord", role: str) -> dict | None:
+    """The step file entry the study's ``role`` input is, or None when it is another file."""
+    entry = ((record.step_files or {}).get("inputs") or {}).get(role)
+    return entry if entry and entry["path"] == getattr(record, step_inputs.ATTRS[role]) else None
+
+
+def _unedited_step_file(record: "_ModelRecord", role: str, path: Path) -> Path | None:
+    """The step's input when the file at ``path`` says the same: the step's own params_for_id
+    put back after a subset of it was used for another box."""
+    entry = ((record.step_files or {}).get("inputs") or {}).get(role)
+    if entry is None:
+        return None
+    try:
+        if role == "params_for_id":
+            new, old = ([e.as_dict() for e in parse_params_for_id(
+                p.read_bytes(), record.meta.initial_values, record.meta.component_ids,
+                record.working_dir)] for p in (path, entry["path"]))
+        else:
+            new, old = step_inputs.read(path), step_inputs.read(entry["path"])
+    except (OSError, ValueError):
+        return None
+    return entry["path"] if new == old else None
+
+
+def _save_to_step(record: "_ModelRecord", role: str, content: str) -> Path | None:
+    """Write an edit made in a step's tab to the step, as the Workflow view's editor does
+    (``workflow.write_step_input``: the step's file, or one of its own when others read it).
+    The path written; None when this study is not a tab of the open workflow."""
+    files = record.step_files
+    if not files or files["workflow"] != workflow.path:
+        return None
+    entry = files["inputs"].get(role)
+    edited = content
+    if role == "params_for_id" and not params_json.looks_like_json(content.encode()):
+        edited = params_json.csv_to_file_text(content.encode())
+    copied = bool(entry and entry["shown"] is not None)
+    if copied or files["place"]:
+        doc = json.loads(edited)
+        to_write = json.dumps(step_inputs.to_step(
+            doc, entry["shown"] if copied else doc,
+            step_inputs.read(entry["own"]) if copied else {}, files["place"]), indent=1)
+    else:
+        to_write = edited
+    path = _workflow_http(workflow.write_step_input, files["step"], role, to_write)
+    # an edit can move the workflow (a stored version is written anew) and the step's file
+    files["workflow"] = workflow.path
+    own = workflow.step_input_paths(files["step"])
+    if copied or files["place"]:
+        kept = (entry or {}).get("path") or (
+            _study_dir(record.model_id) / "step" / f"{_record_prefix(record)}_{role}.json")
+        kept.parent.mkdir(exist_ok=True)
+        kept.write_text(edited, encoding="utf-8")
+        files["inputs"][role] = {"own": path, "path": kept, "shown": json.loads(edited)}
+    else:
+        files["inputs"][role] = {"own": path, "path": Path(path), "shown": None}
+    setattr(record, step_inputs.ATTRS[role], files["inputs"][role]["path"])
+    for other, moved in files["inputs"].items():
+        now = own[f"{other}_path"]
+        if other == role or not now or now == moved["own"]:
+            continue
+        on_it = _on_step_file(record, other)
+        moved["own"] = now
+        if moved["shown"] is None:
+            moved["path"] = Path(now)
+            if on_it:
+                setattr(record, step_inputs.ATTRS[other], moved["path"])
+    return Path(path)
+
+
+def _records_of_step(path: str, step_id: str) -> list["_ModelRecord"]:
+    """The studies that are a tab of step ``step_id`` (or a part of it) of workflow ``path``."""
+    return [r for r in list(_models.values()) if r.step_files and r.step_files["workflow"] == path
+            and (r.step_files["step"] == step_id or r.step_files["step"].startswith(f"{step_id}/"))]
+
+
+def _rename_open_step(path: str, old: str, new: str) -> None:
+    """Keep the open tabs of a renamed step saving to it."""
+    for record in _records_of_step(path, old):
+        record.step_files["step"] = new + record.step_files["step"][len(old):]
+
+
+def _give_step_files(record: "_ModelRecord", config: dict) -> None:
+    """Name the step's own files in a workflow run's ``config`` where the tab shows a copy."""
+    for role, attr in step_inputs.ATTRS.items():
+        entry = _on_step_file(record, role)
+        if entry and config.get(attr) == str(entry["path"]):
+            config[attr] = str(entry["own"])
+
+
+def _keep_generated_model(record: "_ModelRecord", directory: str, config: dict) -> None:
+    """Store a tab's generated model for a run no step of its workflow is: a direct run, whose
+    results name the model they were made with, or a new workflow with it as the target."""
+    if not record.generated_model:
+        return
+    kept = model_derivations.store(directory, record.path, f"{_record_prefix(record)}.cellml")
+    for key in ("model_path", "cellml_path", "cellml_model_path"):
+        if config.get(key) == str(record.path):
+            config[key] = str(kept)
 def _param_entries(record: "_ModelRecord", data: bytes | str,
                    directory: str | None = None) -> list:
     """The slider entries of the params_for_id ``data`` on this model. Where the model holds
@@ -650,13 +813,19 @@ def _bind_working_dir(record: "_ModelRecord", directory: str | None) -> None:
     at the copies, so a run records them by a path inside the working dir and the
     folder holds the whole study. Called by every upload that names a working dir and
     by every run. Each content is stored once (``working_dir.store``).
+
+    A workflow's tab stores neither the step's own files, which the workflow names, nor the
+    model CA generated for it (:func:`_keep_generated_model`).
     """
     if not directory:
         return
     record.working_dir = directory
     prefix = _record_prefix(record)
     try:
-        if record.path.suffix == ".cellml":
+        generated = record.generated_model
+        if generated:
+            pass
+        elif record.path.suffix == ".cellml":
             record.working_model = model_derivations.store(
                 directory, record.path, f"{prefix}.cellml")
         elif record.path.suffix == ".py":
@@ -666,15 +835,20 @@ def _bind_working_dir(record: "_ModelRecord", directory: str | None) -> None:
             if not target.is_file():
                 save_model_module(record.path.read_bytes(), directory)
         source = _model_source_path(record.model_id)
-        if source is not None and source.suffix != ".py":
+        if source is not None and source.suffix != ".py" and not generated:
             working_dir.store(directory, "model", source, f"{prefix}{source.suffix}")
-        if record.archive_path and Path(record.archive_path).is_file():
+        if record.archive_path and Path(record.archive_path).is_file() and not generated:
             working_dir.store(directory, "model", record.archive_path, f"{prefix}.omex")
-        for attr in ("obs_path", "params_path"):
+        root = _store_root(directory)
+        for kind, attr in step_inputs.ATTRS.items():
             current = getattr(record, attr)
-            if current is not None and Path(current).is_file():
-                kind = "obs_data" if attr == "obs_path" else "params_for_id"
-                setattr(record, attr, working_dir.store(directory, kind, current))
+            if current is not None and Path(current).is_file() and not _on_step_file(record, kind):
+                # a file the user saved counts as saved in the first working dir it is
+                # stored in; one read back, or stored here before, keeps its time
+                saved = kind in record.saved_inputs and root not in record.saved_inputs[kind]
+                setattr(record, attr, working_dir.store(directory, kind, current, saved=saved))
+                if saved:
+                    record.saved_inputs[kind].add(root)
     except OSError as exc:
         raise _fs_error(exc, "copy the study's inputs into", Path(directory),
                         user_dir=True) from exc
@@ -2079,19 +2253,19 @@ def _unpack_workflow(files: dict[str, bytes], directory: Path) -> Path:
 
 def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
                          params: tuple[str, bytes] | None, result: dict,
-                         drop_missing: bool = False) -> None:
+                         drop_missing: bool = False, saved: bool = True) -> None:
     """Give a loaded study its obs_data and params_for_id (each ``(name, bytes)`` or None),
     filling ``result["obs_data"]`` / ``result["params_for_id"]`` as an import reports them
     and adding the obs_data's warnings to ``result["warnings"]``. A part that fails to
     parse is reported in its slot without losing the other. With ``drop_missing``, the
     params_for_id loses the targets the model has no variable for, and a warning names
-    them (#525)."""
+    them (#525). ``saved``: see :func:`_write_study_file`."""
     if obs:
         name, blob = obs
         try:
             parsed = parse_obs_data(json.loads(blob))
             record.obs_data = parsed
-            record.obs_path = _write_study_file(record, "_obs_data.json", blob)
+            record.obs_path = _write_study_file(record, "_obs_data.json", blob, saved)
             result["obs_data"] = {
                 "filename": name,
                 **parsed.summary(),
@@ -2114,7 +2288,7 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
                     "parameters to calibrate.")
         try:
             entries = _param_entries(record, blob)
-            record.params_path = _save_params_file(record, blob)
+            record.params_path = _save_params_file(record, blob, saved)
             result["params_for_id"] = {
                 "filename": name,
                 "params": [e.as_dict() for e in entries],
@@ -2124,13 +2298,14 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
 
 
 def import_omex_bytes(data: bytes, output_dir: str | None = None,
-                      source: str = "archive", bind: bool = True) -> dict:
+                      source: str = "archive", bind: bool = True, saved: bool = True) -> dict:
     """Load an archive's bytes, whatever delivered them.
 
     Split out from the upload route so the PhLynx inbox loads a study through the
     **same** code, rather than growing a second importer beside it: an archive
     that arrived over localhost has to behave exactly like one that was dropped,
-    and the way to guarantee that is for there to be one body.
+    and the way to guarantee that is for there to be one body. ``saved=False``: a reopen,
+    reading back what the working dir holds (:func:`_write_study_file`).
     """
     try:
         parts = omex_import.unpack(data)
@@ -2156,12 +2331,12 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
         mmt_bytes = raw_by_name[only_name]
         scratch = _conversion_dir(out_dir)
         try:
-            cellml_bytes, saved = myokit_import.cellml_from_myokit(
+            cellml_bytes, converted = myokit_import.cellml_from_myokit(
                 mmt_bytes, filename=only_name, out_dir=scratch
             )
         except myokit_import.MyokitImportError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        _keep_conversion(out_dir, only_name, scratch, saved)
+        _keep_conversion(out_dir, only_name, scratch, converted)
         converted_from = only_name
         source_suffix, source_bytes = ".mmt", mmt_bytes
         protocol = _protocol_from_mmt(mmt_bytes, only_name, _obs_input_dir(out_dir))
@@ -2316,7 +2491,7 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
     # perfectly good archive, and refusing it would be worse than loading what is
     # there. A part that fails to parse is reported without losing the rest.
     _attach_study_inputs(_models[model_id], parts["obs"], parts["params"], result,
-                         drop_missing=True)
+                         drop_missing=True, saved=saved)
 
     # A calibration workflow in the archive is kept (the upload dir) and offered,
     # not opened: opening one replaces the study with the workflow's own tabs,
@@ -3576,6 +3751,8 @@ async def upload_obs_data(
     # plain file upload, which has a file on disk already.
     output_dir: str | None = Query(default=None),
     filename: str | None = Query(default=None),
+    # Also the editor's: in a workflow step's tab the save is the step's (#695).
+    for_step: bool = Query(default=False),
 ) -> dict:
     ctype = request.headers.get("content-type", "")
     if ctype.startswith("multipart/form-data"):
@@ -3607,6 +3784,10 @@ async def upload_obs_data(
         _models[model_id].obs_data = parsed
         if output_dir:
             _models[model_id].working_dir = _working_dir_arg(output_dir)
+        saved = _save_to_step(_models[model_id], "obs_data",
+                              json.dumps(obj, indent=1)) if for_step else None
+        if saved:
+            return {"model_id": model_id, **_obs_data_reply(parsed), **_step_saved(saved)}
         _models[model_id].obs_path = _write_study_file(
             _models[model_id], "_obs_data.json", json.dumps(obj).encode("utf-8"))
 
@@ -3618,6 +3799,18 @@ async def upload_obs_data(
         "model_id": model_id,
         # Where Save put the dated copy, so the panel can say it (#215).
         "saved_path": saved_path,
+        **_obs_data_reply(parsed),
+    }
+
+
+def _step_saved(path: Path) -> dict:
+    """What a save to a step's own file (:func:`_save_to_step`) adds to an upload's reply."""
+    return {"saved_path": str(path), "filename": path.name}
+
+
+def _obs_data_reply(parsed: ObsData) -> dict:
+    """An uploaded obs_data, as the page shows it."""
+    return {
         # What could not be checked, or is written in a vocabulary on its way
         # out. The document loaded; these are the things a silent load hid.
         "warnings": parsed.warnings,
@@ -4692,7 +4885,10 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
         for name, blob in members.items():
             zf.writestr(name, blob)
 
-    result = import_omex_bytes(buf.getvalue(), req.dir, source="run directory", bind=False)
+    result = import_omex_bytes(buf.getvalue(), req.dir, source="run directory", bind=False,
+                               saved=False)
+    # which of a step's files and newer stored inputs opened, when only file times told
+    result["warnings"] = list(result.get("warnings") or []) + list(study.get("input_notes") or [])
     # The model is already in the working dir: run it from there rather than from a copy.
     record = _models[result["model_id"]]
     if model_path and working_dir.is_inside(req.dir, model_path):
@@ -4783,7 +4979,7 @@ def load_params(req: LoadParamsRequest) -> dict:
     return {"values": values}
 
 
-def _save_params_file(record: "_ModelRecord", data: bytes | str) -> Path:
+def _save_params_file(record: "_ModelRecord", data: bytes | str, saved: bool = True) -> Path:
     """Persist an uploaded params_for_id as ``<study>_params_for_id.json``.
 
     **A CSV is converted on the way in** (:func:`params_json.csv_to_file_text`, CA's
@@ -4799,7 +4995,7 @@ def _save_params_file(record: "_ModelRecord", data: bytes | str) -> Path:
         raw = params_json.csv_to_file_text(raw).encode()
     # Named after the study, like the obs_data beside it -- see `_study_file`.
     _study_file(record, "_params_for_id.csv").unlink(missing_ok=True)
-    return _write_study_file(record, "_params_for_id.json", raw)
+    return _write_study_file(record, "_params_for_id.json", raw, saved)
 
 
 @app.post("/api/params_for_id/upload")
@@ -4809,6 +5005,7 @@ async def upload_params_for_id(
     # Set by the editor's Save (#215); see upload_obs_data.
     output_dir: str | None = Query(default=None),
     filename: str | None = Query(default=None),
+    for_step: bool = Query(default=False),
 ) -> dict:
     ctype = request.headers.get("content-type", "")
     if ctype.startswith("multipart/form-data"):
@@ -4832,6 +5029,11 @@ async def upload_params_for_id(
     if record:
         if output_dir:
             record.working_dir = funcs_dir
+        saved = _save_to_step(record, "params_for_id",
+                              data if isinstance(data, str) else data.decode("utf-8-sig")
+                              ) if for_step else None
+        if saved:
+            return {"params": [e.as_dict() for e in entries], **_step_saved(saved)}
         record.params_path = _save_params_file(record, data)
 
     raw = data if isinstance(data, bytes) else data.encode()
@@ -5042,6 +5244,16 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
     this ``flavour`` (:func:`study_workflow.flavour`) is changed, and a step is added only
     when it has none of them.
     """
+    plan, notes = _workflow_plan(record, configured, config, flavour=flavour, held_out=held_out,
+                                 needs_point=needs_point, profile=profile)
+    if plan is None:
+        _keep_generated_model(record, configured, config)
+    return plan, notes
+
+
+def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, flavour: str,
+                   held_out: bool, needs_point: bool, profile: bool):
+    """:func:`_study_plan`'s answer."""
     global _study_unavailable_said
     if not study_workflow.enabled():
         return None, []
@@ -5078,6 +5290,8 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
         config["study_target_path"] = study_target
     # a step of a module-array workflow opened as the study: its runs are on that target
     study_model = getattr(record, "study_model", None)
+    if not study_target and not study_model:
+        _keep_generated_model(record, configured, config)
     if study_model:
         config.setdefault("study_model", study_model)
     try:
@@ -5097,6 +5311,8 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
             config["obs_path"], config["params_path"] = workflow_manager.module_step_inputs(
                 config.get("obs_path"), config.get("params_path"),
                 str(UPLOAD_DIR / "module_step_inputs" / uuid.uuid4().hex))
+        else:
+            _give_step_files(record, config)
         if editing:
             # the step keeps its own model, not the study's (a packed copy of it): none when
             # it runs on the target
@@ -5922,7 +6138,8 @@ _superseded: set[str] = set()
 
 def _tab_of(key: tuple) -> tuple:
     """A tab, whatever it was built from: its workflow file, view, inputs and inputs_from."""
-    return (key[0], *key[-3:])
+    *_, view, inputs, inputs_from = key
+    return (key[0], view, inputs, inputs_from and inputs_from[0])
 
 
 def _note_tab_model(key: tuple, model_id: str) -> None:
@@ -5950,10 +6167,28 @@ def _drop_superseded(keep: str) -> None:
     _superseded.intersection_update({keep})
 
 
+def _input_stats(view: str) -> tuple:
+    """When the obs_data and params_for_id a tab shows were last written: the step's own, or
+    every step's for the target, whose tab has those of a step CA picks; empty for a library
+    module, which names none."""
+    try:
+        paths = workflow.input_paths(view)
+    except workflow_manager.WorkflowError:
+        return ()
+    stats = []
+    for path in paths:
+        try:
+            st = os.stat(path) if path else None
+        except OSError:
+            st = None
+        stats.append(st and (st.st_mtime_ns, st.st_size))
+    return tuple(stats)
+
+
 def _view_key(req) -> tuple | None:
-    """What a tab's study depends on: the workflow file, every step's result in its run
-    directory (a run, a rerun or a deletion changes them), the CA dir, the tab, whether
-    its inputs come with it and whose they are. A workflow never run has no run directory yet: no results.
+    """What a tab's study depends on: the workflow file, the inputs the tab shows, every step's
+    result in its run directory (a run, a rerun or a deletion changes them), the CA dir, the
+    tab, whether its inputs come with it and whose they are. A workflow never run has no run directory yet: no results.
     None when no workflow is open. (The working dir matters only to an external model's
     tab, which is not kept.)"""
     out = workflow.output_dir
@@ -5970,11 +6205,15 @@ def _view_key(req) -> tuple | None:
             if leaf and os.path.isfile(path):
                 st = os.stat(path)
                 results.append((name, st.st_mtime_ns, st.st_size))
+    # an edit writes a step's file in place, leaving the workflow file as it was
+    inputs, inputs_from = _input_stats(req.view), None
+    if req.inputs_from:
+        inputs_from = (req.inputs_from, _input_stats(req.inputs_from))
     top = os.path.join(out, "workflow_result.json")
     top_stat = os.stat(top).st_mtime_ns if os.path.isfile(top) else 0
     return (workflow.path, own.st_mtime_ns, own.st_size, tuple(results), top_stat,
             tuple(workflow.module_library_dirs or ()), os.environ.get("CIRCULATORY_AUTOGEN_SRC", ""),
-            req.view, bool(req.inputs), req.inputs_from)
+            inputs, req.view, bool(req.inputs), inputs_from)
 
 
 def _workflow_http(fn, *args, **kwargs):
@@ -6070,6 +6309,10 @@ def workflow_new(req: WorkflowNewRequest) -> dict:
     model_type = engine.model_type
     model_path = getattr(record, "study_target", None) or (
         str(record.path) if model_type == "external_python" else _run_model_file(record))
+    if model_path == str(record.path) and record.generated_model:
+        config = {"model_path": model_path}
+        _keep_generated_model(record, working, config)
+        model_path = config["model_path"]
     try:
         target = study_workflow.target_model(model_path, model_type)
         if target is None:
@@ -6401,6 +6644,7 @@ def workflow_step_rename(req: WorkflowStepRenameRequest) -> dict:
             import workflow_layout  # noqa: PLC0415
 
             workflow_layout.rename(path, req.step, req.to.strip())
+            _rename_open_step(path, req.step, req.to.strip())
         except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _reopen_edited(path)
@@ -7043,10 +7287,20 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
     # a shared fit step's part ("step/part") is packed under a name of its own
     prefix = req.view.replace("/", "__")
     try:
-        if (view.get("model") or {}).get("external_model_path"):
+        external = (view.get("model") or {}).get("external_model_path")
+        if external:
             result = _load_external_view(view, prefix, req.config_outputs_dir)
         else:
             result = _load_cellml_view(view, prefix)
+        record = _models[result["model_id"]]
+        record.generated_model = not external
+        # the target's tab has the inputs of a step on it, which CA names
+        step_id = req.inputs_from or (
+            view.get("step_id") if view.get("kind") == "target" else req.view)
+        if req.inputs and step_id:
+            _open_on_step_files(record, view, step_id)
+        if external:
+            _bind_working_dir(record, _working_dir_arg(req.config_outputs_dir))
     finally:
         if work_dir is not None:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -7281,7 +7535,8 @@ def _load_cellml_view(view: dict, prefix: str) -> dict:
     with zipfile.ZipFile(buf, "w") as zf:
         for name, blob in members.items():
             zf.writestr(name, blob)
-    return import_omex_bytes(buf.getvalue(), None, source="calibration workflow")
+    # the workflow's files, read back: not a save of the user's (:func:`_bind_working_dir`)
+    return import_omex_bytes(buf.getvalue(), None, source="calibration workflow", saved=False)
 
 
 def _load_external_view(view: dict, prefix: str, output_dir: str) -> dict:
@@ -7336,9 +7591,7 @@ def _load_external_view(view: dict, prefix: str, output_dir: str) -> dict:
         "external_parameters_file": values_path,
         "external_parameters": {k: meta.initial_values[k] for k in meta.params},
     }
-    _attach_study_inputs(record, *_view_inputs(view, prefix), result)
-    if directory:
-        _bind_working_dir(record, directory)
+    _attach_study_inputs(record, *_view_inputs(view, prefix), result, saved=False)
     return result
 
 
@@ -7373,6 +7626,17 @@ def workflow_step_input(step_id: str, role: str) -> dict:
     return _workflow_http(workflow.step_input, step_id, role)
 
 
+@app.get("/api/workflow/step_input/save")
+def workflow_step_input_save(model_id: str, role: str) -> dict:
+    """Where an editor's save (``for_step``) writes the ``role`` input of the study
+    ``model_id``: ``{step, path, mode}`` (``workflow.step_input_save``) in a workflow step's
+    tab, ``{step: null}`` in any other study."""
+    files = _get_model(model_id).step_files
+    if not files or files["workflow"] != workflow.path:
+        return {"step": None}
+    return {"step": files["step"], **_workflow_http(workflow.step_input_save, files["step"], role)}
+
+
 @app.get("/api/workflow/step_variables")
 def workflow_step_variables(step_id: str) -> dict:
     """The variables a step's obs_data can name (:func:`get_variables`' fields): its own
@@ -7395,9 +7659,13 @@ def workflow_write_step_input(req: WorkflowStepInputRequest) -> dict:
 
     The step's own file is overwritten, so CA marks it and every step after it stale; a
     step that names none gets a new file beside the workflow file, which then names it.
+    ``open_in`` lists the model ids of the step's tabs, which show the earlier input until
+    they are opened again.
     """
+    open_records = _records_of_step(workflow.path, req.step_id)
     path = _workflow_http(workflow.write_step_input, req.step_id, req.role, req.content)
-    return {"path": path, "workflow": _workflow_http(workflow.describe)}
+    return {"path": path, "workflow": _workflow_http(workflow.describe),
+            "open_in": [r.model_id for r in open_records]}
 
 
 class WorkflowValueOriginRequest(BaseModel):

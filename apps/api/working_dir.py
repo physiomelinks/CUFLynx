@@ -43,6 +43,7 @@ old place of each file (``user_funcs/``, ``generated_models/`` and the top level
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -129,20 +130,59 @@ def is_inside(working_dir: str | os.PathLike, path: str | os.PathLike) -> bool:
 
 
 def store(working_dir: str | os.PathLike, kind: str, source: str | os.PathLike | bytes,
-          name: str | None = None) -> Path:
+          name: str | None = None, saved: bool = True) -> Path:
     """Store ``source`` (a file, a folder or bytes) as an input of ``kind``; its path.
 
     libcuflynx's ``store_input``: a new content goes into a new
     ``<W>/inputs/<kind>/<yyyy-mm-dd_HHMMSS>/`` folder, a content stored before reuses
-    its folder, and either way it becomes the :func:`latest` of its kind and name.
-    ``name`` is the file name to store it under (required for bytes; for a folder, the
-    file within it the version is of). A source already in the working dir is used where
-    it is. Raises :class:`WorkingDirUnavailable` when the configured CA predates it.
+    its folder, and either way it becomes the :func:`latest` of its kind and name, its
+    ``stored`` time now. ``name`` is the file name to store it under (required for bytes;
+    for a folder, the file within it the version is of). A source already in the working
+    dir is used where it is. Raises :class:`WorkingDirUnavailable` when the configured CA
+    predates it.
+
+    ``saved=False`` is for CUFLynx keeping what a study already has (a reopen, a run binding
+    its inputs), which is not the user saving it: a file the working dir already holds
+    (:func:`_held`) is returned as it is, its ``stored`` time left at when it was saved.
     """
     if not isinstance(source, (bytes, bytearray)):
         source = str(source)
+    if not saved:
+        held = _held(working_dir, kind, source, name)
+        if held is not None:
+            return held
     relative = _ca("store_input")(str(working_dir), _kind(kind), source, name)
     return Path(working_dir) / relative
+
+
+def _held(working_dir: str | os.PathLike, kind: str, source: str | bytes,
+          name: str | None) -> Path | None:
+    """The stored file of ``kind`` holding ``source`` (a file or bytes) in this working dir, or
+    None: ``source`` itself when it is in a listed version of ``kind`` of this working dir (or
+    the one-copy working dir it is in), else the file of that name and content
+    (``inputs/index.json``'s sha256) of such a version that still exists. A file stored in
+    another working dir is not held here. None for a folder and when the configured CA
+    predates working dirs."""
+    if not isinstance(source, (bytes, bytearray)) and not os.path.isfile(source):
+        return None
+    try:
+        read_index = _ca("read_index")
+    except WorkingDirUnavailable:
+        return None
+    root = Path(one_copy(working_dir) or working_dir)
+    if not isinstance(source, (bytes, bytearray)):
+        found = stored_version(source)
+        if found and found[0].resolve() == root.resolve() and found[1] == _kind(kind):
+            return Path(source)
+    data = source if isinstance(source, (bytes, bytearray)) else Path(source).read_bytes()
+    file = os.path.basename(name or str(source))
+    digest = hashlib.sha256(data).hexdigest()
+    for version in read_index(str(root)):
+        held = root / str(version.get("folder") or "") / file
+        if (version.get("kind") == _kind(kind) and version.get("folder")
+                and (version.get("files") or {}).get(file) == digest and held.is_file()):
+            return Path(working_dir) / os.path.relpath(held, working_dir)
+    return None
 
 
 def latest(working_dir: str | os.PathLike, kind: str, name: str | None = None) -> Path | None:
