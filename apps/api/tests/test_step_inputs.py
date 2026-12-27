@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import os
 import shutil
 import time
 
@@ -592,7 +593,7 @@ def test_a_drop_on_the_tab_is_stored_and_the_reply_says_where(tab):
     assert reply["dropped"] == str(kept)
     assert reply["step_file"] == str(tab.file.parent / "mine_params_for_id.json")
     folder = kept.parent.relative_to(tab.work)
-    assert reply["stored_note"] == (f"Stored in {folder}/. Step calibration-1's tab opens it next "
+    assert reply["stored_note"] == (f"Stored in {folder}{os.sep}. Step calibration-1's tab opens it next "
                                     "time; the workflow's own file is unchanged.")
     assert tab.own("params_for_id") == own
 

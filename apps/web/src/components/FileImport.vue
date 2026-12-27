@@ -369,11 +369,13 @@ async function onSelectExample(example) {
 // The Edit dialog produces a new params set the same shape as a CSV upload, so
 // reuse the existing params-loaded flow to re-seed sliders and make it active.
 function onEditSaved(payload) {
+  clearStoredNote()
   emit('params-loaded', payload)
 }
 
 // The obs Edit dialog already re-uploaded; reuse the obs-data-loaded flow.
 function onObsEditSaved(payload) {
+  clearStoredNote()
   emit('obs-data-loaded', payload)
 }
 
@@ -411,10 +413,19 @@ async function attachParams(file) {
 
 // The notice after a drop on a workflow step's tab (else none), its full paths in a tooltip.
 const noticeTitle = ref('')
+let storedNote = ''
 function showStoredNote(reply) {
   notice.value = reply?.stored_note || ''
+  storedNote = notice.value
   noticeTitle.value = reply?.dropped
     ? `Stored: ${reply.dropped}\nThe workflow's own file: ${reply.step_file}` : ''
+}
+// A saved edit changes the step's file, so what the drop's notice said no longer holds.
+function clearStoredNote() {
+  if (!storedNote || notice.value !== storedNote) return
+  notice.value = ''
+  noticeTitle.value = ''
+  storedNote = ''
 }
 
 function droppedTitle(path) {

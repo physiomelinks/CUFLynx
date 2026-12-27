@@ -604,6 +604,27 @@ describe('FileImport', () => {
     expect(wrapper.find('[data-testid="import-notice"]').exists()).toBe(false)
   })
 
+  // #800: a saved edit changes the step's file, so the drop's notice goes
+  it.each([
+    ['params-drop', EditParamsStub, 'params-loaded'],
+    ['obs-drop', EditObsStub, 'obs-data-loaded'],
+  ])('%s: Save in the edit dialog clears the drop notice', async (box, dialog, event) => {
+    const note = "Stored in inputs/x/. Step kir's tab opens it next time; …"
+    uploadParamsForId.mockResolvedValue({ params: [], stored_note: note, dropped: '/w/x.json' })
+    uploadObsData.mockResolvedValue({ model_id: 'kir-tab', stored_note: note, dropped: '/w/x.json' })
+    const wrapper = mount(FileImport, { props: { modelId: 'kir-tab' }, global: { stubs } })
+    const file = box === 'params-drop'
+      ? new File(['{"params":[]}'], 'p.json', { type: 'application/json' })
+      : jsonFile('o.json', '{"protocol_info":{}}')
+    await wrapper.find(`[data-testid="${box}"]`).trigger('drop', { dataTransfer: { files: [file] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="import-notice"]').text()).toBe(note)
+    wrapper.findComponent(dialog).vm.$emit('saved', { filename: 'kir_p.json' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="import-notice"]').exists()).toBe(false)
+    expect(wrapper.emitted(event).at(-1)[0]).toEqual({ filename: 'kir_p.json' })
+  })
+
   // #800: a row showing a file dropped on a step's tab is labelled, with the stored path as tooltip
   it.each([
     ['obs', { loadedObsFilename: 'kir_obs_data.json', loadedObsDropped: '/w/inputs/a/kir_obs_data.json' }],
