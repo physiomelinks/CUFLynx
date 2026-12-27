@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Run only** from a workflow step's own view shows the step's new result in its Analysis tab when the run finishes; the result loaded before the run stayed until the step was selected again in the Workflow view. (#789)
 - Load (**Reopen the study in this directory**) on a working dir with a stored model, obs_data and params_for_id but no run opens the model, its data and its parameters, also when another model is open; nothing opened and nothing said so. With stored models of several names it opens none and the message names them; a folder holding anything beyond a stored model, obs_data and params_for_id (a run, a workflow, also one run inside `inputs/workflows/`, other files) opens only the model its results name, as before, and the message says why the stored model was not opened, also when another model is open. (#742)
 - A local sensitivity run whose model fails at a stepped value of one parameter keeps every other result: that parameter's cells are empty and the run's log names the parameter and data items, and says the model did not converge or gave no finite value there. The run stopped with a TypeError. (#745)
 - A workflow step whose obs_data or params_for_id is not valid JSON names the file and the step, when the step is opened or run; the error gave only the parse error's line and column. (#783)
