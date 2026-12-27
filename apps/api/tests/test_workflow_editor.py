@@ -499,7 +499,7 @@ def test_changing_a_step_no_workflow_has_leaves_no_new_workflow(client, fake_run
     assert not list(empty.glob("workflow/*"))
 
 
-def _files(folder: Path) -> dict:
+def _snapshot(folder: Path) -> dict:
     """``{relative path: bytes}`` of every file under ``folder``."""
     return {str(f.relative_to(folder)): f.read_bytes() for f in folder.rglob("*") if f.is_file()}
 
@@ -527,14 +527,14 @@ def test_changing_a_step_the_open_outside_workflow_lost_changes_no_workflow(
     data = json.loads(ext.read_text())
     data["steps"] = []
     ext.write_text(json.dumps(data))
-    before = _files(tmp_path)
+    before = _snapshot(tmp_path)
     assert any(k.startswith("ext_run/") for k in before)
 
     r = _edit(client, model_id, work, ext)
     assert r.status_code == 422, r.text
     assert "calibration-1" in r.json()["detail"] and str(ext) in r.json()["detail"]
     # the input store's index only notes when the run's inputs were last given
-    changed = {k for k, v in _files(tmp_path).items() ^ before.items()} - {"w/inputs/index.json"}
+    changed = {k for k, v in _snapshot(tmp_path).items() ^ before.items()} - {"w/inputs/index.json"}
     assert changed == set()
 
 
