@@ -325,6 +325,11 @@ class _ModelRecord:
         #: The working dir this study's inputs are kept in, once one is known
         #: (:func:`_bind_working_dir`). Until then they are in the uploads dir.
         self.working_dir: str | None = None
+        #: The inputs the user saved (dropped, uploaded or saved in an editor), by kind, each with
+        #: the working dir it has been stored as saved in (:func:`_store_root`), None until it has.
+        #: An input read back (a reopen, a step's tab) is not listed. :func:`_bind_working_dir`
+        #: stores an input as saved only in a working dir it has not been stored as saved in yet.
+        self.saved_inputs: dict[str, str | None] = {}
         #: The model as kept in the working dir (``inputs/model/<prefix>.cellml``).
         self.working_model: Path | None = None
         #: A workflow step's tab: the step and its own obs_data and params_for_id, which the
@@ -548,12 +553,28 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
     """
     path = _study_file(record, suffix)
     path.write_bytes(data)
-    own = _unedited_step_file(record, _input_kind(suffix), path)
+    kind = _input_kind(suffix)
+    own = _unedited_step_file(record, kind, path)
+    if own is not None or not saved:
+        record.saved_inputs.pop(kind, None)
+    else:
+        record.saved_inputs[kind] = None
     if own is not None:
         return own
     if record.working_dir:
-        return working_dir.store(record.working_dir, _input_kind(suffix), path, saved=saved)
+        stored = working_dir.store(record.working_dir, kind, path, saved=saved)
+        if saved:
+            record.saved_inputs[kind] = _store_root(record.working_dir)
+        return stored
     return path
+
+
+def _store_root(directory: str) -> str:
+    """The folder ``directory``'s inputs are stored in, resolved: the one-copy working dir it
+    is inside, or itself. Two spellings of one working dir (a trailing slash, ``~``, a link)
+    give the same root."""
+    directory = os.path.expanduser(directory)
+    return os.path.realpath(working_dir.one_copy(directory) or directory)
 
 
 def _model_file(record: "_ModelRecord") -> str:
@@ -818,10 +839,16 @@ def _bind_working_dir(record: "_ModelRecord", directory: str | None) -> None:
             working_dir.store(directory, "model", source, f"{prefix}{source.suffix}")
         if record.archive_path and Path(record.archive_path).is_file() and not generated:
             working_dir.store(directory, "model", record.archive_path, f"{prefix}.omex")
+        root = _store_root(directory)
         for kind, attr in step_inputs.ATTRS.items():
             current = getattr(record, attr)
             if current is not None and Path(current).is_file() and not _on_step_file(record, kind):
-                setattr(record, attr, working_dir.store(directory, kind, current, saved=False))
+                # a file the user saved counts as saved in the first working dir it is
+                # stored in; one read back, or stored here before, keeps its time
+                saved = kind in record.saved_inputs and record.saved_inputs[kind] != root
+                setattr(record, attr, working_dir.store(directory, kind, current, saved=saved))
+                if saved:
+                    record.saved_inputs[kind] = root
     except OSError as exc:
         raise _fs_error(exc, "copy the study's inputs into", Path(directory),
                         user_dir=True) from exc
@@ -2304,12 +2331,12 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
         mmt_bytes = raw_by_name[only_name]
         scratch = _conversion_dir(out_dir)
         try:
-            cellml_bytes, saved = myokit_import.cellml_from_myokit(
+            cellml_bytes, converted = myokit_import.cellml_from_myokit(
                 mmt_bytes, filename=only_name, out_dir=scratch
             )
         except myokit_import.MyokitImportError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        _keep_conversion(out_dir, only_name, scratch, saved)
+        _keep_conversion(out_dir, only_name, scratch, converted)
         converted_from = only_name
         source_suffix, source_bytes = ".mmt", mmt_bytes
         protocol = _protocol_from_mmt(mmt_bytes, only_name, _obs_input_dir(out_dir))
@@ -7523,7 +7550,8 @@ def _load_cellml_view(view: dict, prefix: str) -> dict:
     with zipfile.ZipFile(buf, "w") as zf:
         for name, blob in members.items():
             zf.writestr(name, blob)
-    return import_omex_bytes(buf.getvalue(), None, source="calibration workflow")
+    # the workflow's files, read back: not a save of the user's (:func:`_bind_working_dir`)
+    return import_omex_bytes(buf.getvalue(), None, source="calibration workflow", saved=False)
 
 
 def _load_external_view(view: dict, prefix: str, output_dir: str) -> dict:
@@ -7578,7 +7606,7 @@ def _load_external_view(view: dict, prefix: str, output_dir: str) -> dict:
         "external_parameters_file": values_path,
         "external_parameters": {k: meta.initial_values[k] for k in meta.params},
     }
-    _attach_study_inputs(record, *_view_inputs(view, prefix), result)
+    _attach_study_inputs(record, *_view_inputs(view, prefix), result, saved=False)
     return result
 
 
