@@ -4969,6 +4969,42 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
         await flushPromises()
         expect(openWorkflowView).toHaveBeenCalledTimes(1)
       })
+
+    // T-2342: a reopen skipped after one run does not fire in the middle of the next
+    it('a reopen skipped inside the step waits for the end of the next run', async () => {
+      const { getWorkflowStatus } = await import('./lib/api')
+      const wrapper = await atChart()
+      await wrapper.vm.onSelectWorkflowTab('calib-1')
+      await flushPromises()
+      wrapper.vm.workflowLevel = 'step'
+      openWorkflowView.mockClear()
+      const was = wrapper.vm.sliders.paramDict.value['m/a']
+      wrapper.vm.sliders.setValue('m/a', 1.5) // moved during the run: no reopen
+      getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+        step_states: { 'calib-1': 'done' } })
+      await wrapper.vm.wf.run({ only: 'calib-1' })
+      await flushPromises()
+      wrapper.vm.sliders.setValue('m/a', was)
+      await flushPromises()
+      vi.useFakeTimers()
+      try {
+        // the next run finishes the open step while it is still running
+        getWorkflowStatus.mockResolvedValueOnce({ state: 'running', lines: [], next_offset: 0,
+          step_states: { 'calib-1': 'done' } })
+        getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+          step_states: { 'calib-1': 'done' } })
+        await wrapper.vm.wf.run({ only: 'calib-1' })
+        await flushPromises()
+        expect(wrapper.vm.wf.jobState.value).toBe('running')
+        expect(openWorkflowView).not.toHaveBeenCalled()
+        await vi.runOnlyPendingTimersAsync()
+        await flushPromises()
+        expect(wrapper.vm.wf.jobState.value).toBe('done')
+        expect(openWorkflowView).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 
   // T-1052: the left column is Parameters and the Step tab

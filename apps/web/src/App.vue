@@ -1414,10 +1414,13 @@ async function onSelectWorkflowTab(tabId, options = {}) {
 // again, as a click on its box would; inside a step that waits for the return to the chart,
 // unless the open step is one the run finished, so its Analysis shows the new result (#789). A
 // study the user has changed since (a slider, its obs_data) is left until they click a box.
+// A run that starts drops a reopen still waiting, so it is tried again only when that run ends.
 const tabBehind = ref(false)
 watch(() => wf.jobState.value, (state, before) => {
-  if (before === 'running' && state !== 'running'
-    && Object.values(wf.jobStates.value).includes('done')) tabBehind.value = true
+  if (state === 'running') tabBehind.value = false
+  else if (before === 'running' && Object.values(wf.jobStates.value).includes('done')) {
+    tabBehind.value = true
+  }
 })
 // 'chart' or 'step' (not true) so that a reopen skipped inside the step is tried again on the chart.
 watch(() => tabBehind.value && (workflowLevel.value === 'chart' ? 'chart'
