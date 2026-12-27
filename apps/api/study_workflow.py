@@ -47,6 +47,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import threading
 
 import ca_run_history
@@ -939,7 +940,9 @@ class Plan:
     def write(self) -> str:
         """Write the workflow. When the run changes a step, the steps it added go just above
         that step, and :attr:`run_steps` is that step, what it now takes from that the run
-        added, and every step below it that takes from it, in CA's order."""
+        added, and every step below it that takes from it, in CA's order. A read-only workflow
+        file is refused (StudyWorkflowError) before anything is written."""
+        _writable_mode(self.path)
         try:
             if self.edit:
                 self._drop_unused_points()
@@ -1265,9 +1268,31 @@ def _checked(raw: dict, path: str):
         raise StudyWorkflowError(str(exc)) from exc
 
 
+def _writable_mode(path: str) -> int | None:
+    """The permissions of the file ``path`` names (through a symbolic link); None when there
+    is no file yet.
+
+    Raises:
+        StudyWorkflowError: the file is read-only, so a save must not replace it.
+    """
+    real = os.path.realpath(path)
+    try:
+        mode = stat.S_IMODE(os.stat(real).st_mode)
+    except FileNotFoundError:
+        return None
+    if not os.access(real, os.W_OK):
+        raise StudyWorkflowError(f"{path} is read-only, so the changes were not saved: make it "
+                                 f"writable and save again")
+    return mode
+
+
 def _write_raw(path: str, raw: dict, style: dict | None = None) -> None:
     """Write ``raw`` to ``path`` in the file's own style (:func:`file_style`; ``style`` when
-    given)."""
+    given), through a symbolic link to the file it points to, keeping that file's permissions.
+
+    Raises:
+        StudyWorkflowError: the file is read-only.
+    """
     if style is None:
         try:
             with open(path, "rb") as handle:
@@ -1276,10 +1301,14 @@ def _write_raw(path: str, raw: dict, style: dict | None = None) -> None:
             style = file_style(b"")
     text = json.dumps(raw, indent=style["indent"], ensure_ascii=style["ascii"], allow_nan=False)
     data = (style["bom"] + (text + "\n").replace("\n", style["newline"])).encode("utf-8")
-    tmp = f"{path}.tmp"
+    mode = _writable_mode(path)
+    real = os.path.realpath(path)
+    tmp = f"{real}.tmp"
     with open(tmp, "wb") as handle:
         handle.write(data)
-    os.replace(tmp, path)
+    if mode is not None:
+        os.chmod(tmp, mode)
+    os.replace(tmp, real)
 
 
 def _order_problem(steps: list[dict]) -> str | None:

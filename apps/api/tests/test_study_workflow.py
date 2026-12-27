@@ -1377,3 +1377,62 @@ def test_a_new_working_dir_closes_a_workflow_opened_in_another(client, tmp_path)
     client.post("/api/workflow/working-dir",
                 json={"config_outputs_dir": str(other), "action": "close"})
     assert not main.workflow.loaded
+
+
+# -- saving writes into the workflow file, never replaces it (#813) -------------------------
+
+def _symlink_or_skip(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system cannot make symbolic links")
+
+
+def test_saving_through_a_symbolic_link_writes_the_file_it_points_to(tmp_path):
+    real = tmp_path / "real" / "calibration_workflow.json"
+    real.parent.mkdir()
+    real.write_text(json.dumps({"workflow_name": "w", "steps": []}))
+    link = tmp_path / "calibration_workflow.json"
+    _symlink_or_skip(link, real)
+
+    study_workflow._write_raw(str(link), {"workflow_name": "w", "steps": [{"id": "fit"}]})
+
+    assert link.is_symlink()
+    assert json.loads(real.read_text())["steps"] == [{"id": "fit"}]
+    assert not (tmp_path / "calibration_workflow.json.tmp").exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+def test_saving_keeps_the_files_permissions_and_refuses_a_read_only_file(tmp_path):
+    path = tmp_path / "calibration_workflow.json"
+    path.write_text(json.dumps({"workflow_name": "w", "steps": []}))
+    path.chmod(0o600)
+    study_workflow._write_raw(str(path), {"workflow_name": "w", "steps": [{"id": "fit"}]})
+    assert path.stat().st_mode & 0o777 == 0o600
+
+    path.chmod(0o444)
+    with pytest.raises(study_workflow.StudyWorkflowError, match="read-only"):
+        study_workflow._write_raw(str(path), {"workflow_name": "w", "steps": []})
+    assert json.loads(path.read_text())["steps"] == [{"id": "fit"}]
+    assert path.stat().st_mode & 0o777 == 0o444
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+def test_a_run_refuses_a_read_only_workflow_before_ca_writes_anything(tmp_path):
+    path = tmp_path / "calibration_workflow.json"
+    path.write_text("{}")
+    path.chmod(0o444)
+    written = []
+
+    class Builder:
+        name, steps = "study", []
+
+        def write(self):
+            written.append(True)
+
+    Builder.path = path
+    with pytest.raises(study_workflow.StudyWorkflowError, match="read-only"):
+        study_workflow.Plan(Builder(), str(tmp_path)).write()
+    assert written == []
