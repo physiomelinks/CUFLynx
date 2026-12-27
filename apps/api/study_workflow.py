@@ -657,24 +657,23 @@ def step_settings(*, model_type: str, funcs: dict, debug: bool = False,
 
 
 #: The settings a run always decides itself: one it does not write is off, or the default.
-RUN_SETTINGS = ("model_type", "pre_time", "sim_time", "DEBUG", "emulator_settings")
-#: The solve settings a run never writes (:func:`step_settings`): a step keeps its own.
+RUN_SETTINGS = ("model_type", "solver", "solver_info", "dt", "pre_time", "sim_time", "DEBUG",
+                "emulator_settings")
+#: The solve settings a run never writes (:func:`step_settings`): a step keeps its own
+#: (:func:`kept_solve`).
 SOLVE_SETTINGS = ("solver", "solver_info", "dt")
 
 
 def kept_settings(old: dict, new: dict, sent=()) -> dict:
     """``new``, a changed step's settings as the run gives them, with those of ``old`` it does
-    not give: its solve (:data:`SOLVE_SETTINGS`), the options of the same method (an optimiser's
-    ``cost_type`` and ``seed``, which the panel does not show) and any other key but the run's
-    own (:data:`RUN_SETTINGS`, its funcs files, the ``debug_`` copies). ``sent``: the options
-    the panel sent, which it decides even where the run writes none (one emptied, or a box
-    unticked)."""
+    not give: the options of the same method (an optimiser's ``cost_type`` and ``seed``, which
+    the panel does not show) and any other key but the run's own (:data:`RUN_SETTINGS`, its
+    funcs files, the ``debug_`` copies). ``sent``: the options the panel sent, which it decides
+    even where the run writes none (one emptied, or a box unticked). Its solve is
+    :func:`kept_solve`'s."""
     out = dict(new)
     for key, value in old.items():
-        if key in SOLVE_SETTINGS:
-            out[key] = copy.deepcopy(value)
-            continue
-        if key.startswith("debug_"):
+        if key == "solver_info" or key.startswith("debug_"):
             continue
         given = new.get(key)
         if isinstance(value, dict) and isinstance(given, dict):
@@ -688,6 +687,32 @@ def kept_settings(old: dict, new: dict, sent=()) -> dict:
         if key.startswith("debug_") and key[len("debug_"):] in out:
             out[key] = copy.deepcopy(out[key[len("debug_"):]])
     return out
+
+
+def kept_solve(old: dict, new: dict, inherited: dict, solvers_by_type=None) -> tuple[dict, str]:
+    """``new``, a changed step's settings as the run leaves them, with the step's own solve from
+    ``old`` (its settings before): its ``solver``, ``solver_info`` and ``dt``, which no run
+    writes (:data:`SOLVE_SETTINGS`). When the run changes the step's model_type (its own over
+    the workflow's, ``inherited``), its solver and solver_info stay only if its own solver is
+    one of ``solvers_by_type`` for the new type; else they are dropped, as they belong to the
+    old backend, and the step runs with its workflow's solver or libcuflynx's default for the
+    new type. The second item says what was dropped ("" when nothing was), for a notice."""
+    out = dict(new)
+    for key in SOLVE_SETTINGS:
+        if key in old:
+            out[key] = copy.deepcopy(old[key])
+    was = merged_settings(inherited, old).get("model_type") or "cellml"
+    now = merged_settings(inherited, new).get("model_type") or "cellml"
+    solver = old.get("solver")
+    if was == now or not {"solver", "solver_info"} & set(old) \
+            or (solver and solver in (solvers_by_type or {}).get(now, ())):
+        return out, ""
+    out.pop("solver", None)
+    out.pop("solver_info", None)
+    what = (f"its own solver {solver}" + (" and solver options" if "solver_info" in old else "")
+            if solver else "its own solver options")
+    return out, (f"runs as {now} now (it ran as {was}), so {what} were dropped: they belong to "
+                 f"{was}. It runs with its workflow's solver, or the default for {now}.")
 
 
 def merged_settings(base: dict | None, over: dict | None) -> dict:
@@ -852,6 +877,8 @@ class Plan:
             self.bytes_before = b""
         #: Every step the run runs, in CA's order (set by :meth:`write` when changing a step).
         self.run_steps: list[str] | None = None
+        #: What writing the changed step left out, for the user (:func:`kept_solve`).
+        self.notices: list[str] = []
 
     def main_id(self, label: str) -> str:
         """The id of the run's own step: the step it changes, else a new ``<label>-<n>``."""
@@ -968,6 +995,9 @@ class Plan:
     #: (``workflow_target.edited``): when set, the step's own settings change only by those
     #: (:func:`own_settings`) and its obs_data and params_for_id only when their content did.
     edited: set | None = None
+    #: The solvers each model_type can run (``solver_options``' ``solvers_by_format``): a
+    #: changed step whose model_type the run changes keeps its own solver only if it is one.
+    solvers_by_type: dict | None = None
 
     def _keep_untouched(self, path: str) -> None:
         """With :attr:`edited` set, the steps this run neither adds nor changes stay as the
@@ -1052,6 +1082,13 @@ class Plan:
             if settings != (step.get("settings") or {}):
                 step["settings"] = settings
                 changed = True
+        settings, dropped = kept_solve(old.get("settings") or {}, step.get("settings") or {},
+                                       raw.get("settings") or {}, self.solvers_by_type)
+        if dropped:
+            self.notices.append(f"Step {self.edit} {dropped}")
+        if settings != (step.get("settings") or {}):
+            step["settings"] = settings
+            changed = True
         objective = (old.get("settings") or {}).get("optimiser_options", {}).get("objective_function")
         if objective and step.get("priors_from"):
             opts = step.setdefault("settings", {}).setdefault("optimiser_options", {})

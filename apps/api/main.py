@@ -5126,6 +5126,7 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
             f"instead)."))
     plan = study_workflow.Plan(builder, configured, edit=edit)
     plan.configure_only = _configuring(config)
+    plan.solvers_by_type = get_solver_options()["solvers_by_format"]
     if edit and wanted.get("mode") == "edit":
         plan.keep_settings = True
         plan.sent = set(config.get("settings") or {})
@@ -5304,6 +5305,9 @@ def _study_start(plan, config: dict, markers: tuple, notes: list) -> None:
     A run made from a draft gives the new step the draft's place and arrows, checked by CA
     (a 422 with CA's reason when it refuses one, before anything runs)."""
     plan.write()
+    for said in getattr(plan, "notices", ()):
+        notes.append(_study_note(said[0].lower() + said[1:]))
+        config.setdefault("study_notices", []).append(said)
     if getattr(plan, "draft", None):
         import workflow_layout  # noqa: PLC0415
 

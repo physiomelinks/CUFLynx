@@ -390,9 +390,8 @@ def test_kept_settings():
            "sa_options": {"method": "sobol", "seed": 1}, "UQ_options": {"method": "mcmc", "a": 1}}
     new = {"dt": 0.1, "sa_options": {"method": "sobol", "num_samples": 8},
            "UQ_options": {"method": "laplace"}}
-    # the step's own solve is kept: a run never writes one (Q-0777)
-    assert study_workflow.kept_settings(old, new, sent={"dt"}) == {
-        "solver": "CVODE", "dt": 0.5, "note": 3, "sa_options": {"method": "sobol", "seed": 1, "num_samples": 8},
+    assert study_workflow.kept_settings(old, new) == {
+        "dt": 0.1, "note": 3, "sa_options": {"method": "sobol", "seed": 1, "num_samples": 8},
         "UQ_options": {"method": "laplace"}}
 
 
@@ -511,6 +510,66 @@ def test_the_apps_solver_settings_are_never_written_into_a_step(client, fake_run
     step = _steps(work)["calibration-1"]["settings"]
     assert step["optimiser_options"]["num_calls_to_function"] == 90
     assert (step["solver"], step["solver_info"], step["dt"]) == ("CVODE_myokit", {"rtol": 1e-6}, 0.5)
+
+
+def test_a_default_run_keeps_the_steps_own_solve(client, fake_runs, tmp_path):
+    """A panel's ordinary Run (no workflow_target) that changes the last calibration step keeps
+    its own solver, solver_info and dt, and writes none of Settings' (Q-0777)."""
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    _own_solver(path)
+    main.engine.solver_info = {**main.engine.solver_info, "MaximumStep": 0.001}
+    assert _calibrate(client, model_id, work, num_calls_to_function=60)["state"] == "done"
+    step = _steps(work)["calibration-1"]["settings"]
+    assert step["optimiser_options"]["num_calls_to_function"] == 60
+    assert (step["solver"], step["solver_info"], step["dt"]) == ("CVODE_myokit", {"rtol": 1e-6}, 0.5)
+
+
+SOLVERS = {"cellml": ["CVODE_myokit"], "casadi_python": ["casadi_integrator"]}
+
+
+def test_a_new_model_type_drops_a_solver_that_does_not_suit_it(client, fake_runs, tmp_path,
+                                                               monkeypatch):
+    """A run that changes a step's model_type (Settings' backend) drops the step's own solver
+    and solver_info, which belong to the old one, keeps its dt, and says so; and back."""
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    _own_solver(path)
+    monkeypatch.setattr(main, "get_solver_options", lambda: {"solvers_by_format": SOLVERS})
+    monkeypatch.setattr(main.engine, "model_type", "casadi_python")
+    r = _run_only(client, model_id, work, path, None)
+    assert r.status_code == 200, r.text
+    step = _steps(work)["calibration-1"]["settings"]
+    assert step["model_type"] == "casadi_python"
+    assert not {"solver", "solver_info"} & set(step) and step["dt"] == 0.5
+    assert r.json()["notices"] == [
+        "Step calibration-1 runs as casadi_python now (it ran as cellml), so its own solver "
+        "CVODE_myokit and solver options were dropped: they belong to cellml. It runs with its "
+        "workflow's solver, or the default for casadi_python."]
+    # back, with a casadi solver of its own: dropped again
+    raw = json.loads(path.read_text())
+    own = next(s for s in raw["steps"] if s["id"] == "calibration-1")["settings"]
+    own.update(solver="casadi_integrator", solver_info={"method": "cvodes"})
+    path.write_text(json.dumps(raw, indent=2) + "\n")
+    monkeypatch.setattr(main.engine, "model_type", "cellml")
+    r = _run_only(client, model_id, work, path, None)
+    step = _steps(work)["calibration-1"]["settings"]
+    assert step["model_type"] == "cellml" and not {"solver", "solver_info"} & set(step)
+    assert "its own solver casadi_integrator and solver options were dropped" in r.json()["notices"][0]
+
+
+def test_kept_solve():
+    old = {"model_type": "cellml", "solver": "CVODE_myokit", "solver_info": {"rtol": 1e-6}, "dt": 0.5}
+    # the same model_type: all kept
+    assert study_workflow.kept_solve(old, {"model_type": "cellml"}, {}) == (old, "")
+    # a solver that suits the new type stays
+    assert study_workflow.kept_solve(old, {"model_type": "python"}, {},
+                                     {"python": ["CVODE_myokit"]})[0] == {**old, "model_type": "python"}
+    # solver options alone, of the old backend, go
+    out, said = study_workflow.kept_solve({"solver_info": {"rtol": 1e-6}},
+                                          {"model_type": "casadi_python"}, {}, SOLVERS)
+    assert out == {"model_type": "casadi_python"} and "its own solver options were dropped" in said
+    # nothing of its own: nothing to say
+    assert study_workflow.kept_solve({}, {"model_type": "casadi_python"}, {}, SOLVERS) == (
+        {"model_type": "casadi_python"}, "")
 
 
 def _uq_step(client, tmp_path):
