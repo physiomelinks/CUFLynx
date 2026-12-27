@@ -243,9 +243,12 @@ def remember_workflow(working_dir: str, path: str) -> None:
 
 
 def _inside(path: str, folder: str) -> bool:
-    """Whether ``path`` is in ``folder``, through any symbolic links."""
-    path, folder = os.path.realpath(path), os.path.realpath(folder)
-    return os.path.commonpath([path, folder]) == folder
+    """Whether ``path`` is in ``folder``, by the paths as given or by their real paths: a
+    folder of the working dir linked in from another place is still inside it, and so is a
+    file named through a link to the working dir."""
+    return any(os.path.commonpath([p, f]) == f for p, f in (
+        (os.path.abspath(path), os.path.abspath(folder)),
+        (os.path.realpath(path), os.path.realpath(folder))))
 
 
 def _runs_of(folder: str, path: str) -> bool:

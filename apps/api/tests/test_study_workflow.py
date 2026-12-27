@@ -1331,6 +1331,21 @@ def test_a_symbolic_link_changes_no_workflows_run_folder(tmp_path):
                                   str(work)) == run
 
 
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="symbolic links need privileges")
+def test_a_study_folder_linked_in_from_another_place_is_the_working_dirs_own(tmp_path):
+    """<W>/workflow/study as a symbolic link to a folder elsewhere (another disk) is still
+    the working dir's own workflow: its runs stay in its output/ and are listed (#812)."""
+    work, disk = tmp_path / "w", tmp_path / "disk" / "study"
+    _workflow_at(disk / "calibration_workflow.json", "study")
+    (work / "workflow").mkdir(parents=True)
+    (work / "workflow" / "study").symlink_to(disk, target_is_directory=True)
+    own = str(work / "workflow" / "study" / "calibration_workflow.json")
+    shared = work / "workflow" / "study" / "output"
+    _ran(shared, own)
+    assert study_workflow.run_dir(own, "study", str(work)) == str(shared)
+    assert study_workflow.list_workflows(str(work)) != []
+
+
 def test_an_outside_workflow_never_runs_into_the_working_dirs_workflow_of_its_name(tmp_path):
     """The working dir's workflow "study" keeps <W>/workflow/study/output to itself, also
     when an earlier run of the outside workflow left its results there (#812)."""
