@@ -942,29 +942,37 @@ def _sha256(path: str) -> str | None:
 
 def _saved_last(key: str, own: str, stored: str | None, step: dict, notes: list) -> str:
     """Of the step's own ``key`` file and the one the study found (``stored``, the newest in
-    ``inputs/``), the one saved last. By what is recorded: a version stored in ``inputs/``
-    after the step's run (``inputs/index.json``'s time, later than the step's ``finished``)
-    was loaded since; the step's file differing from the digest its run recorded was edited
-    since. When both changed since the run only their file times tell, which a copy or an
-    unzip can change: the later opens, and ``notes`` names the one opened and the one not."""
+    ``inputs/``), the one saved last.
+
+    A file in a stored version (``inputs/``, also a stored workflow's folder) is never written
+    in place, so its ``inputs/index.json`` time is when it was saved: with both recorded, the
+    later opens. A step's file outside ``inputs/`` has only its file time, which a copy or an
+    unzip can change, unless the run's record settles it: the step's file unchanged since its
+    run (the digest the run recorded) and the study's stored after the run ended means the
+    study's was saved later. Otherwise the later by file time opens, and ``notes`` names the
+    one opened and the one not when the study's opens, or was stored during or after the run."""
     if not stored or os.path.realpath(stored) == os.path.realpath(own):
         return own
-    finished = _iso_time(step.get("finished")) or 0
     stored_time = _iso_time(working_dir.stored_at(stored))
-    if stored_time is None or stored_time <= finished:
+    if stored_time is None:
         return own
+    own_time = _iso_time(working_dir.stored_at(own))
+    if own_time is not None:
+        return stored if stored_time > own_time else own
+    finished = _iso_time(step.get("finished")) or 0
     recorded = ((step.get("inputs") or {}).get(key) or {}).get("sha256")
-    if recorded and _sha256(own) == recorded:
+    if stored_time > finished and recorded and _sha256(own) == recorded:
         return stored
     try:
-        newer = own if os.path.getmtime(own) > stored_time else stored
+        own_time = os.path.getmtime(own)
     except OSError:
-        newer = stored
-    other = stored if newer == own else own
-    notes.append(
-        f"the {key} of step {step.get('step')} ({own}) and the one loaded in the study "
-        f"({stored}) both changed after the step's run: opened {newer}, saved last by its "
-        f"file time, not {other}")
+        return stored
+    newer, other = (stored, own) if stored_time > own_time else (own, stored)
+    started = _iso_time(step.get("started")) or finished
+    if newer == stored or stored_time >= started:
+        notes.append(
+            f"the {key} of step {step.get('step')}: opened {newer}, the later saved by its "
+            f"file time (a copy or an unzip can change that), not {other}")
     return newer
 
 

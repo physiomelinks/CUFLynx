@@ -7,6 +7,7 @@ import hashlib
 import json
 import time
 
+import load_outputs
 import pytest
 import step_inputs
 from conftest import LV_MODEL_PATH
@@ -298,17 +299,25 @@ def test_a_step_shown_a_renamed_copy_is_written_with_the_targets_names(tab, role
     assert config[attr] == str(tab.file.parent / f"mine_{role}.json")
 
 
-def _ran(tab):
+def _ran(tab, during=None, sha=True):
     """A run of the step from the open model, recorded as a real run records it: when it
-    finished and the digests of the files it ran from."""
+    started and finished and the digests (none without ``sha``) of the files it ran from;
+    ``during`` is called after its start."""
+    started = datetime.datetime.now().isoformat()
     tab.run()
+    if during:
+        time.sleep(0.01)
+        during()
+        time.sleep(0.01)
     record = tab.work / "workflow" / "study" / "output" / "calibration-1" / "step_result.json"
     record.write_text(json.dumps({
         "step": "calibration-1", "kind": "calibration", "status": "done",
-        "calibrated": [], "fixed": [], "finished": datetime.datetime.now().isoformat(),
+        "calibrated": [], "fixed": [], "started": started,
+        "finished": datetime.datetime.now().isoformat(),
         "model": {"cellml_model_path": str(LV_MODEL_PATH)},
-        "inputs": {role: {"path": str(tab.file.parent / f"mine_{role}.json"), "sha256": hashlib.sha256(
-            (tab.file.parent / f"mine_{role}.json").read_bytes()).hexdigest()} for role in step_inputs.ATTRS},
+        "inputs": {role: {"path": str(tab.file.parent / f"mine_{role}.json"), **({"sha256": hashlib.sha256(
+            (tab.file.parent / f"mine_{role}.json").read_bytes()).hexdigest()} if sha else {})}
+            for role in step_inputs.ATTRS},
         "param_id_output_dir": str(record.parent / "param_id" / "CMA-ES_case")}))
 
 
@@ -329,7 +338,7 @@ def _reopen(tab):
     assert r.status_code == 200, r.text
     tab.id = r.json()["model_id"]
     return r.json()["params_for_id"]["params"][0]["max"], tab.obs()["data_items"][0]["value"], \
-        [w for w in r.json().get("warnings") or [] if "changed after the step's run" in w]
+        [w for w in r.json().get("warnings") or [] if "the later saved by its file time" in w]
 
 
 def test_the_folder_reopened_after_a_run_from_the_tab_opens_the_steps_edit(tab):
@@ -363,3 +372,36 @@ def test_when_both_changed_after_the_run_the_one_saved_last_opens_and_is_named(t
     own = str(tab.file.parent / "mine_obs_data.json")
     assert len(warned) == 2 and own in warned[0]
     assert (f"opened {own}" in warned[0]) == (last == "tab")
+
+
+def test_inputs_loaded_in_the_study_while_the_step_ran_are_opened_and_named(tab):
+    """Stored before the run finished but after the step's files were saved: the study's open,
+    for the obs_data and the params_for_id, named as chosen by file time."""
+    _ran(tab, during=lambda: _edit(tab, 5.0, 33.0, for_step=False))
+    max_, value, warned = _reopen(tab)
+    assert (max_, value) == (5.0, 33.0)
+    assert len(warned) == 2
+    assert not any(str(tab.file.parent / "mine_") in w.split(", not ")[0] for w in warned)
+
+
+def test_with_no_digest_recorded_the_note_says_only_what_is_known(tab):
+    _ran(tab, sha=False)
+    _edit(tab, 5.0, 33.0, for_step=False)
+    max_, value, warned = _reopen(tab)
+    own = str(tab.file.parent / "mine_obs_data.json")
+    assert (max_, value) == (5.0, 33.0)
+    assert len(warned) == 2 and warned[0].endswith(f"not {own}")
+    assert not any("changed" in w for w in warned)
+
+
+@pytest.mark.parametrize("own_at, opened", [("12:00:02", "stored"), ("12:00:04", "own")])
+def test_with_both_files_in_stored_versions_the_later_stored_opens(monkeypatch, own_at, opened):
+    """A file in a stored version is never written in place: index.json's times decide, with
+    no note, whatever the run recorded."""
+    times = {"own": f"2026-12-27T{own_at}", "stored": "2026-12-27T12:00:03"}
+    monkeypatch.setattr(load_outputs.working_dir, "stored_at", lambda path: times[path])
+    step = {"step": "s", "started": "2026-12-27T12:00:05", "finished": "2026-12-27T12:00:09",
+            "inputs": {"obs_data": {"sha256": "x"}}}
+    notes = []
+    assert load_outputs._saved_last("obs_data", "own", "stored", step, notes) == opened
+    assert notes == []
