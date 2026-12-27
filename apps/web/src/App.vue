@@ -1084,7 +1084,8 @@ async function onConfigureStep(stepId) {
 /**
  * The dialog's Save: the run its tab would make, with workflow_target.configure_only, so the
  * step is written and nothing runs; Save and run now then runs it (and a calibration it made
- * first) in the workflow. '' when done, else why not.
+ * first) in the workflow. Either shows the answer's notices (the solver a step was given or
+ * lost) in the Workflow view and the step's tab. '' when done, else why not.
  */
 async function saveConfigured({ form, settings, run, fit = null }) {
   const box = configureBox.value
@@ -1104,8 +1105,13 @@ async function saveConfigured({ form, settings, run, fit = null }) {
     return errorMessage(e)
   }
   wf.useDefault()
+  // what setting the step up left out or gave it: in the Workflow view and the step's tab
+  noticesStep.value = steps.at(-1) ?? null
   if (run && steps.length) {
-    onRunWorkflow(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) })
+    onRunWorkflow({ ...(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) }),
+      notices: stepNotices })
+  } else {
+    wf.jobNotices.value = stepNotices
   }
   return ''
 }
@@ -1499,8 +1505,8 @@ watch(() => wf.stepProgress.value, (p) => {
  * step open for editing, its panel's settings are written to it first when they changed
  * since the panel was filled, or always when that panel's own Run started this (`settings`,
  * its settings then): so the step runs what its panel shows, or the run is refused saying so.
- * Only the settings the user changed are written (`edited`), and a panel's own Run also
- * writes the app's solver settings where they differ from the step's (`app_solver`).
+ * Only the settings the user changed are written (`edited`); the app's solver settings never
+ * are (the step runs with its own and the workflow's).
  */
 async function onRunWorkflow(which, settings = null) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
@@ -1512,7 +1518,7 @@ async function onRunWorkflow(which, settings = null) {
     let steps
     try {
       steps = await writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], now,
-        { mode: 'edit', step: step.id, app_solver: !!settings,
+        { mode: 'edit', step: step.id,
           ...(filled ? { edited: changedKeys(JSON.parse(filled.json), now) } : {}) })
     } catch (e) {
       wf.jobState.value = 'error'
