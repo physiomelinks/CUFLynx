@@ -107,6 +107,8 @@ export function useCalibration(options = {}) {
   // The best fit against the obs_data's held-out data (CA #535), or null when it
   // held none: {items: [...]} as CA's validation_results.json has it.
   const validation = ref(null)
+  // The study-workflow step this run is saved as (the status's `study_step.step`), or null.
+  const step = ref(null)
 
   let jobId = null
   const jobIdRef = ref(null) // reactive mirror of jobId for computed URLs
@@ -136,6 +138,7 @@ export function useCalibration(options = {}) {
     stdError.value = null
     errorLabels.value = []
     validation.value = null
+    step.value = null
   }
 
   /**
@@ -186,6 +189,7 @@ export function useCalibration(options = {}) {
     if (!jobId) return
     try {
       const s = await getCalibrationStatus(jobId, offset)
+      step.value = s.study_step?.step ?? null
       if (s.lines?.length) {
         lines.value = lines.value.concat(s.lines)
         offset = s.next_offset
@@ -284,6 +288,7 @@ export function useCalibration(options = {}) {
     stdError,
     errorLabels,
     validation,
+    step,
     running,
     applyProgress,
     start,

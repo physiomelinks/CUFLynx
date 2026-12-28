@@ -1362,6 +1362,17 @@ const loadingStudy = ref('')
 // Why the open workflow tab's plots will be slow (a long warm-up at the step cap, #735), as
 // `{modelId, text}`: shown while that tab's model is the one loaded.
 const warmupWarning = ref(null)
+/**
+ * Whether a workflow tab is a step's: the step's own, or a part of it (a shared fit's
+ * "step/part" tab, whose progress is the step's).
+ *
+ * @param {string} tabId - The tab.
+ * @param {?string} stepId - The step, or none.
+ * @returns {boolean} Whether the tab shows that step.
+ */
+function isTabOfStep(tabId, stepId) {
+  return !!stepId && (tabId === stepId || tabId.startsWith(`${stepId}/`))
+}
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
@@ -1397,8 +1408,13 @@ async function onSelectWorkflowTab(tabId, options = {}) {
   // Before the results are read, which changes no slider: one moved meanwhile is the user's.
   await nextTick()
   if (mine === selectSeq) openTab = { tabId, options, params: studyParams(), obs: obs.obsData.value }
-  // The calibration shown is the opened tab's own, none for a step never run (#831)
-  if (mine === selectSeq && !calib.running.value) calib.reset()
+  // The calibration shown is the opened tab's own, none for a step never run (#831). A panel
+  // run saved as this step keeps its cost and log; a workflow run of it that stopped keeps its
+  // curves, which only memory holds (only a finished step's are read back from disk).
+  if (mine === selectSeq && !calib.running.value && !isTabOfStep(tabId, calib.step.value)) {
+    calib.reset()
+    if (isTabOfStep(tabId, wf.stepProgress.value?.step)) calib.applyProgress(wf.stepProgress.value)
+  }
   // The step's calibration, and its MCMC run beside it, from CA's param_id dir.
   const runDir = opened.workflow_view?.param_id_output_dir
   if (runDir) {

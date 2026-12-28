@@ -4922,6 +4922,47 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
         expect(wrapper.vm.calib.cost.value).toBe(5)
         wrapper.vm.calib.state.value = 'idle'
       })
+
+    it("a step's cancelled or failed workflow run keeps its curves on its own tab and parts only",
+      async () => {
+        const wrapper = await atChart()
+        const curves = { step: 'calib-1', cost_history: [[3.0], [2.5]] }
+        wrapper.vm.wf.stepProgress.value = curves
+        wrapper.vm.calib.applyProgress(curves)
+        await open(wrapper, 'calib-2')
+        expect(wrapper.vm.calib.costHistory.value).toEqual([])
+        await wrapper.vm.onSelectWorkflowTab('calib-1')
+        await flushPromises()
+        expect(wrapper.vm.calib.costHistory.value).toEqual([[3.0], [2.5]])
+        await open(wrapper, 'calib-1x')
+        expect(wrapper.vm.calib.costHistory.value).toEqual([])
+        await open(wrapper, 'calib-1/part-a')
+        expect(wrapper.vm.calib.costHistory.value).toEqual([[3.0], [2.5]])
+        wrapper.vm.wf.stepProgress.value = null
+      })
+
+    it("a panel calibration saved as a step keeps its cost, curves and log on that step's tab",
+      async () => {
+        const wrapper = await atChart()
+        const c = wrapper.vm.calib
+        const runFromPanel = () => {
+          c.state.value = 'cancelled'
+          c.step.value = 'calib-2'
+          c.cost.value = 4
+          c.lines.value = ['generation 1']
+          c.applyProgress({ cost_history: [[4.0]] })
+        }
+        runFromPanel()
+        await open(wrapper, 'calib-2')
+        expect(c.cost.value).toBe(4)
+        expect(c.lines.value).toEqual(['generation 1'])
+        expect(c.costHistory.value).toEqual([[4.0]])
+        await open(wrapper, 'calib-3')
+        expect(c.cost.value).toBeNull()
+        expect(c.lines.value).toEqual([])
+        expect(c.costHistory.value).toEqual([])
+        expect(c.step.value).toBeNull()
+      })
   })
 
   // #598: what the open tab is waiting for is read again once a run has finished steps
