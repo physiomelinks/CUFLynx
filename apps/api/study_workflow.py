@@ -269,23 +269,45 @@ def workflow_path(working_dir: str) -> str:
 CHOICES_KEY = "workflow_choices"
 
 
+def own_workflow(working_dir: str, path: str | None,
+                 found: list[dict] | None = None) -> str | None:
+    """``working_dir``'s own spelling of ``path`` when it names one of the folder's workflows
+    (``found``, else :func:`workflow_files`), however either is spelled (:func:`pick_own`);
+    else None."""
+    if not (working_dir and path):
+        return None
+    paths = workflow_files(working_dir) if found is None else [w["path"] for w in found]
+    return pick_own(working_dir, paths, path)
+
+
+def _choice_key(working_dir: str) -> str:
+    """The key of ``working_dir`` in :data:`CHOICES_KEY`: its real path, so every way of
+    naming the folder finds one choice."""
+    return os.path.normcase(os.path.realpath(working_dir))
+
+
 def chosen_workflow(working_dir: str, found: list[dict] | None = None) -> str | None:
     """The workflow last opened in ``working_dir`` (:func:`remember_workflow`), while it is
-    still one of the folder's; else None."""
+    still one of the folder's, spelled as the folder's; else None."""
     choices = settings_store.load().get(CHOICES_KEY)
-    path = choices.get(os.path.abspath(working_dir)) if isinstance(choices, dict) else None
-    paths = {w["path"] for w in (list_workflows(working_dir) if found is None else found)}
-    return path if path in paths else None
+    if not (working_dir and isinstance(choices, dict)):
+        return None
+    # a choice stored before choices were keyed by real path is under the folder as typed
+    path = choices.get(_choice_key(working_dir)) or choices.get(os.path.abspath(working_dir))
+    return own_workflow(working_dir, path, list_workflows(working_dir) if found is None else found)
 
 
 def remember_workflow(working_dir: str, path: str) -> None:
     """Remember ``path`` as ``working_dir``'s workflow, when it is one of the folder's."""
-    folder, path = os.path.abspath(working_dir or ""), os.path.abspath(path)
-    if not working_dir or path not in (os.path.abspath(f) for f in workflow_files(folder)):
+    own = own_workflow(working_dir, path)
+    if not own:
         return
     choices = settings_store.load().get(CHOICES_KEY)
     choices = dict(choices) if isinstance(choices, dict) else {}
-    choices[folder] = path
+    # its place in the folder, not the file a link there points to: the choice stays that
+    # workflow when the link is pointed at another file
+    choices[_choice_key(working_dir)] = os.path.join(
+        os.path.realpath(working_dir), _in_working_dir(working_dir, own))
     settings_store.save({CHOICES_KEY: choices})
 
 

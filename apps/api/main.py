@@ -4278,9 +4278,7 @@ def load_outputs_directory(
     than raising, and ``found`` says which panels have something to show.
     """
     choices = study_workflow.list_workflows(dir)
-    asked = os.path.abspath(workflow_file) if workflow_file else None
-    if asked not in {w["path"] for w in choices}:
-        asked = None
+    asked = study_workflow.own_workflow(dir, workflow_file, choices)
     if asked:
         study_workflow.remember_workflow(dir, asked)
     found = load_outputs.load_outputs(dir, file_prefix, obs_path, run_dir)
