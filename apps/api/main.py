@@ -680,7 +680,8 @@ def _drop_note(record: "_ModelRecord", role: str, stored: Path) -> dict:
 def _open_stored_drops(record: "_ModelRecord", result: dict) -> None:
     """Open on a step's tab the obs_data or params_for_id last dropped on it in this working
     dir (:mod:`tab_drops`), when it was saved after the step's own file and the step's last
-    run (:func:`load_outputs.saved_last`); ``result``'s part then names it as ``dropped``. A
+    run (:func:`load_outputs.saved_last`); ``result``'s part then names it as ``dropped``,
+    until the step's own file is the drop (a run from the tab gives it the step). A
     tab with no such drop opens the step's own file, also when it held a drop before (one
     dropped back, or another working dir's)."""
     files = record.step_files or {}
@@ -693,9 +694,11 @@ def _open_stored_drops(record: "_ModelRecord", result: dict) -> None:
         if stored is not None and load_outputs.saved_last(
                 role, entry["own"], str(stored), files["result"], notes,
                 workflow.output_dir) == str(stored):
-            parts[role], dropped[role] = (stored.name, stored.read_bytes()), str(stored)
-            # after a run from the tab the step's own file is the drop
+            parts[role] = (stored.name, stored.read_bytes())
+            # after a run from the tab the step's own file is the drop: no longer named as one
             runs = os.path.realpath(stored) == os.path.realpath(entry["own"])
+            if not runs:
+                dropped[role] = str(stored)
             result["warnings"].extend([
                 f"step {files['step']}: runs the {role} dropped on its tab, {stored}" if runs else
                 f"step {files['step']}: opened the {role} dropped on its tab, {stored}; the "
