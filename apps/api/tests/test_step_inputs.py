@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import threading
 import time
 
@@ -61,6 +62,43 @@ def tab(client, fake_runs, described, tmp_path):  # noqa: F811
         step[role] = own.name
     file.write_text(json.dumps(raw))
     return Tab(client, work, file)
+
+
+class _Clock:
+    """The clock of the stored versions, run records and file times, with each :meth:`tick`
+    a second later at once: a time ``t`` (now, or a file's mtime) reads as ``t`` plus every tick
+    made before ``t``, so the order of everything stays the order it was done in."""
+
+    def __init__(self):
+        self.ticks: list[tuple[float, float]] = []
+
+    def at(self, t: float) -> float:
+        return t + sum(added for when, added in self.ticks if when <= t)
+
+    def tick(self, seconds: float = 1.1):
+        self.ticks.append((time.time(), seconds))
+        time.sleep(0.02)                        # a file written after it has a later mtime
+
+    def now(self) -> datetime.datetime:
+        return datetime.datetime.fromtimestamp(self.at(time.time()))
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Stands in for waiting between steps: stored versions are dated to the second."""
+    clock = _Clock()
+    real_datetime, real_getmtime = datetime.datetime, os.path.getmtime
+
+    class Datetime(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.now() if tz is None else real_datetime.now(tz)
+
+    study = sys.modules[working_dir._ca("read_index").__module__]
+    monkeypatch.setattr(study, "datetime", Datetime)
+    monkeypatch.setattr(run_requests, "now", lambda: clock.now().isoformat())
+    monkeypatch.setattr(os.path, "getmtime", lambda path: clock.at(real_getmtime(path)))
+    return clock
 
 
 class Tab:
@@ -316,7 +354,7 @@ def _ran(tab, preparing=None, during=None, sha=True, record=True, from_tab=False
     if preparing:
         preparing()
         time.sleep(0.01)
-    started = datetime.datetime.now().isoformat()
+    started = run_requests.now()
     if from_tab:
         tab.run()
     if during:
@@ -327,7 +365,7 @@ def _ran(tab, preparing=None, during=None, sha=True, record=True, from_tab=False
     record_file.write_text(json.dumps({
         "step": "calibration-1", "kind": "calibration", "status": "done",
         "calibrated": [], "fixed": [], "started": started,
-        "finished": datetime.datetime.now().isoformat(),
+        "finished": run_requests.now(),
         "model": {"cellml_model_path": str(LV_MODEL_PATH)},
         "inputs": {role: {"path": str(tab.file.parent / f"mine_{role}.json"), **({"sha256": hashlib.sha256(
             (tab.file.parent / f"mine_{role}.json").read_bytes()).hexdigest()} if sha else {})}
@@ -690,7 +728,7 @@ def test_dropping_the_steps_own_file_back_undoes_a_drop(tab):
 
 
 @pytest.mark.parametrize("role", ["params_for_id", "obs_data"])
-def test_dropping_back_after_a_reopen_undoes_a_drop(tab, role):
+def test_dropping_back_after_a_reopen_undoes_a_drop(tab, role, clock):
     """#800: the study reopened on a drop keeps a copy of it under the study's name; once the
     step's own file is dropped back, the next reopen opens that, not the copy."""
     _ran(tab)
@@ -698,10 +736,10 @@ def test_dropping_back_after_a_reopen_undoes_a_drop(tab, role):
                         else (_drop_obs, 1, ("data_items", "value")))
     own = tab.own(role)[at[0]][0][at[1]]
     drop(tab, 5.0)
-    time.sleep(1.1)                             # stored versions are dated to the second
+    clock.tick()
     assert _reopen(tab)[opened] == 5.0
     tab.open()
-    time.sleep(1.1)
+    clock.tick()
     assert "dropped" not in drop(tab, own)
     assert _reopen(tab)[opened] == own
 
@@ -783,13 +821,13 @@ ROLES = {"params_for_id": (_drop_params, lambda doc: doc["params"][0]["max"], 0,
          "obs_data": (_drop_obs, lambda doc: doc["data_items"][0]["value"], 1, _tab_value)}
 
 
-def _act(tab, role, actions):
+def _act(tab, role, actions, clock):
     """Do ``actions`` (see REOPEN_RULE) on ``role``; the name of the model open after the last."""
     drop, value, _, _ = ROLES[role]
     own = value(tab.own(role))
     prefix = None
     for action in actions:
-        time.sleep(1.1)                         # stored versions are dated to the second
+        clock.tick()
         if action[0] in ("own", "reopen"):
             _reopen(tab, prefix)
             prefix = None
@@ -807,7 +845,7 @@ def _act(tab, role, actions):
             prefix = action[1]
             if action[0] != "open":
                 drop(tab, action[2] if action[0] == "drop" else own)
-    time.sleep(1.1)
+    clock.tick()
     return own, prefix
 
 
@@ -829,11 +867,11 @@ def _rule_tab(tab, one_copy):
 @pytest.mark.parametrize("one_copy", [False, True])
 @pytest.mark.parametrize("role", list(ROLES))
 @pytest.mark.parametrize("actions,opens", REOPEN_RULE)
-def test_which_file_reopen_opens(tab, actions, opens, role, one_copy):
+def test_which_file_reopen_opens(tab, clock, actions, opens, role, one_copy):
     """#800: each row of the rule, on two Reopens in a row; no Reopen changes or removes a file
     the user loaded."""
     _rule_tab(tab, one_copy)
-    own, prefix = _act(tab, role, actions)
+    own, prefix = _act(tab, role, actions, clock)
     want = own if opens is None else opens
     at = ROLES[role][2]
     before = _studys_files(tab)
@@ -845,14 +883,14 @@ def test_which_file_reopen_opens(tab, actions, opens, role, one_copy):
 @pytest.mark.parametrize("one_copy", [False, True])
 @pytest.mark.parametrize("role", list(ROLES))
 @pytest.mark.parametrize("actions,opens", TARGET_RULE)
-def test_which_file_the_target_tab_opens(tab, actions, opens, role, one_copy):
+def test_which_file_the_target_tab_opens(tab, clock, actions, opens, role, one_copy):
     _rule_tab(tab, one_copy)
-    own, _ = _act(tab, role, actions)
+    own, _ = _act(tab, role, actions, clock)
     assert ROLES[role][3](tab.open("target")) == (own if opens is None else opens)
 
 
 @pytest.mark.parametrize("one_copy", [False, True])
-def test_an_own_file_bound_later_equal_to_an_undone_drop_opens(tab, client, one_copy):
+def test_an_own_file_bound_later_equal_to_an_undone_drop_opens(tab, client, clock, one_copy):
     """#800: a file loaded before the study had a working dir, stored when it gets one, with
     the content of a drop undone there, is the study's."""
     import main  # noqa: PLC0415
@@ -863,11 +901,11 @@ def test_an_own_file_bound_later_equal_to_an_undone_drop_opens(tab, client, one_
     own = tab.own("params_for_id")["params"][0]["max"]
     _drop_params(tab, 5.0)
     _drop_params(tab, own)
-    time.sleep(1.1)
+    clock.tick()
     tab.id = _setup(client)
     _drop_params(tab, 5.0)
     main._bind_working_dir(main._models[tab.id], str(tab.work))
-    time.sleep(1.1)
+    clock.tick()
     assert [_reopen(tab)[0] for _ in range(2)] == [5.0, 5.0]
 
 
