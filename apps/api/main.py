@@ -582,7 +582,7 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
         drop = kind in ((record.step_files or {}).get("inputs") or {}) or (
             not saved and kind in record.from_drops)
         stored = working_dir.store(record.working_dir, kind, path, saved=saved,
-                                   name=_drop_name(path, data) if drop else None)
+                                   name=_drop_name(path, data, kind) if drop else None)
         if saved:
             record.saved_inputs[kind].add(_store_root(record.working_dir))
             _note_drop(record, kind, stored)
@@ -592,15 +592,15 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
     return path
 
 
-def _drop_name(path: Path, data: bytes) -> str:
+def _drop_name(path: Path, data: bytes, role: str) -> str:
     """The name a file dropped on a step's tab, or a copy of one, is stored under: its own with
     its content's hash, never the study's own name. In a working dir keeping one copy per input
     (where a name is one file) another workflow's step of the same id, or a new step given a
     renamed step's old id, then never overwrites it; and a reopen, which reuses a stored file of
     the same name and content, never takes a drop for the study's own file or the other way.
     The hash goes before the role (``kir_a8850257_params_for_id.json``): the name still ends
-    in it, which is how an archive's and a run's files are told apart (``omex_import``)."""
-    role = _input_kind(path.name)
+    in it, which is how an archive's and a run's files are told apart (``omex_import``).
+    ``role`` is the file's kind, ``obs_data`` or ``params_for_id``."""
     head = path.stem[:-len(role)] if path.stem.endswith(role) else f"{path.stem}_"
     return f"{head}{hashlib.sha256(data).hexdigest()[:8]}_{role}{path.suffix}"
 
@@ -694,7 +694,10 @@ def _open_stored_drops(record: "_ModelRecord", result: dict) -> None:
                 role, entry["own"], str(stored), files["result"], notes,
                 workflow.output_dir) == str(stored):
             parts[role], dropped[role] = (stored.name, stored.read_bytes()), str(stored)
+            # after a run from the tab the step's own file is the drop
+            runs = os.path.realpath(stored) == os.path.realpath(entry["own"])
             result["warnings"].extend([
+                f"step {files['step']}: runs the {role} dropped on its tab, {stored}" if runs else
                 f"step {files['step']}: opened the {role} dropped on its tab, {stored}; the "
                 f"workflow's file {entry['own']} is unchanged", *notes])
         elif Path(getattr(record, step_inputs.ATTRS[role])) != Path(entry["path"]):

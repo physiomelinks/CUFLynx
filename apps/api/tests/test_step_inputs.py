@@ -650,10 +650,12 @@ def test_the_tab_opened_again_opens_the_drop_until_the_step_runs(tab):
     """The drop opens on the tab again, also after Reopen, and is named in the reply; a run of
     the step after it opens the step's file again."""
     _ran(tab)
-    _drop_params(tab, 5.0)
+    stored = _drop_params(tab, 5.0)["dropped"]
     reply = tab.open()
     assert _tab_max(reply) == 5.0
-    assert any("dropped on its tab" in w for w in reply["warnings"])
+    assert (f"step calibration-1: opened the params_for_id dropped on its tab, {stored}; the "
+            f"workflow's file {tab.file.parent / 'mine_params_for_id.json'} is unchanged"
+            in reply["warnings"])
     _reopen(tab)
     assert _tab_max(tab.open()) == 5.0
     _ran(tab)
@@ -1097,6 +1099,21 @@ def test_a_drop_run_from_its_tab_opens_on_the_tab_and_the_target(tab, clock, dro
         result.write_text(json.dumps({"calibrated": [], "fixed": [], **raw}))
     clock.tick()
     assert [value(tab.open(view)) for view in (step, "target")] == [want, want]
+    # a step that now names the drop runs it, and no file is said to be both the drop and
+    # the workflow's (the run went to kir, the workflow's last calibration step)
+    [named] = [x[role] for x in json.loads(tab.file.read_text())["steps"] if x["id"] == step]
+    runs = (tab.file.parent / named).resolve() == stored.resolve()
+    assert runs == (step == "kir")
+    warnings = tab.open(step)["warnings"]
+    assert (f"step {step}: runs the {role} dropped on its tab, {stored}" in warnings) == runs
+    assert any(f"{stored}; the workflow's file" in w for w in warnings) != runs
+
+
+def test_a_drop_is_named_by_its_kind_whatever_the_study_is_called():
+    import main  # noqa: PLC0415
+
+    name = main._drop_name(Path("cell_params_for_id_fit_obs_data.json"), b"{}", "obs_data")
+    assert name == f"cell_params_for_id_fit_{hashlib.sha256(b'{}').hexdigest()[:8]}_obs_data.json"
 
 
 def test_a_bare_list_obs_data_is_refused_so_never_dropped(tab):
