@@ -502,7 +502,7 @@ def test_changing_a_step_no_workflow_has_leaves_no_new_workflow(client, fake_run
 
 def _snapshot(folder: Path) -> dict:
     """``{relative path: bytes}`` of every file under ``folder``."""
-    return {str(f.relative_to(folder)): f.read_bytes() for f in folder.rglob("*") if f.is_file()}
+    return {f.relative_to(folder).as_posix(): f.read_bytes() for f in folder.rglob("*") if f.is_file()}
 
 
 def _edit(client, model_id, work, ext, **target):
