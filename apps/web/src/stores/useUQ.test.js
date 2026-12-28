@@ -200,3 +200,16 @@ describe('useUQ Laplace draws outside the bounds', () => {
     expect(uq.outsideBounds.value).toBe(null)
   })
 })
+
+describe('the study step a run is saved as (#739)', () => {
+  it("is the status's study_step, cleared by reset", async () => {
+    getUQStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0, method: 'mcmc',
+      params: [], study_step: { step: 'uq-1', step_dir: '/d' } })
+    getUQProgress.mockResolvedValue(null)
+    const uq = useUQ()
+    await uq.start('m1', {})
+    expect(uq.step.value).toBe('uq-1')
+    uq.reset()
+    expect(uq.step.value).toBeNull()
+  })
+})

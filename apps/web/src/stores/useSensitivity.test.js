@@ -171,3 +171,12 @@ describe('useSensitivity progress (CA #702)', () => {
     expect(sa.sobolProgress.value).toBe(null)
   })
 })
+
+describe('the study step a run is saved as (#836)', () => {
+  it("is the status's study_step, cleared by reset", async () => {
+    const sa = await runWith({ method: 'local' }, { study_step: { step: 'sens-1', step_dir: '/d' } })
+    expect(sa.step.value).toBe('sens-1')
+    sa.reset()
+    expect(sa.step.value).toBeNull()
+  })
+})

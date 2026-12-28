@@ -4965,6 +4965,89 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
       })
   })
 
+  // #836, #739: a step never run, or failed, showed the sensitivity or UQ results of another step
+  describe("a step's tab shows only its own sensitivity and UQ results", () => {
+    const sobol = { indices: { S1: [[0.4]] }, param_names: ['m/a'], output_names: ['y'] }
+    const posterior = { method: 'mcmc', params: [{ qname: 'm/a', q50: 1.1 }],
+      posterior_predictive: { bands: [] } }
+    const outputs = { 'sobol-1': { sensitivity: { sobol }, run_dir: '/run/sobol-1' },
+      'uq-1': { uq: posterior } }
+    const opens = (id) => (outputs[id]
+      ? { ...study(id), workflow_view: { view: id, step_outputs: outputs[id] } }
+      : study(id))
+    async function open(wrapper, id) {
+      await wrapper.vm.onSelectWorkflowTab(id)
+      await flushPromises()
+    }
+    afterEach(() => {
+      openWorkflowView.mockReset().mockResolvedValue(null)
+    })
+
+    it('a step never run shows no sensitivity results; the step that ran shows its own again',
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const { sa } = wrapper.vm
+        await open(wrapper, 'sobol-1')
+        expect(sa.results.value).toHaveLength(1)
+        expect(sa.indices.value).toEqual({ S1: [[0.4]] })
+        await open(wrapper, 'kir')
+        expect(sa.results.value).toEqual([])
+        expect(sa.indices.value).toBeNull()
+        await open(wrapper, 'sobol-1')
+        expect(sa.indices.value).toEqual({ S1: [[0.4]] })
+      })
+
+    it("a failed uq step shows no posterior or predictive check of the uq step opened before it",
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const { uq } = wrapper.vm
+        await open(wrapper, 'uq-1')
+        expect(uq.params.value).toHaveLength(1)
+        expect(uq.posteriorPredictive.value).toEqual({ bands: [] })
+        await open(wrapper, 'uq-2')
+        expect(uq.params.value).toEqual([])
+        expect(uq.posteriorPredictive.value).toBeNull()
+        expect(uq.method.value).toBeNull()
+      })
+
+    it("a panel run saved as a step keeps its results on that step's tab only", async () => {
+      openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
+      const wrapper = await atChart()
+      const { sa, uq } = wrapper.vm
+      sa.addLoadedResult(sobol, { label: 'panel run' })
+      sa.state.value = 'done'
+      sa.step.value = 'sobol-2'
+      uq.params.value = posterior.params
+      uq.state.value = 'cancelled'
+      uq.step.value = 'uq-3'
+      await open(wrapper, 'sobol-2')
+      expect(sa.results.value).toHaveLength(1)
+      expect(uq.params.value).toEqual([])
+      uq.params.value = posterior.params
+      uq.step.value = 'uq-3'
+      await open(wrapper, 'uq-3')
+      expect(uq.params.value).toHaveLength(1)
+      expect(sa.results.value).toEqual([])
+    })
+
+    it("a panel run still going keeps its results when another step's tab opens", async () => {
+      openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
+      const wrapper = await atChart()
+      const { sa, uq } = wrapper.vm
+      sa.addLoadedResult(sobol, { label: 'earlier run' })
+      sa.state.value = 'running'
+      uq.params.value = posterior.params
+      uq.state.value = 'running'
+      await open(wrapper, 'kir')
+      expect(sa.results.value).toHaveLength(1)
+      expect(uq.params.value).toHaveLength(1)
+      sa.state.value = 'idle'
+      uq.state.value = 'idle'
+    })
+  })
+
   // #598: what the open tab is waiting for is read again once a run has finished steps
   describe('a workflow run that finishes steps', () => {
     afterEach(settle) // the live run each study schedules, which would land in the next test

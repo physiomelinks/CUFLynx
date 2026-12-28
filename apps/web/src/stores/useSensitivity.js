@@ -27,6 +27,8 @@ export function useSensitivity(options = {}) {
   const error = ref('')
   // CA's progress.json of the running (or last) Sobol run, and its design and convergence.
   const progress = ref(null)
+  // The study-workflow step the last run is saved as (the status's `study_step.step`), or null.
+  const step = ref(null)
   const sobol = useSobolFollow((id) => getSobolProgress(id), options)
 
   // Accumulated history of completed runs + which one is shown.
@@ -89,6 +91,7 @@ export function useSensitivity(options = {}) {
     lines.value = []
     error.value = ''
     progress.value = null
+    step.value = null
     sobol.reset()
   }
 
@@ -190,6 +193,7 @@ export function useSensitivity(options = {}) {
     if (!jobId) return
     try {
       const s = await getSensitivityStatus(jobId, offset)
+      step.value = s.study_step?.step ?? null
       if (s.lines?.length) {
         lines.value = lines.value.concat(s.lines)
         offset = s.next_offset
@@ -239,6 +243,7 @@ export function useSensitivity(options = {}) {
     mayBeWrong,
     predictionOutputs,
     error,
+    step,
     running,
     progress,
     sobolProgress: sobol.data,

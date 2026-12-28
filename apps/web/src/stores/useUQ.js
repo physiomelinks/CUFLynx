@@ -30,6 +30,8 @@ export function useUQ(options = {}) {
   const warning = ref('')
   // The three live views of the chain; null until the run writes its first checkpoint.
   const progress = ref(null)
+  // The study-workflow step the run is saved as (the status's `study_step.step`), or null.
+  const step = ref(null)
 
   let jobId = null
   let offset = 0
@@ -53,6 +55,7 @@ export function useUQ(options = {}) {
     error.value = ''
     warning.value = ''
     progress.value = null
+    step.value = null
   }
 
   async function start(modelId, settings) {
@@ -73,6 +76,7 @@ export function useUQ(options = {}) {
     if (!jobId) return
     try {
       const s = await getUQStatus(jobId, offset)
+      step.value = s.study_step?.step ?? null
       if (s.lines?.length) {
         lines.value = lines.value.concat(s.lines)
         offset = s.next_offset
@@ -214,6 +218,6 @@ export function useUQ(options = {}) {
 
   return { state, lines, method, params, medianParams, coverage, outsideBounds,
     posteriorPredictive,
-    error, warning, running, progress, start, cancel,
+    error, warning, step, running, progress, start, cancel,
     reset }
 }
