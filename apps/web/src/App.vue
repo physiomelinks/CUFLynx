@@ -211,6 +211,9 @@ const loadedOutputsSummary = ref('')
 // Outputs the opened study wrote outside its working dir, which did not travel with it
 // (the load's `warnings`): named in a banner so a missing panel is explained.
 const loadedOutputsWarnings = ref([])
+// What opening the workflow tab found to say (/api/workflow/view's warnings, such as a skipped
+// check of its obs_data), as `{modelId, notes}`: shown while that tab's model is loaded (#821).
+const workflowTabNotes = ref(null)
 
 /** Show the workflow the server opened; returns what to tell the user about it. */
 async function showOpenedWorkflow() {
@@ -1365,6 +1368,7 @@ const warmupWarning = ref(null)
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
+  workflowTabNotes.value = null
   tabBehind.value = false
   openTab = null
   const mine = ++selectSeq
@@ -1381,6 +1385,8 @@ async function onSelectWorkflowTab(tabId, options = {}) {
     }
     warmupWarning.value = opened.warmup_warning
       ? { modelId: opened.model_id, text: opened.warmup_warning } : null
+    workflowTabNotes.value = opened.warnings?.length
+      ? { modelId: opened.model_id, notes: opened.warnings } : null
     await onModelLoaded({ ...opened, filename: opened.model_filename })
     if (opened.obs_data && !opened.obs_data.error) {
       onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
@@ -4892,6 +4898,16 @@ watch(() => obs.obsData.value, scheduleRun)
           data-testid="warmup-warning"
         >
           {{ warmupWarning.text }}
+        </Message>
+
+        <Message
+          v-if="workflowTabNotes && workflowTabNotes.modelId === model.modelId.value"
+          severity="warn"
+          :closable="false"
+          class="warn-banner"
+          data-testid="workflow-tab-notes"
+        >
+          {{ workflowTabNotes.notes.join(' ') }}
         </Message>
 
         <Message
