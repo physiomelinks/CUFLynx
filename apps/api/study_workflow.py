@@ -184,6 +184,29 @@ def same_file(a: str | None, b: str | None) -> bool:
     return bool(a and b) and real(a) == real(b)
 
 
+def _in_working_dir(working_dir: str, path: str) -> str | None:
+    """``path`` relative to ``working_dir``, with the working dir spelled as given or as its
+    real path; None when it is under neither."""
+    where = os.path.normcase(os.path.abspath(path))
+    for root in (os.path.abspath(working_dir), os.path.realpath(working_dir)):
+        root = os.path.normcase(root)
+        if where.startswith(root + os.sep):
+            return os.path.relpath(where, root)
+    return None
+
+
+def pick_own(working_dir: str, paths: list[str], path: str | None) -> str | None:
+    """The one of ``paths`` (``working_dir``'s workflow files) that ``path`` names: the one at
+    the same place in the working dir, however the dir is spelled (through a link, with
+    ``..``); else one that is the same file. So of two workflows that are one file (one a
+    link to the other), the one named is picked."""
+    if not path:
+        return None
+    place = _in_working_dir(working_dir, path)
+    return (next((p for p in paths if place and _in_working_dir(working_dir, p) == place), None)
+            or next((p for p in paths if same_file(p, path)), None))
+
+
 def _not_runnable(asked: str, working_dir: str, step: str) -> str:
     """Why a run cannot change ``step`` of ``asked``, a file that is neither one of
     ``working_dir``'s workflows nor the workflow open from elsewhere."""
@@ -471,7 +494,7 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
             + (f", so this run cannot change its step {step!r}" if step else "")
             + ". Open it again, or another workflow, in the Workflow view")
     # the working dir's own file the run names, however its path is spelled
-    own = next((f for f in files if same_file(f, asked)), None) if asked else None
+    own = pick_own(working_dir, files, asked)
     if step and asked:
         if not (elsewhere or own):
             raise StudyWorkflowError(_not_runnable(asked, working_dir, step))
