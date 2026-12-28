@@ -171,12 +171,24 @@ def cancel_live_on_exit_signals() -> None:
     """
     if threading.current_thread() is not threading.main_thread():
         return
+    cancelling = False
     for sig in EXIT_SIGNALS:
         handler = signal.getsignal(sig)
         if callable(handler):
             def on_exit(signum, frame, handler=handler):
-                engine.cancel_live()
-                handler(signum, frame)
+                # A second signal can land inside cancel_live, on this thread, while it holds
+                # locks that are not re-entrant: it skips the cancel. uvicorn's handler runs
+                # whatever the cancel does.
+                nonlocal cancelling
+                try:
+                    if not cancelling:
+                        cancelling = True
+                        try:
+                            engine.cancel_live()
+                        finally:
+                            cancelling = False
+                finally:
+                    handler(signum, frame)
 
             signal.signal(sig, on_exit)
 

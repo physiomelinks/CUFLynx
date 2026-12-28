@@ -123,6 +123,66 @@ def test_wrapped_handler_cancels_live_runs_first(monkeypatch):
     assert calls == ["cancel", signal.SIGTERM]
 
 
+def _wrapped_exit_handlers(main, server_handler):
+    """Install ``server_handler`` as uvicorn's on each exit signal and wrap it; returns a
+    function that puts the original handlers back."""
+    previous = {sig: signal.getsignal(sig) for sig in main.EXIT_SIGNALS}
+    for sig in main.EXIT_SIGNALS:
+        signal.signal(sig, server_handler)
+    main.cancel_live_on_exit_signals()
+
+    def restore():
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+    return restore
+
+
+def test_a_signal_during_the_cancel_skips_it_and_reaches_uvicorn(monkeypatch):
+    """A second signal landing inside cancel_live, which holds a lock that is not re-entrant,
+    must not cancel again on the same thread (the real server hung until kill -9)."""
+    import main
+
+    lock = threading.Lock()
+    calls = []
+
+    def cancel_live(page=None):
+        if not lock.acquire(blocking=False):
+            calls.append("re-entered")
+            return
+        try:
+            calls.append("cancel")
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.05)  # the signal's handler runs here, inside the locked block
+        finally:
+            lock.release()
+
+    monkeypatch.setattr(main.engine, "cancel_live", cancel_live)
+    restore = _wrapped_exit_handlers(main, lambda signum, frame: calls.append(signum))
+    try:
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+    finally:
+        restore()
+    assert calls == ["cancel", signal.SIGINT, signal.SIGTERM]
+
+
+def test_uvicorns_handler_runs_when_the_cancel_raises(monkeypatch):
+    import main
+
+    def cancel_live(page=None):
+        raise RuntimeError("cancel failed")
+
+    calls = []
+    monkeypatch.setattr(main.engine, "cancel_live", cancel_live)
+    restore = _wrapped_exit_handlers(main, lambda signum, frame: calls.append(signum))
+    try:
+        with pytest.raises(RuntimeError, match="cancel failed"):
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+    finally:
+        restore()
+    assert calls == [signal.SIGTERM]
+
+
 def test_off_the_main_thread_the_handlers_stay(monkeypatch):
     import main
 
