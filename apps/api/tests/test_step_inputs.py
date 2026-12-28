@@ -1093,6 +1093,8 @@ def test_a_drop_run_from_its_tab_opens_on_the_tab_and_the_target(tab, clock, dro
     stored = Path(drop(tab, want)["dropped"])
     assert stored.name.endswith(f"_{role}.json") and stored.name.startswith(f"{step}_")
     clock.tick()
+    assert tab.open(step)[role]["dropped"] == str(stored)      # Imports label it "dropped"
+    clock.tick()
     tab.run()
     for result in tab.work.rglob("step_result.json"):     # as CA writes it: the fake run does not
         raw = json.loads(result.read_text())
@@ -1104,8 +1106,11 @@ def test_a_drop_run_from_its_tab_opens_on_the_tab_and_the_target(tab, clock, dro
     [named] = [x[role] for x in json.loads(tab.file.read_text())["steps"] if x["id"] == step]
     runs = (tab.file.parent / named).resolve() == stored.resolve()
     assert runs == (step == "kir")
-    warnings = tab.open(step)["warnings"]
+    opened = tab.open(step)
+    warnings = opened["warnings"]
     assert (f"step {step}: runs the {role} dropped on its tab, {stored}" in warnings) == runs
+    # the label goes once the step's own file is the drop: Run uses it
+    assert ("dropped" in opened[role]) != runs
     assert any(f"{stored}; the workflow's file" in w for w in warnings) != runs
 
 
