@@ -29,6 +29,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -155,7 +156,38 @@ from emulator import emulator
 from rom import RomCallError, read_results, rom, summary_rows
 from uq import uq
 
-app = FastAPI(title="CUFLynx API", version=__version__)
+#: The signals that stop the server: uvicorn handles these.
+EXIT_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK")
+                if hasattr(signal, name)]
+
+
+def cancel_live_on_exit_signals() -> None:
+    """Make each exit signal stop the live runs before the server's own handler sees it.
+
+    uvicorn stops on a signal only once the open requests finish, and a live solve can take
+    minutes (#819); an app shutdown event runs after that, too late. Wraps the handlers
+    uvicorn installed, so it works only on the main thread: the desktop shell, which runs
+    the server on another thread, cancels the live runs itself before stopping it.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for sig in EXIT_SIGNALS:
+        handler = signal.getsignal(sig)
+        if callable(handler):
+            def on_exit(signum, frame, handler=handler):
+                engine.cancel_live()
+                handler(signum, frame)
+
+            signal.signal(sig, on_exit)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    cancel_live_on_exit_signals()
+    yield
+
+
+app = FastAPI(title="CUFLynx API", version=__version__, lifespan=_lifespan)
 
 #: The Vite dev server's page, which is CUFLynx's own.
 DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
