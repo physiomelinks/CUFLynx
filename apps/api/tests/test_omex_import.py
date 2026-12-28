@@ -1041,6 +1041,8 @@ def test_a_reimported_params_for_id_loses_the_variables_the_model_no_longer_has(
         [f"{_LV}/alpha"], [f"{_LV}/beta"], [f"{_LV}/delta"]]
     warning = next(w for w in body["warnings"] if "K_C" in w)
     assert f"{_LV}/K_old" in warning
+    # The slot says the note is about this file, so a replaced params_for_id takes it away (#821).
+    assert body["params_for_id"]["warnings"] == [warning]
 
     # The stored file, the one every run hands CA, has lost them too.
     stored = json.loads(next((tmp_path / "inputs" / "params_for_id").rglob("*.json")).read_text())

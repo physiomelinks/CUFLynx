@@ -418,7 +418,10 @@ def test_a_step_view_returns_its_obs_data_warnings(
     r = client.post("/api/workflow/view", json={"view": "calibration-1",
                                                 "config_outputs_dir": str(work)})
     assert r.status_code == 200, r.text
-    assert any("only checked structurally" in w for w in r.json()["warnings"]), r.json()["warnings"]
+    notes = [w for w in r.json()["warnings"] if "only checked structurally" in w]
+    assert notes, r.json()["warnings"]
+    # The obs_data's slot says these notes are about it, so a replaced obs_data takes them away.
+    assert r.json()["obs_data"]["warnings"] == notes
 
 
 def test_the_target_view_names_a_step_obs_data_that_is_not_json(

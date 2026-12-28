@@ -2256,7 +2256,8 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
                          drop_missing: bool = False, saved: bool = True) -> None:
     """Give a loaded study its obs_data and params_for_id (each ``(name, bytes)`` or None),
     filling ``result["obs_data"]`` / ``result["params_for_id"]`` as an import reports them
-    and adding the obs_data's warnings to ``result["warnings"]``. A part that fails to
+    and adding the obs_data's warnings to ``result["warnings"]`` (and to its slot's
+    ``warnings``, which say which of them are about that file). A part that fails to
     parse is reported in its slot without losing the other. With ``drop_missing``, the
     params_for_id loses the targets the model has no variable for, and a warning names
     them (#525). ``saved``: see :func:`_write_study_file`."""
@@ -2272,26 +2273,30 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
                 "data_items": parsed.data_items,
                 "prediction_items": parsed.prediction_items,
                 "protocol_info": parsed.protocol_info,
+                "warnings": list(parsed.warnings),
             }
             result["warnings"].extend(parsed.warnings)
         except (ValueError, ObsDataError) as exc:
             result["obs_data"] = {"filename": name, "error": str(exc)}
     if params:
         name, blob = params
+        notes = []
         if drop_missing:
             blob, dropped = drop_missing_targets(
                 blob, record.meta.initial_values, record.meta.component_ids)
             if dropped:
-                result["warnings"].append(
+                notes.append(
                     f"{name}: the model has no variable {', '.join(dropped)}, so "
                     f"{'it was' if len(dropped) == 1 else 'they were'} removed from the "
                     "parameters to calibrate.")
+                result["warnings"].extend(notes)
         try:
             entries = _param_entries(record, blob)
             record.params_path = _save_params_file(record, blob, saved)
             result["params_for_id"] = {
                 "filename": name,
                 "params": [e.as_dict() for e in entries],
+                "warnings": notes,
             }
         except ParamsForIdError as exc:
             result["params_for_id"] = {"filename": name, "error": str(exc)}
