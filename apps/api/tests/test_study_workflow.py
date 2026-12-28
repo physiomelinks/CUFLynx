@@ -1329,6 +1329,49 @@ def test_a_study_opened_through_a_link_remembers_its_workflow_named_by_real_path
     assert study_workflow.workflow_path(str(link)) == mine
 
 
+def _linked_workflows(work: Path) -> Path:
+    """``work``'s workflow study-2, aaa (its own folder, a link to study-2's file) and zzz (a
+    link to study-2's folder): the workflow folder."""
+    _two_workflows(work)
+    folder = work / "workflow"
+    (folder / "aaa").mkdir()
+    (folder / "aaa" / "calibration_workflow.json").symlink_to(
+        folder / "study-2" / "calibration_workflow.json")
+    (folder / "zzz").symlink_to(folder / "study-2", target_is_directory=True)
+    return folder
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize("name", ["study-2", "aaa", "zzz"])
+def test_of_two_workflows_that_are_one_file_the_one_picked_opens_and_is_remembered(
+        client, opened_files, tmp_path, name):
+    """review of #835: a workflow that is a link to another of the folder's opens, and is
+    remembered, as itself, not as the first of them listed; also through a linked dir."""
+    real = tmp_path / "w"
+    folder = _linked_workflows(real)
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    for typed in (real, link):
+        picked = str(folder / name / "calibration_workflow.json")
+        found = client.get("/api/working-dir/load",
+                           params={"dir": str(typed), "workflow": picked}).json()
+        mine = str(typed / "workflow" / name / "calibration_workflow.json")
+        assert found["study_workflow"]["path"] == mine
+        assert study_workflow.workflow_path(str(typed)) == mine
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_remembered_workflow_that_is_a_link_stays_chosen_when_the_link_is_repointed(
+        client, opened_files, tmp_path):
+    real = tmp_path / "w"
+    folder = _linked_workflows(real)
+    aaa = folder / "aaa" / "calibration_workflow.json"
+    study_workflow.remember_workflow(str(real), str(aaa))
+    aaa.unlink()
+    aaa.symlink_to(folder / "study" / "calibration_workflow.json")
+    assert study_workflow.workflow_path(str(real)) == str(aaa)
+
+
 def test_a_choice_stored_under_the_folder_as_typed_is_still_found(tmp_path):
     real = tmp_path / "w"
     _, older = _two_workflows(real)

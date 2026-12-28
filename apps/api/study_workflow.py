@@ -272,12 +272,12 @@ CHOICES_KEY = "workflow_choices"
 def own_workflow(working_dir: str, path: str | None,
                  found: list[dict] | None = None) -> str | None:
     """``working_dir``'s own spelling of ``path`` when it names one of the folder's workflows
-    (``found``, else :func:`workflow_files`) as a file (:func:`same_file`: through links and
-    ``..``); else None."""
+    (``found``, else :func:`workflow_files`), however either is spelled (:func:`pick_own`);
+    else None."""
     if not (working_dir and path):
         return None
     paths = workflow_files(working_dir) if found is None else [w["path"] for w in found]
-    return next((p for p in paths if same_file(p, path)), None)
+    return pick_own(working_dir, paths, path)
 
 
 def _choice_key(working_dir: str) -> str:
@@ -304,7 +304,10 @@ def remember_workflow(working_dir: str, path: str) -> None:
         return
     choices = settings_store.load().get(CHOICES_KEY)
     choices = dict(choices) if isinstance(choices, dict) else {}
-    choices[_choice_key(working_dir)] = os.path.realpath(own)
+    # its place in the folder, not the file a link there points to: the choice stays that
+    # workflow when the link is pointed at another file
+    choices[_choice_key(working_dir)] = os.path.join(
+        os.path.realpath(working_dir), _in_working_dir(working_dir, own))
     settings_store.save({CHOICES_KEY: choices})
 
 
