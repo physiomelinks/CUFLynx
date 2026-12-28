@@ -455,6 +455,10 @@ export function useWorkflow(options = {}) {
       opening.value = ''
     }
     if (d) {
+      // a step or draft of the workflow left is none of this one's, whatever its id (#824)
+      if (d.path !== described.value?.path && (target.value.mode === 'edit' || target.value.draft)) {
+        target.value = { mode: 'default' }
+      }
       described.value = d
       selected.value = null
       view.value = null

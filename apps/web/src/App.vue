@@ -1367,6 +1367,18 @@ const loadingStudy = ref('')
 // Why the open workflow tab's plots will be slow (a long warm-up at the step cap, #735), as
 // `{modelId, text}`: shown while that tab's model is the one loaded.
 const warmupWarning = ref(null)
+/**
+ * A tab the user opens (a step's "Open its model", the Target box, a step's obs_data saved in
+ * the editor). A step's tab makes that step the one a panel run changes, as opening its box
+ * does (editWorkflowStep), so the run never goes to another step of its kind (#824); any
+ * other tab leaves no step to change.
+ */
+async function onOpenStepTab(tabId) {
+  const step = workflowFileSteps.value.find((s) => s.id === tabId)
+  if (step) return editWorkflowStep(step)
+  if (wf.target.value.mode === 'edit') wf.useDefault()
+  return onSelectWorkflowTab(tabId)
+}
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
@@ -1588,7 +1600,7 @@ async function saveStepObsData(document) {
  * unset opens the editor again rather than being closed with this one.
  */
 function onStepObsSaved({ stepId }) {
-  setTimeout(() => onSelectWorkflowTab(stepId))
+  setTimeout(() => onOpenStepTab(stepId))
 }
 
 /** A file the user picked becomes a step's own obs_data or params_for_id. The step's tab, when
@@ -4782,10 +4794,10 @@ watch(() => obs.obsData.value, scheduleRun)
           @confirm-delete="wf.confirmDelete()"
           @cancel-delete="wf.cancelDelete()"
           @move-step="({ step, index }) => wf.moveStep(step, index)"
-          @open-step-view="onSelectWorkflowTab"
+          @open-step-view="onOpenStepTab"
           @open="onOpenWorkflow"
           @update-offered="onUpdateOfferedWorkflow"
-          @select="onSelectWorkflowTab"
+          @select="onOpenStepTab"
           @run="onRunWorkflow"
           @cancel="wf.cancel()"
           @open-settings="settingsOpen = true"

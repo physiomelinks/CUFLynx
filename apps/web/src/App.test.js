@@ -3021,6 +3021,33 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.model.modelId.value).not.toBe('kir-model')
   })
 
+  it("a step's tab the user opens runs that step, not the last of its kind (#824)", async () => {
+    const { openWorkflowView, startCalibration } = await import('./lib/api')
+    const wrapper = await mountApp()
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: '/p/w.json',
+      workflow: { workflow_name: 'w', target: { cellml_model_path: 'm.cellml' },
+                  steps: [{ id: 'calibration-1' }, { id: 'kir' }] },
+    }
+    wrapper.vm.workflowOpen = true
+    await flushPromises()
+    const view = wrapper.findComponent({ name: 'WorkflowView' })
+    const runFrom = async (tab) => {
+      openWorkflowView.mockResolvedValueOnce(null)
+      view.vm.$emit('open-step-view', tab)       // a step's "Open its model", the Target box
+      await flushPromises()
+      startCalibration.mockClear()
+      wrapper.vm.onRunCalibration({ param_id_method: 'genetic_algorithm' })
+      await flushPromises()
+      return startCalibration.mock.calls[0][1].workflow_target
+    }
+    expect(await runFrom('calibration-1'))
+      .toEqual({ mode: 'edit', step: 'calibration-1', workflow: '/p/w.json' })
+    expect(openWorkflowView).toHaveBeenLastCalledWith('calibration-1', expect.anything(), {})
+    // the Target's tab leaves no step behind to change
+    expect(await runFrom('target')).toEqual({ mode: 'default', workflow: '/p/w.json' })
+  })
+
   it('a file picked for the open step opens its tab again, for another step it does not', async () => {
     const { openWorkflowView, saveWorkflowStepInput } = await import('./lib/api')
     const wrapper = await mountApp()
