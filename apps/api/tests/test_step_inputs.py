@@ -140,7 +140,11 @@ class Tab:
         assert r.status_code == 200, r.text
         return r.json()
 
-    def run(self, **settings):
+    def run(self, step=None, **settings):
+        """A calibration run from the tab; ``step``: the step whose tab it is, as the app sends
+        it (``workflow_target`` ``edit``), else the workflow's default."""
+        if step:
+            settings["workflow_target"] = {"mode": "edit", "step": step}
         status = _run(self.client, "calibration", {"model_id": self.id, "settings": {
             "config_outputs_dir": str(self.work), "param_id_method": "CMA-ES",
             "num_calls_to_function": 33, **settings}})
@@ -1095,23 +1099,48 @@ def test_a_drop_run_from_its_tab_opens_on_the_tab_and_the_target(tab, clock, dro
     clock.tick()
     assert tab.open(step)[role]["dropped"] == str(stored)      # Imports label it "dropped"
     clock.tick()
-    tab.run()
+    tab.run(step)                                   # the app runs the tab's step (#824)
     for result in tab.work.rglob("step_result.json"):     # as CA writes it: the fake run does not
         raw = json.loads(result.read_text())
         result.write_text(json.dumps({"calibrated": [], "fixed": [], **raw}))
     clock.tick()
     assert [value(tab.open(view)) for view in (step, "target")] == [want, want]
-    # a step that now names the drop runs it, and no file is said to be both the drop and
-    # the workflow's (the run went to kir, the workflow's last calibration step)
+    # the step now names the drop and runs it; no file is said to be both the drop and the
+    # workflow's, and the label goes: Run uses it
     [named] = [x[role] for x in json.loads(tab.file.read_text())["steps"] if x["id"] == step]
-    runs = (tab.file.parent / named).resolve() == stored.resolve()
-    assert runs == (step == "kir")
+    assert (tab.file.parent / named).resolve() == stored.resolve()
     opened = tab.open(step)
     warnings = opened["warnings"]
-    assert (f"step {step}: runs the {role} dropped on its tab, {stored}" in warnings) == runs
-    # the label goes once the step's own file is the drop: Run uses it
-    assert ("dropped" in opened[role]) != runs
-    assert any(f"{stored}; the workflow's file" in w for w in warnings) != runs
+    assert f"step {step}: runs the {role} dropped on its tab, {stored}" in warnings
+    assert "dropped" not in opened[role]
+    assert not any(f"{stored}; the workflow's file" in w for w in warnings)
+
+
+def test_a_save_and_run_from_a_steps_tab_change_that_step_not_the_last_of_its_kind(tab, clock):
+    """#824: with kir, on its own files, the workflow's last calibration step, a Save in
+    calibration-1's obs_data editor and a run from its tab (the app sends ``edit``) change
+    calibration-1 only: kir's entry and files stay as they were."""
+    raw = json.loads(tab.file.read_text())
+    kir = {**raw["steps"][0], "id": "kir"}
+    for role in step_inputs.ATTRS:
+        own = tab.file.parent / f"kir_{role}.json"
+        own.write_bytes((tab.file.parent / kir[role]).read_bytes())
+        kir[role] = own.name
+    raw["steps"].append(kir)
+    tab.file.write_text(json.dumps(raw))
+    kir_files = {p: p.read_bytes() for p in tab.file.parent.glob("kir_*.json")}
+    clock.tick()
+    tab.open("calibration-1")
+    doc = tab.obs()
+    doc["data_items"][0]["value"] = 12.5
+    assert tab.save_obs(doc)["filename"] == "mine_obs_data.json"
+    clock.tick()
+    tab.run("calibration-1")
+    steps = _steps(tab.work)
+    assert steps["kir"] == kir
+    assert {p: p.read_bytes() for p in kir_files} == kir_files
+    assert steps["calibration-1"]["obs_data"] == "mine_obs_data.json"
+    assert tab.own("obs_data")["data_items"][0]["value"] == 12.5
 
 
 def test_a_drop_is_named_by_its_kind_whatever_the_study_is_called():
