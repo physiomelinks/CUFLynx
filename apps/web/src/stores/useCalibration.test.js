@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { watch, nextTick } from 'vue'
+import { ref, watch, nextTick } from 'vue'
 
 vi.mock('../lib/api', () => ({
   startCalibration: vi.fn(),
@@ -323,4 +323,44 @@ describe('progress applied from a loaded run', () => {
     calib.applyProgress(null)
     expect(calib.costHistory.value).toEqual(PROGRESS.cost_history)
   })
+})
+
+describe('a run saved as a workflow step (#831)', () => {
+  beforeEach(() => {
+    startCalibration.mockResolvedValue({ job_id: 'j' })
+    getCalibrationStatus.mockResolvedValue({
+      state: 'cancelled', cost: 4, lines: ['generation 1'],
+      study_step: { step: 'calib-2', workflow: '/w.json', step_dir: '/run/calib-2' } })
+  })
+
+  it('keeps its own record: what the app writes goes beside it, shown only where the app says',
+    async () => {
+      const calib = useCalibration()
+      const shown = ref(true)
+      calib.showWhen(shown)
+      await calib.start('m', {})
+      expect(calib.studyStep.value).toEqual({ step: 'calib-2', workflow: '/w.json' })
+      shown.value = false
+      expect([calib.shownState.value, calib.cost.value, calib.lines.value]).toEqual(['idle', null, []])
+      calib.cost.value = 1.5 // another step's result, read from disk
+      calib.reset()
+      expect(calib.cost.value).toBeNull()
+      calib.cost.value = 1.5
+      shown.value = true
+      expect([calib.state.value, calib.shownState.value, calib.cost.value, calib.lines.value])
+        .toEqual(['cancelled', 'cancelled', 4, ['generation 1']])
+      calib.error.value = 'Choose a working dir first.'
+      expect(calib.error.value).toBe('Choose a working dir first.')
+    })
+
+  it('a run saved as no step is the one record, dropped by reset once it is not running',
+    async () => {
+      getCalibrationStatus.mockResolvedValue({ state: 'done', cost: 4 })
+      const calib = useCalibration()
+      calib.showWhen(ref(false))
+      await calib.start('m', {})
+      expect([calib.studyStep.value, calib.runShown.value, calib.cost.value]).toEqual([null, true, 4])
+      calib.reset()
+      expect([calib.state.value, calib.cost.value]).toEqual(['idle', null])
+    })
 })

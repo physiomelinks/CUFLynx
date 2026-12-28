@@ -1373,6 +1373,16 @@ const warmupWarning = ref(null)
 function isTabOfStep(tabId, stepId) {
   return !!stepId && (tabId === stepId || tabId.startsWith(`${stepId}/`))
 }
+// A panel's calibration saved as a workflow step shows on that step's tab of that workflow
+// only (#831), or while no tab is open; it runs on, and a Cancel stays in the panel, elsewhere.
+calib.showWhen(computed(() => {
+  const saved = calib.studyStep.value
+  const tab = wf.selected.value
+  return !tab || (!!saved && saved.workflow === wf.described.value?.path && isTabOfStep(tab, saved.step))
+}))
+// The step the panel's calibration is running as, while another tab is open; else null.
+const calibRunningElsewhere = computed(() =>
+  calib.running.value && !calib.runShown.value ? calib.studyStep.value.step : null)
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
@@ -1387,6 +1397,7 @@ async function onSelectWorkflowTab(tabId, options = {}) {
     opened = await wf.select(tabId, workingDir.value.trim(), options)
     if (mine !== selectSeq) return false
     if (!opened) {
+      calib.reset()
       if (wf.error.value) sim.setError(wf.error.value)
       return false
     }
@@ -1408,20 +1419,13 @@ async function onSelectWorkflowTab(tabId, options = {}) {
   // Before the results are read, which changes no slider: one moved meanwhile is the user's.
   await nextTick()
   if (mine === selectSeq) openTab = { tabId, options, params: studyParams(), obs: obs.obsData.value }
-  // The calibration, sensitivity and UQ results shown are the opened tab's own, none for a step
-  // never run (#831, #836, #739); a run of the panel's still going, or saved as this step, keeps
-  // its own. A workflow calibration of this step that stopped keeps its curves, which only
-  // memory holds (only a finished step's are read back from disk).
+  // The calibration shown is the opened tab's own, none for a step never run (#831); a panel
+  // run saved as a step keeps its own record, shown on its tab. A workflow run of this step
+  // that stopped keeps its curves, which only memory holds (only a finished step's are read
+  // back from disk).
   if (mine === selectSeq) {
-    if (!calib.running.value && !isTabOfStep(tabId, calib.step.value)) {
-      calib.reset()
-      if (isTabOfStep(tabId, wf.stepProgress.value?.step)) calib.applyProgress(wf.stepProgress.value)
-    }
-    if (!sa.running.value && !isTabOfStep(tabId, sa.step.value)) {
-      sa.reset()
-      sa.clearResults()
-    }
-    if (!uq.running.value && !isTabOfStep(tabId, uq.step.value)) uq.reset()
+    calib.reset()
+    if (isTabOfStep(tabId, wf.stepProgress.value?.step)) calib.applyProgress(wf.stepProgress.value)
   }
   // The step's calibration, and its MCMC run beside it, from CA's param_id dir.
   const runDir = opened.workflow_view?.param_id_output_dir
@@ -3627,6 +3631,7 @@ watch(
 watch(
   () => calib.state.value,
   (state) => {
+    // the best fit shown: none for a run saved as a step whose tab is not open
     if (state === 'done' && calib.bestParams.value) {
       applyBestParams(
     sliders, paramsForId.paramSpecs.value, calib.bestParams.value, calib.bestModifiers.value)
@@ -4653,7 +4658,8 @@ watch(() => obs.obsData.value, scheduleRun)
             :ad-available="adAvailable"
             :gradient-sources="gradientSources"
             :lines="calib.lines.value"
-            :state="calib.state.value"
+            :state="calib.shownState.value"
+            :running-elsewhere="calibRunningElsewhere"
             :cost="calib.cost.value"
             :error="calib.error.value"
             :calibrated-model-url="calib.calibratedModelUrl.value"
