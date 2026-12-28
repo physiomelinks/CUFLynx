@@ -46,6 +46,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from ca_imports import CaImportError, ca_from
@@ -197,6 +198,30 @@ def latest(working_dir: str | os.PathLike, kind: str, name: str | None = None) -
     found = latest_input(str(working_dir), kind, name)
     return Path(found) if found else None
 
+
+
+def latest_unless(working_dir: str | os.PathLike, kind: str,
+                  skip: Callable[[Path], bool]) -> Path | None:
+    """As :func:`latest` (any name), of the versions whose file ``skip`` leaves: every version
+    is looked at, so an older one under the name of a newer skipped one is still found."""
+    _kind(kind)
+    try:
+        read_index = _ca("read_index")
+    except WorkingDirUnavailable:
+        return None
+    root = Path(one_copy(working_dir) or os.path.abspath(working_dir))
+    best, best_key = None, None
+    for position, version in enumerate(read_index(str(root))):
+        if version.get("kind") != kind or not version.get("folder"):
+            continue
+        path = root / str(version["folder"]) / str(version.get("file") or "")
+        if not path.exists() or skip(path):
+            continue
+        key = (str(version.get("stored") or version.get("updated") or version.get("first_used")
+                   or ""), position)
+        if best_key is None or key > best_key:
+            best, best_key = path, key
+    return best
 
 MODEL_SUFFIXES = (".cellml", ".omex")
 

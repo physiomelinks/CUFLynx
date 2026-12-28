@@ -191,6 +191,7 @@ def test_a_short_warm_up_or_no_cap_says_nothing(monkeypatch):
 def test_the_tab_route_returns_the_warning_each_time(monkeypatch):
     """Not from the cached view: Settings' Max step may change between two opens."""
     monkeypatch.setattr(main, "_workflow_view", lambda req: {"model_id": "m"})
+    monkeypatch.setattr(main, "_bind_tab_dir", lambda result, directory: None)
     monkeypatch.setattr(main, "_drop_superseded", lambda model_id: None)
     monkeypatch.setattr(main, "_warmup_warning", lambda model_id: f"slow {model_id}")
     assert main.workflow_view(main.WorkflowViewRequest(view="kinetics"))["warmup_warning"] == "slow m"

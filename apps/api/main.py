@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import errno
+import hashlib
 import io
 import json
 import copy
@@ -84,6 +85,7 @@ from local_sensitivity import local_gradient_sources
 import ca_imports
 import export_pipeline
 import schema_checks
+import solver_yield
 from optimiser_budget import default_method as default_param_id_method
 from model_codegen import resolve_model_path, reset_cache as reset_codegen
 from obs_data import (
@@ -108,6 +110,7 @@ import study_manifest
 import step_inputs
 import step_variables
 import study_workflow
+import tab_drops
 from params_for_id import ParamsForIdError, drop_missing_targets, parse_params_for_id
 import saved_runs
 from param_io import ParamIOError, load_param_values, save_param_values
@@ -248,6 +251,14 @@ async def _refuse_other_pages(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def _count_requests(request: Request, call_next):
+    """Count the requests being served, so an in-process solve pauses for them
+    (:mod:`solver_yield`)."""
+    with solver_yield.request():
+        return await call_next(request)
+
+
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
 
 UPLOAD_DIR = Path(tempfile.gettempdir()) / "cuflynx_uploads"
@@ -319,6 +330,8 @@ class _ModelRecord:
         # Raw input files persisted on disk for circulatory_autogen calibration.
         self.obs_path: Path | None = None
         self.params_path: Path | None = None
+        # roles a reopen is opening from a file dropped on a step's tab (:func:`_write_study_file`)
+        self.from_drops: frozenset[str] = frozenset()
         # The .omex this study was loaded from, kept whole so it can be sent back
         # with every member CUFLynx does not understand intact (#287/#290).
         self.archive_path: Path | None = None
@@ -560,13 +573,44 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
     else:
         record.saved_inputs[kind] = set()
     if own is not None:
+        if saved:
+            _note_drop(record, kind, None)
         return own
     if record.working_dir:
-        stored = working_dir.store(record.working_dir, kind, path, saved=saved)
+        # a drop, or a copy of one (a tab's, or a reopen's of the drop it opens): never stored
+        # under the study's own name where one name is one file, and never the study's
+        drop = kind in ((record.step_files or {}).get("inputs") or {}) or (
+            not saved and kind in record.from_drops)
+        stored = working_dir.store(record.working_dir, kind, path, saved=saved,
+                                   name=_drop_name(path, data, kind) if drop else None)
         if saved:
             record.saved_inputs[kind].add(_store_root(record.working_dir))
+            _note_drop(record, kind, stored)
+        elif drop:
+            tab_drops.copied(record.working_dir, stored)
         return stored
     return path
+
+
+def _drop_name(path: Path, data: bytes, role: str) -> str:
+    """The name a file dropped on a step's tab, or a copy of one, is stored under: its own with
+    its content's hash, never the study's own name. In a working dir keeping one copy per input
+    (where a name is one file) another workflow's step of the same id, or a new step given a
+    renamed step's old id, then never overwrites it; and a reopen, which reuses a stored file of
+    the same name and content, never takes a drop for the study's own file or the other way.
+    The hash goes before the role (``kir_a8850257_params_for_id.json``): the name still ends
+    in it, which is how an archive's and a run's files are told apart (``omex_import``).
+    ``role`` is the file's kind, ``obs_data`` or ``params_for_id``."""
+    head = path.stem[:-len(role)] if path.stem.endswith(role) else f"{path.stem}_"
+    return f"{head}{hashlib.sha256(data).hexdigest()[:8]}_{role}{path.suffix}"
+
+
+def _note_drop(record: "_ModelRecord", role: str, stored: Path | None) -> None:
+    """Record that a step's tab now opens ``stored`` as its ``role``, a file dropped on it, or
+    the step's own file again (None) (:mod:`tab_drops`)."""
+    files = record.step_files or {}
+    if record.working_dir and role in (files.get("inputs") or {}):
+        tab_drops.record(record.working_dir, files["workflow"], files["step"], role, stored)
 
 
 def _store_root(directory: str) -> str:
@@ -612,7 +656,61 @@ def _open_on_step_files(record: "_ModelRecord", view: dict, step_id: str) -> Non
             shutil.copyfile(current, entry["path"])
         setattr(record, attr, entry["path"])
         files["inputs"][role] = entry
+    result = view.get("result")
+    files["result"] = result if isinstance(result, dict) and result.get("step") == step_id else {}
     record.step_files = files
+
+
+def _drop_note(record: "_ModelRecord", role: str, stored: Path) -> dict:
+    """What a file dropped on a step's tab adds to its upload's reply: the file stored in the
+    working dir (``dropped``), the step's own (``step_file``), and a short note that the tab
+    opens it next time (:func:`_open_stored_drops`), naming its folder in the working dir.
+    Empty for a study of no step, and for a drop that is the step's file (nothing stored, or
+    the step's file is itself in ``inputs/``)."""
+    entry = ((record.step_files or {}).get("inputs") or {}).get(role)
+    if (entry is None or working_dir.stored_version(stored) is None
+            or os.path.realpath(stored) == os.path.realpath(entry["own"])):
+        return {}
+    folder = os.path.relpath(stored.parent, record.working_dir)
+    return {"dropped": str(stored), "step_file": str(entry["own"]), "stored_note": (
+        f"Stored in {folder}{os.sep}. Step {record.step_files['step']}'s tab opens it next "
+        "time; the workflow's own file is unchanged.")}
+
+
+def _open_stored_drops(record: "_ModelRecord", result: dict) -> None:
+    """Open on a step's tab the obs_data or params_for_id last dropped on it in this working
+    dir (:mod:`tab_drops`), when it was saved after the step's own file and the step's last
+    run (:func:`load_outputs.saved_last`); ``result``'s part then names it as ``dropped``,
+    until the step's own file is the drop (a run from the tab gives it the step). A
+    tab with no such drop opens the step's own file, also when it held a drop before (one
+    dropped back, or another working dir's)."""
+    files = record.step_files or {}
+    if not record.working_dir or not files.get("inputs"):
+        return
+    parts, dropped = {}, {}
+    for role, entry in files["inputs"].items():
+        stored = tab_drops.opened(record.working_dir, files["workflow"], files["step"], role)
+        notes: list = []
+        if stored is not None and load_outputs.saved_last(
+                role, entry["own"], str(stored), files["result"], notes,
+                workflow.output_dir) == str(stored):
+            parts[role] = (stored.name, stored.read_bytes())
+            # after a run from the tab the step's own file is the drop: no longer named as one
+            runs = os.path.realpath(stored) == os.path.realpath(entry["own"])
+            if not runs:
+                dropped[role] = str(stored)
+            result["warnings"].extend([
+                f"step {files['step']}: runs the {role} dropped on its tab, {stored}" if runs else
+                f"step {files['step']}: opened the {role} dropped on its tab, {stored}; the "
+                f"workflow's file {entry['own']} is unchanged", *notes])
+        elif Path(getattr(record, step_inputs.ATTRS[role])) != Path(entry["path"]):
+            parts[role] = (Path(entry["own"]).name, Path(entry["path"]).read_bytes())
+    if parts:
+        _attach_study_inputs(record, parts.get("obs_data"), parts.get("params_for_id"), result,
+                             saved=False)
+    for role, path in dropped.items():
+        if isinstance(result.get(role), dict) and not result[role].get("error"):
+            result[role]["dropped"] = path
 
 
 def _on_step_file(record: "_ModelRecord", role: str) -> dict | None:
@@ -688,6 +786,13 @@ def _records_of_step(path: str, step_id: str) -> list["_ModelRecord"]:
     """The studies that are a tab of step ``step_id`` (or a part of it) of workflow ``path``."""
     return [r for r in list(_models.values()) if r.step_files and r.step_files["workflow"] == path
             and (r.step_files["step"] == step_id or r.step_files["step"].startswith(f"{step_id}/"))]
+
+
+def _drop_dirs(path: str, step_id: str) -> set[str]:
+    """The working dirs whose drops on tabs of step ``step_id`` of workflow ``path`` a rename
+    or deletion changes: the one the workflow was opened with and its open tabs'."""
+    return {d for d in [workflow.opened_in, *(r.working_dir for r in _records_of_step(path, step_id))]
+            if d}
 
 
 def _rename_open_step(path: str, old: str, new: str) -> None:
@@ -2298,14 +2403,16 @@ def _attach_study_inputs(record: "_ModelRecord", obs: tuple[str, bytes] | None,
 
 
 def import_omex_bytes(data: bytes, output_dir: str | None = None,
-                      source: str = "archive", bind: bool = True, saved: bool = True) -> dict:
+                      source: str = "archive", bind: bool = True, saved: bool = True,
+                      from_drops: frozenset[str] = frozenset()) -> dict:
     """Load an archive's bytes, whatever delivered them.
 
     Split out from the upload route so the PhLynx inbox loads a study through the
     **same** code, rather than growing a second importer beside it: an archive
     that arrived over localhost has to behave exactly like one that was dropped,
     and the way to guarantee that is for there to be one body. ``saved=False``: a reopen,
-    reading back what the working dir holds (:func:`_write_study_file`).
+    reading back what the working dir holds (:func:`_write_study_file`); ``from_drops``: the
+    roles it reads from a file dropped on a step's tab, stored as copies of drops.
     """
     try:
         parts = omex_import.unpack(data)
@@ -2490,8 +2597,12 @@ def import_omex_bytes(data: bytes, output_dir: str | None = None,
     # obs_data and params_for_id are optional: an archive with only a model is a
     # perfectly good archive, and refusing it would be worse than loading what is
     # there. A part that fails to parse is reported without losing the rest.
-    _attach_study_inputs(_models[model_id], parts["obs"], parts["params"], result,
-                         drop_missing=True, saved=saved)
+    _models[model_id].from_drops = from_drops
+    try:
+        _attach_study_inputs(_models[model_id], parts["obs"], parts["params"], result,
+                             drop_missing=True, saved=saved)
+    finally:
+        _models[model_id].from_drops = frozenset()
 
     # A calibration workflow in the archive is kept (the upload dir) and offered,
     # not opened: opening one replaces the study with the workflow's own tabs,
@@ -3790,6 +3901,9 @@ async def upload_obs_data(
             return {"model_id": model_id, **_obs_data_reply(parsed), **_step_saved(saved)}
         _models[model_id].obs_path = _write_study_file(
             _models[model_id], "_obs_data.json", json.dumps(obj).encode("utf-8"))
+        note = _drop_note(_models[model_id], "obs_data", _models[model_id].obs_path)
+    else:
+        note = {}
 
     saved_path = _save_edited_copy(
         output_dir, filename, json.dumps(obj, indent=1).encode("utf-8"), "obs_data"
@@ -3800,6 +3914,7 @@ async def upload_obs_data(
         # Where Save put the dated copy, so the panel can say it (#215).
         "saved_path": saved_path,
         **_obs_data_reply(parsed),
+        **note,
     }
 
 
@@ -4885,12 +5000,15 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
         for name, blob in members.items():
             zf.writestr(name, blob)
 
+    # an input that is a file dropped on a step's tab is stored as a drop's copy, not the study's
+    drops = frozenset(key for key in ("obs_data", "params_for_id")
+                      if study.get(key) and tab_drops.is_drop(req.dir, study[key]))
     result = import_omex_bytes(buf.getvalue(), req.dir, source="run directory", bind=False,
-                               saved=False)
+                               saved=False, from_drops=drops)
     # which of a step's files and newer stored inputs opened, when only file times told
     result["warnings"] = list(result.get("warnings") or []) + list(study.get("input_notes") or [])
-    # The model is already in the working dir: run it from there rather than from a copy.
     record = _models[result["model_id"]]
+    # The model is already in the working dir: run it from there rather than from a copy.
     if model_path and working_dir.is_inside(req.dir, model_path):
         record.working_dir = req.dir
         record.working_model = Path(model_path)
@@ -5039,7 +5157,8 @@ async def upload_params_for_id(
     raw = data if isinstance(data, bytes) else data.encode()
     saved_path = _save_edited_copy(output_dir, filename, raw, "params_for_id")
 
-    return {"params": [e.as_dict() for e in entries], "saved_path": saved_path}
+    return {"params": [e.as_dict() for e in entries], "saved_path": saved_path,
+            **(_drop_note(record, "params_for_id", record.params_path) if record else {})}
 
 
 # ---------------------------------------------------------------------------
@@ -6591,6 +6710,9 @@ def workflow_step_delete(req: WorkflowStepDeleteRequest) -> dict:
                 import workflow_layout  # noqa: PLC0415
 
                 workflow_layout.forget(path, result.get("deleted") or [req.step])
+                for step in result.get("deleted") or [req.step]:
+                    for directory in _drop_dirs(path, step):
+                        tab_drops.delete(directory, path, step)
         except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     described = _reopen_edited(path) if result["applied"] else _workflow_http(workflow.describe)
@@ -6644,6 +6766,8 @@ def workflow_step_rename(req: WorkflowStepRenameRequest) -> dict:
             import workflow_layout  # noqa: PLC0415
 
             workflow_layout.rename(path, req.step, req.to.strip())
+            for directory in _drop_dirs(path, req.step):
+                tab_drops.rename(directory, path, req.step, req.to.strip())
             _rename_open_step(path, req.step, req.to.strip())
         except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -7165,6 +7289,16 @@ def workflow_step_move(req: WorkflowStepMoveRequest) -> dict:
     return _reopen_edited(path)
 
 
+def _bind_tab_dir(result: dict, config_outputs_dir: str | None) -> None:
+    """Give an opened tab's study the working dir it is opened with (kept when none is
+    given), here and not in the cached view, which the warm-up builds with none: a drop on
+    the tab is stored there, and that working dir's last one opens
+    (:func:`_open_stored_drops`)."""
+    record = _models[result["model_id"]]
+    record.working_dir = _working_dir_arg(config_outputs_dir) or record.working_dir
+    _open_stored_drops(record, result)
+
+
 @app.post("/api/workflow/view")
 def workflow_view(req: WorkflowViewRequest) -> dict:
     """Load one tab of the workflow -- a step, the target, or a library module no step uses
@@ -7172,6 +7306,7 @@ def workflow_view(req: WorkflowViewRequest) -> dict:
     if req.module is not None:
         req.view = _workflow_http(workflow.module_view, req.module)
     result = _workflow_view(req)
+    _bind_tab_dir(result, req.config_outputs_dir)
     _drop_superseded(result["model_id"])
     # Here, not in the cached view: Settings' Max step may have changed since.
     result["warmup_warning"] = _warmup_warning(result["model_id"])
@@ -7778,6 +7913,21 @@ def workflow_values(req: WorkflowValuesRequest) -> dict:
     _workflow_http(workflow.set_value_origins, [v.name for v in req.values], req.origin,
                    req.data_reference, req.reason)
     return _workflow_http(workflow.describe)
+
+
+class WorkflowParameterSetRequest(BaseModel):
+    # the user agreed to replace the set's files that exist (the describe's ``replaces``)
+    replace: bool = False
+
+
+@app.post("/api/workflow/parameter_set")
+def workflow_parameter_set(req: WorkflowParameterSetRequest | None = None) -> dict:
+    """Write the open workflow's complete run as the library model's parameter set it belongs to
+    (``parameterisations/<set>/<set>_parameters.json`` and its calibration record: libcuflynx's
+    ``write_default_set``). Refused (409) when those files exist, unless ``replace``. Returns the
+    workflow described again."""
+    return _with_warm_up(_workflow_http(workflow.write_parameter_set,
+                                        replace=bool(req and req.replace)))
 
 
 @app.post("/api/workflow/run")

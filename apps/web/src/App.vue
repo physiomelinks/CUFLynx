@@ -458,6 +458,10 @@ const loadedParamsFilename = ref(null)
 // Loaded obs_data filename, for versioning the obs Edit dialog's output. The obs
 // content itself already lives in obs.obsData.value.
 const loadedObsFilename = ref(null)
+// The stored path of an obs_data / params_for_id dropped on a workflow step's tab, while it is
+// the one loaded (FileImport labels its row), else null.
+const loadedObsDropped = ref(null)
+const loadedParamsDropped = ref(null)
 
 // Python interpreter chosen once in the top bar and shared by the Sensitivity,
 // Calibration and UQ runs. Blank => backend uses its default interpreter — but
@@ -1304,6 +1308,7 @@ const workflowEditor = {
   placeMany: (positions) => wf.placeMany(positions),
   nameColumn: (col, name) => wf.nameColumn(col, name),
   setDescription: (text) => wf.setDescription(text),
+  saveParameterSet: (replace) => wf.saveParameterSet(replace),
   shiftColumnNames: (fromCol) => wf.shiftColumnNames(fromCol),
   addDraft: async (col, row, onTarget, boxModel, action) => {
     if (wf.target.value.mode === 'new_workflow') {
@@ -1389,6 +1394,7 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       onParamsLoaded({
         params: opened.params_for_id.params,
         filename: opened.params_for_id.filename,
+        dropped: opened.params_for_id.dropped,
       })
     }
   } finally {
@@ -3619,6 +3625,8 @@ function clearStudyInputs() {
   loadedParamsRaw.value = []
   loadedParamsFilename.value = null
   loadedObsFilename.value = null
+  loadedParamsDropped.value = null
+  loadedObsDropped.value = null
 }
 
 async function onModelLoaded(data) {
@@ -3929,6 +3937,7 @@ function onParamsLoaded(data) {
   // Keep the raw entries (with param_type) + filename for the Edit dialog.
   loadedParamsRaw.value = data.params
   loadedParamsFilename.value = data.filename
+  loadedParamsDropped.value = data.dropped || null
   applyBaselines(data.baselines)
 }
 
@@ -3959,7 +3968,10 @@ function applyBaselines(baselines) {
 function onObsDataLoaded(payload) {
   refreshWorkflowAfterSave(payload)
   obs.setObsData(payload)
-  if (payload?.filename) loadedObsFilename.value = payload.filename
+  if (payload?.filename) {
+    loadedObsFilename.value = payload.filename
+    loadedObsDropped.value = payload.dropped || null
+  }
   // The experiment grouping changes with the obs_data, so per-experiment added
   // plots no longer have a stable home — nor do the cell keys that overlaid
   // variables (#196) hang off.
@@ -5233,6 +5245,8 @@ watch(() => obs.obsData.value, scheduleRun)
           :loading="loadingStudy"
           :loaded-filename="loadedParamsFilename"
           :loaded-obs-filename="loadedObsFilename"
+          :loaded-obs-dropped="loadedObsDropped"
+          :loaded-params-dropped="loadedParamsDropped"
           :can-export="model.hasModel.value"
           :generated-model-format="generatedModelFormat"
           :model-format="model.modelFormat.value"
