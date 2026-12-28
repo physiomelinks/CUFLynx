@@ -1397,6 +1397,8 @@ async function onSelectWorkflowTab(tabId, options = {}) {
   // Before the results are read, which changes no slider: one moved meanwhile is the user's.
   await nextTick()
   if (mine === selectSeq) openTab = { tabId, options, params: studyParams(), obs: obs.obsData.value }
+  // The calibration shown is the opened tab's own, none for a step never run (#831)
+  if (mine === selectSeq && !calib.running.value) calib.reset()
   // The step's calibration, and its MCMC run beside it, from CA's param_id dir.
   const runDir = opened.workflow_view?.param_id_output_dir
   if (runDir) {

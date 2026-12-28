@@ -4883,6 +4883,47 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     openWorkflowView.mockReset().mockResolvedValue(null)
   })
 
+  // #831: a step never run showed the calibration of the step opened before it
+  describe("a step's tab shows only its own calibration", () => {
+    const ran = { found: ['calibration'], missing: [],
+      calibration: { best: { params: { 'm/a': 1.2 }, cost: 1.371 } },
+      progress: { cost_history: [[2.0], [1.371]] } }
+    const opens = (id) => (id === 'calib-1'
+      ? { ...study(id), workflow_view: { view: id, param_id_output_dir: '/run/calib-1' } }
+      : study(id))
+    async function open(wrapper, id) {
+      if (id === 'calib-1') loadWorkingDir.mockResolvedValueOnce(ran)
+      await wrapper.vm.onSelectWorkflowTab(id)
+      await flushPromises()
+    }
+
+    it('a step never run shows no cost, best fit or progress; the step that ran keeps its own',
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        await open(wrapper, 'calib-1')
+        expect(wrapper.vm.calib.cost.value).toBe(1.371)
+        await open(wrapper, 'calib-2')
+        expect(wrapper.vm.calib.cost.value).toBeNull()
+        expect(wrapper.vm.calib.bestParams.value).toBeNull()
+        expect(wrapper.vm.calib.costHistory.value).toEqual([])
+        expect(wrapper.vm.calib.state.value).toBe('idle')
+        await open(wrapper, 'calib-1')
+        expect(wrapper.vm.calib.cost.value).toBe(1.371)
+        expect(wrapper.vm.calib.bestParams.value).toEqual({ 'm/a': 1.2 })
+      })
+
+    it("a calibration running from the panel keeps its result when a step's tab opens",
+      async () => {
+        const wrapper = await atChart()
+        wrapper.vm.calib.state.value = 'running'
+        wrapper.vm.calib.cost.value = 5
+        await open(wrapper, 'calib-2')
+        expect(wrapper.vm.calib.cost.value).toBe(5)
+        wrapper.vm.calib.state.value = 'idle'
+      })
+  })
+
   // #598: what the open tab is waiting for is read again once a run has finished steps
   describe('a workflow run that finishes steps', () => {
     afterEach(settle) // the live run each study schedules, which would land in the next test
