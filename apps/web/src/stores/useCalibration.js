@@ -1,4 +1,5 @@
-import { ref, computed, shallowReactive, shallowRef } from 'vue'
+import { ref, computed } from 'vue'
+import { runRecords } from '../lib/runRecords'
 import {
   startCalibration,
   getCalibrationStatus,
@@ -112,32 +113,15 @@ function blank() {
 /** Drives a calibration job: start, poll status, expose streamed log + result. */
 export function useCalibration(options = {}) {
   const intervalMs = options.intervalMs ?? 1000
-  // A calibration's results, as records of the fields below. The job's record is what its
-  // polls write. A run saved as a study-workflow step has a second record for everything else
-  // (results read from disk, a workflow run's progress), and its own record is shown only
-  // where the app says (`showWhen`): on its step's tab, so another step's tab shows none of it.
-  const job = shallowReactive(blank())
-  const other = shallowRef(null)
-  // The workflow step the job's run is saved as ({step, workflow}, from the status's
-  // `study_step`), or null: known from the first status read.
-  const studyStep = ref(null)
-  const shownBy = shallowRef(null)
-  const runShown = computed(() => !other.value || (shownBy.value?.value ?? true))
-  const view = () => (runShown.value ? job : other.value)
-  const target = () => other.value ?? job
-  // Each field as the app reads it (the record shown) and writes it (the record not the job's).
-  const field = (key) => computed({ get: () => view()[key], set: (v) => { target()[key] = v } })
+  // The panel run's record and the other (results read from disk, a workflow run's progress),
+  // shown by step (lib/runRecords.js).
+  const rec = runRecords(blank)
+  const { job, studyStep, runShown, view, target, state, shownState, error, running, showWhen } = rec
   const {
     lines, bestParams, bestModifiers, cost, calibratedModelPath, costHistory,
     paramHistory, startCosts, startParams, gradHistory, startGrads, percentError, stdError,
     errorLabels, validation,
-  } = Object.fromEntries(Object.keys(job).filter((k) => k !== 'state' && k !== 'error').map((k) => [k, field(k)]))
-  // The job's state (idle | running | done | error | cancelled), and the state shown.
-  const state = computed({ get: () => job.state, set: (v) => { job.state = v } })
-  const shownState = computed(() => view().state)
-  // The error shown; one written (a run refused before it starts) is the job's.
-  const error = computed({ get: () => view().error, set: (v) => { job.error = v } })
-  const running = computed(() => job.state === 'running')
+  } = rec.fields(Object.keys(job).filter((k) => k !== 'state' && k !== 'error'))
 
   let jobId = null
   const jobIdRef = ref(null) // reactive mirror of jobId for computed URLs
@@ -151,9 +135,7 @@ export function useCalibration(options = {}) {
     jobId = null
     jobIdRef.value = null
     offset = 0
-    Object.assign(job, blank())
-    other.value = null
-    studyStep.value = null
+    rec.clear()
   }
 
   /**
@@ -161,8 +143,7 @@ export function useCalibration(options = {}) {
    * run has no record of its own, drop it unless it is running.
    */
   function reset() {
-    if (other.value) Object.assign(other.value, blank())
-    else if (!running.value) clear()
+    if (rec.reset()) clear()
   }
 
   /**
@@ -218,10 +199,7 @@ export function useCalibration(options = {}) {
     if (!jobId) return
     try {
       const s = await getCalibrationStatus(jobId, offset)
-      if (s.study_step && !studyStep.value) {
-        studyStep.value = { step: s.study_step.step, workflow: s.study_step.workflow }
-        other.value = shallowReactive(blank())
-      }
+      rec.saveAs(s.study_step)
       if (s.lines?.length) {
         job.lines = job.lines.concat(s.lines)
         offset = s.next_offset
@@ -299,15 +277,6 @@ export function useCalibration(options = {}) {
       ? apiCalibratedModelUrl(jobIdRef.value)
       : null,
   )
-
-  /**
-   * Say where the job's run is shown, when it has a record of its own.
-   *
-   * @param {import('vue').Ref<boolean>} shown - True where the run is shown.
-   */
-  function showWhen(shown) {
-    shownBy.value = shown
-  }
 
   return {
     state,

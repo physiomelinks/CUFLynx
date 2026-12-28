@@ -264,3 +264,15 @@ describe('tour anchors', () => {
     expect(wrapper.find('[data-testid="uq-settings"]').exists()).toBe(true)
   })
 })
+
+// #739: a panel run saved as a step, going while another step's tab is open
+describe('UQPanel while its run is going as another step', () => {
+  it('says which step is running and keeps Cancel', () => {
+    const wrapper = mount(UQPanel, {
+      props: { canRun: true, state: 'idle', runningElsewhere: 'step-2' },
+      global: { stubs },
+    })
+    expect(wrapper.find('[data-testid="uq-running-elsewhere"]').text()).toContain('step-2')
+    expect(wrapper.findAll('button').some((b) => b.text() === 'Cancel')).toBe(true)
+  })
+})

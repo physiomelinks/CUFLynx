@@ -12,6 +12,8 @@ const props = defineProps({
   canRun: { type: Boolean, default: false },
   lines: { type: Array, default: () => [] },
   state: { type: String, default: 'idle' },
+  // The workflow step this panel's sensitivity analysis is running as, while another step's tab is open.
+  runningElsewhere: { type: String, default: null },
   error: { type: String, default: '' },
   // AD gradients are only valid for casadi_python + all-differentiable ops
   // (set in the Settings popup). Gates the AD gradient-source option.
@@ -40,7 +42,7 @@ function applySettings(values) {
 }
 defineExpose({ applySettings, currentSettings: () => form.value?.buildSettings() })
 
-const running = computed(() => props.state === 'running')
+const running = computed(() => props.state === 'running' || !!props.runningElsewhere)
 
 const term = ref(null)
 watch(
@@ -99,6 +101,10 @@ function onRun(coresInvalid, buildSettings, which = null) {
         </div>
       </template>
     </SensitivitySettingsForm>
+    <p v-if="runningElsewhere" class="hint" data-testid="sa-running-elsewhere">
+      The sensitivity analysis of <strong>{{ runningElsewhere }}</strong> is running: its
+      log and results are on its tab.
+    </p>
     <p v-if="!canRun" class="hint">
       Load a model, an obs_data.json and a params_for_id.json to run a sensitivity
       analysis.

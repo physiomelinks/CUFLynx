@@ -1,4 +1,4 @@
-import { ref, computed } from 'vue'
+import { computed } from 'vue'
 import {
   startSensitivity,
   getSensitivityStatus,
@@ -6,6 +6,21 @@ import {
   getSobolProgress,
 } from '../lib/api'
 import { useSobolFollow } from '../lib/sobolProgress'
+import { runRecords } from '../lib/runRecords'
+
+/** An empty sensitivity record: the store's fields, as a run that has not started has them. */
+function blank() {
+  return {
+    state: 'idle', // idle | running | done | error | cancelled
+    lines: [],
+    error: '',
+    // CA's progress.json of the running (or last) Sobol run, and its design and convergence.
+    progress: null,
+    // Completed runs, newest last: [{ id, label, at, method, settings, indices, paramNames, outputNames }]
+    results: [],
+    selectedId: null,
+  }
+}
 
 /**
  * Drives a sensitivity-analysis job: start, poll status, expose the streamed
@@ -19,21 +34,19 @@ import { useSobolFollow } from '../lib/sobolProgress'
  * (and eventually different gradient sources). `selectedId` picks which saved
  * run the heatmap shows; `indices`/`paramNames`/`outputNames` are derived from
  * it so the AnalysisPanel needs no special-casing.
+ *
+ * A run saved as a study-workflow step keeps its own record, shown only on that step's tab
+ * (lib/runRecords.js, #836): its history holds only its own result. Runs not saved as a step
+ * accumulate in one history.
  */
 export function useSensitivity(options = {}) {
   const intervalMs = options.intervalMs ?? 1000
-  const state = ref('idle') // idle | running | done | error | cancelled
-  const lines = ref([])
-  const error = ref('')
-  // CA's progress.json of the running (or last) Sobol run, and its design and convergence.
-  const progress = ref(null)
-  // The study-workflow step the last run is saved as (the status's `study_step.step`), or null.
-  const step = ref(null)
+  const rec = runRecords(blank)
+  const { job, studyStep, runShown, view, target, state, shownState, error, running, showWhen } = rec
+  const { lines, progress, results, selectedId } = rec.fields(['lines', 'progress', 'results', 'selectedId'])
   const sobol = useSobolFollow((id) => getSobolProgress(id), options)
-
-  // Accumulated history of completed runs + which one is shown.
-  const results = ref([]) // [{ id, label, at, method, settings, indices, paramNames, outputNames }]
-  const selectedId = ref(null)
+  // The Sobol run followed, while the job's run is shown.
+  const sobolProgress = computed(() => (runShown.value ? sobol.data.value : null))
 
   let jobId = null
   let offset = 0
@@ -81,42 +94,41 @@ export function useSensitivity(options = {}) {
     return `#${id} ${s.method ?? 'run'}`
   }
 
-  // Clears the live-run transient state only; saved results are preserved.
-  function reset() {
+  /** Stop following the job's run. */
+  function stop() {
     if (timer) clearTimeout(timer)
     timer = null
     jobId = null
     offset = 0
-    state.value = 'idle'
-    lines.value = []
-    error.value = ''
-    progress.value = null
-    step.value = null
     sobol.reset()
   }
 
+  /** Show no run: the other record emptied, or a job not running (and its history) dropped. */
+  function reset() {
+    if (rec.reset()) stop()
+  }
+
   function clearResults() {
-    results.value = []
-    selectedId.value = null
+    view().results = []
+    view().selectedId = null
   }
 
   function removeResult(id) {
-    results.value = results.value.filter((r) => r.id !== id)
-    if (selectedId.value === id) {
-      selectedId.value = results.value.length
-        ? results.value[results.value.length - 1].id
-        : null
+    const shown = view()
+    shown.results = shown.results.filter((r) => r.id !== id)
+    if (shown.selectedId === id) {
+      shown.selectedId = shown.results.length ? shown.results[shown.results.length - 1].id : null
     }
   }
 
   function selectResult(id) {
-    if (results.value.some((r) => r.id === id)) selectedId.value = id
+    if (view().results.some((r) => r.id === id)) view().selectedId = id
   }
 
   function saveResult(s) {
     const id = nextId++
-    results.value = [
-      ...results.value,
+    job.results = [
+      ...job.results,
       {
         id,
         label: makeLabel(id, pendingSettings, s.gradient_method),
@@ -131,7 +143,7 @@ export function useSensitivity(options = {}) {
         predictionOutputs: s.prediction_outputs ?? [],
       },
     ]
-    selectedId.value = id
+    job.selectedId = id
   }
 
   /**
@@ -149,10 +161,11 @@ export function useSensitivity(options = {}) {
    */
   function addLoadedResult(payload, { label, source, method = null } = {}) {
     if (!payload?.indices) return null
-    if (source) results.value = results.value.filter((r) => r.source !== source)
+    const into = target()
+    if (source) into.results = into.results.filter((r) => r.source !== source)
     const id = nextId++
-    results.value = [
-      ...results.value,
+    into.results = [
+      ...into.results,
       {
         id,
         label: label || 'Loaded',
@@ -170,22 +183,26 @@ export function useSensitivity(options = {}) {
         mayBeWrong: payload.may_be_wrong === true,
       },
     ]
-    selectedId.value = id
+    into.selectedId = id
     return id
   }
 
   async function start(modelId, settings, currentParams = null) {
-    reset()
+    stop()
+    // a run not saved as a step joins the history of the last, if it was not one either
+    const kept = studyStep.value ? {} : { results: job.results, selectedId: job.selectedId }
+    rec.clear()
+    Object.assign(job, kept)
     pendingSettings = settings ? { ...settings } : null
-    state.value = 'running'
+    job.state = 'running'
     try {
       const { job_id } = await startSensitivity(modelId, settings, currentParams)
       jobId = job_id
       sobol.follow(jobId)
       await poll()
     } catch (e) {
-      state.value = 'error'
-      error.value = e?.response?.data?.detail || String(e)
+      job.state = 'error'
+      job.error = e?.response?.data?.detail || String(e)
     }
   }
 
@@ -193,24 +210,27 @@ export function useSensitivity(options = {}) {
     if (!jobId) return
     try {
       const s = await getSensitivityStatus(jobId, offset)
-      step.value = s.study_step?.step ?? null
+      if (s.study_step && !studyStep.value) {
+        rec.saveAs(s.study_step)
+        Object.assign(job, { results: [], selectedId: null })
+      }
       if (s.lines?.length) {
-        lines.value = lines.value.concat(s.lines)
+        job.lines = job.lines.concat(s.lines)
         offset = s.next_offset
       }
-      state.value = s.state
-      progress.value = s.progress ?? null
+      job.state = s.state
+      job.progress = s.progress ?? null
       if (s.state === 'running') {
         timer = setTimeout(poll, intervalMs)
       } else {
         sobol.finish(jobId)
         // Save (rather than overwrite) a successful run so it can be compared.
         if (s.state === 'done' && s.indices) saveResult(s)
-        error.value = s.error || ''
+        job.error = s.error || ''
       }
     } catch (e) {
-      state.value = 'error'
-      error.value = e?.response?.data?.detail || String(e)
+      job.state = 'error'
+      job.error = e?.response?.data?.detail || String(e)
     }
   }
 
@@ -222,15 +242,13 @@ export function useSensitivity(options = {}) {
         await cancelSensitivity(jobId)
         sobol.finish(jobId)
         // the last word on how far it got: its progress now reads stopped
-        progress.value = (await getSensitivityStatus(jobId, offset)).progress ?? null
+        job.progress = (await getSensitivityStatus(jobId, offset)).progress ?? null
       } catch {
         /* best effort */
       }
-      state.value = 'cancelled'
+      job.state = 'cancelled'
     }
   }
-
-  const running = computed(() => state.value === 'running')
 
   return {
     state,
@@ -243,10 +261,13 @@ export function useSensitivity(options = {}) {
     mayBeWrong,
     predictionOutputs,
     error,
-    step,
+    shownState,
+    studyStep,
+    runShown,
+    showWhen,
     running,
     progress,
-    sobolProgress: sobol.data,
+    sobolProgress,
     results,
     selectedId,
     selectResult,

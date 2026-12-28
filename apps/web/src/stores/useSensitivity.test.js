@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { ref } from 'vue'
 
 vi.mock('../lib/api', () => ({
   startSensitivity: vi.fn(),
@@ -172,11 +173,32 @@ describe('useSensitivity progress (CA #702)', () => {
   })
 })
 
-describe('the study step a run is saved as (#836)', () => {
-  it("is the status's study_step, cleared by reset", async () => {
-    const sa = await runWith({ method: 'local' }, { study_step: { step: 'sens-1', step_dir: '/d' } })
-    expect(sa.step.value).toBe('sens-1')
+describe('a run saved as a study step (#836)', () => {
+  it('shows its result only where showWhen says; other results go to the other record', async () => {
+    const sa = await runWith({ method: 'local' }, { study_step: { step: 'sens-1', workflow: '/w.json' } })
+    const shown = ref(true)
+    sa.showWhen(shown)
+    expect(sa.studyStep.value).toEqual({ step: 'sens-1', workflow: '/w.json' })
+    expect(sa.indices.value).toEqual(INDICES)
+    shown.value = false
+    expect(sa.indices.value).toBeNull()
+    expect(sa.shownState.value).toBe('idle')
+    sa.addLoadedResult({ indices: { sobol: {} } }, { label: 'sens-2', source: '/d2' })
+    expect(sa.results.value.map((r) => r.label)).toEqual(['sens-2'])
     sa.reset()
-    expect(sa.step.value).toBeNull()
+    expect(sa.results.value).toEqual([])
+    shown.value = true
+    expect(sa.indices.value).toEqual(INDICES)
+    expect(sa.state.value).toBe('done')
+  })
+
+  it("starts its history afresh, while runs saved as no step accumulate", async () => {
+    const sa = await runWith({ method: 'local' })
+    getSensitivityStatus.mockResolvedValue(done())
+    await sa.start('m1', { method: 'local' })
+    expect(sa.results.value).toHaveLength(2)
+    getSensitivityStatus.mockResolvedValue(done({ study_step: { step: 'sens-1', workflow: '/w' } }))
+    await sa.start('m1', { method: 'local' })
+    expect(sa.results.value).toHaveLength(1)
   })
 })

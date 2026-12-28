@@ -12,6 +12,8 @@ const props = defineProps({
   canRun: { type: Boolean, default: false },
   lines: { type: Array, default: () => [] },
   state: { type: String, default: 'idle' },
+  // The workflow step this panel's UQ is running as, while another step's tab is open.
+  runningElsewhere: { type: String, default: null },
   error: { type: String, default: '' },
   // False when no MPI launcher is available: cores>1 would silently run on one
   // core, so mark the Cores field invalid and block the run until it's set to 1.
@@ -31,7 +33,7 @@ function applySettings(values) {
 }
 defineExpose({ applySettings, currentSettings: () => form.value?.buildSettings() })
 
-const running = computed(() => props.state === 'running')
+const running = computed(() => props.state === 'running' || !!props.runningElsewhere)
 
 const term = ref(null)
 watch(
@@ -85,6 +87,10 @@ function onRun(coresInvalid, buildSettings, which = null) {
             @click="emit('cancel')"
           />
         </div>
+        <p v-if="runningElsewhere" class="hint" data-testid="uq-running-elsewhere">
+          The UQ of <strong>{{ runningElsewhere }}</strong> is running: its log and posterior
+          are on its tab.
+        </p>
         <p v-if="!canRun" class="hint">
           Load a model, an obs_data.json and a params_for_id.json to run UQ.
         </p>

@@ -1373,16 +1373,25 @@ const warmupWarning = ref(null)
 function isTabOfStep(tabId, stepId) {
   return !!stepId && (tabId === stepId || tabId.startsWith(`${stepId}/`))
 }
-// A panel's calibration saved as a workflow step shows on that step's tab of that workflow
-// only (#831), or while no tab is open; it runs on, and a Cancel stays in the panel, elsewhere.
-calib.showWhen(computed(() => {
-  const saved = calib.studyStep.value
-  const tab = wf.selected.value
-  return !tab || (!!saved && saved.workflow === wf.described.value?.path && isTabOfStep(tab, saved.step))
-}))
-// The step the panel's calibration is running as, while another tab is open; else null.
-const calibRunningElsewhere = computed(() =>
-  calib.running.value && !calib.runShown.value ? calib.studyStep.value.step : null)
+/**
+ * Show a panel's run saved as a workflow step on that step's tab of that workflow only (#831,
+ * #836, #739), or while no tab is open; it runs on, and a Cancel stays in the panel, elsewhere.
+ *
+ * @param {object} store - The calibration, sensitivity or UQ store.
+ * @returns {import('vue').ComputedRef<?string>} The step its run is going as while another tab
+ *   is open, else null.
+ */
+function showOnItsTab(store) {
+  store.showWhen(computed(() => {
+    const saved = store.studyStep.value
+    const tab = wf.selected.value
+    return !tab || (!!saved && saved.workflow === wf.described.value?.path && isTabOfStep(tab, saved.step))
+  }))
+  return computed(() => (store.running.value && !store.runShown.value ? store.studyStep.value.step : null))
+}
+const calibRunningElsewhere = showOnItsTab(calib)
+const saRunningElsewhere = showOnItsTab(sa)
+const uqRunningElsewhere = showOnItsTab(uq)
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
@@ -1397,7 +1406,7 @@ async function onSelectWorkflowTab(tabId, options = {}) {
     opened = await wf.select(tabId, workingDir.value.trim(), options)
     if (mine !== selectSeq) return false
     if (!opened) {
-      calib.reset()
+      for (const store of [calib, sa, uq]) store.reset()
       if (wf.error.value) sim.setError(wf.error.value)
       return false
     }
@@ -1419,12 +1428,12 @@ async function onSelectWorkflowTab(tabId, options = {}) {
   // Before the results are read, which changes no slider: one moved meanwhile is the user's.
   await nextTick()
   if (mine === selectSeq) openTab = { tabId, options, params: studyParams(), obs: obs.obsData.value }
-  // The calibration shown is the opened tab's own, none for a step never run (#831); a panel
-  // run saved as a step keeps its own record, shown on its tab. A workflow run of this step
-  // that stopped keeps its curves, which only memory holds (only a finished step's are read
-  // back from disk).
+  // The calibration, sensitivity and UQ shown are the opened tab's own, none for a step never
+  // run (#831, #836, #739); a panel run saved as a step keeps its own record, shown on its tab.
+  // A workflow calibration of this step that stopped keeps its curves, which only memory holds
+  // (only a finished step's are read back from disk).
   if (mine === selectSeq) {
-    calib.reset()
+    for (const store of [calib, sa, uq]) store.reset()
     if (isTabOfStep(tabId, wf.stepProgress.value?.step)) calib.applyProgress(wf.stepProgress.value)
   }
   // The step's calibration, and its MCMC run beside it, from CA's param_id dir.
@@ -3335,7 +3344,7 @@ function onRunSensitivity(settings, which = null) {
 watch(
   () => sa.state.value,
   (state) => {
-    if (state === 'done') centerTab.value = 'analysis'
+    if (state === 'done' && sa.runShown.value) centerTab.value = 'analysis'
   },
 )
 
@@ -3623,7 +3632,7 @@ watch(
 watch(
   () => uq.state.value,
   (state) => {
-    if (state === 'done') centerTab.value = 'analysis'
+    if (state === 'done' && uq.runShown.value) centerTab.value = 'analysis'
   },
 )
 
@@ -4639,7 +4648,8 @@ watch(() => obs.obsData.value, scheduleRun)
             :gradient-sources="localGradientSources"
             :prediction-feature-count="predictionFeatureCount"
             :lines="sa.lines.value"
-            :state="sa.state.value"
+            :state="sa.shownState.value"
+            :running-elsewhere="saRunningElsewhere"
             :error="sa.error.value"
             @run="onRunSensitivity"
             @change="(s) => (saSettings = s)"
@@ -4677,7 +4687,8 @@ watch(() => obs.obsData.value, scheduleRun)
             :mpiexec-available="mpiexecAvailable"
             :global-cores="numCores || 1"
             :lines="uq.lines.value"
-            :state="uq.state.value"
+            :state="uq.shownState.value"
+            :running-elsewhere="uqRunningElsewhere"
             :error="uq.error.value"
             @run="onRunUQ"
             @change="(s) => (uqSettings = s)"
@@ -5159,8 +5170,8 @@ watch(() => obs.obsData.value, scheduleRun)
             :start-grads="calib.startGrads.value"
             :param-specs="paramsForId.paramSpecs.value"
             :uq-progress="uq.progress.value"
-            :uq-running="uq.running.value"
-            :uq-state="uq.state.value"
+            :uq-running="uq.shownState.value === 'running'"
+            :uq-state="uq.shownState.value"
             :param-labels="paramLabels"
             :emulator-progress="emu.progress.value"
             :reduction-progress="reduction.progress.value"

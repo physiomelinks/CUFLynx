@@ -68,6 +68,8 @@ vi.mock('./lib/api', () => ({
   cancelEmulatorTraining: vi.fn().mockResolvedValue({}),
   getUQStatus: vi.fn().mockResolvedValue({ state: 'running', log: '' }),
   getUQProgress: vi.fn().mockResolvedValue({}),
+  getUQPosteriorPredictive: vi.fn().mockResolvedValue(null),
+  getSobolProgress: vi.fn().mockResolvedValue(null),
   cancelUQ: vi.fn().mockResolvedValue({}),
   getSensitivityDefaults: vi.fn().mockResolvedValue({}),
   getUQDefaults: vi.fn().mockResolvedValue({}),
@@ -5050,39 +5052,78 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
         expect(uq.method.value).toBeNull()
       })
 
+    /** A sensitivity and a UQ run from the panels, saved as sobol-2 and uq-3 of /p/w.json. */
+    async function runBothFromPanels(wrapper, state = 'done') {
+      const api = await import('./lib/api')
+      const saved = (step) => ({ study_step: { step, workflow: '/p/w.json' }, lines: [step] })
+      api.getSensitivityStatus.mockReset().mockResolvedValue({ state: 'running', log: '' })
+        .mockResolvedValueOnce({ ...saved('sobol-2'), state, ...sobol })
+      api.getUQStatus.mockReset().mockResolvedValue({ state: 'running', log: '' })
+        .mockResolvedValueOnce({ ...saved('uq-3'), state, ...posterior })
+      await wrapper.vm.sa.start('m', { method: 'sobol' })
+      await wrapper.vm.uq.start('m', {})
+      await flushPromises()
+    }
+    async function stopBoth(wrapper) {
+      const api = await import('./lib/api')
+      api.getUQStatus.mockResolvedValue({ state: 'cancelled', params: posterior.params })
+      if (wrapper.vm.sa.running.value) await wrapper.vm.sa.cancel()
+      if (wrapper.vm.uq.running.value) await wrapper.vm.uq.cancel()
+    }
+
     it("a panel run saved as a step keeps its results on that step's tab only", async () => {
-      openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
+      openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
       const wrapper = await atChart()
       const { sa, uq } = wrapper.vm
-      sa.addLoadedResult(sobol, { label: 'panel run' })
-      sa.state.value = 'done'
-      sa.step.value = 'sobol-2'
-      uq.params.value = posterior.params
-      uq.state.value = 'cancelled'
-      uq.step.value = 'uq-3'
+      await runBothFromPanels(wrapper)
       await open(wrapper, 'sobol-2')
-      expect(sa.results.value).toHaveLength(1)
-      expect(uq.params.value).toEqual([])
-      uq.params.value = posterior.params
-      uq.step.value = 'uq-3'
+      expect([sa.shownState.value, sa.indices.value, sa.lines.value])
+        .toEqual(['done', sobol.indices, ['sobol-2']])
+      expect([uq.shownState.value, uq.params.value]).toEqual(['idle', []])
       await open(wrapper, 'uq-3')
-      expect(uq.params.value).toHaveLength(1)
-      expect(sa.results.value).toEqual([])
+      expect([uq.shownState.value, uq.params.value]).toEqual(['done', posterior.params])
+      expect([sa.shownState.value, sa.results.value]).toEqual(['idle', []])
+      // another step's own results, read from disk, are its own; the panel runs come back after
+      await open(wrapper, 'uq-1')
+      expect(uq.params.value).toEqual(posterior.params)
+      expect(uq.shownState.value).toBe('idle')
+      await open(wrapper, 'kir')
+      expect([sa.indices.value, uq.params.value]).toEqual([null, []])
+      await open(wrapper, 'sobol-2')
+      expect(sa.indices.value).toEqual(sobol.indices)
     })
 
-    it("a panel run still going keeps its results when another step's tab opens", async () => {
+    it("a panel run going elsewhere says so in its panel, with Cancel, and its tab shows it",
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
+        const wrapper = await atChart()
+        const { sa, uq } = wrapper.vm
+        await runBothFromPanels(wrapper, 'running')
+        await open(wrapper, 'kir')
+        expect([sa.running.value, sa.shownState.value, sa.lines.value]).toEqual([true, 'idle', []])
+        expect([uq.running.value, uq.shownState.value]).toEqual([true, 'idle'])
+        expect(wrapper.vm.saRunningElsewhere).toBe('sobol-2')
+        expect(wrapper.vm.uqRunningElsewhere).toBe('uq-3')
+        await open(wrapper, 'sobol-2')
+        expect([sa.shownState.value, sa.lines.value]).toEqual(['running', ['sobol-2']])
+        expect(wrapper.vm.saRunningElsewhere).toBeNull()
+        await stopBoth(wrapper)
+      })
+
+    it('a panel run saved as no step shows on every tab, and one still going stays', async () => {
       openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
       const wrapper = await atChart()
       const { sa, uq } = wrapper.vm
-      sa.addLoadedResult(sobol, { label: 'earlier run' })
-      sa.state.value = 'running'
-      uq.params.value = posterior.params
-      uq.state.value = 'running'
+      const api = await import('./lib/api')
+      api.getSensitivityStatus.mockReset().mockResolvedValue({ state: 'running', lines: ['go'] })
+      api.getUQStatus.mockReset().mockResolvedValue({ state: 'running', lines: ['go'] })
+      await sa.start('m', { method: 'sobol' })
+      await uq.start('m', {})
+      await flushPromises()
       await open(wrapper, 'kir')
-      expect(sa.results.value).toHaveLength(1)
-      expect(uq.params.value).toHaveLength(1)
-      sa.state.value = 'idle'
-      uq.state.value = 'idle'
+      expect([sa.shownState.value, uq.shownState.value]).toEqual(['running', 'running'])
+      expect(wrapper.vm.saRunningElsewhere).toBeNull()
+      await stopBoth(wrapper)
     })
   })
 

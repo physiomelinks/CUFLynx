@@ -448,3 +448,15 @@ describe('SensitivityPanel "Include prediction items" for local SA', () => {
     expect(w.emitted('run')[0][0]).toMatchObject({ method: 'local', include_prediction_items: true })
   })
 })
+
+// #836: a panel run saved as a step, going while another step's tab is open
+describe('SensitivityPanel while its run is going as another step', () => {
+  it('says which step is running and keeps Cancel', () => {
+    const wrapper = mount(SensitivityPanel, {
+      props: { canRun: true, state: 'idle', runningElsewhere: 'step-2' },
+      global: { stubs },
+    })
+    expect(wrapper.find('[data-testid="sa-running-elsewhere"]').text()).toContain('step-2')
+    expect(wrapper.findAll('button').some((b) => b.text() === 'Cancel')).toBe(true)
+  })
+})
