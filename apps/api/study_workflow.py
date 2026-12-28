@@ -176,6 +176,31 @@ def workflow_files(working_dir: str) -> list[str]:
     return out
 
 
+def same_file(a: str | None, b: str | None) -> bool:
+    """Whether ``a`` and ``b`` name one file, through links, ``..`` and case where the OS
+    ignores it."""
+    def real(p):
+        return os.path.normcase(os.path.realpath(p))
+    return bool(a and b) and real(a) == real(b)
+
+
+def _not_runnable(asked: str, working_dir: str, step: str) -> str:
+    """Why a run cannot change ``step`` of ``asked``, a file that is neither one of
+    ``working_dir``'s workflows nor the workflow open from elsewhere."""
+    cannot = f"so this run cannot change its step {step!r}"
+    try:
+        with open(asked, encoding="utf-8-sig") as handle:
+            json.load(handle)
+    except (OSError, ValueError) as e:
+        return f"the workflow {asked} cannot be read ({e}), {cannot}: correct or replace it"
+    other = working_dir_of(asked)
+    if other and not same_file(other, working_dir):
+        return (f"the workflow {asked} is the working dir {other}'s, not this working dir "
+                f"{working_dir}'s, {cannot}: set the working dir to {other} to run it")
+    return (f"the workflow {asked} is not one of the working dir {working_dir}'s, nor the "
+            f"workflow open in the Workflow view, {cannot}: open it in the Workflow view")
+
+
 def working_dir_of(path: str | None) -> str | None:
     """The working dir whose study workflow ``path`` is, or None for any other file."""
     if not path:
@@ -445,21 +470,20 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
             f"the workflow {asked} this run names is not found: it was moved or deleted"
             + (f", so this run cannot change its step {step!r}" if step else "")
             + ". Open it again, or another workflow, in the Workflow view")
+    # the working dir's own file the run names, however its path is spelled
+    own = next((f for f in files if same_file(f, asked)), None) if asked else None
     if step and asked:
-        if not (elsewhere or asked in files):
-            raise StudyWorkflowError(
-                f"the workflow {asked} is not one of the working dir {working_dir}'s, nor the "
-                f"workflow open in the Workflow view, so this run cannot change its step "
-                f"{step!r}: open it in the Workflow view")
+        if not (elsewhere or own):
+            raise StudyWorkflowError(_not_runnable(asked, working_dir, step))
         builder = Builder.load(asked)
         if any(s["id"] == step for s in file_steps(builder)):
             return builder, None
         raise StudyWorkflowError(f"the workflow {asked} has no step {step!r} to change")
-    if keep and asked in files:
+    if keep and own:
         return Builder.load(asked), None
-    if asked in files:
-        files.remove(asked)
-        files.insert(0, asked)
+    if own:
+        files.remove(own)
+        files.insert(0, own)
     for candidate in files:
         builder = Builder.load(candidate)
         directory = os.path.dirname(candidate)
@@ -467,7 +491,7 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
         if _model_file(builder.target, directory) == _model_file(
                 target, directory):
             note = None
-            if asked and candidate != asked:
+            if asked and candidate != own:
                 note = (f"the open workflow {asked} is not of this model, so this run is a "
                         f"step of {candidate}, which is")
             return builder, note

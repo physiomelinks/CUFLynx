@@ -8,6 +8,7 @@ a step of the same name in another workflow of the working dir."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -99,3 +100,63 @@ def test_a_run_naming_no_workflow_still_changes_the_last_step_of_its_kind(
     work, model_id, own = study
     assert _calibrate(client, model_id, work)["state"] == "done"
     assert list(_steps(work)) == ["calibration-1"]
+
+
+def _configure(client, model_id, work_dir: str, own: Path, calls: int):
+    """Configure ``calls`` into calibration-1 of ``own``, named by its real path."""
+    return client.post("/api/calibration/run", json={
+        "model_id": model_id, "current_params": SLIDERS,
+        "settings": {"config_outputs_dir": work_dir, "param_id_method": "CMA-ES",
+                     "num_calls_to_function": calls, "workflow_target": {
+                         "mode": "edit", "step": "calibration-1", "workflow": str(own),
+                         "configure_only": True}}})
+
+
+def _calls(own: Path) -> int:
+    step = json.loads(own.read_text())["steps"][0]
+    return step["settings"]["optimiser_options"]["num_calls_to_function"]
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="no symlinks on this OS")
+def test_the_own_workflow_named_through_a_linked_working_dir_changes_its_step(
+        client, tmp_path, study):
+    work, model_id, own = study
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(work, target_is_directory=True)
+    except OSError:
+        pytest.skip("this OS user cannot make a symlink")
+    r = _configure(client, model_id, str(link), own.resolve(), 77)
+    assert r.status_code == 200, r.text
+    assert _calls(own) == 77
+
+
+def test_the_own_workflow_named_with_dot_dot_in_the_working_dir_changes_its_step(
+        client, tmp_path, study):
+    work, model_id, own = study
+    r = _configure(client, model_id, f"{work}{os.sep}..{os.sep}{work.name}", own, 78)
+    assert r.status_code == 200, r.text
+    assert _calls(own) == 78
+
+
+def test_an_edit_naming_another_working_dirs_workflow_names_that_working_dir(
+        client, tmp_path, study):
+    work, model_id, own = study
+    w2 = tmp_path / "w2"
+    shutil.copytree(work, w2)
+    theirs = w2 / own.relative_to(work)
+    detail = _refused(client, tmp_path, model_id, work,
+                      {"mode": "edit", "step": "calibration-1", "workflow": str(theirs)})
+    assert f"working dir {w2}'s, not this working dir {work}'s" in detail
+    assert f"set the working dir to {w2}" in detail
+
+
+def test_an_edit_naming_an_unreadable_workflow_says_it_cannot_be_read(
+        client, tmp_path, study):
+    work, model_id, own = study
+    broken = work / "workflow" / "broken" / "calibration_workflow.json"
+    broken.parent.mkdir()
+    broken.write_text("{ not json")
+    detail = _refused(client, tmp_path, model_id, work,
+                      {"mode": "edit", "step": "calibration-1", "workflow": str(broken)})
+    assert f"the workflow {broken} cannot be read" in detail

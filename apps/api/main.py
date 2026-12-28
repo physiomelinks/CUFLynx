@@ -5174,7 +5174,7 @@ def _study_entries(record: "_ModelRecord") -> list:
 def _opened_from_elsewhere(path: str | None) -> bool:
     """Whether ``path`` is the open workflow and not one of a working dir's study workflows
     (such as a workflow of module-library models)."""
-    return bool(path and workflow.loaded and os.path.abspath(path) == workflow.path
+    return bool(path and workflow.loaded and study_workflow.same_file(path, workflow.path)
                 and not study_workflow.working_dir_of(workflow.path))
 
 
