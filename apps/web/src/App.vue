@@ -1373,13 +1373,34 @@ const warmupWarning = ref(null)
 function isTabOfStep(tabId, stepId) {
   return !!stepId && (tabId === stepId || tabId.startsWith(`${stepId}/`))
 }
+/**
+ * Whether the workflow described is the one a run is saved in (compared as files).
+ *
+ * @param {?{workflow: string}} saved - The run's study step, or none.
+ * @returns {boolean} Whether it is, false with no workflow described.
+ */
+function inDescribedWorkflow(saved) {
+  const described = wf.described.value
+  return !!saved && !!described?.path && saved.workflow === (described.real_path ?? described.path)
+}
 // A panel's calibration saved as a workflow step shows on that step's tab of that workflow
-// only (#831), or while no tab is open; it runs on, and a Cancel stays in the panel, elsewhere.
+// only (#831), or with no tab open outside another workflow; it runs on, and a Cancel stays in
+// the panel, elsewhere.
 calib.showWhen(computed(() => {
   const saved = calib.studyStep.value
   const tab = wf.selected.value
-  return !tab || (!!saved && saved.workflow === wf.described.value?.path && isTabOfStep(tab, saved.step))
+  if (!tab) return !wf.described.value?.path || inDescribedWorkflow(saved)
+  return inDescribedWorkflow(saved) && isTabOfStep(tab, saved.step)
 }))
+// The newest run of a step is the one shown: a workflow run that reaches the step a finished
+// panel calibration is saved as (the step, or a part of it) replaces that run's record.
+watch(() => wf.jobStates.value, (states) => {
+  const saved = calib.studyStep.value
+  if (!inDescribedWorkflow(saved)) return
+  const reached = Object.entries(states ?? {}).some(([id, state]) =>
+    isTabOfStep(id, saved.step) && !['queued', 'reused'].includes(state))
+  if (reached) calib.dropRun()
+})
 // The step the panel's calibration is running as, while another tab is open; else null.
 const calibRunningElsewhere = computed(() =>
   calib.running.value && !calib.runShown.value ? calib.studyStep.value.step : null)

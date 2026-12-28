@@ -119,7 +119,7 @@ export function useCalibration(options = {}) {
   const job = shallowReactive(blank())
   const other = shallowRef(null)
   // The workflow step the job's run is saved as ({step, workflow}, from the status's
-  // `study_step`), or null: known from the first status read.
+  // `study_step`, the workflow's real path), or null: known from the first status read.
   const studyStep = ref(null)
   const shownBy = shallowRef(null)
   const runShown = computed(() => !other.value || (shownBy.value?.value ?? true))
@@ -163,6 +163,14 @@ export function useCalibration(options = {}) {
   function reset() {
     if (other.value) Object.assign(other.value, blank())
     else if (!running.value) clear()
+  }
+
+  /**
+   * Drop a finished or stopped run saved as a step, for a newer run of that step (a workflow
+   * run): what the app writes from now on is shown wherever the job's run was.
+   */
+  function dropRun() {
+    if (other.value && !running.value) clear()
   }
 
   /**
@@ -219,7 +227,10 @@ export function useCalibration(options = {}) {
     try {
       const s = await getCalibrationStatus(jobId, offset)
       if (s.study_step && !studyStep.value) {
-        studyStep.value = { step: s.study_step.step, workflow: s.study_step.workflow }
+        studyStep.value = {
+          step: s.study_step.step,
+          workflow: s.study_step.real_workflow ?? s.study_step.workflow,
+        }
         other.value = shallowReactive(blank())
       }
       if (s.lines?.length) {
@@ -332,6 +343,7 @@ export function useCalibration(options = {}) {
     studyStep,
     runShown,
     showWhen,
+    dropRun,
     running,
     applyProgress,
     start,
