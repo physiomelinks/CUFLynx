@@ -51,6 +51,8 @@ export function useSensitivity(options = {}) {
   let jobId = null
   let offset = 0
   let timer = null
+  // The step the run before this one was saved as ({step, workflow}, or null).
+  let keptFrom = null
   let nextId = 1
   let pendingSettings = null
 
@@ -194,8 +196,9 @@ export function useSensitivity(options = {}) {
 
   async function start(modelId, settings, currentParams = null) {
     stop()
-    // a run not saved as a step joins the history of the last, if it was not one either
-    const kept = studyStep.value ? {} : { results: job.results, selectedId: job.selectedId }
+    // the history so far is kept until the run's status says which step it is saved as
+    const kept = { results: job.results, selectedId: job.selectedId }
+    keptFrom = studyStep.value
     rec.clear()
     Object.assign(job, kept)
     pendingSettings = settings ? { ...settings } : null
@@ -219,7 +222,10 @@ export function useSensitivity(options = {}) {
       if (id !== jobId) return // stopped, reset or restarted meanwhile
       if (s.study_step && !studyStep.value) {
         rec.saveAs(s.study_step)
-        Object.assign(job, { results: [], selectedId: null })
+        // runs saved as one step of one workflow are compared; another step's are not its own
+        const same = keptFrom?.step === studyStep.value.step
+          && keptFrom?.workflow === studyStep.value.workflow
+        if (!same) Object.assign(job, { results: [], selectedId: null })
       }
       if (s.lines?.length) {
         job.lines = job.lines.concat(s.lines)

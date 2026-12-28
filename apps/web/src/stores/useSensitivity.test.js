@@ -202,6 +202,28 @@ describe('a run saved as a study step (#836)', () => {
     expect(sa.results.value).toHaveLength(1)
   })
 
+  it('lists and selects every run saved as one step of one workflow (review-gui on #837)', async () => {
+    const step = (name, workflow = '/w') => ({ study_step: { step: name, workflow } })
+    const second = { local: { 'y^{0,0} [max]': { 'a/x': 0.9 } } }
+    const sa = await runWith({ method: 'local' }, step('sobol-1'))
+    getSensitivityStatus.mockResolvedValue(done({ ...step('sobol-1'), indices: second }))
+    await sa.start('m1', { method: 'local' })
+    expect(sa.results.value).toHaveLength(2)
+    expect(sa.indices.value).toEqual(second)
+    sa.selectResult(sa.results.value[0].id)
+    expect(sa.indices.value).toEqual(INDICES)
+    // another workflow's step of the same name, then another step: each starts its own list
+    getSensitivityStatus.mockResolvedValue(done(step('sobol-1', '/other')))
+    await sa.start('m1', { method: 'local' })
+    expect(sa.results.value).toHaveLength(1)
+    getSensitivityStatus.mockResolvedValue(done(step('sobol-2', '/other')))
+    await sa.start('m1', { method: 'local' })
+    expect(sa.results.value).toHaveLength(1)
+    // a workflow run of the step replaces the panel runs: the list goes with them
+    sa.dropRun()
+    expect([sa.studyStep.value, sa.results.value]).toEqual([null, []])
+  })
+
   it("drops the answer to a run's status that comes after a new run started", async () => {
     startSensitivity.mockResolvedValueOnce({ job_id: 'old' }).mockResolvedValueOnce({ job_id: 'new' })
     let answer
