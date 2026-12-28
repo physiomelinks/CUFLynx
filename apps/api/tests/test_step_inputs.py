@@ -10,6 +10,7 @@ import shutil
 import sys
 import threading
 import time
+from pathlib import Path
 
 import load_outputs
 import pytest
@@ -629,7 +630,7 @@ def test_a_drop_on_the_tab_is_stored_and_the_reply_says_where(tab):
     own = tab.own("params_for_id")
     reply = _drop_params(tab, 5.0)
     stored = tab.work / "inputs" / "params_for_id"
-    [kept] = [p for p in stored.rglob("calibration-1_params_for_id_*.json")]
+    [kept] = [p for p in stored.rglob("calibration-1_*_params_for_id.json")]
     assert json.loads(kept.read_text())["params"][0]["max"] == 5.0
     assert reply["dropped"] == str(kept)
     assert reply["step_file"] == str(tab.file.parent / "mine_params_for_id.json")
@@ -1051,3 +1052,82 @@ def test_a_tab_opened_under_another_working_dir_opens_and_stores_there(tab, tmp_
     assert reply["dropped"].startswith(str(other / "inputs"))
     assert _tab_max(tab.open(work=other)) == 9.0
     assert _tab_max(tab.open()) == 5.0
+
+
+
+def _drop_params_csv(tab, max_):
+    """A params_for_id CSV dropped into the tab's Imports (converted on upload)."""
+    rows = (LV_MODEL_PATH.parent / "Lotka_Volterra_params_for_id.csv").read_text().splitlines()
+    first = rows[1].split(", ")
+    first[3] = str(max_)
+    text = "\n".join([rows[0], ", ".join(first), *rows[2:]])
+    r = tab.client.post("/api/params_for_id/upload", data={"model_id": tab.id},
+                        files={"file": ("dropped.csv", text, "text/csv")})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+DROPS = {"params_for_id json": (_drop_params, _tab_max, 5.0),
+         "params_for_id csv": (_drop_params_csv, _tab_max, 5.0),
+         "obs_data": (_drop_obs, _tab_value, 12.0)}
+
+
+@pytest.mark.parametrize("one_copy", [False, True])
+@pytest.mark.parametrize("step", ["calibration-1", "kir"])
+@pytest.mark.parametrize("dropped", list(DROPS))
+def test_a_drop_run_from_its_tab_opens_on_the_tab_and_the_target(tab, clock, dropped, step,
+                                                                  one_copy):
+    """A drop is stored under a name ending in its role (the hash before it), which is how a
+    run's and an archive's files are told apart: after a run from the tab, which gives the step
+    the dropped file, the tab and the Target tab open it."""
+    _add_step(tab, "kir")
+    _ran(tab)
+    if one_copy:
+        working_dir.set_one_copy(tab.work, True)
+    drop, value, want = DROPS[dropped]
+    role = dropped.split()[0]
+    clock.tick()
+    tab.open(step)
+    stored = Path(drop(tab, want)["dropped"])
+    assert stored.name.endswith(f"_{role}.json") and stored.name.startswith(f"{step}_")
+    clock.tick()
+    tab.run()
+    for result in tab.work.rglob("step_result.json"):     # as CA writes it: the fake run does not
+        raw = json.loads(result.read_text())
+        result.write_text(json.dumps({"calibrated": [], "fixed": [], **raw}))
+    clock.tick()
+    assert [value(tab.open(view)) for view in (step, "target")] == [want, want]
+
+
+def test_a_bare_list_obs_data_is_refused_so_never_dropped(tab):
+    r = tab.client.post("/api/obs_data/upload", json={
+        "model_id": tab.id, "obs_data": tab.own("obs_data")["data_items"]})
+    assert r.status_code == 422 and "bare list" in r.text, r.text
+
+
+@pytest.mark.parametrize("step", ["calibration-1", "kir"])
+def test_a_drop_on_a_tab_opened_in_a_folder_of_a_one_copy_working_dir_is_no_study_file(
+        tab, clock, step):
+    """The record of a drop is kept where the file is stored, the one-copy working dir, also
+    when the tab was opened with a folder inside it: Reopen of the working dir follows the rule
+    (the shown step's drop, another step's never) and leaves the study's own file on disk."""
+    _add_step(tab, "kir")
+    _ran(tab)
+    working_dir.set_one_copy(tab.work, True)
+    sub = tab.work / "sub"
+    sub.mkdir()
+    clock.tick()
+    _reopen(tab)
+    _drop_params(tab, 22.0)
+    clock.tick()
+    assert _reopen(tab)[0] == 22.0
+    before = _studys_files(tab)
+    tab.open(step, work=sub)
+    assert _drop_params(tab, 5.0)["dropped"]
+    assert (tab.work / "inputs" / tab_drops.FILE).is_file()
+    assert not (sub / "inputs" / tab_drops.FILE).exists()
+    clock.tick()
+    want = 5.0 if step == "calibration-1" else 22.0
+    assert [_reopen(tab)[0] for _ in range(2)] == [want, want]
+    after = _studys_files(tab)
+    assert {p: after.get(p) for p in before} == before

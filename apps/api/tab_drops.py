@@ -1,7 +1,9 @@
 """Which workflow step's tab each obs_data or params_for_id dropped on it belongs to.
 
 A file dropped on a step's tab is stored in the working dir's ``inputs/`` like any study input
-(``working_dir.store``). CUFLynx records whose it is in ``<W>/inputs/cuflynx_tab_drops.json``:
+(``working_dir.store``). CUFLynx records whose it is in ``<W>/inputs/cuflynx_tab_drops.json``, where
+``W`` is where the store puts the file: the one-copy working dir the working dir is inside, else
+the working dir itself (:func:`_root`; every function here takes either):
 
 * ``"tabs"``: ``{workflow file: {tab: {role: stored file}}}``, what each tab opens: the last file
   dropped on it, or none once the step's own file was dropped back. A tab is a step id, or
@@ -21,14 +23,22 @@ import os
 import threading
 from pathlib import Path
 
+import working_dir as working_dirs
+
 FILE = "cuflynx_tab_drops.json"
 #: Held over each read, change and write of the record: a view, a rename and an upload run
 #: in different threads.
 _lock = threading.RLock()
 
 
+def _root(working_dir: str | os.PathLike) -> Path:
+    """The folder whose ``inputs/`` holds the record and the stored drops it names."""
+    directory = os.path.expanduser(working_dir)
+    return Path(os.path.realpath(working_dirs.one_copy(directory) or directory))
+
+
 def _file(working_dir: str | os.PathLike) -> Path:
-    return Path(working_dir) / "inputs" / FILE
+    return _root(working_dir) / "inputs" / FILE
 
 
 def _key(workflow: str) -> str:
@@ -53,7 +63,7 @@ def _write(working_dir: str | os.PathLike, record: dict) -> None:
 
 
 def _relative(working_dir: str | os.PathLike, path: str | os.PathLike) -> str:
-    return os.path.relpath(os.path.realpath(path), os.path.realpath(working_dir))
+    return os.path.relpath(os.path.realpath(path), _root(working_dir))
 
 
 def record(working_dir: str | os.PathLike, workflow: str, tab: str, role: str,
@@ -91,7 +101,7 @@ def _add_file(found: dict, name: str) -> bool:
 def opened(working_dir: str | os.PathLike, workflow: str, tab: str, role: str) -> Path | None:
     """The file ``tab`` of ``workflow`` opens as its ``role`` in this working dir, or None."""
     name = ((_read(working_dir)["tabs"].get(_key(workflow)) or {}).get(tab) or {}).get(role)
-    path = Path(working_dir) / name if name else None
+    path = _root(working_dir) / name if name else None
     return path if path and path.is_file() else None
 
 

@@ -597,8 +597,12 @@ def _drop_name(path: Path, data: bytes) -> str:
     its content's hash, never the study's own name. In a working dir keeping one copy per input
     (where a name is one file) another workflow's step of the same id, or a new step given a
     renamed step's old id, then never overwrites it; and a reopen, which reuses a stored file of
-    the same name and content, never takes a drop for the study's own file or the other way."""
-    return f"{path.stem}_{hashlib.sha256(data).hexdigest()[:8]}{path.suffix}"
+    the same name and content, never takes a drop for the study's own file or the other way.
+    The hash goes before the role (``kir_a8850257_params_for_id.json``): the name still ends
+    in it, which is how an archive's and a run's files are told apart (``omex_import``)."""
+    role = _input_kind(path.name)
+    head = path.stem[:-len(role)] if path.stem.endswith(role) else f"{path.stem}_"
+    return f"{head}{hashlib.sha256(data).hexdigest()[:8]}_{role}{path.suffix}"
 
 
 def _note_drop(record: "_ModelRecord", role: str, stored: Path | None) -> None:
