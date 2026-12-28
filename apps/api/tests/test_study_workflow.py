@@ -1377,3 +1377,22 @@ def test_a_new_working_dir_closes_a_workflow_opened_in_another(client, tmp_path)
     client.post("/api/workflow/working-dir",
                 json={"config_outputs_dir": str(other), "action": "close"})
     assert not main.workflow.loaded
+
+
+def test_a_run_and_the_workflow_described_name_one_file_however_it_is_spelled(
+        client, fake_runs, tmp_path):
+    """A run's study_step and GET /api/workflow both carry the workflow's real path, so the app
+    knows a run is of the workflow open when either names it through a link (#832)."""
+    import os
+
+    real = tmp_path / "w"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    status = _calibrate(client, _setup(client), link)
+    saved = status["study_step"]
+    assert saved["workflow"].startswith(str(link))
+    assert saved["real_workflow"] == os.path.realpath(saved["workflow"])
+    assert saved["real_workflow"].startswith(str(real))
+    described = client.get("/api/workflow").json()
+    assert described["real_path"] == saved["real_workflow"]
