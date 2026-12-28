@@ -45,6 +45,8 @@ export function useUQ(options = {}) {
   const { lines, method, params, coverage, outsideBounds, posteriorPredictive, warning, progress } =
     rec.fields(Object.keys(job).filter((k) => k !== 'state' && k !== 'error'))
 
+  // The run followed; every answer awaited is dropped once it is another (stop(), reset,
+  // dropRun, a new start).
   let jobId = null
   let offset = 0
   let timer = null
@@ -86,9 +88,11 @@ export function useUQ(options = {}) {
   }
 
   async function poll() {
-    if (!jobId) return
+    const id = jobId
+    if (!id) return
     try {
-      const s = await getUQStatus(jobId, offset)
+      const s = await getUQStatus(id, offset)
+      if (id !== jobId) return
       rec.saveAs(s.study_step)
       if (s.lines?.length) {
         job.lines = job.lines.concat(s.lines)
@@ -117,6 +121,7 @@ export function useUQ(options = {}) {
         await pollChain()
       }
     } catch (e) {
+      if (id !== jobId) return
       job.state = 'error'
       // A 404 means the server no longer knows this job -- it was restarted, or the app is
       // talking to a different one. That is not "the run failed", and reporting it as a bare
@@ -138,9 +143,11 @@ export function useUQ(options = {}) {
    * would be a worse trade than showing the previous chain for another tick.
    */
   async function pollChain() {
-    if (!jobId) return
+    const id = jobId
+    if (!id) return
     try {
-      const p = await getUQProgress(jobId)
+      const p = await getUQProgress(id)
+      if (id !== jobId) return
       if (p.steps > 0) job.progress = p
     } catch {
       /* keep the last chain we had */
@@ -159,9 +166,11 @@ export function useUQ(options = {}) {
    * the gap without keeping a timer alive for a run that is over.
    */
   async function collectCancelledResults(attempts = 6, delayMs = 500) {
+    const id = jobId
     for (let attempt = 0; attempt < attempts; attempt++) {
       try {
-        const s = await getUQStatus(jobId, offset)
+        const s = await getUQStatus(id, offset)
+        if (id !== jobId) return
         if (s?.params?.length) {
           job.params = s.params
           job.method = s.method ?? job.method
@@ -217,9 +226,11 @@ export function useUQ(options = {}) {
   })
 
   async function fetchPosteriorPredictive() {
-    if (!jobId) return
+    const id = jobId
+    if (!id) return
     try {
-      job.posteriorPredictive = await getUQPosteriorPredictive(jobId)
+      const check = await getUQPosteriorPredictive(id)
+      if (id === jobId) job.posteriorPredictive = check
     } catch {
       // Not scored is not an error: an older engine has no check to run, and a
       // run that produced a posterior has not failed because it was not graded.

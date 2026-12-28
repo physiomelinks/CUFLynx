@@ -6,9 +6,10 @@ vi.mock('../lib/api', () => ({
   getUQStatus: vi.fn(),
   getUQProgress: vi.fn(),
   cancelUQ: vi.fn(async () => ({ cancelled: true })),
+  getUQPosteriorPredictive: vi.fn(async () => null),
 }))
 
-import { getUQStatus, getUQProgress } from '../lib/api'
+import { getUQStatus, getUQProgress, getUQPosteriorPredictive } from '../lib/api'
 import { useUQ } from './useUQ'
 
 const CHAIN = {
@@ -222,5 +223,21 @@ describe('a run saved as a study step (#739)', () => {
     expect(uq.params.value).toEqual([])
     shown.value = true
     expect(uq.medianParams.value).toEqual({ 'a/x': 2 })
+  })
+
+  it('a finished run dropped while its check and chain still load gets none of them', async () => {
+    getUQStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0, method: 'mcmc',
+      params: [], study_step: { step: 'uq-1', workflow: '/w.json' } })
+    let answer
+    getUQPosteriorPredictive.mockImplementationOnce(() => new Promise((r) => { answer = r }))
+    getUQProgress.mockResolvedValue(CHAIN)
+    const uq = useUQ()
+    const started = uq.start('m1', {})
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+    uq.dropRun()
+    answer({ bands: [1] })
+    await started
+    expect([uq.studyStep.value, uq.posteriorPredictive.value, uq.progress.value])
+      .toEqual([null, null, null])
   })
 })

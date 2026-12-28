@@ -212,9 +212,11 @@ export function useSensitivity(options = {}) {
   }
 
   async function poll() {
-    if (!jobId) return
+    const id = jobId
+    if (!id) return
     try {
-      const s = await getSensitivityStatus(jobId, offset)
+      const s = await getSensitivityStatus(id, offset)
+      if (id !== jobId) return // stopped, reset or restarted meanwhile
       if (s.study_step && !studyStep.value) {
         rec.saveAs(s.study_step)
         Object.assign(job, { results: [], selectedId: null })
@@ -234,6 +236,7 @@ export function useSensitivity(options = {}) {
         job.error = s.error || ''
       }
     } catch (e) {
+      if (id !== jobId) return
       job.state = 'error'
       job.error = e?.response?.data?.detail || String(e)
     }

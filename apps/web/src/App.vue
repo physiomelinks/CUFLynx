@@ -1374,7 +1374,6 @@ function isTabOfStep(tabId, stepId) {
   return !!stepId && (tabId === stepId || tabId.startsWith(`${stepId}/`))
 }
 /**
-/**
  * Whether the workflow described is the one a run is saved in (compared as files).
  *
  * @param {?{workflow: string}} saved - The run's study step, or none.

@@ -201,4 +201,19 @@ describe('a run saved as a study step (#836)', () => {
     await sa.start('m1', { method: 'local' })
     expect(sa.results.value).toHaveLength(1)
   })
+
+  it("drops the answer to a run's status that comes after a new run started", async () => {
+    startSensitivity.mockResolvedValueOnce({ job_id: 'old' }).mockResolvedValueOnce({ job_id: 'new' })
+    let answer
+    getSensitivityStatus.mockImplementationOnce(() => new Promise((r) => { answer = r }))
+      .mockResolvedValue({ state: 'running', lines: [] })
+    const sa = useSensitivity({ intervalMs: 60000 })
+    const first = sa.start('m1', { method: 'local' })
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+    await sa.start('m1', { method: 'local' })
+    answer(done())
+    await first
+    expect([sa.state.value, sa.results.value]).toEqual(['running', []])
+    sa.reset()
+  })
 })
