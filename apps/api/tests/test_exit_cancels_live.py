@@ -45,6 +45,8 @@ BLOCKING_APP = textwrap.dedent('''
         return {{"stopped": stopped.is_set()}}
 
 
+    # Ahead of the built frontend's mount at "/", which would answer for it.
+    main.app.router.routes.insert(0, main.app.router.routes.pop())
     app = main.app
 ''')
 
