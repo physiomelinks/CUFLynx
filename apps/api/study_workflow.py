@@ -427,24 +427,34 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
     model: a library module's or a module array's step has no CellML of the study's), or
     ``keep`` (the run makes a step of it on a model of its own: a library module's new step,
     #649), or is of this model; else the working dir's latest workflow of this model; else a
-    new one. ``elsewhere``: ``path`` is the open workflow, in no working dir: the run changes
-    its ``step``, never another workflow's.
+    new one. ``elsewhere``: ``path`` is the open workflow, in no working dir. A run that
+    names ``path`` and ``step`` changes that step of ``path``, never another workflow's.
 
     Raises:
-        StudyWorkflowError: the run changes ``step`` and no workflow here is of this model,
-            or ``elsewhere`` and ``path`` has no ``step``.
+        StudyWorkflowError: ``path`` is not found; or the run changes ``step`` and ``path``
+            is neither this working dir's nor ``elsewhere``, or has no ``step``, or no
+            ``path`` is named and no workflow here is of this model.
     """
     (Builder,) = _ca("WorkflowBuilder")
     if new:
         return new_workflow(working_dir, target), None
     files = [w["path"] for w in list_workflows(working_dir)]
     asked = os.path.abspath(path) if path else None
-    if step and (elsewhere or asked in files):
+    if asked and not os.path.isfile(asked):
+        raise StudyWorkflowError(
+            f"the workflow {asked} this run names is not found: it was moved or deleted"
+            + (f", so this run cannot change its step {step!r}" if step else "")
+            + ". Open it again, or another workflow, in the Workflow view")
+    if step and asked:
+        if not (elsewhere or asked in files):
+            raise StudyWorkflowError(
+                f"the workflow {asked} is not one of the working dir {working_dir}'s, nor the "
+                f"workflow open in the Workflow view, so this run cannot change its step "
+                f"{step!r}: open it in the Workflow view")
         builder = Builder.load(asked)
         if any(s["id"] == step for s in file_steps(builder)):
             return builder, None
-        if elsewhere:
-            raise StudyWorkflowError(f"the open workflow {asked} has no step {step!r} to change")
+        raise StudyWorkflowError(f"the workflow {asked} has no step {step!r} to change")
     if keep and asked in files:
         return Builder.load(asked), None
     if asked in files:
