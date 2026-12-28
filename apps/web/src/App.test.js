@@ -567,6 +567,88 @@ describe('App.vue', () => {
       wrapper.unmount()
     })
 
+    // #821: what opening a tab found to say (a skipped check of its obs_data) is shown.
+    it('shows the tab\'s view warnings and clears them when another tab opens', async () => {
+      openWorkflowView.mockResolvedValue({ model_id: 'm', model_filename: 'm.cellml',
+        workflow_view: {}, warnings: ['obs_data was only checked structurally.'] })
+      localStorage.setItem('cuflynx-working-dir', '/repo')
+      loadWorkingDir.mockResolvedValueOnce({
+        found: [], missing: [], warnings: [], study_workflow: opened })
+      const wrapper = shallowMount(App, { global: { stubs: { Message: false } } })
+      await flushPromises()
+      getWorkflow.mockResolvedValueOnce(described(null))
+      wrapper.findComponent({ name: 'FileImport' }).vm.$emit('load-working-dir')
+      await flushPromises()
+      const banner = wrapper.findComponent('[data-testid="workflow-tab-notes"]')
+      expect(banner.exists()).toBe(true)
+      expect(banner.props('severity')).toBe('warn')
+      expect(banner.text()).toContain('only checked structurally')
+      openWorkflowView.mockResolvedValue({ model_id: 'm', model_filename: 'm.cellml',
+        workflow_view: {}, warnings: [] })
+      await wrapper.vm.onSelectWorkflowTab('calibration-1')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="workflow-tab-notes"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    // A note about the tab's obs_data or params_for_id goes when the user gives another one
+    // (dropped on FileImport, or saved in its Edit dialog, which emits the same event); the
+    // tab's other notes stay. The response's slots say which note is about which file.
+    it('drops the tab\'s note about an input the user replaces, and keeps the others', async () => {
+      const obsNote = 'obs.json was only checked structurally.'
+      const paramsNote = 'p.csv: the model has no variable x, so it was removed.'
+      const modelNote = 'Solver dt lowered from 0.01 s to 0.001 s.'
+      openWorkflowView.mockResolvedValue({ model_id: 'm', model_filename: 'm.cellml',
+        workflow_view: {}, warnings: [obsNote, paramsNote, modelNote],
+        obs_data: { filename: 'obs.json', error: 'unreadable here', warnings: [obsNote] },
+        params_for_id: { filename: 'p.csv', error: 'unreadable here', warnings: [paramsNote] } })
+      localStorage.setItem('cuflynx-working-dir', '/repo')
+      loadWorkingDir.mockResolvedValueOnce({
+        found: [], missing: [], warnings: [], study_workflow: opened })
+      const wrapper = shallowMount(App, { global: { stubs: { Message: false } } })
+      await flushPromises()
+      getWorkflow.mockResolvedValueOnce(described(null))
+      wrapper.findComponent({ name: 'FileImport' }).vm.$emit('load-working-dir')
+      await flushPromises()
+      const banner = () => wrapper.find('[data-testid="workflow-tab-notes"]')
+      expect(banner().text()).toContain(obsNote)
+      const importer = wrapper.findComponent({ name: 'FileImport' })
+      importer.vm.$emit('obs-data-loaded', { filename: 'fixed.json', data_items: [],
+        prediction_items: [], model_id: 'm' })
+      await flushPromises()
+      expect(banner().text()).not.toContain(obsNote)
+      expect(banner().text()).toContain(paramsNote)
+      expect(banner().text()).toContain(modelNote)
+      importer.vm.$emit('params-loaded', { filename: 'fixed.csv', params: [] })
+      await flushPromises()
+      expect(banner().text()).not.toContain(paramsNote)
+      expect(banner().text()).toBe(modelNote)
+      wrapper.unmount()
+    })
+
+    it('shows only the new obs_data\'s notes after the step\'s obs_data editor saves', async () => {
+      const oldNote = 'old.json was only checked structurally.'
+      openWorkflowView.mockResolvedValue({ model_id: 'm', model_filename: 'm.cellml',
+        workflow_view: {}, warnings: [oldNote] })
+      localStorage.setItem('cuflynx-working-dir', '/repo')
+      loadWorkingDir.mockResolvedValueOnce({
+        found: [], missing: [], warnings: [], study_workflow: opened })
+      const wrapper = shallowMount(App, { global: { stubs: { Message: false } } })
+      await flushPromises()
+      getWorkflow.mockResolvedValueOnce(described(null))
+      wrapper.findComponent({ name: 'FileImport' }).vm.$emit('load-working-dir')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="workflow-tab-notes"]').text()).toBe(oldNote)
+      const newNote = 'saved.json was only checked structurally.'
+      openWorkflowView.mockResolvedValue({ model_id: 'm', model_filename: 'm.cellml',
+        workflow_view: {}, warnings: [newNote] })
+      wrapper.vm.onStepObsSaved({ stepId: 'calibration-1' })
+      await new Promise((resolve) => setTimeout(resolve))
+      await flushPromises()
+      expect(wrapper.find('[data-testid="workflow-tab-notes"]').text()).toBe(newNote)
+      wrapper.unmount()
+    })
+
     it('says how many steps a finished run has done', async () => {
       localStorage.setItem('cuflynx-working-dir', '/repo')
       loadWorkingDir.mockResolvedValueOnce({

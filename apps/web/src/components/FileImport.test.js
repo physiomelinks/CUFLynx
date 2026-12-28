@@ -1406,6 +1406,69 @@ describe('FileImport omex (#149)', () => {
     expect(wrapper.vm.warnings.join(' ')).toContain("'spread'")
   })
 
+  // A note about the obs_data or params_for_id shows only while that file is loaded: replaced
+  // by a drop or an Edit dialog save (whose answer carries the saved document's warnings),
+  // and cleared when a workflow tab brings its own inputs. Other notes stay (#821).
+  it('replaces the obs_data\'s note when an obs_data is dropped or saved in its Edit dialog', async () => {
+    const wrapper = mount(FileImport, { props: { modelId: 'abc' }, global: { stubs } })
+    uploadObsData.mockResolvedValue({ model_id: 'abc', warnings: ['dropped.json: not checked'] })
+    await wrapper.find('[data-testid="obs-drop"]')
+      .trigger('drop', { dataTransfer: { files: [jsonFile('dropped.json', '{"x":1}')] } })
+    await flushPromises()
+    expect(wrapper.vm.warnings).toEqual(['dropped.json: not checked'])
+    // A drop starts the box afresh; a note added since is about something else.
+    wrapper.vm.warnings = ['a note about the model', ...wrapper.vm.warnings]
+    const editor = wrapper.findComponent(EditObsStub)
+    editor.vm.$emit('saved', { filename: 'dropped.json', warnings: ['saved: still not checked'] })
+    await flushPromises()
+    expect(wrapper.vm.warnings).toEqual(['a note about the model', 'saved: still not checked'])
+    editor.vm.$emit('saved', { filename: 'dropped.json', warnings: [] })
+    await flushPromises()
+    expect(wrapper.vm.warnings).toEqual(['a note about the model'])
+    expect(wrapper.emitted('obs-data-loaded')).toHaveLength(3)
+  })
+
+  it('drops an archive input\'s note when that input is replaced or a workflow tab opens', async () => {
+    uploadOmex.mockResolvedValue({
+      ...RESPONSE,
+      obs_data: { ...RESPONSE.obs_data, warnings: ['obs.json: not checked'] },
+      params_for_id: { ...RESPONSE.params_for_id, warnings: ['params.csv: no variable x'] },
+      warnings: ['obs.json: not checked', 'params.csv: no variable x', 'dt lowered'],
+    })
+    const wrapper = await dropOn('cellml-drop')
+    expect(wrapper.vm.warnings).toEqual(
+      ['obs.json: not checked', 'params.csv: no variable x', 'dt lowered'])
+    wrapper.findComponent(EditParamsStub).vm.$emit('saved', { filename: 'params.csv', params: [] })
+    await flushPromises()
+    expect(wrapper.vm.warnings).toEqual(['obs.json: not checked', 'dt lowered'])
+    wrapper.vm.clearInputNotes()
+    expect(wrapper.vm.warnings).toEqual(['dt lowered'])
+  })
+
+  it('keeps the loaded obs_data\'s note when a params_for_id is dropped, and the reverse', async () => {
+    const wrapper = mount(FileImport, { props: { modelId: 'abc' }, global: { stubs } })
+    uploadObsData.mockResolvedValue({ model_id: 'abc', warnings: ['obs.json: not checked'] })
+    await wrapper.find('[data-testid="obs-drop"]')
+      .trigger('drop', { dataTransfer: { files: [jsonFile('obs.json', '{"x":1}')] } })
+    await flushPromises()
+    uploadParamsForId.mockResolvedValue({ params: [] })
+    await wrapper.find('[data-testid="params-drop"]')
+      .trigger('drop', { dataTransfer: { files: [jsonFile('p.json', '{"version":1,"params":[]}')] } })
+    await flushPromises()
+    expect(wrapper.vm.warnings).toEqual(['obs.json: not checked'])
+    // a note the box no longer shows (a model drop starts it afresh) does not come back
+    wrapper.vm.warnings = []
+    await wrapper.find('[data-testid="params-drop"]')
+      .trigger('drop', { dataTransfer: { files: [jsonFile('p.json', '{"version":1,"params":[]}')] } })
+    await flushPromises()
+    expect(wrapper.vm.warnings).toEqual([])
+    uploadObsData.mockResolvedValue({ model_id: 'abc', warnings: [] })
+    await wrapper.find('[data-testid="obs-drop"]')
+      .trigger('drop', { dataTransfer: { files: [jsonFile('fixed.json', '{"x":2}')] } })
+    await flushPromises()
+    expect(wrapper.vm.warnings).toEqual([])
+  })
+
   it('says nothing about funcs when the archive carries none', async () => {
     const wrapper = await dropOn('cellml-drop')
     expect(wrapper.vm.notice).not.toContain('Custom funcs')

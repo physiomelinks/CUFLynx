@@ -211,6 +211,25 @@ const loadedOutputsSummary = ref('')
 // Outputs the opened study wrote outside its working dir, which did not travel with it
 // (the load's `warnings`): named in a banner so a missing panel is explained.
 const loadedOutputsWarnings = ref([])
+// What opening the workflow tab found to say (/api/workflow/view's warnings, such as a skipped
+// check of its obs_data), as `{modelId, notes: [{text, about}]}`: shown while that tab's model
+// is loaded (#821). `about` is 'obs_data' or 'params_for_id' for a note the response lists in
+// that input's own `warnings`, which goes when the user drops or edits that input.
+const workflowTabNotes = ref(null)
+
+function tabNotes(opened) {
+  const about = (w) => ['obs_data', 'params_for_id']
+    .find((k) => opened[k]?.warnings?.includes(w)) ?? null
+  const notes = (opened.warnings ?? []).map((text) => ({ text, about: about(text) }))
+  return notes.length ? { modelId: opened.model_id, notes } : null
+}
+
+/** The user gave the study another `input` ('obs_data' or 'params_for_id'): the tab's notes
+ * about the one it replaced go (the new file's own show with its file row). */
+function dropTabNotes(input) {
+  const kept = workflowTabNotes.value?.notes.filter((n) => n.about !== input)
+  workflowTabNotes.value = kept?.length ? { ...workflowTabNotes.value, notes: kept } : null
+}
 
 /** Show the workflow the server opened; returns what to tell the user about it. */
 async function showOpenedWorkflow() {
@@ -1365,6 +1384,8 @@ const warmupWarning = ref(null)
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
+  workflowTabNotes.value = null
+  fileImport.value?.clearInputNotes?.()
   tabBehind.value = false
   openTab = null
   const mine = ++selectSeq
@@ -1381,6 +1402,7 @@ async function onSelectWorkflowTab(tabId, options = {}) {
     }
     warmupWarning.value = opened.warmup_warning
       ? { modelId: opened.model_id, text: opened.warmup_warning } : null
+    workflowTabNotes.value = tabNotes(opened)
     await onModelLoaded({ ...opened, filename: opened.model_filename })
     if (opened.obs_data && !opened.obs_data.error) {
       onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
@@ -4895,6 +4917,16 @@ watch(() => obs.obsData.value, scheduleRun)
         </Message>
 
         <Message
+          v-if="workflowTabNotes && workflowTabNotes.modelId === model.modelId.value"
+          severity="warn"
+          :closable="false"
+          class="warn-banner"
+          data-testid="workflow-tab-notes"
+        >
+          {{ workflowTabNotes.notes.map((n) => n.text).join(' ') }}
+        </Message>
+
+        <Message
           v-if="loadedOutputsWarnings.length"
           severity="warn"
           :closable="false"
@@ -5239,8 +5271,8 @@ watch(() => obs.obsData.value, scheduleRun)
           :converted-from="model.convertedFrom.value"
           :param-values="sliders.paramDict.value"
           @model-loaded="onModelLoaded"
-          @obs-data-loaded="onObsDataLoaded"
-          @params-loaded="onParamsLoaded"
+          @obs-data-loaded="(p) => { dropTabNotes('obs_data'); onObsDataLoaded(p) }"
+          @params-loaded="(p) => { dropTabNotes('params_for_id'); onParamsLoaded(p) }"
           @export-pipeline="onExportPipeline"
           @export-plotting="onExportPlotting"
         />

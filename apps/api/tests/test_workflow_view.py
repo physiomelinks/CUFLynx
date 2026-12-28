@@ -401,6 +401,29 @@ def test_a_step_whose_obs_data_is_not_json_names_the_file(
     assert r.status_code == 422 and r.json()["detail"].startswith(detail), r.text
 
 
+def test_a_step_view_returns_its_obs_data_warnings(
+        client, fake_runs, described, tmp_path, monkeypatch):
+    """A step's obs_data that gives a warning (here: CA's check skipped) returns it from the
+    view, for the Workflow tab to show (#821)."""
+    import obs_data
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    folder = work / "workflow" / "study"
+    (folder / "output" / "calibration-1" / "step_result.json").write_text(json.dumps({
+        "step": "calibration-1", "kind": "calibration", "status": "done",
+        "calibrated": [], "fixed": [], "finished": "2026-11-18T12:00:00"}))
+    monkeypatch.setattr(obs_data, "_ca_parser", lambda: None)
+    r = client.post("/api/workflow/view", json={"view": "calibration-1",
+                                                "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    notes = [w for w in r.json()["warnings"] if "only checked structurally" in w]
+    assert notes, r.json()["warnings"]
+    # The obs_data's slot says these notes are about it, so a replaced obs_data takes them away.
+    assert r.json()["obs_data"]["warnings"] == notes
+
+
 def test_the_target_view_names_a_step_obs_data_that_is_not_json(
         client, fake_runs, described, tmp_path):
     """circulatory_autogen reads the steps' obs_data to build the target view: "target" is
