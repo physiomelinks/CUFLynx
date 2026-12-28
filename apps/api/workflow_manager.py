@@ -649,6 +649,8 @@ class WorkflowManager:
         out: dict = {
             "loaded": True,
             "path": path,
+            # the file itself, however `path` spells it (a run's study_step names it the same way)
+            "real_path": os.path.realpath(path),
             "output_dir": output_dir,
             "module_library_dirs": libs,
         }

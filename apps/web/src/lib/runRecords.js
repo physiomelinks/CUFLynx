@@ -16,12 +16,14 @@ import { ref, computed, shallowReactive, shallowRef } from 'vue'
  *   record shown) and `target()` (the record the app writes); `fields(keys)`, a computed per
  *   key reading the record shown and writing the app's; `state` (the job's), `shownState`,
  *   `error` (read shown, written to the job, as a refused run's is), `running`; `saveAs`,
- *   `showWhen`, `clear` (drop both records) and `reset` (show nothing: empty the other record,
- *   or drop a job not running that has none).
+ *   `showWhen`, `clear` (drop both records), `reset` (show nothing: empty the other record,
+ *   or drop a job not running that has none) and `dropRun` (drop a finished run saved as a
+ *   step).
  */
 export function runRecords(blank) {
   const job = shallowReactive(blank())
   const other = shallowRef(null)
+  // {step, workflow (the workflow's real path)}, from the status's `study_step`.
   const studyStep = ref(null)
   const shownBy = shallowRef(null)
   const runShown = computed(() => !other.value || (shownBy.value?.value ?? true))
@@ -39,7 +41,10 @@ export function runRecords(blank) {
   /** Note the step the job's run is saved as (a status's `study_step`), the first time. */
   function saveAs(studyStepInfo) {
     if (!studyStepInfo || studyStep.value) return
-    studyStep.value = { step: studyStepInfo.step, workflow: studyStepInfo.workflow }
+    studyStep.value = {
+      step: studyStepInfo.step,
+      workflow: studyStepInfo.real_workflow ?? studyStepInfo.workflow,
+    }
     other.value = shallowReactive(blank())
   }
 
@@ -64,6 +69,17 @@ export function runRecords(blank) {
   }
 
   /**
+   * Drop a finished or stopped run saved as a step, for a newer run of that step (a workflow
+   * run): what the app writes from now on is shown wherever the job's run was. Returns whether
+   * it was dropped, so the store can stop following it.
+   */
+  function dropRun() {
+    if (!other.value || running.value) return false
+    clear()
+    return true
+  }
+
+  /**
    * Say where the job's run is shown, when it has a record of its own.
    *
    * @param {import('vue').Ref<boolean>} shown - True where the run is shown.
@@ -74,6 +90,6 @@ export function runRecords(blank) {
 
   return {
     job, studyStep, runShown, view, target, fields, state, shownState, error, running,
-    saveAs, clear, reset, showWhen,
+    saveAs, clear, reset, dropRun, showWhen,
   }
 }

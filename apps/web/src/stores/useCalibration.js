@@ -147,6 +147,14 @@ export function useCalibration(options = {}) {
   }
 
   /**
+   * Drop a finished or stopped run saved as a step, for a newer run of that step (a workflow
+   * run): what the app writes from now on is shown wherever the job's run was.
+   */
+  function dropRun() {
+    if (rec.dropRun()) clear()
+  }
+
+  /**
    * Put a progress payload into a record, however it was obtained.
    *
    * Shared by the live poll and by reopening a finished run from its outputs
@@ -301,6 +309,7 @@ export function useCalibration(options = {}) {
     studyStep,
     runShown,
     showWhen,
+    dropRun,
     running,
     applyProgress,
     start,

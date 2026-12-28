@@ -1374,8 +1374,20 @@ function isTabOfStep(tabId, stepId) {
   return !!stepId && (tabId === stepId || tabId.startsWith(`${stepId}/`))
 }
 /**
+/**
+ * Whether the workflow described is the one a run is saved in (compared as files).
+ *
+ * @param {?{workflow: string}} saved - The run's study step, or none.
+ * @returns {boolean} Whether it is, false with no workflow described.
+ */
+function inDescribedWorkflow(saved) {
+  const described = wf.described.value
+  return !!saved && !!described?.path && saved.workflow === (described.real_path ?? described.path)
+}
+/**
  * Show a panel's run saved as a workflow step on that step's tab of that workflow only (#831,
- * #836, #739), or while no tab is open; it runs on, and a Cancel stays in the panel, elsewhere.
+ * #836, #739), or with no tab open outside another workflow; it runs on, and a Cancel stays in
+ * the panel, elsewhere.
  *
  * @param {object} store - The calibration, sensitivity or UQ store.
  * @returns {import('vue').ComputedRef<?string>} The step its run is going as while another tab
@@ -1385,13 +1397,23 @@ function showOnItsTab(store) {
   store.showWhen(computed(() => {
     const saved = store.studyStep.value
     const tab = wf.selected.value
-    return !tab || (!!saved && saved.workflow === wf.described.value?.path && isTabOfStep(tab, saved.step))
+    if (!tab) return !wf.described.value?.path || inDescribedWorkflow(saved)
+    return inDescribedWorkflow(saved) && isTabOfStep(tab, saved.step)
   }))
   return computed(() => (store.running.value && !store.runShown.value ? store.studyStep.value.step : null))
 }
 const calibRunningElsewhere = showOnItsTab(calib)
 const saRunningElsewhere = showOnItsTab(sa)
 const uqRunningElsewhere = showOnItsTab(uq)
+// The newest run of a step is the one shown: a workflow run that reaches the step a finished
+// panel calibration is saved as (the step, or a part of it) replaces that run's record.
+watch(() => wf.jobStates.value, (states) => {
+  const saved = calib.studyStep.value
+  if (!inDescribedWorkflow(saved)) return
+  const reached = Object.entries(states ?? {}).some(([id, state]) =>
+    isTabOfStep(id, saved.step) && !['queued', 'reused'].includes(state))
+  if (reached) calib.dropRun()
+})
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false

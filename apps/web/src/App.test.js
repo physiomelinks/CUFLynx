@@ -4995,6 +4995,81 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
         api.getCalibrationStatus.mockResolvedValue({ state: 'running', log: '' })
       })
 
+    // review-gui at 16e0db2f: the newest run of a step is the one shown
+    describe('a workflow run of the step a panel calibration is saved as', () => {
+      afterEach(settle)
+      const ended = { state: 'done', lines: ['generation 1'], cost: 4, best_params: { 'm/a': 3 } }
+      /** The workflow run ending with `states`; calib-1's tab, reopened, reads `ran`. */
+      async function runEnds(wrapper, states) {
+        const { getWorkflowStatus } = await import('./lib/api')
+        loadWorkingDir.mockResolvedValueOnce(ran)
+        getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+          step_states: states })
+        await wrapper.vm.wf.run({ only: 'calib-1' })
+        await flushPromises()
+      }
+
+      it('Run only that step shows the new run live, then its cost and best fit', async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const c = wrapper.vm.calib
+        await runFromPanel(wrapper, ended, 'calib-1')
+        await open(wrapper, 'calib-1')
+        expect([c.shownState.value, c.cost.value]).toEqual(['done', 4])
+        wrapper.vm.wf.jobStates.value = { 'calib-1': 'running' }
+        wrapper.vm.wf.stepProgress.value = { step: 'calib-1', cost_history: [[9.0], [8.0]] }
+        await flushPromises()
+        expect([c.shownState.value, c.cost.value, c.costHistory.value])
+          .toEqual(['idle', null, [[9.0], [8.0]]])
+        wrapper.vm.wf.stepProgress.value = null
+        await runEnds(wrapper, { 'calib-1': 'done' })
+        expect([c.cost.value, c.bestParams.value]).toEqual([1.371, { 'm/a': 1.2 }])
+      })
+
+      it('Run all, which reaches that step, shows its new results', async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const c = wrapper.vm.calib
+        await runFromPanel(wrapper, ended, 'calib-1')
+        await open(wrapper, 'calib-1')
+        await runEnds(wrapper, { 'calib-1': 'done', 'calib-2': 'done' })
+        expect([c.cost.value, c.bestParams.value]).toEqual([1.371, { 'm/a': 1.2 }])
+      })
+
+      it("a run of another step only keeps the panel run on its step's tab", async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const c = wrapper.vm.calib
+        await runFromPanel(wrapper, ended, 'calib-1')
+        await open(wrapper, 'calib-1')
+        await runEnds(wrapper, { 'calib-1': 'reused', 'calib-2': 'done' })
+        expect([c.shownState.value, c.cost.value, c.bestParams.value])
+          .toEqual(['done', 4, { 'm/a': 3 }])
+      })
+    })
+
+    it('a panel calibration saved as a step shows on that step through another spelling of its workflow',
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const c = wrapper.vm.calib
+        await runFromPanel(wrapper, { ...stopped, study_step: { step: 'calib-2',
+          workflow: '/link/w.json', real_workflow: '/p/w.json', step_dir: '/run/calib-2' } })
+        wrapper.vm.wf.described.value = { ...DESCRIBED, path: '/other-link/w.json', real_path: '/p/w.json' }
+        await open(wrapper, 'calib-2')
+        expect([c.shownState.value, c.cost.value]).toEqual(['cancelled', 4])
+      })
+
+    it('a panel calibration saved as a step shows under no tab of another workflow', async () => {
+      const wrapper = await atChart()
+      const c = wrapper.vm.calib
+      await runFromPanel(wrapper, stopped)
+      wrapper.vm.wf.described.value = { ...DESCRIBED, path: '/q/other.json' }
+      wrapper.vm.wf.selected.value = null
+      await flushPromises()
+      expect([c.shownState.value, c.cost.value]).toEqual(['idle', null])
+    })
+
     it('a panel calibration saved as a step shows nowhere in another workflow', async () => {
       const wrapper = await atChart()
       const c = wrapper.vm.calib
