@@ -152,7 +152,7 @@ def test_a_signal_during_the_cancel_skips_it_and_reaches_uvicorn(monkeypatch):
             return
         try:
             calls.append("cancel")
-            os.kill(os.getpid(), signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
             time.sleep(0.05)  # the signal's handler runs here, inside the locked block
         finally:
             lock.release()
