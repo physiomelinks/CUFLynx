@@ -819,6 +819,19 @@ describe('useWorkflow: the Workflow view', () => {
     expect(wf.target.value).toEqual({ mode: 'new_workflow' })
   })
 
+  it("another workflow opened drops the step being edited, the same one opened again keeps it (#824)", async () => {
+    const wf = useWorkflow()
+    wf.described.value = STUDY
+    wf.editStep('calibration-1')
+    loadWorkflow.mockResolvedValueOnce(STUDY)
+    await wf.open({ path: STUDY.path, workingDir: '/w' })
+    expect(wf.target.value).toEqual({ mode: 'edit', step: 'calibration-1' })
+    // another workflow with a step of the same id: not the step the user chose
+    loadWorkflow.mockResolvedValueOnce({ ...STUDY, path: '/w/workflow/other/calibration_workflow.json' })
+    await wf.open({ path: '/w/workflow/other/calibration_workflow.json', workingDir: '/w' })
+    expect(wf.target.value).toEqual({ mode: 'default' })
+  })
+
   it('a rename shows the new workflow, and the step being edited follows it', async () => {
     const wf = useWorkflow()
     wf.described.value = STUDY
