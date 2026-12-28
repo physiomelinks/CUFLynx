@@ -4941,28 +4941,66 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
         wrapper.vm.wf.stepProgress.value = null
       })
 
-    it("a panel calibration saved as a step keeps its cost, curves and log on that step's tab",
+    /** A panel's calibration saved as `step` of `workflow`, its status read once as `status`. */
+    async function runFromPanel(wrapper, status, step = 'calib-2', workflow = '/p/w.json') {
+      const api = await import('./lib/api')
+      api.getCalibrationStatus.mockReset().mockResolvedValue({ state: 'running', log: '' })
+        .mockResolvedValueOnce({ study_step: { step, workflow, step_dir: `/run/${step}` }, ...status })
+      api.getCalibrationProgress.mockResolvedValueOnce({ cost_history: [[4.0]] })
+      await wrapper.vm.calib.start('m', {})
+      await flushPromises()
+    }
+    const stopped = { state: 'cancelled', lines: ['generation 1'], cost: 4 }
+
+    it("a stopped panel calibration saved as a step comes back on that step's tab", async () => {
+      openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+      const wrapper = await atChart()
+      const c = wrapper.vm.calib
+      await runFromPanel(wrapper, stopped)
+      await open(wrapper, 'calib-2')
+      expect([c.shownState.value, c.cost.value, c.lines.value, c.costHistory.value])
+        .toEqual(['cancelled', 4, ['generation 1'], [[4.0]]])
+      await open(wrapper, 'calib-1')
+      expect([c.shownState.value, c.cost.value, c.lines.value])
+        .toEqual(['idle', 1.371, []])
+      await open(wrapper, 'calib-2')
+      expect([c.shownState.value, c.cost.value, c.lines.value, c.costHistory.value])
+        .toEqual(['cancelled', 4, ['generation 1'], [[4.0]]])
+    })
+
+    it("a panel calibration running as a step shows only on its tab, and its end changes no other",
       async () => {
+        const api = await import('./lib/api')
         const wrapper = await atChart()
         const c = wrapper.vm.calib
-        const runFromPanel = () => {
-          c.state.value = 'cancelled'
-          c.step.value = 'calib-2'
-          c.cost.value = 4
-          c.lines.value = ['generation 1']
-          c.applyProgress({ cost_history: [[4.0]] })
-        }
-        runFromPanel()
-        await open(wrapper, 'calib-2')
-        expect(c.cost.value).toBe(4)
-        expect(c.lines.value).toEqual(['generation 1'])
-        expect(c.costHistory.value).toEqual([[4.0]])
+        const panel = () => wrapper.findComponent({ name: 'CalibrationPanel' })
+        await runFromPanel(wrapper, { state: 'running', lines: ['generation 1'] })
         await open(wrapper, 'calib-3')
-        expect(c.cost.value).toBeNull()
-        expect(c.lines.value).toEqual([])
-        expect(c.costHistory.value).toEqual([])
-        expect(c.step.value).toBeNull()
+        expect([c.shownState.value, c.lines.value, c.costHistory.value]).toEqual(['idle', [], []])
+        expect(panel().props('runningElsewhere')).toBe('calib-2')
+        api.getCalibrationStatus.mockResolvedValue({
+          state: 'done', best_params: { 'm/a': 9 }, cost: 2 })
+        await new Promise((r) => setTimeout(r, 1100)) // the next poll: the run ends
+        await flushPromises()
+        expect(c.state.value).toBe('done')
+        expect([c.shownState.value, c.cost.value, c.bestParams.value, wrapper.vm.hasBestFit])
+          .toEqual(['idle', null, null, false])
+        expect(wrapper.vm.sliders.paramDict.value['m/a']).not.toBe(9)
+        expect(panel().props('runningElsewhere')).toBeNull()
+        await open(wrapper, 'calib-2')
+        expect([c.shownState.value, c.cost.value, c.bestParams.value])
+          .toEqual(['done', 2, { 'm/a': 9 }])
+        api.getCalibrationStatus.mockResolvedValue({ state: 'running', log: '' })
       })
+
+    it('a panel calibration saved as a step shows nowhere in another workflow', async () => {
+      const wrapper = await atChart()
+      const c = wrapper.vm.calib
+      await runFromPanel(wrapper, stopped)
+      wrapper.vm.wf.described.value = { ...DESCRIBED, path: '/q/other.json' }
+      await open(wrapper, 'calib-2')
+      expect([c.shownState.value, c.cost.value, c.lines.value]).toEqual(['idle', null, []])
+    })
   })
 
   // #598: what the open tab is waiting for is read again once a run has finished steps
