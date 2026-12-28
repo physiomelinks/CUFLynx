@@ -1387,7 +1387,7 @@ function inDescribedWorkflow(saved) {
 /**
  * Show a panel's run saved as a workflow step on that step's tab of that workflow only (#831,
  * #836, #739), or with no tab open outside another workflow; it runs on, and a Cancel stays in
- * the panel, elsewhere.
+ * the panel, elsewhere. A later workflow run of that step replaces a finished one.
  *
  * @param {object} store - The calibration, sensitivity or UQ store.
  * @returns {import('vue').ComputedRef<?string>} The step its run is going as while another tab
@@ -1400,20 +1400,20 @@ function showOnItsTab(store) {
     if (!tab) return !wf.described.value?.path || inDescribedWorkflow(saved)
     return inDescribedWorkflow(saved) && isTabOfStep(tab, saved.step)
   }))
+  // The newest run of a step is the one shown: a workflow run that reaches the step a finished
+  // panel run is saved as (the step, or a part of it) replaces that run's record.
+  watch(() => wf.jobStates.value, (states) => {
+    const saved = store.studyStep.value
+    if (!inDescribedWorkflow(saved)) return
+    const reached = Object.entries(states ?? {}).some(([id, state]) =>
+      isTabOfStep(id, saved.step) && !['queued', 'reused'].includes(state))
+    if (reached) store.dropRun()
+  })
   return computed(() => (store.running.value && !store.runShown.value ? store.studyStep.value.step : null))
 }
 const calibRunningElsewhere = showOnItsTab(calib)
 const saRunningElsewhere = showOnItsTab(sa)
 const uqRunningElsewhere = showOnItsTab(uq)
-// The newest run of a step is the one shown: a workflow run that reaches the step a finished
-// panel calibration is saved as (the step, or a part of it) replaces that run's record.
-watch(() => wf.jobStates.value, (states) => {
-  const saved = calib.studyStep.value
-  if (!inDescribedWorkflow(saved)) return
-  const reached = Object.entries(states ?? {}).some(([id, state]) =>
-    isTabOfStep(id, saved.step) && !['queued', 'reused'].includes(state))
-  if (reached) calib.dropRun()
-})
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false

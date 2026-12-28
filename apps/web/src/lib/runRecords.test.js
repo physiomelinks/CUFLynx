@@ -46,4 +46,23 @@ describe('runRecords (#831, #836, #739)', () => {
     expect(rec.reset()).toBe(true)
     expect(rec.job.value).toBeNull()
   })
+
+  it("names a step's workflow by its real path", () => {
+    const rec = runRecords(blank)
+    rec.saveAs({ step: 's1', workflow: '/link/w.json', real_workflow: '/p/w.json' })
+    expect(rec.studyStep.value).toEqual({ step: 's1', workflow: '/p/w.json' })
+  })
+
+  it("drops a finished step's run for a newer one, never one running or saved as no step", () => {
+    const rec = runRecords(blank)
+    rec.job.state = 'done'
+    expect(rec.dropRun()).toBe(false)
+    rec.saveAs({ step: 's1', workflow: '/w.json' })
+    rec.job.state = 'running'
+    expect(rec.dropRun()).toBe(false)
+    rec.job.state = 'done'
+    rec.job.value = 'run'
+    expect(rec.dropRun()).toBe(true)
+    expect([rec.studyStep.value, rec.job.value, rec.runShown.value]).toEqual([null, null, true])
+  })
 })

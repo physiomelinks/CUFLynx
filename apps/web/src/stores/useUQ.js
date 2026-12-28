@@ -65,6 +65,11 @@ export function useUQ(options = {}) {
     if (rec.reset()) stop()
   }
 
+  /** Drop a finished run saved as a step, for a newer run of that step (a workflow run). */
+  function dropRun() {
+    if (rec.dropRun()) stop()
+  }
+
   async function start(modelId, settings) {
     stop()
     rec.clear()
@@ -225,5 +230,5 @@ export function useUQ(options = {}) {
   return { state, lines, method, params, medianParams, coverage, outsideBounds,
     posteriorPredictive,
     error, warning, shownState, studyStep, runShown, showWhen, running, progress, start, cancel,
-    reset }
+    reset, dropRun }
 }

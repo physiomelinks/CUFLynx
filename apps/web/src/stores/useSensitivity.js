@@ -108,6 +108,11 @@ export function useSensitivity(options = {}) {
     if (rec.reset()) stop()
   }
 
+  /** Drop a finished run saved as a step, for a newer run of that step (a workflow run). */
+  function dropRun() {
+    if (rec.dropRun()) stop()
+  }
+
   function clearResults() {
     view().results = []
     view().selectedId = null
@@ -277,5 +282,6 @@ export function useSensitivity(options = {}) {
     start,
     cancel,
     reset,
+    dropRun,
   }
 }

@@ -5185,6 +5185,35 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
         await stopBoth(wrapper)
       })
 
+    it('a workflow run that reaches the step a panel sensitivity or UQ run is saved as replaces it',
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const { sa, uq } = wrapper.vm
+        await runBothFromPanels(wrapper)
+        await open(wrapper, 'sobol-2')
+        wrapper.vm.wf.jobStates.value = { 'sobol-2': 'reused', 'uq-3/a': 'running' }
+        await flushPromises()
+        expect([sa.studyStep.value?.step, sa.shownState.value, sa.indices.value])
+          .toEqual(['sobol-2', 'done', sobol.indices])
+        expect([uq.studyStep.value, uq.shownState.value, uq.params.value]).toEqual([null, 'idle', []])
+        wrapper.vm.wf.jobStates.value = { 'sobol-2': 'running' }
+        await flushPromises()
+        expect([sa.studyStep.value, sa.shownState.value, sa.indices.value]).toEqual([null, 'idle', null])
+      })
+
+    it('a workflow run of its step leaves a panel run still going', async () => {
+      openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
+      const wrapper = await atChart()
+      const { sa, uq } = wrapper.vm
+      await runBothFromPanels(wrapper, 'running')
+      await open(wrapper, 'kir')
+      wrapper.vm.wf.jobStates.value = { 'sobol-2': 'running', 'uq-3': 'running' }
+      await flushPromises()
+      expect([wrapper.vm.saRunningElsewhere, wrapper.vm.uqRunningElsewhere]).toEqual(['sobol-2', 'uq-3'])
+      await stopBoth(wrapper)
+    })
+
     it('a panel run saved as no step shows on every tab, and one still going stays', async () => {
       openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
       const wrapper = await atChart()
