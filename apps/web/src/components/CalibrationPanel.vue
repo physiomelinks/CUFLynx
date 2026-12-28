@@ -12,6 +12,8 @@ const props = defineProps({
   canRun: { type: Boolean, default: false },
   lines: { type: Array, default: () => [] },
   state: { type: String, default: 'idle' },
+  // The workflow step this panel's calibration is running as, while another step's tab is open.
+  runningElsewhere: { type: String, default: null },
   cost: { type: Number, default: null },
   error: { type: String, default: '' },
   // URL to download the calibrated CellML saved on finish, or null (issue #114).
@@ -45,7 +47,7 @@ function applySettings(values) {
 }
 defineExpose({ applySettings, currentSettings: () => form.value?.buildSettings() })
 
-const running = computed(() => props.state === 'running')
+const running = computed(() => props.state === 'running' || !!props.runningElsewhere)
 
 const term = ref(null)
 watch(
@@ -115,6 +117,10 @@ function onRun(coresInvalid, buildSettings, which = null) {
       </template>
     </CalibrationSettingsForm>
 
+    <p v-if="runningElsewhere" class="hint" data-testid="cal-running-elsewhere">
+      The calibration of <strong>{{ runningElsewhere }}</strong> is running: its log, cost and
+      curves are on its tab.
+    </p>
     <p v-if="state === 'done' && calibratedModelUrl" class="cal-download">
       <a :href="calibratedModelUrl" download data-testid="cal-download-model">
         <i class="pi pi-download" /> Download calibrated model

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { ref } from 'vue'
 
 vi.mock('../lib/api', () => ({
   startSensitivity: vi.fn(),
@@ -169,5 +170,72 @@ describe('useSensitivity progress (CA #702)', () => {
     sa.start('m1', { method: 'sobol' })
     expect(sa.progress.value).toBe(null)
     expect(sa.sobolProgress.value).toBe(null)
+  })
+})
+
+describe('a run saved as a study step (#836)', () => {
+  it('shows its result only where showWhen says; other results go to the other record', async () => {
+    const sa = await runWith({ method: 'local' }, { study_step: { step: 'sens-1', workflow: '/w.json' } })
+    const shown = ref(true)
+    sa.showWhen(shown)
+    expect(sa.studyStep.value).toEqual({ step: 'sens-1', workflow: '/w.json' })
+    expect(sa.indices.value).toEqual(INDICES)
+    shown.value = false
+    expect(sa.indices.value).toBeNull()
+    expect(sa.shownState.value).toBe('idle')
+    sa.addLoadedResult({ indices: { sobol: {} } }, { label: 'sens-2', source: '/d2' })
+    expect(sa.results.value.map((r) => r.label)).toEqual(['sens-2'])
+    sa.reset()
+    expect(sa.results.value).toEqual([])
+    shown.value = true
+    expect(sa.indices.value).toEqual(INDICES)
+    expect(sa.state.value).toBe('done')
+  })
+
+  it("starts its history afresh, while runs saved as no step accumulate", async () => {
+    const sa = await runWith({ method: 'local' })
+    getSensitivityStatus.mockResolvedValue(done())
+    await sa.start('m1', { method: 'local' })
+    expect(sa.results.value).toHaveLength(2)
+    getSensitivityStatus.mockResolvedValue(done({ study_step: { step: 'sens-1', workflow: '/w' } }))
+    await sa.start('m1', { method: 'local' })
+    expect(sa.results.value).toHaveLength(1)
+  })
+
+  it('lists and selects every run saved as one step of one workflow (review-gui on #837)', async () => {
+    const step = (name, workflow = '/w') => ({ study_step: { step: name, workflow } })
+    const second = { local: { 'y^{0,0} [max]': { 'a/x': 0.9 } } }
+    const sa = await runWith({ method: 'local' }, step('sobol-1'))
+    getSensitivityStatus.mockResolvedValue(done({ ...step('sobol-1'), indices: second }))
+    await sa.start('m1', { method: 'local' })
+    expect(sa.results.value).toHaveLength(2)
+    expect(sa.indices.value).toEqual(second)
+    sa.selectResult(sa.results.value[0].id)
+    expect(sa.indices.value).toEqual(INDICES)
+    // another workflow's step of the same name, then another step: each starts its own list
+    getSensitivityStatus.mockResolvedValue(done(step('sobol-1', '/other')))
+    await sa.start('m1', { method: 'local' })
+    expect(sa.results.value).toHaveLength(1)
+    getSensitivityStatus.mockResolvedValue(done(step('sobol-2', '/other')))
+    await sa.start('m1', { method: 'local' })
+    expect(sa.results.value).toHaveLength(1)
+    // a workflow run of the step replaces the panel runs: the list goes with them
+    sa.dropRun()
+    expect([sa.studyStep.value, sa.results.value]).toEqual([null, []])
+  })
+
+  it("drops the answer to a run's status that comes after a new run started", async () => {
+    startSensitivity.mockResolvedValueOnce({ job_id: 'old' }).mockResolvedValueOnce({ job_id: 'new' })
+    let answer
+    getSensitivityStatus.mockImplementationOnce(() => new Promise((r) => { answer = r }))
+      .mockResolvedValue({ state: 'running', lines: [] })
+    const sa = useSensitivity({ intervalMs: 60000 })
+    const first = sa.start('m1', { method: 'local' })
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+    await sa.start('m1', { method: 'local' })
+    answer(done())
+    await first
+    expect([sa.state.value, sa.results.value]).toEqual(['running', []])
+    sa.reset()
   })
 })

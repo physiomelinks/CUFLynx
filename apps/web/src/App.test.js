@@ -68,6 +68,8 @@ vi.mock('./lib/api', () => ({
   cancelEmulatorTraining: vi.fn().mockResolvedValue({}),
   getUQStatus: vi.fn().mockResolvedValue({ state: 'running', log: '' }),
   getUQProgress: vi.fn().mockResolvedValue({}),
+  getUQPosteriorPredictive: vi.fn().mockResolvedValue(null),
+  getSobolProgress: vi.fn().mockResolvedValue(null),
   cancelUQ: vi.fn().mockResolvedValue({}),
   getSensitivityDefaults: vi.fn().mockResolvedValue({}),
   getUQDefaults: vi.fn().mockResolvedValue({}),
@@ -4881,6 +4883,352 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
   })
   afterEach(() => {
     openWorkflowView.mockReset().mockResolvedValue(null)
+  })
+
+  // #831: a step never run showed the calibration of the step opened before it
+  describe("a step's tab shows only its own calibration", () => {
+    const ran = { found: ['calibration'], missing: [],
+      calibration: { best: { params: { 'm/a': 1.2 }, cost: 1.371 } },
+      progress: { cost_history: [[2.0], [1.371]] } }
+    const opens = (id) => (id === 'calib-1'
+      ? { ...study(id), workflow_view: { view: id, param_id_output_dir: '/run/calib-1' } }
+      : study(id))
+    async function open(wrapper, id) {
+      if (id === 'calib-1') loadWorkingDir.mockResolvedValueOnce(ran)
+      await wrapper.vm.onSelectWorkflowTab(id)
+      await flushPromises()
+    }
+
+    it('a step never run shows no cost, best fit or progress; the step that ran keeps its own',
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        await open(wrapper, 'calib-1')
+        expect(wrapper.vm.calib.cost.value).toBe(1.371)
+        await open(wrapper, 'calib-2')
+        expect(wrapper.vm.calib.cost.value).toBeNull()
+        expect(wrapper.vm.calib.bestParams.value).toBeNull()
+        expect(wrapper.vm.calib.costHistory.value).toEqual([])
+        expect(wrapper.vm.calib.state.value).toBe('idle')
+        await open(wrapper, 'calib-1')
+        expect(wrapper.vm.calib.cost.value).toBe(1.371)
+        expect(wrapper.vm.calib.bestParams.value).toEqual({ 'm/a': 1.2 })
+      })
+
+    it("a calibration running from the panel keeps its result when a step's tab opens",
+      async () => {
+        const wrapper = await atChart()
+        wrapper.vm.calib.state.value = 'running'
+        wrapper.vm.calib.cost.value = 5
+        await open(wrapper, 'calib-2')
+        expect(wrapper.vm.calib.cost.value).toBe(5)
+        wrapper.vm.calib.state.value = 'idle'
+      })
+
+    it("a step's cancelled or failed workflow run keeps its curves on its own tab and parts only",
+      async () => {
+        const wrapper = await atChart()
+        const curves = { step: 'calib-1', cost_history: [[3.0], [2.5]] }
+        wrapper.vm.wf.stepProgress.value = curves
+        wrapper.vm.calib.applyProgress(curves)
+        await open(wrapper, 'calib-2')
+        expect(wrapper.vm.calib.costHistory.value).toEqual([])
+        await wrapper.vm.onSelectWorkflowTab('calib-1')
+        await flushPromises()
+        expect(wrapper.vm.calib.costHistory.value).toEqual([[3.0], [2.5]])
+        await open(wrapper, 'calib-1x')
+        expect(wrapper.vm.calib.costHistory.value).toEqual([])
+        await open(wrapper, 'calib-1/part-a')
+        expect(wrapper.vm.calib.costHistory.value).toEqual([[3.0], [2.5]])
+        wrapper.vm.wf.stepProgress.value = null
+      })
+
+    /** A panel's calibration saved as `step` of `workflow`, its status read once as `status`. */
+    async function runFromPanel(wrapper, status, step = 'calib-2', workflow = '/p/w.json') {
+      const api = await import('./lib/api')
+      api.getCalibrationStatus.mockReset().mockResolvedValue({ state: 'running', log: '' })
+        .mockResolvedValueOnce({ study_step: { step, workflow, step_dir: `/run/${step}` }, ...status })
+      api.getCalibrationProgress.mockResolvedValueOnce({ cost_history: [[4.0]] })
+      await wrapper.vm.calib.start('m', {})
+      await flushPromises()
+    }
+    const stopped = { state: 'cancelled', lines: ['generation 1'], cost: 4 }
+
+    it("a stopped panel calibration saved as a step comes back on that step's tab", async () => {
+      openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+      const wrapper = await atChart()
+      const c = wrapper.vm.calib
+      await runFromPanel(wrapper, stopped)
+      await open(wrapper, 'calib-2')
+      expect([c.shownState.value, c.cost.value, c.lines.value, c.costHistory.value])
+        .toEqual(['cancelled', 4, ['generation 1'], [[4.0]]])
+      await open(wrapper, 'calib-1')
+      expect([c.shownState.value, c.cost.value, c.lines.value])
+        .toEqual(['idle', 1.371, []])
+      await open(wrapper, 'calib-2')
+      expect([c.shownState.value, c.cost.value, c.lines.value, c.costHistory.value])
+        .toEqual(['cancelled', 4, ['generation 1'], [[4.0]]])
+    })
+
+    it("a panel calibration running as a step shows only on its tab, and its end changes no other",
+      async () => {
+        const api = await import('./lib/api')
+        const wrapper = await atChart()
+        const c = wrapper.vm.calib
+        const panel = () => wrapper.findComponent({ name: 'CalibrationPanel' })
+        await runFromPanel(wrapper, { state: 'running', lines: ['generation 1'] })
+        await open(wrapper, 'calib-3')
+        expect([c.shownState.value, c.lines.value, c.costHistory.value]).toEqual(['idle', [], []])
+        expect(panel().props('runningElsewhere')).toBe('calib-2')
+        api.getCalibrationStatus.mockResolvedValue({
+          state: 'done', best_params: { 'm/a': 9 }, cost: 2 })
+        await new Promise((r) => setTimeout(r, 1100)) // the next poll: the run ends
+        await flushPromises()
+        expect(c.state.value).toBe('done')
+        expect([c.shownState.value, c.cost.value, c.bestParams.value, wrapper.vm.hasBestFit])
+          .toEqual(['idle', null, null, false])
+        expect(wrapper.vm.sliders.paramDict.value['m/a']).not.toBe(9)
+        expect(panel().props('runningElsewhere')).toBeNull()
+        await open(wrapper, 'calib-2')
+        expect([c.shownState.value, c.cost.value, c.bestParams.value])
+          .toEqual(['done', 2, { 'm/a': 9 }])
+        api.getCalibrationStatus.mockResolvedValue({ state: 'running', log: '' })
+      })
+
+    // review-gui at 16e0db2f: the newest run of a step is the one shown
+    describe('a workflow run of the step a panel calibration is saved as', () => {
+      afterEach(settle)
+      const ended = { state: 'done', lines: ['generation 1'], cost: 4, best_params: { 'm/a': 3 } }
+      /** The workflow run ending with `states`; calib-1's tab, reopened, reads `ran`. */
+      async function runEnds(wrapper, states) {
+        const { getWorkflowStatus } = await import('./lib/api')
+        loadWorkingDir.mockResolvedValueOnce(ran)
+        getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+          step_states: states })
+        await wrapper.vm.wf.run({ only: 'calib-1' })
+        await flushPromises()
+      }
+
+      it('Run only that step shows the new run live, then its cost and best fit', async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const c = wrapper.vm.calib
+        await runFromPanel(wrapper, ended, 'calib-1')
+        await open(wrapper, 'calib-1')
+        expect([c.shownState.value, c.cost.value]).toEqual(['done', 4])
+        wrapper.vm.wf.jobStates.value = { 'calib-1': 'running' }
+        wrapper.vm.wf.stepProgress.value = { step: 'calib-1', cost_history: [[9.0], [8.0]] }
+        await flushPromises()
+        expect([c.shownState.value, c.cost.value, c.costHistory.value])
+          .toEqual(['idle', null, [[9.0], [8.0]]])
+        wrapper.vm.wf.stepProgress.value = null
+        await runEnds(wrapper, { 'calib-1': 'done' })
+        expect([c.cost.value, c.bestParams.value]).toEqual([1.371, { 'm/a': 1.2 }])
+      })
+
+      it('Run all, which reaches that step, shows its new results', async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const c = wrapper.vm.calib
+        await runFromPanel(wrapper, ended, 'calib-1')
+        await open(wrapper, 'calib-1')
+        await runEnds(wrapper, { 'calib-1': 'done', 'calib-2': 'done' })
+        expect([c.cost.value, c.bestParams.value]).toEqual([1.371, { 'm/a': 1.2 }])
+      })
+
+      it("a run of another step only keeps the panel run on its step's tab", async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const c = wrapper.vm.calib
+        await runFromPanel(wrapper, ended, 'calib-1')
+        await open(wrapper, 'calib-1')
+        await runEnds(wrapper, { 'calib-1': 'reused', 'calib-2': 'done' })
+        expect([c.shownState.value, c.cost.value, c.bestParams.value])
+          .toEqual(['done', 4, { 'm/a': 3 }])
+      })
+    })
+
+    it('a panel calibration saved as a step shows on that step through another spelling of its workflow',
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const c = wrapper.vm.calib
+        await runFromPanel(wrapper, { ...stopped, study_step: { step: 'calib-2',
+          workflow: '/link/w.json', real_workflow: '/p/w.json', step_dir: '/run/calib-2' } })
+        wrapper.vm.wf.described.value = { ...DESCRIBED, path: '/other-link/w.json', real_path: '/p/w.json' }
+        await open(wrapper, 'calib-2')
+        expect([c.shownState.value, c.cost.value]).toEqual(['cancelled', 4])
+      })
+
+    it('a panel calibration saved as a step shows under no tab of another workflow', async () => {
+      const wrapper = await atChart()
+      const c = wrapper.vm.calib
+      await runFromPanel(wrapper, stopped)
+      wrapper.vm.wf.described.value = { ...DESCRIBED, path: '/q/other.json' }
+      wrapper.vm.wf.selected.value = null
+      await flushPromises()
+      expect([c.shownState.value, c.cost.value]).toEqual(['idle', null])
+    })
+
+    it('a panel calibration saved as a step shows nowhere in another workflow', async () => {
+      const wrapper = await atChart()
+      const c = wrapper.vm.calib
+      await runFromPanel(wrapper, stopped)
+      wrapper.vm.wf.described.value = { ...DESCRIBED, path: '/q/other.json' }
+      await open(wrapper, 'calib-2')
+      expect([c.shownState.value, c.cost.value, c.lines.value]).toEqual(['idle', null, []])
+    })
+  })
+
+  // #836, #739: a step never run, or failed, showed the sensitivity or UQ results of another step
+  describe("a step's tab shows only its own sensitivity and UQ results", () => {
+    const sobol = { indices: { S1: [[0.4]] }, param_names: ['m/a'], output_names: ['y'] }
+    const posterior = { method: 'mcmc', params: [{ qname: 'm/a', q50: 1.1 }],
+      posterior_predictive: { bands: [] } }
+    const outputs = { 'sobol-1': { sensitivity: { sobol }, run_dir: '/run/sobol-1' },
+      'uq-1': { uq: posterior } }
+    const opens = (id) => (outputs[id]
+      ? { ...study(id), workflow_view: { view: id, step_outputs: outputs[id] } }
+      : study(id))
+    async function open(wrapper, id) {
+      await wrapper.vm.onSelectWorkflowTab(id)
+      await flushPromises()
+    }
+    afterEach(() => {
+      openWorkflowView.mockReset().mockResolvedValue(null)
+    })
+
+    it('a step never run shows no sensitivity results; the step that ran shows its own again',
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const { sa } = wrapper.vm
+        await open(wrapper, 'sobol-1')
+        expect(sa.results.value).toHaveLength(1)
+        expect(sa.indices.value).toEqual({ S1: [[0.4]] })
+        await open(wrapper, 'kir')
+        expect(sa.results.value).toEqual([])
+        expect(sa.indices.value).toBeNull()
+        await open(wrapper, 'sobol-1')
+        expect(sa.indices.value).toEqual({ S1: [[0.4]] })
+      })
+
+    it("a failed uq step shows no posterior or predictive check of the uq step opened before it",
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const { uq } = wrapper.vm
+        await open(wrapper, 'uq-1')
+        expect(uq.params.value).toHaveLength(1)
+        expect(uq.posteriorPredictive.value).toEqual({ bands: [] })
+        await open(wrapper, 'uq-2')
+        expect(uq.params.value).toEqual([])
+        expect(uq.posteriorPredictive.value).toBeNull()
+        expect(uq.method.value).toBeNull()
+      })
+
+    /** A sensitivity and a UQ run from the panels, saved as sobol-2 and uq-3 of /p/w.json. */
+    async function runBothFromPanels(wrapper, state = 'done') {
+      const api = await import('./lib/api')
+      const saved = (step) => ({ study_step: { step, workflow: '/p/w.json' }, lines: [step] })
+      api.getSensitivityStatus.mockReset().mockResolvedValue({ state: 'running', log: '' })
+        .mockResolvedValueOnce({ ...saved('sobol-2'), state, ...sobol })
+      api.getUQStatus.mockReset().mockResolvedValue({ state: 'running', log: '' })
+        .mockResolvedValueOnce({ ...saved('uq-3'), state, ...posterior })
+      await wrapper.vm.sa.start('m', { method: 'sobol' })
+      await wrapper.vm.uq.start('m', {})
+      await flushPromises()
+    }
+    async function stopBoth(wrapper) {
+      const api = await import('./lib/api')
+      api.getUQStatus.mockResolvedValue({ state: 'cancelled', params: posterior.params })
+      if (wrapper.vm.sa.running.value) await wrapper.vm.sa.cancel()
+      if (wrapper.vm.uq.running.value) await wrapper.vm.uq.cancel()
+    }
+
+    it("a panel run saved as a step keeps its results on that step's tab only", async () => {
+      openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+      const wrapper = await atChart()
+      const { sa, uq } = wrapper.vm
+      await runBothFromPanels(wrapper)
+      await open(wrapper, 'sobol-2')
+      expect([sa.shownState.value, sa.indices.value, sa.lines.value])
+        .toEqual(['done', sobol.indices, ['sobol-2']])
+      expect([uq.shownState.value, uq.params.value]).toEqual(['idle', []])
+      await open(wrapper, 'uq-3')
+      expect([uq.shownState.value, uq.params.value]).toEqual(['done', posterior.params])
+      expect([sa.shownState.value, sa.results.value]).toEqual(['idle', []])
+      // another step's own results, read from disk, are its own; the panel runs come back after
+      await open(wrapper, 'uq-1')
+      expect(uq.params.value).toEqual(posterior.params)
+      expect(uq.shownState.value).toBe('idle')
+      await open(wrapper, 'kir')
+      expect([sa.indices.value, uq.params.value]).toEqual([null, []])
+      await open(wrapper, 'sobol-2')
+      expect(sa.indices.value).toEqual(sobol.indices)
+    })
+
+    it("a panel run going elsewhere says so in its panel, with Cancel, and its tab shows it",
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
+        const wrapper = await atChart()
+        const { sa, uq } = wrapper.vm
+        await runBothFromPanels(wrapper, 'running')
+        await open(wrapper, 'kir')
+        expect([sa.running.value, sa.shownState.value, sa.lines.value]).toEqual([true, 'idle', []])
+        expect([uq.running.value, uq.shownState.value]).toEqual([true, 'idle'])
+        expect(wrapper.vm.saRunningElsewhere).toBe('sobol-2')
+        expect(wrapper.vm.uqRunningElsewhere).toBe('uq-3')
+        await open(wrapper, 'sobol-2')
+        expect([sa.shownState.value, sa.lines.value]).toEqual(['running', ['sobol-2']])
+        expect(wrapper.vm.saRunningElsewhere).toBeNull()
+        await stopBoth(wrapper)
+      })
+
+    it('a workflow run that reaches the step a panel sensitivity or UQ run is saved as replaces it',
+      async () => {
+        openWorkflowView.mockImplementation((id) => Promise.resolve(opens(id)))
+        const wrapper = await atChart()
+        const { sa, uq } = wrapper.vm
+        await runBothFromPanels(wrapper)
+        await open(wrapper, 'sobol-2')
+        wrapper.vm.wf.jobStates.value = { 'sobol-2': 'reused', 'uq-3/a': 'running' }
+        await flushPromises()
+        expect([sa.studyStep.value?.step, sa.shownState.value, sa.indices.value])
+          .toEqual(['sobol-2', 'done', sobol.indices])
+        expect([uq.studyStep.value, uq.shownState.value, uq.params.value]).toEqual([null, 'idle', []])
+        wrapper.vm.wf.jobStates.value = { 'sobol-2': 'running' }
+        await flushPromises()
+        expect([sa.studyStep.value, sa.shownState.value, sa.indices.value]).toEqual([null, 'idle', null])
+      })
+
+    it('a workflow run of its step leaves a panel run still going', async () => {
+      openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
+      const wrapper = await atChart()
+      const { sa, uq } = wrapper.vm
+      await runBothFromPanels(wrapper, 'running')
+      await open(wrapper, 'kir')
+      wrapper.vm.wf.jobStates.value = { 'sobol-2': 'running', 'uq-3': 'running' }
+      await flushPromises()
+      expect([wrapper.vm.saRunningElsewhere, wrapper.vm.uqRunningElsewhere]).toEqual(['sobol-2', 'uq-3'])
+      await stopBoth(wrapper)
+    })
+
+    it('a panel run saved as no step shows on every tab, and one still going stays', async () => {
+      openWorkflowView.mockImplementation((id) => Promise.resolve(study(id)))
+      const wrapper = await atChart()
+      const { sa, uq } = wrapper.vm
+      const api = await import('./lib/api')
+      api.getSensitivityStatus.mockReset().mockResolvedValue({ state: 'running', lines: ['go'] })
+      api.getUQStatus.mockReset().mockResolvedValue({ state: 'running', lines: ['go'] })
+      await sa.start('m', { method: 'sobol' })
+      await uq.start('m', {})
+      await flushPromises()
+      await open(wrapper, 'kir')
+      expect([sa.shownState.value, uq.shownState.value]).toEqual(['running', 'running'])
+      expect(wrapper.vm.saRunningElsewhere).toBeNull()
+      await stopBoth(wrapper)
+    })
   })
 
   // #598: what the open tab is waiting for is read again once a run has finished steps

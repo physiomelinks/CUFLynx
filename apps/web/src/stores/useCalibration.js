@@ -1,4 +1,5 @@
 import { ref, computed } from 'vue'
+import { runRecords } from '../lib/runRecords'
 import {
   startCalibration,
   getCalibrationStatus,
@@ -71,114 +72,134 @@ export function applyBestParams(slidersStore, paramSpecs, bestParams, modifiers 
   }
 }
 
+/** An empty calibration record: the store's fields, as a run that has not started has them. */
+function blank() {
+  return {
+    state: 'idle', // idle | running | done | error | cancelled
+    lines: [],
+    bestParams: null,
+    // Modifier metadata from the finished run ({name, anchor, targets, operation,
+    // baselines, affine, theta}); [] for runs without modifiers (#208).
+    bestModifiers: [],
+    cost: null,
+    error: '',
+    // Path (server-side) of the calibrated CellML saved on finish (issue #114); a
+    // truthy value means a downloadable model exists for this job.
+    calibratedModelPath: null,
+    // Live per-generation history for the Progress tab charts.
+    costHistory: [], // [[best, …top-10], …] one row per generation
+    paramHistory: { paramNames: [], generations: [] },
+    // Per-start cost curves for multi-start gradient descent: startCosts[start] =
+    // [cost per iteration]. Empty for GA / single-start runs.
+    startCosts: [],
+    // Per-start parameter trajectories for multi-start gradient descent:
+    // { param_names, starts } where starts[start][iteration] = [val per param].
+    startParams: { param_names: [], starts: [] },
+    // Cost-gradient (dJ/dp) history for gradient-based runs, used by the Progress
+    // tab's cost/gradient toggle. Single-start: one gradient vector per iteration.
+    // Multi-start: { param_names, starts } like startParams. Empty for GA runs.
+    gradHistory: [],
+    startGrads: { param_names: [], starts: [] },
+    // Final per-observable fit errors for the Analysis tab bar charts.
+    percentError: null, // [number] one per observable
+    stdError: null, // [number] one per observable
+    errorLabels: [], // display names, one per observable
+    // The best fit against the obs_data's held-out data (CA #535), or null when it
+    // held none: {items: [...]} as CA's validation_results.json has it.
+    validation: null,
+  }
+}
+
 /** Drives a calibration job: start, poll status, expose streamed log + result. */
 export function useCalibration(options = {}) {
   const intervalMs = options.intervalMs ?? 1000
-  const state = ref('idle') // idle | running | done | error | cancelled
-  const lines = ref([])
-  const bestParams = ref(null)
-  // Modifier metadata from the finished run ({name, anchor, targets, operation,
-  // baselines, affine, theta}); [] for runs without modifiers (#208).
-  const bestModifiers = ref([])
-  const cost = ref(null)
-  const error = ref('')
-  // Path (server-side) of the calibrated CellML saved on finish (issue #114); a
-  // truthy value means a downloadable model exists for this job.
-  const calibratedModelPath = ref(null)
-  // Live per-generation history for the Progress tab charts.
-  const costHistory = ref([]) // [[best, …top-10], …] one row per generation
-  const paramHistory = ref({ paramNames: [], generations: [] })
-  // Per-start cost curves for multi-start gradient descent: startCosts[start] =
-  // [cost per iteration]. Empty for GA / single-start runs.
-  const startCosts = ref([])
-  // Per-start parameter trajectories for multi-start gradient descent:
-  // { param_names, starts } where starts[start][iteration] = [val per param].
-  // Empty for GA / single-start runs.
-  const startParams = ref({ param_names: [], starts: [] })
-  // Cost-gradient (dJ/dp) history for gradient-based runs, used by the Progress
-  // tab's cost/gradient toggle. Single-start: one gradient vector per iteration.
-  // Multi-start: { param_names, starts } like startParams. Empty for GA runs.
-  const gradHistory = ref([])
-  const startGrads = ref({ param_names: [], starts: [] })
-  // Final per-observable fit errors for the Analysis tab bar charts.
-  const percentError = ref(null) // [number] one per observable
-  const stdError = ref(null) // [number] one per observable
-  const errorLabels = ref([]) // display names, one per observable
-  // The best fit against the obs_data's held-out data (CA #535), or null when it
-  // held none: {items: [...]} as CA's validation_results.json has it.
-  const validation = ref(null)
+  // The panel run's record and the other (results read from disk, a workflow run's progress),
+  // shown by step (lib/runRecords.js).
+  const rec = runRecords(blank)
+  const { job, studyStep, runShown, view, target, state, shownState, error, running, showWhen } = rec
+  const {
+    lines, bestParams, bestModifiers, cost, calibratedModelPath, costHistory,
+    paramHistory, startCosts, startParams, gradHistory, startGrads, percentError, stdError,
+    errorLabels, validation,
+  } = rec.fields(Object.keys(job).filter((k) => k !== 'state' && k !== 'error'))
 
   let jobId = null
   const jobIdRef = ref(null) // reactive mirror of jobId for computed URLs
   let offset = 0
   let timer = null
 
-  function reset() {
+  /** Drop the job, its run and the other record: nothing calibrated is shown. */
+  function clear() {
     if (timer) clearTimeout(timer)
     timer = null
     jobId = null
     jobIdRef.value = null
     offset = 0
-    state.value = 'idle'
-    lines.value = []
-    bestParams.value = null
-    bestModifiers.value = []
-    cost.value = null
-    calibratedModelPath.value = null
-    error.value = ''
-    costHistory.value = []
-    startCosts.value = []
-    startParams.value = { param_names: [], starts: [] }
-    gradHistory.value = []
-    startGrads.value = { param_names: [], starts: [] }
-    paramHistory.value = { paramNames: [], generations: [] }
-    percentError.value = null
-    stdError.value = null
-    errorLabels.value = []
-    validation.value = null
+    rec.clear()
   }
 
   /**
-   * Put a progress payload into the store, however it was obtained.
+   * Show no calibration: empty the record that is not the job's run, or, for a job whose
+   * run has no record of its own, drop it unless it is running.
+   */
+  function reset() {
+    if (rec.reset()) clear()
+  }
+
+  /**
+   * Drop a finished or stopped run saved as a step, for a newer run of that step (a workflow
+   * run): what the app writes from now on is shown wherever the job's run was.
+   */
+  function dropRun() {
+    if (rec.dropRun()) clear()
+  }
+
+  /**
+   * Put a progress payload into a record, however it was obtained.
    *
    * Shared by the live poll and by reopening a finished run from its outputs
    * directory (#255): CA writes the same history either way, and a run loaded
    * from disk that drew an empty Progress tab was only ever missing this call.
    * One mapping, so the two cannot disagree about which key feeds which chart.
    */
-  function applyProgress(p) {
+  function progressInto(rec, p) {
     if (!p) return
-    costHistory.value = p.cost_history ?? []
-    startCosts.value = p.start_costs ?? []
-    startParams.value = p.start_params ?? { param_names: [], starts: [] }
-    gradHistory.value = p.grad_history ?? []
-    startGrads.value = p.start_grads ?? { param_names: [], starts: [] }
-    paramHistory.value = {
+    rec.costHistory = p.cost_history ?? []
+    rec.startCosts = p.start_costs ?? []
+    rec.startParams = p.start_params ?? { param_names: [], starts: [] }
+    rec.gradHistory = p.grad_history ?? []
+    rec.startGrads = p.start_grads ?? { param_names: [], starts: [] }
+    rec.paramHistory = {
       paramNames: p.param_names ?? [],
       generations: p.param_history ?? [],
     }
   }
 
+  /** Put a progress payload (results read from disk, a workflow run's) into the store. */
+  function applyProgress(p) {
+    progressInto(target(), p)
+  }
+
   async function fetchProgress() {
     if (!jobId) return
     try {
-      applyProgress(await getCalibrationProgress(jobId))
+      progressInto(job, await getCalibrationProgress(jobId))
     } catch {
       /* history not written yet (early run) or job gone; keep last values */
     }
   }
 
   async function start(modelId, settings, currentParams = null) {
-    reset()
-    state.value = 'running'
+    clear()
+    job.state = 'running'
     try {
       const { job_id } = await startCalibration(modelId, settings, currentParams)
       jobId = job_id
       jobIdRef.value = job_id
       await poll()
     } catch (e) {
-      state.value = 'error'
-      error.value = e?.response?.data?.detail || String(e)
+      job.state = 'error'
+      job.error = e?.response?.data?.detail || String(e)
     }
   }
 
@@ -186,13 +207,14 @@ export function useCalibration(options = {}) {
     if (!jobId) return
     try {
       const s = await getCalibrationStatus(jobId, offset)
+      rec.saveAs(s.study_step)
       if (s.lines?.length) {
-        lines.value = lines.value.concat(s.lines)
+        job.lines = job.lines.concat(s.lines)
         offset = s.next_offset
       }
       await fetchProgress()
       if (s.state === 'running') {
-        state.value = 'running'
+        job.state = 'running'
         timer = setTimeout(poll, intervalMs)
       } else {
         // Populate the results BEFORE flipping `state` to its terminal value.
@@ -200,20 +222,20 @@ export function useCalibration(options = {}) {
         // the sliders) read `bestParams` synchronously when the state change
         // fires, so it must already be set — otherwise they see a stale null
         // and the sliders never update.
-        bestParams.value = s.best_params
-        bestModifiers.value = s.modifiers ?? []
-        cost.value = s.cost
-        calibratedModelPath.value = s.calibrated_model_path || null
-        percentError.value = s.percent_error
-        stdError.value = s.std_error
-        errorLabels.value = s.error_labels ?? []
-        validation.value = s.validation ?? null
-        error.value = s.error || ''
-        state.value = s.state
+        job.bestParams = s.best_params
+        job.bestModifiers = s.modifiers ?? []
+        job.cost = s.cost
+        job.calibratedModelPath = s.calibrated_model_path || null
+        job.percentError = s.percent_error
+        job.stdError = s.std_error
+        job.errorLabels = s.error_labels ?? []
+        job.validation = s.validation ?? null
+        job.error = s.error || ''
+        job.state = s.state
       }
     } catch (e) {
-      state.value = 'error'
-      error.value = e?.response?.data?.detail || String(e)
+      job.state = 'error'
+      job.error = e?.response?.data?.detail || String(e)
     }
   }
 
@@ -226,7 +248,7 @@ export function useCalibration(options = {}) {
       } catch {
         /* best effort */
       }
-      state.value = 'cancelled'
+      job.state = 'cancelled'
       timer = setTimeout(followStopped, intervalMs)
     }
   }
@@ -242,31 +264,31 @@ export function useCalibration(options = {}) {
     try {
       const s = await getCalibrationStatus(jobId, offset)
       if (s.lines?.length) {
-        lines.value = lines.value.concat(s.lines)
+        job.lines = job.lines.concat(s.lines)
         offset = s.next_offset
       }
       if (s.errors_pending) {
         timer = setTimeout(followStopped, intervalMs)
         return
       }
-      percentError.value = s.percent_error ?? null
-      stdError.value = s.std_error ?? null
-      errorLabels.value = s.error_labels ?? []
+      job.percentError = s.percent_error ?? null
+      job.stdError = s.std_error ?? null
+      job.errorLabels = s.error_labels ?? []
     } catch {
       /* the job is gone: the stopped run stands without its errors */
     }
   }
 
-  const running = computed(() => state.value === 'running')
-  // Download URL for the saved calibrated model, or null when none exists (#114).
+  // Download URL for the job's saved calibrated model, while its run is shown; else null (#114).
   const calibratedModelUrl = computed(() =>
-    jobIdRef.value && calibratedModelPath.value
+    jobIdRef.value && view() === job && job.calibratedModelPath
       ? apiCalibratedModelUrl(jobIdRef.value)
       : null,
   )
 
   return {
     state,
+    shownState,
     lines,
     bestParams,
     bestModifiers,
@@ -284,6 +306,10 @@ export function useCalibration(options = {}) {
     stdError,
     errorLabels,
     validation,
+    studyStep,
+    runShown,
+    showWhen,
+    dropRun,
     running,
     applyProgress,
     start,

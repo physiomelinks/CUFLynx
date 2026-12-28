@@ -1258,7 +1258,8 @@ class Plan:
         return {
             # a workflow opened from elsewhere writes its own calibrated values when it runs
             "write_calibrated": not self.external_run_dir and self.completes(),
-            "study_step": {"workflow": self.path, "run_dir": self.run_dir,
+            "study_step": {"workflow": self.path, "real_workflow": os.path.realpath(self.path),
+                           "run_dir": self.run_dir,
                            "step": self.step, "steps": steps,
                            "step_dir": self.step_dir(), "edited": self.edit},
             "workflow": self.path,
