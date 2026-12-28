@@ -1385,6 +1385,7 @@ async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
   workflowTabNotes.value = null
+  fileImport.value?.clearInputNotes?.()
   tabBehind.value = false
   openTab = null
   const mine = ++selectSeq

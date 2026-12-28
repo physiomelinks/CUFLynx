@@ -92,6 +92,22 @@ const notice = ref('')
 // end of the blue "Loaded X" line, where a study whose observations had been
 // rejected looked exactly like one that had loaded perfectly.
 const warnings = ref([])
+// Which of `warnings` are about the loaded obs_data / params_for_id: replaced when that input
+// is replaced, so a note shows only while the file it is about is loaded.
+let inputNotes = { obs_data: [], params_for_id: [] }
+
+function setInputNotes(input, notes = []) {
+  const old = inputNotes[input]
+  warnings.value = [...warnings.value.filter((w) => !old.includes(w)), ...notes]
+  inputNotes = { ...inputNotes, [input]: [...notes] }
+}
+
+/** A workflow tab opened with its own inputs (its notes go in the page's banner): the notes
+ * about the inputs it replaced go. */
+function clearInputNotes() {
+  setInputNotes('obs_data')
+  setInputNotes('params_for_id')
+}
 const workingDirBrowserOpen = ref(false)
 const prepareExportOpen = ref(false)
 const editParamsOpen = ref(false)
@@ -366,11 +382,14 @@ async function onSelectExample(example) {
 // The Edit dialog produces a new params set the same shape as a CSV upload, so
 // reuse the existing params-loaded flow to re-seed sliders and make it active.
 function onEditSaved(payload) {
+  setInputNotes('params_for_id')
   emit('params-loaded', payload)
 }
 
-// The obs Edit dialog already re-uploaded; reuse the obs-data-loaded flow.
+// The obs Edit dialog already re-uploaded; reuse the obs-data-loaded flow. Its answer carries
+// the saved document's warnings, as a drop's does.
 function onObsEditSaved(payload) {
+  setInputNotes('obs_data', payload?.warnings)
   emit('obs-data-loaded', payload)
 }
 
@@ -395,12 +414,13 @@ async function attachObs(obsData, filename) {
   const summary = await uploadObsData(props.modelId, obsData)
   // Same channel as an archive's: a document CA could not be asked about loads
   // either way, and only the banner distinguishes that from a checked one.
-  if (summary?.warnings?.length) warnings.value = [...summary.warnings]
+  setInputNotes('obs_data', summary?.warnings)
   emit('obs-data-loaded', { ...summary, filename })
 }
 
 async function attachParams(file) {
   const data = await uploadParamsForId(file, props.modelId)
+  setInputNotes('params_for_id')
   emit('params-loaded', { ...data, filename: file.name })
 }
 
@@ -595,6 +615,10 @@ function applyImportedStudy(data, label) {
     calibrationNote(data.calibration) +
     installedFuncsNote(data.user_funcs)
   warnings.value = [...failed, ...(data.warnings || [])]
+  inputNotes = {
+    obs_data: [...(data.obs_data?.warnings || [])],
+    params_for_id: [...(data.params_for_id?.warnings || [])],
+  }
 }
 
 /**
@@ -762,6 +786,7 @@ async function openStudyDirectory(opened, label) {
 // exactly like one dropped on a box, and the way to guarantee that is for there
 // to be one function.
 defineExpose({
+  clearInputNotes,
   handleOmex,
   isOmexName,
   handleStudyManifest,
@@ -910,7 +935,7 @@ async function onObsDrop(event) {
   // and which, being shared, cannot say *who* handled the drop.
   if (event) event.cuflynxHandledByBox = true
   error.value = ''
-  warnings.value = []
+  warnings.value = warnings.value.filter((w) => inputNotes.params_for_id.includes(w)) // the params_for_id's stay
   const [file] = filesFrom(event)
   resetPicker(event)
   if (!file) return
@@ -947,7 +972,7 @@ async function onParamsDrop(event) {
   // and which, being shared, cannot say *who* handled the drop.
   if (event) event.cuflynxHandledByBox = true
   error.value = ''
-  warnings.value = []
+  warnings.value = warnings.value.filter((w) => inputNotes.obs_data.includes(w)) // the obs_data's stay
   const [file] = filesFrom(event)
   resetPicker(event)
   if (!file) return
