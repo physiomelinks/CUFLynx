@@ -32,7 +32,7 @@ jobs:
     # The release page's body: the download notes, then the tag's CHANGELOG section. Runs
     # first, so a tag with no section in CHANGELOG.md fails in seconds, not after the build.
     # A pre-release tag needs its own section too (v0.9.0rc1: `## 0.9.0rc1`). A run that is
-    # not a tag writes the newest released section, so every job but `release` runs on it:
+    # not a v* tag writes the newest released section, so every job but `release` runs on it:
     # a skipped job here would skip build and analysis-e2e after it.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Write the release notes
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             python3 scripts/release_notes.py "${GITHUB_REF_NAME}" > release-body.md
           else
             python3 scripts/release_notes.py --newest > release-body.md
@@ -405,10 +405,16 @@ jobs:
           # The bundled libcuflynx checks input files against their schemas: jsonschema
           # and every data file it reads at import are in the bundle (schema_checks).
           python - <<'PY'
-          import json, sys
+          import json, os, sys
           d = json.load(open("config.json"))
           if not d.get("packaged"):
               sys.exit("not reported as packaged")
+          # A v* tag's app sends studies to phlynx.com, any other build to staging.
+          released = os.environ["GITHUB_REF"].startswith("refs/tags/v")
+          site = "https://www.phlynx.com" if released else "https://staging.phlynx.com"
+          if d.get("phlynx_default_url") != site:
+              sys.exit(f"Send to PhLynx goes to {d.get('phlynx_default_url')}, not {site}")
+          print("Send to PhLynx OK:", site)
           checks = d.get("schema_checks") or {}
           if not checks.get("available"):
               sys.exit(f"input files are not checked against their schemas: {checks.get('reason')}")
@@ -665,7 +671,8 @@ jobs:
     # Downloads and re-uploads the ~420 MB binaries, twice if the first publish fails;
     # ~30 seconds each when the network behaves.
     timeout-minutes: 30
-    if: startsWith(github.ref, 'refs/tags/')
+    # The builds marked as released (CUFLYNX_RELEASE_BUILD), and no other tag's.
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
