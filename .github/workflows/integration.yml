@@ -74,16 +74,21 @@ jobs:
           # only leg where arviz is present at all. That matters beyond the features: it
           # is the configuration the reported four-rank crash was running under.
           - "dev,analysis,full"
-        # The `integration` suite of apps/api/tests/ci_shards.json: ~4 minutes of pytest
+        # The `integration` suite of apps/api/tests/ci_shards.json: ~5 minutes of pytest
         # each on the `full` leg, so every shard stays under 10 on a slower runner.
-        shard: [analysis, models, rest]
+        # `min_ran` is ~75% of what each shard ran on main.
+        shard: [analysis, notebook, batch-1, batch-2, rest]
         include:
           - shard: analysis
-            min_ran: 8
-          - shard: models
-            min_ran: 90
+            min_ran: 6
+          - shard: notebook
+            min_ran: 13
+          - shard: batch-1
+            min_ran: 78
+          - shard: batch-2
+            min_ran: 17
           - shard: rest
-            min_ran: 145
+            min_ran: 163
     defaults:
       run:
         working-directory: apps/api
@@ -202,10 +207,10 @@ jobs:
   # quietly becoming a job that runs nothing.
   #
   # Sharded so each job's pytest stays under 10 minutes on Windows, the slowest
-  # runner (unsharded: 18.5 min there, 9 on macOS). tests/ci_shards.json, suite
-  # `simulation`, defines the groups; tests/test_ci_shards.py checks that `shard`
-  # below runs every group and `rest` exactly once. `min_ran` is each shard's
-  # floor, ~75% of what it ran on #396 (13, 20, 120, 165).
+  # runner (unsharded: ~32 min there, ~21 on macOS), at ~5 minutes a shard.
+  # tests/ci_shards.json, suite `simulation`, defines the groups;
+  # tests/test_ci_shards.py checks that `shard` below runs every group and `rest`
+  # exactly once. `min_ran` is each shard's floor, ~75% of what it ran on main.
   integration-simulation:
     name: Simulation tier (${{ matrix.os }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
@@ -214,16 +219,22 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
-        shard: [calibration, round-trip, import, rest]
+        shard: [calibration, notebook, batch-1, batch-2, batch-3, batch-4, rest]
         include:
           - shard: calibration
-            min_ran: 10
-          - shard: round-trip
-            min_ran: 15
-          - shard: import
-            min_ran: 90
+            min_ran: 6
+          - shard: notebook
+            min_ran: 11
+          - shard: batch-1
+            min_ran: 21
+          - shard: batch-2
+            min_ran: 54
+          - shard: batch-3
+            min_ran: 43
+          - shard: batch-4
+            min_ran: 33
           - shard: rest
-            min_ran: 120
+            min_ran: 107
     defaults:
       run:
         working-directory: apps/api
