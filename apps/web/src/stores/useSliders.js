@@ -126,15 +126,33 @@ export function useSliders() {
   }
 
   /**
-   * Apply loaded values ({ qname: value }) onto the sliders, clamped to each
-   * slider's range. Only touches sliders that exist (unknown qnames are ignored);
-   * used by "Reset to saved" after loading an .npy/.csv file (issue #106).
+   * Put loaded model values ({ qname: value }) on the sliders, clamped to each
+   * slider's range; qnames without a slider are ignored. The inverse of
+   * `paramDict`: a modifier's slider gets the θ at which a·θ + b is the value.
+   *
+   * @param {Object} values - Values by qname, as `paramDict` gives them.
+   * @returns {string[]} Labels of the modifiers left as they were, because their
+   *   parameter's value does not say θ (a baseline of 0, or no coefficients).
    */
   function applyValues(values) {
+    const unset = []
     for (const [qname, value] of Object.entries(values || {})) {
       const slider = sliders[qname]
-      if (slider) slider.value = clamp(value, slider.min, slider.max)
+      if (!slider) continue
+      if (slider.kind !== 'modifier') {
+        setValue(qname, value)
+        continue
+      }
+      const [a, b] = slider.affine?.[qname] ?? [0, 0]
+      if (a) setValue(qname, (value - b) / a)
+      else unset.push(slider.name_for_plotting)
     }
+    return unset
+  }
+
+  /** Put a point in the form of `analysisDict` (θ for a modifier) on the sliders. */
+  function applyAnalysisValues(values) {
+    for (const [qname, value] of Object.entries(values || {})) setValue(qname, value)
   }
 
   function clear() {
@@ -247,6 +265,7 @@ export function useSliders() {
     clearFixedValues,
     resetToInit,
     applyValues,
+    applyAnalysisValues,
     clear,
     paramDict,
     analysisDict,

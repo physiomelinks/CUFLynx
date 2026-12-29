@@ -124,6 +124,7 @@ import {
   getCalibrationPythons,
   saveParams,
   listSavedRuns,
+  loadParams,
   loadSavedRun,
   loadWorkingDir,
   openStudyFromOutputs,
@@ -1760,6 +1761,21 @@ describe('App.vue saved-run overlays (#126)', () => {
     await wrapper.vm.onSaveParams({ filename: 'run_a.npy' })
     await flushPromises()
     expect(wrapper.vm.savedRuns.items.value.map((r) => r.prefix)).toEqual(['run_a'])
+  })
+
+  it("Reset to saved undoes a modifier's factor, and takes a calibration's file as it is (#731)", async () => {
+    const wrapper = await mountWithResult()
+    const { sliders } = wrapper.vm
+    sliders.addSlider('m/a', {
+      min: 0.1, max: 2, value: 1, kind: 'modifier', qnames: ['m/a'], affine: { 'm/a': [5, 0] },
+    })
+    loadParams.mockResolvedValueOnce({ values: { 'm/a': 2.5 } })
+    await wrapper.vm.onPickSavedParams('/out/saved_params/manual_params.npy')
+    expect(sliders.sliders['m/a'].value).toBe(0.5)
+
+    loadParams.mockResolvedValueOnce({ values: { 'm/a': 1.5 } })
+    await wrapper.vm.onPickSavedParams('/out/run_1/best_param_vals.npy')
+    expect(sliders.sliders['m/a'].value).toBe(1.5)
   })
 
   it('a ticked run reaches the plot cell as an overlay', async () => {

@@ -3903,14 +3903,25 @@ async function onToggleSavedRun(prefix) {
   }
 }
 
-// "Reset to saved" -> browse for a .npy/.csv -> apply onto the sliders.
+// "Reset to saved" -> browse for a .npy/.csv -> apply onto the sliders. A file of
+// "Save current" holds the model's values; a calibration's own holds θ for a modifier.
 async function onPickSavedParams(path) {
   savedParamsBrowserOpen.value = false
   if (!path) return
   try {
     const { values } = await loadParams(path, sliders.order.value)
-    sliders.applyValues(values)
-    runSimulation()
+    if (/(^|[\\/])best_param_vals\.npy$/.test(path)) {
+      sliders.applyAnalysisValues(values)
+      runSimulation()
+      return
+    }
+    const unset = sliders.applyValues(values)
+    await runSimulation()
+    if (unset.length) {
+      sim.setError(
+        `Not reset: ${unset.join(', ')}. The saved value of the first parameter it changes does not depend on it.`,
+      )
+    }
   } catch (e) {
     sim.setError(errorMessage(e))
   }

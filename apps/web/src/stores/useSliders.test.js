@@ -102,6 +102,37 @@ describe('useSliders', () => {
       expect(s.sliders['a/gone']).toBeUndefined() // unknown -> ignored, no throw
     })
 
+    const modifier = (affine) => ({
+      min: 0.1, max: 2, value: 0.2755, kind: 'modifier', name_for_plotting: 'k',
+      qnames: ['a/x', 'a/y'], affine,
+    })
+
+    it("applyValues puts θ, not the parameter's value, on a modifier's slider (#731)", () => {
+      const s = useSliders()
+      s.addSlider('a/x', modifier({ 'a/x': [5, 1], 'a/y': [2, 0] }))
+      s.addSlider('b/z', { min: 0, max: 10, value: 3 })
+      const saved = { ...s.paramDict.value }
+      s.setValue('a/x', 1.5)
+      s.setValue('b/z', 9)
+      expect(s.applyValues(saved)).toEqual([])
+      expect(s.sliders['a/x'].value).toBeCloseTo(0.2755, 12)
+      expect(s.sliders['b/z'].value).toBe(3)
+    })
+
+    it('applyValues leaves and names a modifier whose value does not say θ', () => {
+      const s = useSliders()
+      s.addSlider('a/x', modifier({ 'a/x': [0, 0], 'a/y': [2, 0] }))
+      expect(s.applyValues({ 'a/x': 0 })).toEqual(['k'])
+      expect(s.sliders['a/x'].value).toBe(0.2755)
+    })
+
+    it('applyAnalysisValues puts θ on a modifier as it is', () => {
+      const s = useSliders()
+      s.addSlider('a/x', modifier({ 'a/x': [5, 0], 'a/y': [2, 0] }))
+      s.applyAnalysisValues({ 'a/x': 1.5, 'a/gone': 4 })
+      expect(s.analysisDict.value).toEqual({ 'a/x': 1.5 })
+    })
+
     it('applyValues tolerates empty/undefined input', () => {
       const s = useSliders()
       s.addSlider('a/x', { min: 0, max: 10, value: 5 })
