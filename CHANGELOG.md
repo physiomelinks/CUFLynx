@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The server stops at once on `kill` while a live run is solving: the live runs are cancelled first. It waited for the solve to finish, which could take minutes. Closing the desktop window also stops the live run's simulation worker, which it left running. (#819)
 - Send to PhLynx and Open PhLynx go to staging.phlynx.com in a build run from source or a test build, unless an address is set in Settings; a released app still goes to phlynx.com. Settings shows the address used when the field is blank. (Q-0791)
 - Opening a workflow tab while a live run is solving no longer waits for the solve: the tab, and every Workflow tab clicked after it, stayed on "building its model" until the run finished. (#818)
 - Opening another workflow tab drops the live runs of step tabs already left that have not started solving, so the open tab's plots no longer wait behind them. A run that is solving goes on, and so does Target's. A step tab whose run was dropped runs again when it is opened. (#818)
