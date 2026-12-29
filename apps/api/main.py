@@ -5361,7 +5361,7 @@ def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavou
     The run's ``workflow_target`` (``config``) says which workflow and step it is
     (:data:`study_workflow.TARGET_MODES`): by default the open workflow's latest step of
     this ``flavour`` (:func:`study_workflow.flavour`) is changed, and a step is added only
-    when it has none of them.
+    when it has none of them; with a step of another kind open, only one that starts from it.
     """
     plan, notes = _workflow_plan(record, configured, config, flavour=flavour, held_out=held_out,
                                  needs_point=needs_point, profile=profile)
@@ -5418,11 +5418,12 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
         wanted = config.get("workflow_target") or {}
         open_path = wanted.get("workflow") or (
             workflow.path if study_workflow.working_dir_of(workflow.path) else None)
-        editing = wanted.get("step") if wanted.get("mode") == "edit" else None
+        # the open step: the one this run changes, or (a run of another kind) starts from
+        opened = wanted.get("step") if wanted.get("mode") in ("edit", "from_step") else None
         module = _library_draft_model(open_path, wanted)
         builder, note = study_workflow.open_workflow(
             configured, target, path=open_path, new=wanted.get("mode") == "new_workflow",
-            step=editing, keep=module is not None)
+            step=opened, keep=module is not None)
         if module is not None:
             # the step is on the box's library module, not the study (its model, generated),
             # and names its constants as CA's step on the module does
@@ -5432,11 +5433,10 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
                 str(UPLOAD_DIR / "module_step_inputs" / uuid.uuid4().hex))
         else:
             _give_step_files(record, config)
-        if editing:
-            # the step keeps its own model, not the study's (a packed copy of it): none when
-            # it runs on the target
-            found = next((s for s in study_workflow.file_steps(builder) if s["id"] == editing),
-                         None)
+        if opened:
+            # the run is on the open step's own model, not the study's (a packed copy of it):
+            # none when it runs on the target
+            found = study_workflow.model_step(study_workflow.file_steps(builder), opened)
             if found is not None:
                 own_model = found.get("model")
                 config["study_model"] = study_workflow.resolved_model(
@@ -5450,7 +5450,8 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
         if ("study_model" not in config and isinstance(own, dict) and own.get("parameters")
                 and study_workflow._model_file(own, "") == study_workflow._model_file(target, "")):
             config["study_model"] = own
-        edit = study_workflow.edited_step(builder, wanted, flavour)
+        edit = study_workflow.edited_step(builder, wanted, flavour, config.get("obs_path"),
+                                          config.get("params_path"))
     except (study_workflow.StudyWorkflowError, ValueError, OSError) as exc:
         raise HTTPException(status_code=422, detail=f"the study workflow: {exc}") from exc
     notes = [_study_note(note)] if note else []
@@ -5872,7 +5873,7 @@ def _study_reduction(record, config: dict, configured: str, options: dict, *,
                             f"before.")]
     wanted = dict(config.get("workflow_target") or {})
     if sobol_first:
-        if (wanted.get("mode") or "default") == "default":
+        if (wanted.get("mode") or "default") in ("default", "from_step"):
             # the Sobol run made for this reduction is a new step, and so is its reduction
             config["workflow_target"] = {**wanted, "mode": "new_step"}
         with study_workflow.lock():
@@ -7770,6 +7771,25 @@ def workflow_step_input_save(model_id: str, role: str) -> dict:
     if not files or files["workflow"] != workflow.path:
         return {"step": None}
     return {"step": files["step"], **_workflow_http(workflow.step_input_save, files["step"], role)}
+
+
+@app.get("/api/workflow/step/next")
+def workflow_next_step(step_id: str, flavour: str, model_id: str) -> dict:
+    """``{"step"}``: the step a run of this ``flavour`` (:func:`study_workflow.flavour`) from
+    step ``step_id``'s tab changes, as the run itself decides it (``from_step``); None when it
+    adds one. ``model_id`` is the study the run is on: its obs_data and params_for_id count."""
+    record = _get_model(model_id)
+    if not workflow.loaded:
+        return {"step": None}
+    config = {"obs_path": str(record.obs_path) if record.obs_path else None,
+              "params_path": str(record.params_path) if record.params_path else None}
+    _give_step_files(record, config)
+    try:
+        return {"step": study_workflow.edited_step(
+            study_workflow.load_builder(workflow.path), {"mode": "from_step", "step": step_id},
+            flavour, config["obs_path"], config["params_path"])}
+    except (study_workflow.StudyWorkflowError, ValueError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/workflow/step_variables")

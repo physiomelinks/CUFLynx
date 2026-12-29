@@ -2,7 +2,8 @@
 and deleting and reordering a workflow's steps (``study_workflow``, ``/api/workflow/...``).
 
 A panel's run changes the workflow's latest step of its kind unless the user chose a new
-step (or a new workflow) in the Workflow view; a run that changes a step runs it and the
+step (or a new workflow) in the Workflow view, or has a step of another kind open (then only
+one that starts from it); a run that changes a step runs it and the
 steps that take from it.
 """
 
@@ -16,9 +17,11 @@ import study_workflow
 from test_study_workflow import (  # noqa: F401  (fake_runs is a fixture)
     NEW_STEP,
     _calibrate,
+    _reduce,
     _run,
     _setup,
     _steps,
+    _steps_profile,
     _workflow,
     _workflow_dir,
     fake_runs,
@@ -56,6 +59,167 @@ def test_a_new_calibration_has_to_be_asked_for(client, fake_runs, tmp_path):
     steps = _steps(work)
     assert list(steps) == ["calibration-1", "calibration-2"]
     assert steps["calibration-2"]["settings"]["optimiser_options"]["num_calls_to_function"] == 9
+
+
+SOBOL = {"method": "sobol", "num_samples": 32}
+MCMC = {"method": "mcmc", "num_steps": 20, "num_walkers": 8}
+
+
+def _from_step(client, kind, model_id, work, settings, step="calibration-1") -> dict:
+    """A run of another kind from ``step``'s tab, as the page sends it."""
+    return _run(client, kind, {"model_id": model_id, "settings": {
+        "config_outputs_dir": str(work), **settings,
+        "workflow_target": {"mode": "from_step", "step": step}}})
+
+
+def test_a_uq_run_from_a_steps_tab_leaves_another_steps_uq_alone(client, fake_runs, tmp_path):
+    """#826: mcmc-1 is calibration-1's; run from calibration-2's tab, UQ adds a step, and run
+    again it changes the one it added."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _from_step(client, "uq", model_id, work, MCMC)
+    before = _steps(work)["mcmc-1"]
+    assert before["result_from"] == "calibration-1"
+    assert _calibrate(client, model_id, work, workflow_target=NEW_STEP)["state"] == "done"
+
+    _from_step(client, "uq", model_id, work, MCMC, step="calibration-2")
+    steps = _steps(work)
+    assert steps["mcmc-1"] == before
+    assert steps["mcmc-2"]["result_from"] == "calibration-2"
+    _from_step(client, "uq", model_id, work, {**MCMC, "num_steps": 30}, step="calibration-2")
+    steps = _steps(work)
+    assert list(steps) == ["calibration-1", "mcmc-1", "calibration-2", "mcmc-2"]
+    assert steps["mcmc-1"] == before
+    assert steps["mcmc-2"]["settings"]["UQ_options"]["num_steps"] == 30
+
+
+def test_a_sobol_run_from_a_steps_tab_changes_only_one_on_the_same_files(
+        client, fake_runs, tmp_path):
+    """A Sobol step names no step it starts from: its files say whose it is."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    for _ in range(2):
+        _from_step(client, "sensitivity", model_id, work, SOBOL)
+        assert list(_steps(work)) == ["calibration-1", "sobol-1"]
+
+    path = _workflow_dir(work) / "calibration_workflow.json"
+    raw = json.loads(path.read_text())
+    own = json.loads((path.parent / raw["steps"][1]["obs_data"]).read_text())
+    own["data_items"][0]["value"] = 123.0
+    (path.parent / "own_obs_data.json").write_text(json.dumps(own))
+    raw["steps"][1]["obs_data"] = "own_obs_data.json"
+    path.write_text(json.dumps(raw))
+    _from_step(client, "sensitivity", model_id, work, SOBOL)
+    steps = _steps(work)
+    assert list(steps) == ["calibration-1", "sobol-1", "sobol-2"]
+    assert steps["sobol-1"]["obs_data"] == "own_obs_data.json"
+
+
+def test_a_calibration_from_an_analysis_tab_leaves_the_one_above_it(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _from_step(client, "sensitivity", model_id, work, SOBOL)
+    before = _steps(work)["calibration-1"]
+    for _ in range(2):
+        _calibrate(client, model_id, work, num_calls_to_function=70,
+                   workflow_target={"mode": "from_step", "step": "sobol-1"})
+        steps = _steps(work)
+        assert list(steps) == ["calibration-1", "sobol-1", "calibration-2"]
+        assert steps["calibration-1"] == before
+
+
+def test_a_laplace_run_from_a_profile_steps_tab_changes_the_one_it_added(
+        client, fake_runs, tmp_path, monkeypatch):
+    """On one tab in the app: both take their point from the calibration, not from each other."""
+    _steps_profile(monkeypatch, True)
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    laplace = {"method": "laplace", "ia_options": {"method": "laplace"}}
+    profile = {"method": "laplace", "ia_options": {"method": "profile_likelihood", "num_points": 3}}
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _from_step(client, "uq", model_id, work, laplace)
+    before = _steps(work)["laplace-1"]
+    assert _calibrate(client, model_id, work, workflow_target=NEW_STEP)["state"] == "done"
+    _from_step(client, "uq", model_id, work, profile, step="calibration-2")
+    assert _steps(work)["profile-likelihood-1"]["result_from"] == "calibration-2"
+    for _ in range(2):
+        _from_step(client, "uq", model_id, work, laplace, step="profile-likelihood-1")
+        steps = _steps(work)
+        assert list(steps) == ["calibration-1", "laplace-1", "calibration-2",
+                               "profile-likelihood-1", "laplace-2"]
+        assert steps["laplace-1"] == before
+        assert steps["laplace-2"]["result_from"] == "calibration-2"
+
+
+@pytest.mark.parametrize("ia, label", [
+    ({"method": "laplace"}, "laplace"),
+    ({"method": "profile_likelihood", "num_points": 3}, "profile-likelihood")])
+def test_an_identifiability_run_from_a_reductions_tab_leaves_the_one_above_alone(
+        client, fake_runs, tmp_path, monkeypatch, ia, label):
+    """The one tab with the Run of another kind (Reduce and Run): a reduction gives no point,
+    so the step its Run added is the one below it on this run's files."""
+    _steps_profile(monkeypatch, True)
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    options = {"method": "laplace", "ia_options": ia}
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _from_step(client, "uq", model_id, work, options)
+    before = _steps(work)[f"{label}-1"]
+    _reduce(client, model_id, work)
+    expected = [*_steps(work), f"{label}-2"]
+
+    def marked() -> str | None:
+        """The step the chart marks as the one the next Run from reduction-1's tab changes."""
+        got = client.get("/api/workflow/step/next", params={
+            "step_id": "reduction-1", "model_id": model_id,
+            "flavour": "laplace" if label == "laplace" else "identifiability"})
+        assert got.status_code == 200, got.text
+        return got.json()["step"]
+
+    for marks in (None, f"{label}-2"):
+        assert marked() == marks
+        _from_step(client, "uq", model_id, work, options, step="reduction-1")
+        steps = _steps(work)
+        assert list(steps) == expected
+        assert steps[f"{label}-1"] == before
+        assert steps[f"{label}-2"]["result_from"] == "calibration-1"
+        # on the reduction's model, its Sobol step's, not the workflow's target by default
+        assert steps[f"{label}-2"]["model"] == steps["sobol-1"]["model"]
+
+
+def test_a_uq_run_that_calibrates_first_adds_its_two_steps_once(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    for _ in range(2):
+        _from_step(client, "uq", model_id, work, {**MCMC, "run_calibration_first": True})
+        assert list(_steps(work)) == ["calibration-1", "calibration-2", "mcmc-1"]
+
+
+def test_a_calibration_from_its_start_points_tab_changes_that_calibration(
+        client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work, start_from="current")["state"] == "done"
+    assert list(_steps(work)) == ["sliders-1", "calibration-1"]
+    _calibrate(client, model_id, work, num_calls_to_function=70,
+               workflow_target={"mode": "from_step", "step": "sliders-1"})
+    steps = _steps(work)
+    assert [i for i in steps if i.startswith("calibration")] == ["calibration-1"]
+    assert steps["calibration-1"]["settings"]["optimiser_options"]["num_calls_to_function"] == 70
+
+
+def test_a_run_from_a_step_the_workflow_lacks_is_refused(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    r = client.post("/api/sensitivity/run", json={"model_id": model_id, "settings": {
+        "config_outputs_dir": str(work), **SOBOL,
+        "workflow_target": {"mode": "from_step", "step": "gone"}}})
+    assert r.status_code == 422 and "has no step 'gone'" in r.json()["detail"]
 
 
 def test_two_calibrations_of_one_parameter_are_a_problem_the_view_shows(

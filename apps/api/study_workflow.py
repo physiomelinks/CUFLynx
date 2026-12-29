@@ -511,8 +511,10 @@ def model_words(model) -> str:
 
 #: How a run says which step it is (``workflow_target.mode``): ``default`` changes the
 #: workflow's latest step of the same kind of analysis, or adds one when it has none;
-#: ``new_step`` adds one; ``edit`` changes ``step``; ``new_workflow`` starts a workflow.
-TARGET_MODES = ("default", "new_step", "edit", "new_workflow")
+#: ``new_step`` adds one; ``edit`` changes ``step``; ``from_step`` (a run of another kind than
+#: the open ``step``) changes a step that starts from ``step`` (:func:`step_from`), or adds
+#: one; ``new_workflow`` starts a workflow.
+TARGET_MODES = ("default", "new_step", "edit", "from_step", "new_workflow")
 
 
 def flavour(step: dict) -> str:
@@ -533,6 +535,12 @@ def kind_of(flavour_name: str) -> str:
             "laplace": "uq"}.get(flavour_name, flavour_name)
 
 
+def load_builder(path):
+    """CA's builder of the workflow file ``path``."""
+    (Builder,) = _ca("WorkflowBuilder")
+    return Builder.load(path)
+
+
 def file_steps(builder) -> list[dict]:
     """The builder's steps as its file has them (none for a new workflow)."""
     if not builder.steps:
@@ -540,12 +548,86 @@ def file_steps(builder) -> list[dict]:
     return list(builder.to_dict().get("steps") or [])
 
 
-def edited_step(builder, target: dict | None, flavour_name: str) -> str | None:
-    """The step a run changes, from its ``workflow_target``; None when it adds one.
+def model_step(steps: list[dict], step_id: str) -> dict | None:
+    """The step whose model and funcs ``step_id`` is on: a reduction names none, it is on its
+    Sobol step's; any other step's are its own. None when ``steps`` lack it."""
+    found = next((s for s in steps if s["id"] == step_id), None)
+    if found is not None and found.get("kind") == "reduction":
+        return next((s for s in steps if s["id"] == found.get("sensitivity_from")), found)
+    return found
+
+
+def _file_content(path: str | None, *, any_cost: bool = False):
+    """The JSON in ``path`` (its bytes when it is not JSON), None when it cannot be read.
+    ``any_cost``: without the data items' ``cost_type``, which a uq run sets in its copy."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except (OSError, TypeError):
+        return None
+    try:
+        content = json.loads(data.decode("utf-8-sig"))
+    except ValueError:
+        return data
+    if any_cost:
+        items = content.get("data_items") if isinstance(content, dict) else content
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict):
+                item.pop("cost_type", None)
+    return content
+
+
+def step_from(builder, step_id: str, flavour_name: str, obs_data: str | None,
+              params_for_id: str | None) -> str | None:
+    """The latest step of this flavour that starts from ``step_id``, or None: one that takes
+    its point, emulator or parameters from it, or one below it that takes them from no step
+    (a Sobol analysis has no point; a point set or a calibration made first for the step
+    itself is no source), from the ones ``step_id`` does (two analyses of one calibration), or
+    from any when ``step_id`` is a reduction (it gives no point), on its model
+    (:func:`model_step`) and on this run's own ``obs_data`` and ``params_for_id``."""
+    steps = file_steps(builder)
+    ids = [s["id"] for s in steps]
+    if step_id not in ids:
+        raise StudyWorkflowError(f"workflow {builder.name} has no step {step_id!r} to start from")
+    directory = os.path.dirname(os.fspath(builder.path))
+    opened = steps[ids.index(step_id)]
+    model = model_step(steps, step_id).get("model")
+    shared = set(ids) if opened.get("kind") == "reduction" else \
+        {r for k, r in references(opened) if k in _SINGLE_KEYS}
+    points = {s["id"] for s in steps if s.get("kind") == "set" and s.get("point")}
+    any_cost = kind_of(flavour_name) in ("uq", "identifiability")
+
+    def same_file(step: dict, key: str, path: str | None) -> bool:
+        cost = any_cost and key == "obs_data"
+        own = step.get(key)
+        mine = _file_content(path, any_cost=cost)
+        return mine is not None and isinstance(own, str) and \
+            _file_content(_abs(own, directory), any_cost=cost) == mine
+
+    for step in reversed(steps):
+        if step["id"] == step_id or flavour(step) != flavour_name:
+            continue
+        made_first = {s["id"] for s in steps if s.get("description") == first_description(step["id"])}
+        sources = {r for k, r in references(step) if k in _SINGLE_KEYS}
+        if step_id in sources:
+            return step["id"]
+        if not sources - points - made_first - shared \
+                and ids.index(step["id"]) > ids.index(step_id) \
+                and step.get("model") == model \
+                and same_file(step, "obs_data", obs_data) \
+                and same_file(step, "params_for_id", params_for_id):
+            return step["id"]
+    return None
+
+
+def edited_step(builder, target: dict | None, flavour_name: str, obs_data: str | None = None,
+                params_for_id: str | None = None) -> str | None:
+    """The step a run on ``obs_data`` and ``params_for_id`` changes, from its
+    ``workflow_target``; None when it adds one.
 
     Raises:
-        StudyWorkflowError: an unknown mode, or ``edit`` naming no step of the workflow or
-            one of another kind.
+        StudyWorkflowError: an unknown mode, ``edit`` or ``from_step`` naming no step of the
+            workflow, or ``edit`` one of another kind.
     """
     target = target or {}
     mode = target.get("mode") or "default"
@@ -553,6 +635,8 @@ def edited_step(builder, target: dict | None, flavour_name: str) -> str | None:
         raise StudyWorkflowError(f"workflow_target mode {mode!r} is not one of {TARGET_MODES}")
     if mode in ("new_step", "new_workflow"):
         return None
+    if mode == "from_step":
+        return step_from(builder, target.get("step"), flavour_name, obs_data, params_for_id)
     steps = file_steps(builder)
     if mode == "edit":
         step_id = target.get("step")
@@ -595,10 +679,10 @@ def sobol_step_of(sensitivity_dir: str, workflows) -> dict | None:
 def edited_reduction(builder, target: dict | None, sensitivity_from: str) -> str | None:
     """The reduction step a reduction of the Sobol step ``sensitivity_from`` changes, from its
     ``workflow_target``; None when it adds one. By default that is the latest reduction of the
-    same Sobol step (a reduction of another Sobol run is a step of its own); ``edit`` and
-    ``new_step`` are :func:`edited_step`'s."""
+    same Sobol step (a reduction of another Sobol run is a step of its own), also with
+    another step open (``from_step``); ``edit`` and ``new_step`` are :func:`edited_step`'s."""
     mode = (target or {}).get("mode") or "default"
-    if mode != "default":
+    if mode not in ("default", "from_step"):
         return edited_step(builder, target, "reduction")
     same = [s["id"] for s in file_steps(builder)
             if s.get("kind") == "reduction" and s.get("sensitivity_from") == sensitivity_from]
