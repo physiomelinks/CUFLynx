@@ -861,6 +861,29 @@ def test_an_indefinite_laplace_covariance_reads_as_not_identifiable_never_std_0(
     assert d["std"] is None and d["not_identifiable"]
 
 
+def test_a_partly_identified_laplace_step_shows_the_identified_parameters(tmp_path):
+    """CA writes null for a parameter that is not identified, and stores no distribution."""
+    import workflow_edges
+
+    step_dir = tmp_path / "laplace-1"
+    step_dir.mkdir()
+    (step_dir / "step_result.json").write_text(json.dumps({
+        "step": "laplace-1", "status": "done", "method": "laplace", "parameters": QNAMES[:2],
+        "laplace": {"mean": [1.0, 2.0], "covariance": [[0.04, None], [None, None]],
+                    "std": [0.2, None]}}))
+    job = uq_mod.UQJob("j", str(tmp_path))
+    job.study_step = {"step_dir": str(step_dir)}
+
+    kept, spare = uq_mod.UQManager._study_params(job)
+    assert kept["std"] == pytest.approx(0.2) and kept["bins"]
+    assert "not_identifiable" not in kept
+    assert spare["not_identifiable"] and spare["mean"] == 2.0
+    assert (spare["std"], spare["bins"]) == (None, [])
+    json.dumps([kept, spare], allow_nan=False)
+    assert uq_mod.UQManager._study_outside_bounds(job) is None
+    assert workflow_edges._distribution(str(tmp_path), "laplace-1") is None
+
+
 def test_a_laplace_steps_draws_outside_the_bounds_are_counted(tmp_path):
     import numpy as np
 
