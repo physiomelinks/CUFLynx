@@ -23,6 +23,7 @@ import workflow_manager as workflow_mod
 import main
 import omex_import
 import settings_store
+import study_workflow
 import working_dir
 from conftest import (LV_MODEL_PATH, LV_OBS_DATA_PATH, LV_PARAMS_CSV_PATH, ca_model_name,
                       set_ca_module)
@@ -200,6 +201,50 @@ def test_an_input_file_that_cannot_be_read_is_named_with_its_reason(
     for r in (client.get("/api/workflow"), client.post("/api/workflow/load", json=load)):
         assert r.status_code == 422, r.text
         assert r.json()["detail"] == f"{obs}: Permission denied"
+
+
+def test_a_workflow_file_that_cannot_be_read_is_named_with_its_reason(
+        client, monkeypatch, workflow_file, tmp_path):
+    """The open workflow's file becoming unreadable is a 422 naming it, on a tab, on the
+    target's modules and on a step's input."""
+    _fake_ca(monkeypatch)
+    opened = client.post("/api/workflow/load", json={
+        "path": str(workflow_file), "config_outputs_dir": str(tmp_path / "outputs")})
+    assert opened.status_code == 200, opened.text
+
+    def unreadable(*args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(workflow_file))
+
+    monkeypatch.setattr(workflow_mod, "_ca_call", unreadable)     # CA reads the file too
+    monkeypatch.setattr(workflow_mod, "open", unreadable, raising=False)
+    outputs = str(tmp_path / "outputs")
+    for r in (client.get("/api/workflow/target_modules"),
+              client.post("/api/workflow/view",
+                          json={"view": "fit_a", "config_outputs_dir": outputs}),
+              client.get("/api/workflow/step_input",
+                         params={"step_id": "fit_a", "role": "obs_data"})):
+        assert r.status_code == 422, r.text
+        assert f"{workflow_file}: Permission denied" in r.json()["detail"]
+
+
+def test_an_error_with_no_text_is_named_by_its_type():
+    assert workflow_mod.os_error_message(PermissionError()) == "PermissionError"
+
+
+def test_an_edit_that_is_saved_says_so_when_the_workflow_cannot_be_read_back(
+        client, monkeypatch, workflow_file, tmp_path):
+    obs = str(workflow_file.parent / "fit_a_obs_data.json")
+    _fake_ca(monkeypatch)
+    opened = client.post("/api/workflow/load", json={
+        "path": str(workflow_file), "config_outputs_dir": str(tmp_path / "outputs")})
+    Path(opened.json()["output_dir"]).mkdir(parents=True)
+    _fake_ca(monkeypatch, status_error=PermissionError(13, "Permission denied", obs))
+    monkeypatch.setattr(study_workflow, "_checked", lambda raw, path: None)
+    r = client.post("/api/workflow/description", json={"description": "First fit."})
+    assert json.loads(workflow_file.read_text())["description"] == "First fit."
+    assert r.status_code == 422
+    assert r.json()["detail"] == (
+        f"The change is saved, but the workflow cannot be shown again. {obs}: Permission denied")
 
 
 def test_a_workflow_ca_cannot_resolve_still_shows_what_it_says(

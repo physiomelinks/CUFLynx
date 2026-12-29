@@ -6641,12 +6641,19 @@ def _editable_workflow() -> str:
 
 
 def _reopen_edited(path: str) -> dict:
-    """Re-read the edited workflow into the Workflow view, its run directory kept."""
+    """Re-read the edited workflow into the Workflow view, its run directory kept. An error
+    says that the edit is saved."""
     output_dir = workflow.output_dir
-    loaded = _workflow_http(workflow.load, path, "", list(_module_library_dirs))
-    workflow.output_dir = output_dir or workflow_manager.default_output_dir(
-        path, study_workflow.working_dir_of(path) or "", loaded["name"], str(UPLOAD_DIR))
-    return _with_warm_up(_workflow_http(workflow.describe))
+    try:
+        loaded = _workflow_http(workflow.load, path, "", list(_module_library_dirs))
+        workflow.output_dir = output_dir or workflow_manager.default_output_dir(
+            path, study_workflow.working_dir_of(path) or "", loaded["name"], str(UPLOAD_DIR))
+        return _with_warm_up(_workflow_http(workflow.describe))
+    except HTTPException as exc:
+        if isinstance(exc.detail, str):
+            exc.detail = ("The change is saved, but the workflow cannot be shown again. "
+                          + exc.detail)
+        raise
 
 
 @app.get("/api/workflow/edge")
@@ -6669,12 +6676,7 @@ def workflow_edge(source: str, target: str, key: str = "") -> dict:
 def workflow_target_modules() -> dict:
     """The module versions the open workflow's target uses, each a model a new step can
     analyse alone (``WorkflowManager.target_modules``)."""
-    if not workflow.loaded:
-        raise HTTPException(status_code=422, detail="no workflow is open")
-    try:
-        return {"modules": workflow.target_modules()}
-    except (workflow_manager.WorkflowError, workflow_manager.WorkflowUnavailable) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"modules": _workflow_http(workflow.target_modules)}
 
 
 @app.post("/api/workflow/step/delete")

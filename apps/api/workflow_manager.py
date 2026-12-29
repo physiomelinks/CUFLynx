@@ -302,7 +302,7 @@ class UnsetParameters(WorkflowError):
 
 def os_error_message(exc: OSError) -> str:
     """``<file>: <reason>`` for a file that cannot be read or written, or just the reason."""
-    reason = exc.strerror or str(exc)
+    reason = exc.strerror or str(exc) or type(exc).__name__
     return f"{exc.filename}: {reason}" if exc.filename else reason
 
 
@@ -1048,8 +1048,13 @@ class WorkflowManager:
     def _read_raw(self) -> dict:
         if not self.loaded:
             raise WorkflowError("no workflow is open")
-        with open(self.path) as fh:
-            return json.load(fh)
+        try:
+            with open(self.path) as fh:
+                return json.load(fh)
+        except OSError as exc:
+            raise WorkflowError(os_error_message(exc)) from exc
+        except ValueError as exc:
+            raise WorkflowError(f"cannot read {self.path}: {exc}") from exc
 
     def _resolve(self, path: str) -> str:
         """A path the workflow file names, relative to it; normalised, as a workflow file
