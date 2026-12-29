@@ -700,6 +700,11 @@ def _solver_reason(captured: str) -> str:
 
 # Actionable follow-ups keyed by what CVODE actually said. Matching on the flag
 # rather than the prose keeps these stable across Sundials wordings.
+_UNITS_HINT = (
+    "This looks like a unit/conversion problem in the model rather than a solver "
+    "setting — check the units of the connected variables."
+)
+
 _HINTS = (
     (
         # BE_batched_c builds each model with CMake and a C compiler when it first
@@ -747,6 +752,19 @@ _HINTS = (
         + compiler_hint(),
     ),
     (
+        # libcuflynx 0.9.4 (CA #1127): CVODE_myokit refuses a CellML variable the model
+        # uses that has no initial_value and no equation, which Myokit would run as 0.
+        # The model needs a value, so no solver setting helps. Ahead of the nan/inf,
+        # convergence and units entries: the message lists variable names ("inflow").
+        ("uses variables that have no value",),
+        "A variable the model uses has no value in the CellML (named above) — a "
+        "problem in the model, not a solver setting, so nothing in Settings changes it. "
+        "Give it an initial_value or an equation in the CellML: that fixes every run. "
+        "Setting it as a parameter in params_for_id or a protocol input in the obs_data "
+        "runs only the live simulation; calibration and sensitivity runs still need the "
+        "value in the CellML.",
+    ),
+    (
         # A model with no variable of integration (#511). Myokit binds `time` only to
         # the CellML variable of integration, so a libcuflynx without CA #765 builds a
         # simulation with no time and Myokit refuses it. libcuflynx 0.9.0 adds one to
@@ -766,6 +784,27 @@ _HINTS = (
         "The model has no variable of integration (it is algebraic), and this "
         "solver only integrates ODEs. Switch the solver to CVODE_myokit, which "
         "evaluates the model's outputs at every output time.",
+    ),
+    (
+        # A number with no units fails in libCellML's analyser (the entry below), and
+        # is a units problem.
+        ("cellml:units",),
+        _UNITS_HINT,
+    ),
+    (
+        # The solvers that generate code from the CellML (BE_batched_c, the C++ ones)
+        # need libCellML to analyse it first. An algebraic model that still declares
+        # a time nothing uses fails there, before the check above can name it
+        # (#767): "The type of variable 'time' ... is unknown"; so does a variable
+        # nothing defines. Equations first: CVODE_myokit takes an undefined input as
+        # time and runs without an error, so it suits only an unused time. Before the
+        # nan/inf entry, which a component name such as "inflow" would match.
+        ("libcellml analyser errors",),
+        "libCellML could not analyse the model, which this solver needs to generate "
+        "its code. Give each variable named above that an equation uses an equation "
+        "or a value. If the only one named is a time that nothing uses, and no state "
+        "has a derivative (the model is algebraic), switch the solver to CVODE_myokit, "
+        "which evaluates its outputs.",
     ),
     (
         # A missing backend library is not a solver-settings problem, and the
@@ -806,8 +845,7 @@ _HINTS = (
     ),
     (
         ("units", "conversion", "incompatible"),
-        "This looks like a unit/conversion problem in the model rather than a solver "
-        "setting — check the units of the connected variables.",
+        _UNITS_HINT,
     ),
     (
         # A solver plugin that will not load is an installation problem, not a
