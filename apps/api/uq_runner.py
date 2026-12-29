@@ -53,13 +53,6 @@ _UQ_RESERVED = {
     "ia_options",
 }
 
-#: Histogram resolution. Imported lazily from ca_run_history where the manager
-#: re-bins the same samples, so the two cannot drift apart; the literal is the
-#: fallback for a runner executed without the app modules importable.
-try:
-    from ca_run_history import NUM_BINS
-except ImportError:  # pragma: no cover - the app module is normally importable
-    NUM_BINS = 40
 LAPLACE_SAMPLES = 100000
 
 
@@ -209,31 +202,46 @@ def _best_from_reuse(param_id, best_params: dict):
     )
 
 
-def _distributions(flat, qnames):
-    """Per-parameter posterior summary + histogram from samples (N, P)."""
+def _laplace_samples(mean, covariance, qnames):
+    """Draws ``(LAPLACE_SAMPLES, P)`` from the Laplace approximation.
+
+    A parameter whose variance is not a positive finite number is not identified (CA gives
+    NaN for its row and column): its column is NaN, and the others are drawn from their own
+    block of the covariance. Raises when no parameter is identified.
+    """
     import numpy as np
 
-    out = []
-    for i, qname in enumerate(qnames):
-        col = np.asarray(flat[:, i], dtype=float)
-        col = col[np.isfinite(col)]
-        if col.size == 0:
-            continue
-        counts, edges = np.histogram(col, bins=NUM_BINS)
-        q05, q50, q95 = (float(x) for x in np.percentile(col, [5, 50, 95]))
-        out.append(
-            {
-                "qname": qname,
-                "mean": float(np.mean(col)),
-                "std": float(np.std(col)),
-                "q05": q05,
-                "q50": q50,
-                "q95": q95,
-                "bins": [float(x) for x in edges],
-                "counts": [int(x) for x in counts],
-            }
-        )
-    return out
+    mean = np.asarray(mean, dtype=float)
+    covariance = np.atleast_2d(np.asarray(covariance, dtype=float))
+    variances = np.diag(covariance)
+    identified = np.isfinite(variances) & (variances > 0)
+    left_out = [name for name, ok in zip(qnames, identified) if not ok]
+    if not identified.any():
+        raise RuntimeError(
+            "the Laplace approximation does not identify any parameter "
+            f"({', '.join(left_out)}), so there is no posterior to sample. Fix some of the "
+            "parameters, add data that depends on them, or use MCMC.")
+    if left_out:
+        print(f"WARNING: not identified by the Laplace approximation: {', '.join(left_out)}. "
+              "They have no standard deviation; only the other parameters are sampled.",
+              flush=True)
+    flat = np.full((LAPLACE_SAMPLES, mean.size), np.nan)
+    flat[:, identified] = np.random.multivariate_normal(
+        mean[identified], covariance[np.ix_(identified, identified)], size=LAPLACE_SAMPLES)
+    return flat
+
+
+def _predictive_draws(flat, best, qnames):
+    """``flat`` with each parameter that has no samples held at its best fit."""
+    import numpy as np
+
+    held = np.isnan(flat).all(axis=0)
+    if not held.any():
+        return flat
+    names = ", ".join(name for name, h in zip(qnames, held) if h)
+    print(f"Posterior predictive: {names} held at the best fit (not identified), so the "
+          "check leaves out their uncertainty.", flush=True)
+    return np.where(held, best, flat)
 
 
 def run(config: dict) -> dict:
@@ -342,10 +350,8 @@ def run(config: dict) -> dict:
         laplace_mean = getattr(ia, "mean_Laplace", None)
         if laplace_mean is None:
             laplace_mean = ia.mean_Lapalace
-        flat = np.random.multivariate_normal(
-            laplace_mean, ia.covariance_matrix_Laplace, size=LAPLACE_SAMPLES
-        )
         qnames = _flat_param_names(cvs)
+        flat = _laplace_samples(laplace_mean, ia.covariance_matrix_Laplace, qnames)
         engine = cvs
     else:
         raise RuntimeError(f"unknown UQ method: {method!r}")
@@ -355,19 +361,23 @@ def run(config: dict) -> dict:
     # manager summarises them into histograms from there, with the same bin count.
     import ca_run_history  # noqa: E402 (CA output formats live in one place)
 
-    ca_run_history.write_uq_samples(output_dir, np.asarray(flat), qnames)
+    laplace = method == "laplace"
+    ca_run_history.write_uq_samples(output_dir, np.asarray(flat), qnames,
+                                    best=laplace_mean if laplace else None)
 
     # A Laplace approximation has no chain: its check draws from the samples above and is
     # saved beside them, in output_dir, which the meta line names for the manager.
-    laplace = method == "laplace"
-    coverage = _posterior_predictive(settings, engine, samples=flat if laplace else None,
-                                     output_dir=output_dir if laplace else None)
+    check = {}
+    if laplace and settings.get("posterior_predictive", True):
+        check = {"samples": _predictive_draws(flat, laplace_mean, qnames),
+                 "output_dir": output_dir}
+    coverage = _posterior_predictive(settings, engine, **check)
     meta = {"method": method}
     if laplace and coverage is not None:
         meta["predictive_dir"] = output_dir
     print(META_MARKER + json.dumps(meta), flush=True)
     result = {"rank": 0, "method": method,
-              "params": _distributions(np.asarray(flat), qnames)}
+              "params": ca_run_history.uq_distributions(output_dir)}
     if coverage is not None:
         result["coverage"] = coverage
     return result
