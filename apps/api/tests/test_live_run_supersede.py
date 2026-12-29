@@ -269,3 +269,55 @@ def test_a_page_stops_its_own_worker_run_not_the_one_ahead(engine_with_worker, m
     b.join(5)
     assert a_box["error"].reason == "cancelled"
     assert b_box["error"].reason == "cancelled"
+
+
+def _two_waiting(eng, monkeypatch, newer_sleep):
+    """``b`` then ``c`` waiting behind ``a``; once ``a`` is stopped, ``c`` is first on the new worker."""
+    a = _in_thread(eng._worker_call, "run_protocol", {}, live=True, model_id="a", sleep=20,
+                   ready=_live_in_flight(lambda: eng._worker))
+    first, acquire = eng._worker, eng._acquire_worker
+
+    def acquire_after_c(model_id):
+        worker = acquire(model_id)
+        deadline = time.monotonic() + 5
+        while model_id == "b" and worker is not first and not worker._in_flight_live:
+            if time.monotonic() > deadline or c_box:
+                break
+            time.sleep(0.01)
+        return worker
+
+    c_box = {}
+    monkeypatch.setattr(eng, "_acquire_worker", acquire_after_c)
+    b = _in_thread(eng._worker_call, "run_protocol", {}, live=True, model_id="b", sleep=0)
+    c, c_box = _in_thread(eng._worker_call, "run_protocol", {}, live=True, model_id="c",
+                          sleep=newer_sleep)
+    return first, a, b, (c, c_box)
+
+
+def test_an_older_waiting_run_gives_way_to_the_newer_one(engine_with_worker, monkeypatch):
+    """Two runs wait when the worker is stopped (#843): the older never stops the newer."""
+    monkeypatch.setattr(sim_worker, "SUPERSEDE_AFTER", 0.6)
+    _, (a, a_box), (b, b_box), (c, c_box) = _two_waiting(engine_with_worker, monkeypatch, 2)
+    for t in (a, b, c):
+        t.join(10)
+    assert a_box["error"].reason == "superseded"
+    assert isinstance(b_box.get("error"), engine_mod.LiveRunStopped), b_box
+    assert b_box["error"].reason == "superseded"
+    assert c_box["value"]["result"]["model_id"] == "c", c_box
+
+
+def test_a_waiting_run_starts_however_often_the_run_ahead_is_stopped(engine_with_worker, monkeypatch):
+    monkeypatch.setattr(sim_worker, "SUPERSEDE_AFTER", 30)
+    eng = engine_with_worker
+    first, (a, a_box), (b, b_box), (c, c_box) = _two_waiting(eng, monkeypatch, 20)
+    assert first.interrupt("cancelled")
+    deadline = time.monotonic() + 5
+    while eng._worker in (None, first) or not eng._worker._in_flight_live:
+        assert time.monotonic() < deadline, "c never got to the new worker"
+        time.sleep(0.01)
+    time.sleep(0.3)  # b waits behind it
+    assert eng._worker.interrupt("cancelled")
+    for t in (a, b, c):
+        t.join(10)
+    assert a_box["error"].reason == c_box["error"].reason == "cancelled"
+    assert b_box["value"]["result"]["model_id"] == "b", b_box

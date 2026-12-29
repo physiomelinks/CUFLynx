@@ -14,6 +14,7 @@ second API growing beside the first.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import queue
 import subprocess
@@ -48,6 +49,9 @@ _EOF = object()
 # click, long enough that a sub-second run finishes and keeps its compiled model
 # (stopping the worker throws away every model it has compiled).
 SUPERSEDE_AFTER = 3.0
+
+# Numbers the calls in the order they were asked for: a live run never stops a newer one.
+CALL_ORDER = itertools.count(1)
 
 
 class WorkerError(RuntimeError):
@@ -94,6 +98,7 @@ class SimWorker:
         # Whether the request in flight is a live run, which a newer live run or
         # the user may stop; None when the worker is idle.
         self._in_flight_live: bool | None = None
+        self._in_flight_order = 0
         # The stop event of the live call in flight (see call()).
         self._in_flight_stop: threading.Event | None = None
         self._interrupted: str | None = None
@@ -225,7 +230,7 @@ class SimWorker:
         return self._in_flight_stop is stop and self.interrupt(reason)
 
     def call(self, op: str, *, live: bool = False, stop: threading.Event | None = None,
-             **payload) -> dict:
+             order: int | None = None, **payload) -> dict:
         """Send one request and return the worker's reply.
 
         Serialised: one worker, one model cache, one request at a time. That
@@ -233,14 +238,19 @@ class SimWorker:
         work for exactly the same reason.
 
         A ``live`` run (the plots' own run) that waits more than
-        ``SUPERSEDE_AFTER`` seconds behind another live run stops it: the plots
-        only ever show the newest run, so the older one is wasted work. A call whose
+        ``SUPERSEDE_AFTER`` seconds behind an older live run stops it: the plots
+        only ever show the newest run, so the older one is wasted work. Behind a newer
+        one it is itself the wasted work, and is not sent (``WorkerSkipped``). ``order``
+        is the call's place in ``CALL_ORDER``, for a call that started over. A call whose
         ``stop`` is set by then, or when its turn comes, is never sent and stops
         nothing (``WorkerSkipped``); once sent, :meth:`interrupt_for` stops it.
         """
+        order = order or next(CALL_ORDER)
         if live and not self._lock.acquire(timeout=SUPERSEDE_AFTER):
             if stop is not None and stop.is_set():
                 raise WorkerSkipped("cancelled")
+            if self._in_flight_live and self._in_flight_order > order:
+                raise WorkerSkipped("superseded")
             self.interrupt("superseded")
             self._lock.acquire()
         elif not live:
@@ -248,12 +258,12 @@ class SimWorker:
         try:
             if stop is not None and stop.is_set():
                 raise WorkerSkipped("cancelled")
-            return self._call_locked(op, live, payload, stop)
+            return self._call_locked(op, live, payload, stop, order)
         finally:
             self._lock.release()
 
     def _call_locked(self, op: str, live: bool, payload: dict,
-                     stop: threading.Event | None = None) -> dict:
+                     stop: threading.Event | None, order: int) -> dict:
         proc = self._proc
         if proc is None or proc.poll() is not None:
             if self._interrupted:
@@ -268,6 +278,7 @@ class SimWorker:
         except (BrokenPipeError, OSError, ValueError) as exc:
             raise WorkerError(self._died_message()) from exc
 
+        self._in_flight_order = order
         self._in_flight_live, self._in_flight_stop = live, stop
         try:
             if stop is not None and stop.is_set():  # set as the call went out

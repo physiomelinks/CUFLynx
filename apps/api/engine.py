@@ -1325,25 +1325,31 @@ class SimulationEngine:
         ``live`` marks the plots' own run: a newer one may stop it, and so may
         ``cancel_live`` through ``req`` (``LiveRunStopped``), also before it is sent.
         """
-        from sim_worker import WorkerError, WorkerGone, WorkerSkipped, WorkerStopped  # noqa: PLC0415
+        from sim_worker import (  # noqa: PLC0415
+            CALL_ORDER,
+            WorkerError,
+            WorkerGone,
+            WorkerSkipped,
+            WorkerStopped,
+        )
 
-        for attempt in (0, 1):
+        order = next(CALL_ORDER)
+        while True:
             worker = self._acquire_worker(payload.get("model_id"))
             if worker is None:
                 return {}
             try:
-                reply = worker.call(op, live=live, stop=req and req.stop, **payload)
+                reply = worker.call(op, live=live, stop=req and req.stop, order=order, **payload)
                 break
             except WorkerSkipped as exc:
                 raise LiveRunStopped(exc.reason) from exc
             except WorkerStopped as exc:
                 self._forget_worker(worker)
                 raise LiveRunStopped(exc.reason) from exc
-            except WorkerGone as exc:
-                # Stopped under the run this one waited behind: start anew.
+            except WorkerGone:
+                # Stopped under the run this one waited behind: start anew, as often as the
+                # runs ahead are stopped (each stop ends one of them).
                 self._forget_worker(worker)
-                if attempt:
-                    raise SimulationError(self.failure_message(str(exc), **extra)) from exc
             except WorkerError as exc:
                 self._forget_worker(worker)
                 raise SimulationError(self.failure_message(str(exc), **extra)) from exc
