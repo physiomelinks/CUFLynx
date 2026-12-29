@@ -6339,6 +6339,8 @@ def _workflow_http(fn, *args, **kwargs):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:  # a step's input, or another file, that cannot be read or written
+        raise HTTPException(status_code=422, detail=workflow_manager.os_error_message(exc)) from exc
 
 
 def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False,
