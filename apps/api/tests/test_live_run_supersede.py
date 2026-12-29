@@ -230,8 +230,8 @@ def test_cancel_with_no_run_in_flight_says_so(client):
     assert "No stoppable live run" in body["reason"]
 
 
-def _register(eng, page):
-    req = engine_mod._LiveRequest(page)
+def _register(eng, page, run=None):
+    req = engine_mod._LiveRequest(page, run)
     eng._live_requests.append(req)
     return req
 
@@ -269,3 +269,21 @@ def test_a_page_stops_its_own_worker_run_not_the_one_ahead(engine_with_worker, m
     b.join(5)
     assert a_box["error"].reason == "cancelled"
     assert b_box["error"].reason == "cancelled"
+
+
+def test_dropping_waiting_runs_leaves_the_workers_run_in_flight(engine_with_worker, monkeypatch):
+    """A left workflow tab's run waiting for the worker is never sent; one already sent goes on."""
+    monkeypatch.setattr(sim_worker, "SUPERSEDE_AFTER", 30)
+    eng = engine_with_worker
+    a, a_box = _in_thread(eng._worker_call, "run_protocol", {}, live=True,
+                          req=_register(eng, "tab-a", 1), model_id="a", sleep=1,
+                          ready=_live_in_flight(lambda: eng._worker))
+    worker = eng._worker
+    b, b_box = _in_thread(eng._worker_call, "run_protocol", {}, live=True,
+                          req=_register(eng, "tab-a", 2), model_id="b", sleep=20)
+    assert eng.drop_waiting("tab-a", [1, 2]) == [2]
+    a.join(10)
+    b.join(10)
+    assert a_box["value"]["result"]["model_id"] == "a", a_box
+    assert b_box["error"].reason == "cancelled"
+    assert eng._worker is worker and worker.alive

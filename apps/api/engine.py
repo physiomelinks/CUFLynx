@@ -151,24 +151,28 @@ def _hook_stop(sim_class) -> None:
 
 class _LiveRequest:
     """A page's live run, from the request's arrival until it returns: ``stop`` is set to
-    stop it, and ``unstoppable`` while it solves in a way that cannot be stopped."""
+    stop it, ``solving`` once it has started to solve, and ``unstoppable`` while it solves in
+    a way that cannot be stopped. ``run`` is the page's own number for it."""
 
-    def __init__(self, page: str | None):
+    def __init__(self, page: str | None, run: int | None = None):
         self.page = page
+        self.run = run
         self.stop = threading.Event()
+        self.solving = False
         self.unstoppable = False
 
 
 def _registers_live_request(method):
-    """Turn a run method's ``live``/``page`` arguments into a registered ``req``
+    """Turn a run method's ``live``/``page``/``run`` arguments into a registered ``req``
     (:class:`_LiveRequest`, or None for a run that is not live) for the whole call, waiting
     on locks and building the model included, so :meth:`Engine.cancel_live` reaches it."""
 
     @functools.wraps(method)
-    def wrapper(self, *args, live: bool = False, page: str | None = None, **kwargs):
+    def wrapper(self, *args, live: bool = False, page: str | None = None,
+                run: int | None = None, **kwargs):
         if not live:
             return method(self, *args, req=None, **kwargs)
-        req = _LiveRequest(page)
+        req = _LiveRequest(page, run)
         with self._live_lock:
             self._live_requests.append(req)
         try:
@@ -1330,7 +1334,8 @@ class SimulationEngine:
             if worker is None:
                 return {}
             try:
-                reply = worker.call(op, live=live, stop=req and req.stop, **payload)
+                reply = worker.call(op, live=live, stop=req and req.stop,
+                                    begin=req and (lambda: self._begin_solving(req)), **payload)
                 break
             except WorkerSkipped as exc:
                 raise LiveRunStopped(exc.reason) from exc
@@ -1377,6 +1382,22 @@ class SimulationEngine:
                 worker.interrupt_for(req.stop, "cancelled")
         return bool(stoppable)
 
+    def drop_waiting(self, page: str, runs: list[int]) -> list[int]:
+        """Stop those of ``page``'s live ``runs`` that have not started to solve; the ones
+        stopped. A run that is solving goes on."""
+        with self._live_lock:
+            waiting = [r for r in self._live_requests
+                       if r.page == page and r.run in runs and not r.solving]
+            for req in waiting:
+                req.stop.set()
+        return [r.run for r in waiting]
+
+    def _begin_solving(self, req: _LiveRequest) -> bool:
+        """Mark ``req`` as solving, unless it was stopped while it waited; whether it may."""
+        with self._live_lock:
+            req.solving = not req.stop.is_set()
+            return req.solving
+
     @contextlib.contextmanager
     def _live_run(self, req: _LiveRequest | None, helper):
         """Solve ``req``'s in-process run so that :meth:`cancel_live` can stop it.
@@ -1395,6 +1416,7 @@ class SimulationEngine:
         myokit_run = type(sim).__module__.startswith("myokit")
         with self._live_lock:
             self._raise_if_stopped(req.stop)
+            req.solving = True
             req.unstoppable = not myokit_run
         if myokit_run:
             _hook_stop(type(sim))
