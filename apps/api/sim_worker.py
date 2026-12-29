@@ -19,6 +19,7 @@ import queue
 import subprocess
 import threading
 from collections import deque
+from collections.abc import Callable
 
 from runtime_paths import runner_command, runner_path, subprocess_env
 
@@ -225,7 +226,7 @@ class SimWorker:
         return self._in_flight_stop is stop and self.interrupt(reason)
 
     def call(self, op: str, *, live: bool = False, stop: threading.Event | None = None,
-             **payload) -> dict:
+             begin: Callable[[], bool] | None = None, **payload) -> dict:
         """Send one request and return the worker's reply.
 
         Serialised: one worker, one model cache, one request at a time. That
@@ -236,7 +237,8 @@ class SimWorker:
         ``SUPERSEDE_AFTER`` seconds behind another live run stops it: the plots
         only ever show the newest run, so the older one is wasted work. A call whose
         ``stop`` is set by then, or when its turn comes, is never sent and stops
-        nothing (``WorkerSkipped``); once sent, :meth:`interrupt_for` stops it.
+        nothing (``WorkerSkipped``); once sent, :meth:`interrupt_for` stops it. ``begin`` is
+        asked just before a call is sent, and one it answers False is not sent either.
         """
         if live and not self._lock.acquire(timeout=SUPERSEDE_AFTER):
             if stop is not None and stop.is_set():
@@ -246,7 +248,7 @@ class SimWorker:
         elif not live:
             self._lock.acquire()
         try:
-            if stop is not None and stop.is_set():
+            if (stop is not None and stop.is_set()) or (begin is not None and not begin()):
                 raise WorkerSkipped("cancelled")
             return self._call_locked(op, live, payload, stop)
         finally:

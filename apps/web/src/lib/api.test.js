@@ -24,6 +24,7 @@ import {
   peekInbox,
   liveRunStopped,
   cancelLiveRun,
+  dropWaitingRuns,
   openWorkflowView,
   makeWorkflowSweep,
   runProtocol,
@@ -325,6 +326,14 @@ describe('stopped live runs', () => {
     expect(await cancelLiveRun()).toEqual({ cancelled: true })
     expect(axios.post.mock.calls[0][0]).toMatch(/\/api\/simulate\/cancel$/)
     expect(axios.post.mock.calls[0][2]).toEqual({ params: { page: PAGE_ID } })
+  })
+
+  it("drops this page's waiting runs through the API", async () => {
+    axios.post.mockResolvedValue({ data: { dropped: [2] } })
+    expect(await dropWaitingRuns([1, 2])).toEqual([2])
+    const [address, body] = axios.post.mock.calls[0]
+    expect(address).toMatch(/\/api\/simulate\/drop_waiting$/)
+    expect(body).toEqual({ page: PAGE_ID, runs: [1, 2] })
   })
 
   // #735: the server stops a page's live run when that page leaves or reloads.
