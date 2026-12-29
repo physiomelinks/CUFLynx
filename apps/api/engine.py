@@ -1343,8 +1343,10 @@ class SimulationEngine:
                 self._forget_worker(worker)
                 raise LiveRunStopped(exc.reason) from exc
             except WorkerGone as exc:
-                # Stopped under the run this one waited behind: start anew.
+                # Stopped under the run this one waited behind: start anew, waiting again.
                 self._forget_worker(worker)
+                if req is not None:
+                    req.solving = False
                 if attempt:
                     raise SimulationError(self.failure_message(str(exc), **extra)) from exc
             except WorkerError as exc:

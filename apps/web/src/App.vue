@@ -4023,7 +4023,7 @@ let lastRunId = 0
 /**
  * Another workflow tab is open: the runs of step tabs left that still wait to solve are
  * dropped, so this tab's run does not wait for them. A run that is solving goes on, and so
- * does Target's, which is kept for its tab.
+ * does Target's.
  */
 async function dropLeftTabRuns() {
   const left = [...stepTabRuns].filter((r) => r.model !== model.modelId.value)
