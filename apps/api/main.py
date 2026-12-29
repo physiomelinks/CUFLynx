@@ -5238,6 +5238,9 @@ def _study_running_step() -> str | None:
 
 
 def _study_entries(record: "_ModelRecord") -> list:
+    """The parsed entries of the model's params_for_id; [] when it has none or it is unreadable."""
+    if record.params_path is None:
+        return []
     try:
         return parse_params_for_id(Path(record.params_path).read_bytes(),
                                    funcs_dir=record.working_dir)
@@ -5493,6 +5496,8 @@ def _own_target(path: str) -> tuple[str | None, dict | None]:
         target = study_workflow.read_raw(path).get("target") or {}
     except (OSError, ValueError):
         return None, None
+    if isinstance(target, str):  # a module array file named alone, as libcuflynx reads it
+        target = {"module_array": target}
     directory = os.path.dirname(path)
     rel = target.get("cellml_model_path") or target.get("external_model_path")
     if isinstance(rel, str):
@@ -6334,6 +6339,8 @@ def _workflow_http(fn, *args, **kwargs):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:  # a step's input, or another file, that cannot be read or written
+        raise HTTPException(status_code=422, detail=workflow_manager.os_error_message(exc)) from exc
 
 
 def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False,

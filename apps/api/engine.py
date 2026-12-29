@@ -752,6 +752,19 @@ _HINTS = (
         + compiler_hint(),
     ),
     (
+        # libcuflynx 0.9.4 (CA #1127): CVODE_myokit refuses a CellML variable the model
+        # uses that has no initial_value and no equation, which Myokit would run as 0.
+        # The model needs a value, so no solver setting helps. Ahead of the nan/inf,
+        # convergence and units entries: the message lists variable names ("inflow").
+        ("uses variables that have no value",),
+        "A variable the model uses has no value in the CellML (named above) — a "
+        "problem in the model, not a solver setting, so nothing in Settings changes it. "
+        "Give it an initial_value or an equation in the CellML: that fixes every run. "
+        "Setting it as a parameter in params_for_id or a protocol input in the obs_data "
+        "runs only the live simulation; calibration and sensitivity runs still need the "
+        "value in the CellML.",
+    ),
+    (
         # A model with no variable of integration (#511). Myokit binds `time` only to
         # the CellML variable of integration, so a libcuflynx without CA #765 builds a
         # simulation with no time and Myokit refuses it. libcuflynx 0.9.0 adds one to
