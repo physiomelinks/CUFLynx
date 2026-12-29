@@ -83,6 +83,7 @@ for sid in step["steps"]:
             "selected": [{"parameter": %(qnames)r[0], "score": 0.7}]}))
         result["params_for_id"] = str(kept)
     (d / "step_result.json").write_text(json.dumps(result))
+    print("__WORKFLOW_EVENT__" + json.dumps({"event": "step_finished", "step": sid}), flush=True)
 print(cfg["markers"]["done"], flush=True)
 """ % {"qnames": QNAMES}
 
@@ -1577,6 +1578,11 @@ def test_no_calibration_of_the_runs_data_runs_and_says_so(client, two_fits, kind
     assert step.get("result_from", step.get("start_from")) == "calibration-2"
     assert ("takes its best fit from calibration step calibration-2, which was fitted to "
             "another obs_data:") in log
+    # and beside its result, so a reloaded page and a reopened study still say it
+    said = client.get("/api/workflow").json()["status"]["steps"]
+    warned = {step for step, row in said.items() if row.get("warning")}
+    assert len(warned) == 1 and warned.isdisjoint({"calibration-1", "calibration-2"})
+    assert "calibration-2, which was fitted to another obs_data" in said[warned.pop()]["warning"]
 
 
 def test_fitted_to_reads_the_recorded_file_not_one_edited_since(tmp_path):

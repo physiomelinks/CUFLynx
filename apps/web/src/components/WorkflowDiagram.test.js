@@ -148,6 +148,14 @@ describe('WorkflowDiagram', () => {
     expect(c.find('[data-testid="workflow-step-error-mcmc-1"]').exists()).toBe(false)
   })
 
+  it('marks a warning that is not a count with the sign alone, its text in the title', () => {
+    const warning = 'it takes its best fit from calibration step calibration-1'
+    const chip = chart({ results: { 'mcmc-1': { status: 'done', warning } } })
+      .find('[data-testid="workflow-step-warning-mcmc-1"]')
+    expect(chip.text()).toBe('⚠')
+    expect(chip.attributes('title')).toBe(warning)
+  })
+
   it('marks a step whose values a later step replaces, and steps on one path that differ', () => {
     const c = chart({ valueNotes: {
       'sliders-1': { replaced: ['m/alpha: replaced by calibration-1'], differs: [] },

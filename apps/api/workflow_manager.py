@@ -544,6 +544,8 @@ class WorkflowJob:
         # "simulation failed" lines each step printed while it ran
         self.step_errors: dict[str, str] = {}
         self.sim_failures: dict[str, int] = {}
+        # {step: what a panel's run of it warned of when it started}
+        self.notes: dict[str, str] = {}
         # the step a failure before any step started is put on (only / from_step)
         self.first_step: str | None = None
         # {step id: {kind, started_at, best_cost, duration_s}}, from CA's step events
@@ -1705,9 +1707,13 @@ class WorkflowManager:
     @staticmethod
     def step_warnings(job: WorkflowJob) -> dict[str, str]:
         """``{step: "N simulations failed"}``: CA's calibration scores a failed simulation
-        inf and carries on, so a step can finish done having had them."""
-        return {step: f"{n} simulation{'s' if n != 1 else ''} failed"
-                for step, n in job.sim_failures.items() if n}
+        inf and carries on, so a step can finish done having had them. A panel's run adds
+        what it warned of when it started (``job.notes``)."""
+        warns = {step: f"{n} simulation{'s' if n != 1 else ''} failed"
+                 for step, n in job.sim_failures.items() if n}
+        for step, note in job.notes.items():
+            warns[step] = f"{warns[step]}; {note}" if step in warns else note
+        return warns
 
     @staticmethod
     def _read_step_status(output_dir: str | None) -> dict:
@@ -1827,8 +1833,8 @@ def record_study_step(step: dict | None, lines: list[str], code: int,
                       started_at: float) -> None:
     """A panel's run of a study-workflow step (``study_step``), kept in the run directory's
     :data:`STEP_STATUS_FILE` as a Workflow-tab run of it is: failed when the runner failed
-    (not a teardown after it finished), else the entry dropped. Never raises: the panel's
-    own result stands whatever happens here."""
+    (not a teardown after it finished), else the entry dropped, with the step's ``warning``
+    beside either. Never raises: the panel's own result stands whatever happens here."""
     if not step:
         return
     try:
@@ -1837,6 +1843,8 @@ def record_study_step(step: dict | None, lines: list[str], code: int,
         job = WorkflowJob("panel", step["run_dir"])
         job.first_step, job.started_at = step["step"], started_at
         job.asked = run_requests.at(started_at)
+        if step.get("warning"):
+            job.notes[step["step"]] = step["warning"]
         for line in lines:
             if line.startswith(EVENT_MARKER):
                 try:
