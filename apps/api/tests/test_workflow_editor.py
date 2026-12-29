@@ -604,6 +604,41 @@ def test_an_outside_workflow_of_the_same_name_leaves_the_working_dirs_runs_alone
     assert own_file.read_bytes() == before[1]
 
 
+def test_run_only_in_an_outside_workflow_of_the_same_name_keeps_to_its_own_folder(
+        client, fake_runs, tmp_path):
+    """Run only a step of an outside workflow named as the working dir's own: the step's
+    results go to the outside workflow's own folder and its settings to its own file; the
+    working dir's workflow file and runs stay as they were (#728, #812)."""
+    import shutil  # noqa: PLC0415
+
+    from main import workflow  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    own_file, own_runs = Path(study_workflow.workflow_path(str(work))), _study_runs(work)
+    before = _snapshot(own_runs), own_file.read_bytes()
+    other = tmp_path / "other"
+    shutil.copytree(work / "inputs", other / "inputs")
+    ext = other / "project" / "study" / own_file.name
+    ext.parent.mkdir(parents=True)
+    ext.write_bytes(own_file.read_bytes())
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    opened_run_dir = workflow.output_dir
+    assert not Path(opened_run_dir).is_relative_to(own_runs.parent)
+
+    status = _calibrate(client, model_id, work, num_calls_to_function=33, workflow_target={
+        "mode": "edit", "step": "calibration-1", "workflow": str(ext)})
+    assert status["state"] == "done", status["lines"]
+    assert fake_runs()[-1]["workflow_output_dir"] == opened_run_dir == workflow.output_dir
+    assert (Path(opened_run_dir) / "calibration-1" / "step_result.json").is_file()
+    (step,) = json.loads(ext.read_text())["steps"]
+    assert step["settings"]["optimiser_options"]["num_calls_to_function"] == 33
+    assert (_snapshot(own_runs), own_file.read_bytes()) == before
+
+
 def test_a_new_step_of_an_outside_workflow_never_takes_a_deleted_steps_results(
         client, fake_runs, tmp_path):
     """A step of an outside workflow deleted after it ran leaves its folder in that
