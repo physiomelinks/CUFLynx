@@ -938,6 +938,38 @@ def same_file_content(folder: str, old: str, new: str) -> bool:
         return False
 
 
+def fitted_to(result: dict | None, step: dict | None, folder: str, files: dict) -> dict:
+    """``{key: True | False | None}`` for each input ``key`` of ``files`` (``{key: [paths]}``):
+    whether a calibration was fitted to one of those files, by the input its step result
+    records (``result["inputs"][key]``, a path and the sha256 it had), else by the file its
+    ``step`` names in the workflow file in ``folder``. None when neither says."""
+    def one(key, paths):
+        recorded = ((result or {}).get("inputs") or {}).get(key)
+        recorded = recorded if isinstance(recorded, dict) else {}
+        sha = recorded.get("sha256")
+        if sha and sha in [_file_sha256(p) for p in paths]:
+            return True
+        # the file fitted: where the result says, or (a study moved since) where the step does
+        fitted = [os.path.join(folder, p) for p in (recorded.get("path"), (step or {}).get(key))
+                  if isinstance(p, str)]
+        if sha:
+            # one edited since is not what was fitted
+            fitted = [p for p in fitted if _file_sha256(p) == sha]
+        if not fitted:
+            return False if sha else None
+        return any(same_file_content(folder, fitted[0], p) for p in paths)
+
+    return {key: one(key, [p for p in paths if p]) for key, paths in files.items()}
+
+
+def _file_sha256(path: str) -> str | None:
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
 def file_style(data: bytes) -> dict:
     """How a JSON file's bytes are written, to write it again the same way: its indent
     (:func:`file_indent`), line ending, byte-order mark, and whether it escapes every

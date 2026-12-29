@@ -742,21 +742,34 @@ def latest_study_steps(output_dir: str) -> dict:
     """``{panel: step_result}``: per panel (:data:`STUDY_PANELS`), the ``step_result.json``
     of the study workflow's latest done step of that kind, by its ``finished`` time. Empty
     when the working dir has no study workflow, or no step has finished."""
-    run = _study_run_dir(output_dir)
-    if run is None:
-        return {}
     latest: dict = {}
+    for panel, result in done_steps(_study_run_dir(output_dir)):
+        latest.setdefault(panel, result)
+    return latest
+
+
+def done_steps(run: str | None) -> list[tuple[str, dict]]:
+    """``(panel, step_result)`` of every done step in the workflow run directory ``run``, the
+    last finished first."""
+    if not run or not os.path.isdir(run):
+        return []
+    found = []
     for entry in sorted(os.listdir(run)):
         result = ca_run_history.step_result(os.path.join(run, entry))
         if not result or result.get("status") != "done":
             continue
         panel = _step_panel(result)
         finished = _iso_time(result.get("finished"))
-        if panel is None or finished is None:
-            continue
-        if panel not in latest or finished >= latest[panel][0]:
-            latest[panel] = (finished, result)
-    return {panel: result for panel, (_, result) in latest.items()}
+        if panel is not None and finished is not None:
+            found.append((finished, entry, panel, result))
+    found.sort(key=lambda f: f[:2], reverse=True)
+    return [(panel, result) for _, _, panel, result in found]
+
+
+def study_calibrations(output_dir: str) -> list[dict]:
+    """The step result of every done calibration step of the working dir's study workflow,
+    the last finished first."""
+    return [r for panel, r in done_steps(_study_run_dir(output_dir)) if panel == "calibration"]
 
 
 def modifier_runs(run_dir: str | None, steps: set[str] | None = None) -> list[dict]:
