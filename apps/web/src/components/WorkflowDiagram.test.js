@@ -927,6 +927,20 @@ describe('WorkflowDiagram', () => {
     expect(box.text()).toContain('alpha, beta')
   })
 
+  it('a box with settings not in the workflow yet says unsaved, and its menu discards them (#833)', async () => {
+    const c = chart({ unsaved: ['calibration-1', 'new-1'],
+      layout: { positions: {}, links: [], drafts: [{ id: 'new-1' }] } })
+    expect(c.findAll('[data-testid^="workflow-unsaved-"]').map((b) => b.text())).toEqual(['unsaved', 'unsaved'])
+    for (const id of ['calibration-1', 'new-1']) {
+      expect(c.find(`[data-testid="workflow-unsaved-${id}"]`).exists()).toBe(true)
+      await c.find(`[data-testid="workflow-node-${id}"]`).trigger('contextmenu')
+      await c.find('[data-testid="workflow-menu-discard"]').trigger('click')
+    }
+    expect(c.emitted('discard-kept')).toEqual([['calibration-1'], ['new-1']])
+    await c.find('[data-testid="workflow-node-sobol-1"]').trigger('contextmenu')
+    expect(c.find('[data-testid="workflow-menu-discard"]').exists()).toBe(false)
+  })
+
   it('an orange box offers Calibrate these, on the box and in its right-click menu', async () => {
     const steps = [{ id: 'keep', kind: 'reduction', params_for_id: 'data/keep_params_for_id.json',
       settings: { param_reduction_options: { method: 'manual', parameters: ['m/alpha'], reason: 'x' } } },

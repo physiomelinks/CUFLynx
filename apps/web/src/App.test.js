@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { nextTick, watchEffect } from 'vue'
+import { nextTick, ref, watchEffect } from 'vue'
 import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 
 // Mock the API so the onMounted bootstrap doesn't hit the network. shallowMount
@@ -24,6 +24,8 @@ vi.mock('./lib/api', () => ({
   // slow machine lands after a test has opened its workflow. Tests of the follow set an answer.
   followWorkingDir: vi.fn().mockResolvedValue(null),
   openWorkflowView: vi.fn().mockResolvedValue(null),
+  getWorkflowStepModel: vi.fn().mockResolvedValue({ model_id: null }),
+  renameWorkflowStep: vi.fn(),
   runWorkflow: vi.fn().mockResolvedValue({ job_id: 'w1' }),
   getWorkflowStatus: vi.fn().mockResolvedValue({ state: 'done', lines: [], next_offset: 0 }),
   cancelWorkflow: vi.fn().mockResolvedValue({ cancelled: true }),
@@ -5470,5 +5472,250 @@ describe('App.vue runs of the step open for editing', () => {
     wrapper.vm.workflowLevel = 'chart'
     await flushPromises()
     expect(shown().exists()).toBe(false)
+  })
+})
+
+// Settings changed in a step's tab and not run stay in the page: shown again when the step is
+// opened again, marked "unsaved", written by the run that covers the step (#833).
+describe('App.vue settings kept for a step that is not open', () => {
+  const PATH = '/w/workflow/study/calibration_workflow.json'
+  // a panel as the real ones: its settings are reactive, and a fill lays its keys over them
+  const reactivePanel = (state) => ({
+    props: ['step', 'writeCalibratedDefault', 'stepKind'],
+    setup(_, { expose }) {
+      expose({ applySettings: (v) => { state.value = { ...state.value, ...v?.settings ?? v } },
+               currentSettings: () => ({ ...state.value }) })
+      return () => null
+    },
+  })
+  const described = () => ({
+    loaded: true, path: PATH,
+    layout: { drafts: [{ id: 'new-1' }, { id: 'new-2' }] },
+    workflow: { workflow_name: 'study', steps: [
+      { id: 'kir', settings: { optimiser_options: { num_calls_to_function: 100 } } },
+      { id: 'katp', settings: { optimiser_options: { num_calls_to_function: 200 } } },
+      { id: 'uq-1', kind: 'uq', result_from: 'katp', settings: {} },
+    ] },
+  })
+  let api
+  let calib
+  let uq
+
+  const mountStudy = async () => {
+    calib = ref({ num_calls_to_function: 1, param_id_method: 'CMA-ES' })
+    uq = ref({ method: 'laplace' })
+    const wrapper = shallowMount(App, { global: { stubs: {
+      CalibrationPanel: reactivePanel(calib), UqPanel: reactivePanel(uq) } } })
+    await flushPromises()
+    wrapper.vm.model.modelId.value = 'abc'
+    wrapper.vm.workingDir = '/w'
+    await flushPromises()
+    api = await import('./lib/api')
+    api.getWorkflow.mockImplementation(async () => described())
+    api.getWorkflowStepModel.mockImplementation(async (id) => ({ model_id: `model-of-${id}` }))
+    wrapper.vm.wf.described.value = described()
+    await flushPromises()
+    for (const f of [api.startCalibration, api.runWorkflow, api.openWorkflowView]) f.mockClear()
+    return wrapper
+  }
+  const open = async (wrapper, id) => {
+    await wrapper.vm.onSelectWorkflowStep(id)
+    await flushPromises()
+  }
+  const kept = (wrapper) => Object.keys(wrapper.vm.keptPanels)
+  const change = async (n) => {
+    calib.value = { ...calib.value, num_calls_to_function: n }
+    await flushPromises()
+  }
+  const writes = () => api.startCalibration.mock.calls
+    .filter(([, p]) => p.workflow_target?.configure_only)
+
+  afterEach(async () => {
+    api.getWorkflow.mockReset().mockResolvedValue(null)
+    api.getWorkflowStepModel.mockReset().mockResolvedValue({ model_id: null })
+    api.openWorkflowView.mockReset().mockResolvedValue(null)
+  })
+
+  it('opening steps marks nothing unsaved', async () => {
+    const w = await mountStudy()
+    for (const id of ['kir', 'katp', 'uq-1', 'kir']) await open(w, id)
+    expect(kept(w)).toEqual([])
+    expect(w.find('[data-testid="step-unsaved"]').exists()).toBe(false)
+  })
+
+  it('a changed setting is there again on return, and is not given to the next step', async () => {
+    const w = await mountStudy()
+    await open(w, 'kir')
+    await change(33)
+    expect(kept(w)).toEqual(['kir'])
+    expect(w.find('[data-testid="step-unsaved"]').text()).toContain('Unsaved settings: kir')
+    await open(w, 'katp')
+    expect(calib.value.num_calls_to_function).toBe(200)
+    expect(kept(w)).toEqual(['kir'])
+    expect(w.find('[data-testid="step-unsaved"]').exists()).toBe(false)
+    await open(w, 'uq-1')
+    await open(w, 'kir')
+    expect(calib.value.num_calls_to_function).toBe(33)
+    // put back by hand: nothing is unsaved
+    await change(100)
+    expect(kept(w)).toEqual([])
+  })
+
+  it('Run workflow writes the kept settings to their step first, on its own model and inputs', async () => {
+    const w = await mountStudy()
+    await open(w, 'kir')
+    await change(33)
+    await open(w, 'katp')
+    await w.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(writes()).toHaveLength(1)
+    const [modelId, payload] = writes()[0]
+    expect(modelId).toBe('model-of-kir')
+    expect(payload.num_calls_to_function).toBe(33)
+    expect(payload.workflow_target).toMatchObject({ mode: 'edit', step: 'kir', workflow: PATH,
+      settings_only: true, configure_only: true, edited: ['num_calls_to_function'] })
+    expect(api.startCalibration.mock.invocationCallOrder[0])
+      .toBeLessThan(api.runWorkflow.mock.invocationCallOrder[0])
+    expect(kept(w)).toEqual([])
+  })
+
+  it('a step whose model is no longer loaded is written on it loaded again', async () => {
+    const w = await mountStudy()
+    await open(w, 'kir')
+    await change(33)
+    await open(w, 'katp')
+    api.getWorkflowStepModel.mockResolvedValue({ model_id: null })
+    api.openWorkflowView.mockClear()
+    api.openWorkflowView.mockResolvedValue({ model_id: 'again' })
+    await w.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(api.openWorkflowView.mock.calls[0][0]).toBe('kir')
+    expect(writes()[0][0]).toBe('again')
+    // it is not made the study
+    expect(w.vm.model.modelId.value).toBe('abc')
+  })
+
+  it.each([
+    [{ only: 'katp' }, []],
+    [{ fromStep: 'katp' }, []],
+    [{ toStep: 'uq-1' }, []],
+    [{ only: 'kir' }, ['kir']],
+    [{ fromStep: 'kir' }, ['kir']],
+    [{ toStep: 'kir' }, ['kir']],
+  ])('a run of %j writes only the kept steps it runs', async (which, written) => {
+    const w = await mountStudy()
+    await open(w, 'kir')
+    await change(33)
+    await open(w, 'katp')
+    await w.vm.onRunWorkflow(which)
+    await flushPromises()
+    expect(writes().map(([, p]) => p.workflow_target.step)).toEqual(written)
+    expect(kept(w)).toEqual(written.length ? [] : ['kir'])
+    expect(api.runWorkflow).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refused write runs nothing, names the step and keeps its settings', async () => {
+    const w = await mountStudy()
+    await open(w, 'kir')
+    await change(33)
+    await open(w, 'katp')
+    api.startCalibration.mockRejectedValueOnce(new Error('bad option'))
+    await w.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(api.runWorkflow).not.toHaveBeenCalled()
+    expect(w.vm.wf.jobError.value)
+      .toBe('Not run: the unsaved settings of kir were not written to it: bad option')
+    expect(kept(w)).toEqual(['kir'])
+  })
+
+  it('a start from the current slider values, with none known for the step, is refused', async () => {
+    const w = await mountStudy()
+    await open(w, 'kir')
+    calib.value = { ...calib.value, start_from: 'current' }
+    await flushPromises()
+    await open(w, 'katp')
+    await w.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(api.runWorkflow).not.toHaveBeenCalled()
+    expect(w.vm.wf.jobError.value).toContain('open it, then run')
+  })
+
+  it("Discard shows the step's own settings again, open or not", async () => {
+    const w = await mountStudy()
+    await open(w, 'kir')
+    await change(33)
+    await w.vm.discardKept('kir')
+    await flushPromises()
+    expect(calib.value.num_calls_to_function).toBe(100)
+    expect(kept(w)).toEqual([])
+    await change(44)
+    await open(w, 'katp')
+    await w.vm.discardKept('kir')
+    await flushPromises()
+    expect(calib.value.num_calls_to_function).toBe(200)
+    await open(w, 'kir')
+    expect(calib.value.num_calls_to_function).toBe(100)
+  })
+
+  it('a new step keeps the kind chosen for it and its settings, until discarded', async () => {
+    const w = await mountStudy()
+    await w.vm.onWorkflowDraftAction({ draft: 'new-1', panel: 'calibration' })
+    await flushPromises()
+    expect(w.vm.keptPanels).toEqual({ 'new-1': 'calibration' })
+    await change(77)
+    await open(w, 'katp')
+    expect(calib.value.num_calls_to_function).toBe(200)
+    // another new step of the kind starts as the panel is (katp's), without them
+    await w.vm.onWorkflowDraftAction({ draft: 'new-2', panel: 'calibration' })
+    await flushPromises()
+    expect(calib.value.num_calls_to_function).toBe(200)
+    await w.vm.onWorkflowDraftAction({ draft: 'new-1', panel: 'calibration' })
+    await flushPromises()
+    expect(calib.value.num_calls_to_function).toBe(77)
+    await w.vm.discardKept('new-1')
+    await flushPromises()
+    expect(kept(w)).toEqual(['new-2'])
+    expect(w.vm.wf.target.value.mode).toBe('default')
+  })
+
+  it('they follow a renamed step, and go with a deleted step or another working dir', async () => {
+    const w = await mountStudy()
+    await open(w, 'kir')
+    await change(33)
+    const renamed = described()
+    renamed.workflow.steps[0].id = 'kir2'
+    api.renameWorkflowStep.mockResolvedValueOnce(renamed)
+    api.getWorkflow.mockImplementation(async () => renamed)
+    expect(await w.vm.renameWorkflowStepKept('kir', 'kir2')).toBe('')
+    await flushPromises()
+    expect(kept(w)).toEqual(['kir2'])
+    await open(w, 'katp')
+    await open(w, 'kir2')
+    expect(calib.value.num_calls_to_function).toBe(33)
+    await open(w, 'katp')
+    const gone = { ...renamed, workflow: { ...renamed.workflow, steps: renamed.workflow.steps.slice(1) } }
+    w.vm.wf.described.value = gone
+    await flushPromises()
+    expect(kept(w)).toEqual([])
+    await change(5)
+    expect(kept(w)).toEqual(['katp'])
+    w.vm.wf.useDefault()
+    w.vm.workingDir = '/other'
+    await flushPromises()
+    expect(kept(w)).toEqual([])
+  })
+
+  it('Configure starts from the kept settings, and its Save leaves none kept', async () => {
+    const w = await mountStudy()
+    await open(w, 'kir')
+    await change(33)
+    await open(w, 'katp')
+    await w.vm.onConfigureStep('kir')
+    await flushPromises()
+    expect(w.vm.configureBox.initial.num_calls_to_function).toBe(33)
+    expect(await w.vm.saveConfigured({ form: 'calibration', run: false,
+      settings: { num_calls_to_function: 34 } })).toBe('')
+    await flushPromises()
+    expect(kept(w)).toEqual([])
   })
 })

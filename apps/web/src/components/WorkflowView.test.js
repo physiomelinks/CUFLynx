@@ -124,6 +124,19 @@ describe('WorkflowView: a simulation waiting for its obs_data', () => {
 describe('WorkflowView: Simulate and Sweep boxes', () => {
   const sweepForm = (v) => v.findComponent({ name: 'WorkflowSweepForm' })
 
+  it('a new step whose analysis was chosen opens on it again; Discard goes up (#833)', async () => {
+    const v = view({ kept: { 'new-1': 'uq' }, layout: { positions: {}, links: [],
+      drafts: [{ id: 'new-1', model: { cellml_model_path: 'm.cellml' } }] } })
+    const chart = v.findComponent({ name: 'WorkflowDiagram' })
+    expect(chart.props('unsaved')).toEqual(['new-1'])
+    chart.vm.$emit('select-draft', 'new-1')
+    await flushPromises()
+    expect(v.emitted('draft-action')).toEqual([[
+      { draft: 'new-1', model: { cellml_model_path: 'm.cellml' }, panel: 'uq' }]])
+    chart.vm.$emit('discard-kept', 'new-1')
+    expect(v.emitted('discard-kept')).toEqual([['new-1']])
+  })
+
   it('a Simulate box dropped or clicked waits for its obs_data; a Sweep box opens its form', async () => {
     const addDraft = vi.fn().mockResolvedValueOnce('new-4').mockResolvedValueOnce('new-5')
     const makeSweep = vi.fn().mockResolvedValue('')
