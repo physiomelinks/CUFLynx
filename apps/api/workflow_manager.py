@@ -706,6 +706,11 @@ class WorkflowManager:
         except (OSError, ValueError) as exc:
             out["error"] = f"cannot read {path}: {exc}"
             return out
+        import solver_options  # noqa: PLC0415
+        import study_workflow  # noqa: PLC0415
+
+        out["step_settings"] = study_workflow.step_run_settings(
+            out["workflow"], solver_options.get_solver_options())
         # the chart as the user arranged it, and what an arrow can be (CA's rules), whether or not CA can plan it
         import workflow_layout  # noqa: PLC0415
 

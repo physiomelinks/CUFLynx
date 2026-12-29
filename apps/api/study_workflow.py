@@ -847,6 +847,87 @@ def merged_settings(base: dict | None, over: dict | None) -> dict:
     return out
 
 
+#: Step kinds that run no model of their own, so no solver (libcuflynx's ``_NO_MODEL_KINDS``).
+NO_MODEL_KINDS = ("reduction", "set", "combine", "shared_fit", "figure")
+#: The time step of a run that sets none (libcuflynx's default).
+DEFAULT_DT = 0.01
+
+
+def _solver_defaults(solver: str | None) -> dict:
+    """``{option: value}`` libcuflynx runs ``solver`` with when nothing sets them ({} on one
+    that does not say)."""
+    try:
+        return dict(ca_from("parsers.PrimitiveParsers", "solver_field_defaults")(solver))
+    except (ImportError, AttributeError):
+        return {}
+
+
+def step_run_settings(workflow: dict, options: dict | None = None) -> dict[str, list[dict]]:
+    """The settings each step of a workflow file runs with, for the Settings dialog:
+    ``{step id: [{block, key, value, from}]}``. ``from`` says who sets the value: the ``step``,
+    its ``workflow``, or nobody (``default``, libcuflynx's own; a value of None is unset).
+    ``block`` is the options block the key is in (None at the top level). A step that runs a
+    model starts with its model_type, solver, dt and every solver_info option; the
+    ``debug_`` copies are listed only under DEBUG. ``options``:
+    :func:`solver_options.get_solver_options`."""
+    options = options or {}
+    inherited = workflow.get("settings")
+    inherited = inherited if isinstance(inherited, dict) else {}
+    steps = workflow.get("steps")
+    return {step["id"]: _run_settings(step, inherited, options)
+            for step in (steps if isinstance(steps, list) else [])
+            if isinstance(step, dict) and step.get("id")}
+
+
+def _run_settings(step: dict, inherited: dict, options: dict) -> list[dict]:
+    own = step.get("settings")
+    own = own if isinstance(own, dict) else {}
+    merged = merged_settings(inherited, own)
+    rows = []
+
+    def add(block, key, value, source):
+        rows.append({"block": block, "key": key, "value": value, "from": source})
+
+    def origin(key):
+        return "step" if key in own else "workflow" if key in inherited else "default"
+
+    def block_origin(block, key):
+        mine = own.get(block)
+        return "step" if block in own and (not isinstance(mine, dict) or key in mine) \
+            else "workflow"
+
+    solve = ("model_type", *SOLVE_SETTINGS)
+    if (step.get("kind") or "calibration") not in NO_MODEL_KINDS:
+        model_type = merged.get("model_type") or "cellml"
+        add(None, "model_type", model_type, origin("model_type"))
+        solver, is_own = step_solver(inherited, own, options.get("solver_aliases_by_format"))
+        source = "step" if is_own else "workflow" if solver else "default"
+        solver = solver or (options.get("default_solver_by_format") or {}).get(model_type)
+        add(None, "solver", solver, source)
+        add(None, "dt", merged.get("dt", DEFAULT_DT), origin("dt"))
+        info = merged.get("solver_info")
+        info = info if isinstance(info, dict) else {}
+        for key, value in info.items():
+            if key != "solver":
+                add("solver_info", key, value, block_origin("solver_info", key))
+        defaults = _solver_defaults(solver)
+        method = (options.get("default_method_by_solver") or {}).get(solver)
+        if method:
+            defaults = {"method": method, **defaults}
+        for key, value in defaults.items():
+            if key not in info:
+                add("solver_info", key, value, "default")
+    for key, value in merged.items():
+        if key in solve or (key.startswith("debug_") and not merged.get("DEBUG")):
+            continue
+        if isinstance(value, dict):
+            for sub, each in value.items():
+                add(key, sub, each, block_origin(key, sub))
+        else:
+            add(None, key, value, origin(key))
+    return rows
+
+
 def own_settings(inherited: dict, own: dict, new: dict, edited) -> dict:
     """A changed step's own settings when its panel's run writes only what the user changed.
 

@@ -944,3 +944,46 @@ def test_files_of_the_same_json_are_the_same_content(tmp_path):
     assert study_workflow.same_file_content(str(tmp_path), "a.json", "b.json")
     assert not study_workflow.same_file_content(str(tmp_path), "a.json", "c.json")
     assert not study_workflow.same_file_content(str(tmp_path), "a.json", "gone.json")
+
+
+def test_step_run_settings_says_who_sets_each(monkeypatch):
+    monkeypatch.setattr(study_workflow, "_solver_defaults",
+                        lambda solver: {"rtol": 1e-6, "atol": 1e-8} if solver == "S1" else {})
+    options = {"default_solver_by_format": {"cellml": "S1"},
+               "solver_aliases_by_format": {"cellml": {"S": "S1"}},
+               "default_method_by_solver": {"S1": "BDF"}}
+    steps = [
+        {"id": "a", "settings": {"solver_info": {"rtol": 1e-9}, "debug_optimiser_options": {"x": 1},
+                                 "optimiser_options": {"seed": 3}}},
+        {"id": "b", "kind": "sensitivity", "settings": {"solver": "S2"}},
+        {"id": "c", "kind": "set"},
+    ]
+    found = study_workflow.step_run_settings(
+        {"settings": {"solver": "S", "dt": 0.1, "solver_info": {"MaximumStep": 0.5}},
+         "steps": steps}, options)
+
+    def rows(step):
+        return {(r["block"], r["key"]): (r["value"], r["from"]) for r in found[step]}
+
+    assert rows("a") == {
+        (None, "model_type"): ("cellml", "default"), (None, "solver"): ("S1", "workflow"),
+        (None, "dt"): (0.1, "workflow"), ("solver_info", "MaximumStep"): (0.5, "workflow"),
+        ("solver_info", "rtol"): (1e-9, "step"), ("solver_info", "atol"): (1e-8, "default"),
+        ("solver_info", "method"): ("BDF", "default"), ("optimiser_options", "seed"): (3, "step")}
+    assert rows("b")[(None, "solver")] == ("S2", "step")
+    assert not {k for _, k in rows("c")} & {"model_type", "solver", "dt", "MaximumStep"}
+    plain = study_workflow.step_run_settings({"steps": [{"id": "a"}, "bad"]}, options)
+    assert [(r["key"], r["value"], r["from"]) for r in plain["a"][:3]] == [
+        ("model_type", "cellml", "default"), ("solver", "S1", "default"), ("dt", 0.01, "default")]
+
+
+def test_the_workflow_view_describes_each_steps_settings(tmp_path):
+    import workflow_manager
+
+    path = tmp_path / "w.json"
+    path.write_text(json.dumps({"workflow_name": "w", "steps": [
+        {"id": "fit", "settings": {"solver_info": {"rtol": 1e-9}}}]}))
+    manager = workflow_manager.WorkflowManager()
+    manager.path = str(path)
+    rows = manager.describe()["step_settings"]["fit"]
+    assert {"block": "solver_info", "key": "rtol", "value": 1e-9, "from": "step"} in rows

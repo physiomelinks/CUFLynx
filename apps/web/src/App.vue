@@ -13,6 +13,7 @@ import { applyReopenedProgress } from './lib/runProgress'
 import { runSteps, showsRunningProgress } from './lib/workflowRunState'
 import SensitivityPanel from './components/SensitivityPanel.vue'
 import UQPanel from './components/UQPanel.vue'
+import StepSettingsList from './components/StepSettingsList.vue'
 import WorkflowBar from './components/WorkflowBar.vue'
 import WorkflowView from './components/WorkflowView.vue'
 import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
@@ -137,6 +138,7 @@ import {
   nonDifferentiableInUse,
   withheldSolverNotes,
 } from './lib/solverConfig'
+import { FROM_LABELS, globalsNotUsed, settingText } from './lib/stepSettings'
 
 const model = useModel()
 const sliders = useSliders()
@@ -510,6 +512,9 @@ const solverTitle = computed(() => {
   for (const [key, value] of Object.entries(info)) {
     if (value !== null && value !== undefined && value !== '') parts.push(`${key}: ${value}`)
   }
+  const step = editingStep.value
+  const own = editingStepSettings.value.find((r) => r.key === 'solver' && r.block === null)
+  if (own) parts.push(`Step ${step.id}, which is open, runs with ${settingText(own.value)} (${FROM_LABELS[own.from]}).`)
   parts.push('Click to change it in Settings.')
   return parts.join('\n')
 })
@@ -804,6 +809,16 @@ const editingStep = computed(() => {
   const t = wf.target.value
   return t?.mode === 'edit' ? workflowFileSteps.value.find((s) => s.id === t.step) ?? null : null
 })
+// What each step of the open workflow runs with, and which of Settings' values the open step
+// does not run with (faded there): {key: what it runs with}.
+const stepSettings = computed(() => (wf.loaded.value && wf.described.value?.step_settings) || {})
+const editingStepSettings = computed(() => stepSettings.value[editingStep.value?.id] ?? [])
+const globalsFaded = computed(() => globalsNotUsed(editingStep.value?.id, editingStepSettings.value, {
+  model_type: generatedModelFormat.value,
+  solver: solver.value,
+  seed: seed.value,
+  ...Object.fromEntries(solverInfoFields.value.map((f) => [f.key, solverInfo.value[f.key] ?? f.default])),
+}))
 const workflowWritesCalibrated = computed(() => {
   const d = wf.described.value
   const target = d?.plan?.target ?? d?.workflow?.target ?? null
@@ -1837,6 +1852,7 @@ function syncFormatToModel() {
 
 // Settings popup (CA dir + backend solver + theme).
 const settingsOpen = ref(false)
+const stepSettingsHeading = ref(null) // where the step settings start in it
 
 // Closing Settings after a backend-solver change (re)generates + caches the
 // model and runs it, so the new backend's outputs show immediately — and any
@@ -5266,6 +5282,13 @@ watch(() => obs.obsData.value, scheduleRun)
       data-testid="settings-dialog"
     >
       <div class="settings-form">
+        <h3 v-if="workflowFileSteps.length" class="settings-heading" data-testid="global-settings-heading">
+          Global settings
+        </h3>
+        <p v-if="editingStep" class="settings-hint">
+          Step {{ editingStep.id }} is open: the values it does not run with are faded.
+          <a href="#" data-testid="to-step-settings" @click.prevent="stepSettingsHeading?.scrollIntoView({ behavior: 'smooth' })">Its own settings are below.</a>
+        </p>
         <label class="settings-row">
           <span class="settings-label">Colour scheme</span>
           <Select
@@ -5419,7 +5442,7 @@ watch(() => obs.obsData.value, scheduleRun)
           </template>
         </p>
 
-        <label class="settings-row">
+        <label class="settings-row" :class="{ 'not-used': globalsFaded.model_type }">
           <span
             class="settings-label"
             title="circulatory_autogen model_type: the backend the dropped CellML runs through. python / casadi_python generate a Python model from the CellML."
@@ -5435,6 +5458,9 @@ watch(() => obs.obsData.value, scheduleRun)
             @update:model-value="onFormatChange"
           />
         </label>
+        <p v-if="globalsFaded.model_type" class="settings-hint" :data-testid="'not-used-model_type'">
+          {{ globalsFaded.model_type }}
+        </p>
         <!--
           The loaded model is the solver, so there is no format to choose: say
           that, rather than leaving a greyed-out control to be puzzled over.
@@ -5466,7 +5492,7 @@ watch(() => obs.obsData.value, scheduleRun)
         >
           {{ note }}
         </p>
-        <label class="settings-row">
+        <label class="settings-row" :class="{ 'not-used': globalsFaded.solver }">
           <span class="settings-label" title="Solver wrapper, gated by the model format">Solver</span>
           <Select
             :model-value="solver"
@@ -5476,8 +5502,11 @@ watch(() => obs.obsData.value, scheduleRun)
             @update:model-value="onSolverChange"
           />
         </label>
+        <p v-if="globalsFaded.solver" class="settings-hint" :data-testid="'not-used-solver'">
+          {{ globalsFaded.solver }}
+        </p>
         <template v-for="f in solverInfoFields" :key="f.key">
-        <div class="settings-row">
+        <div class="settings-row" :class="{ 'not-used': globalsFaded[f.key] }">
           <span class="settings-label">{{ f.label }}</span>
           <Select
             v-if="f.type === 'select'"
@@ -5518,6 +5547,9 @@ watch(() => obs.obsData.value, scheduleRun)
             @update:model-value="applyBackendSolver"
           />
         </div>
+        <p v-if="globalsFaded[f.key]" class="settings-hint" :data-testid="`not-used-${f.key}`">
+          {{ globalsFaded[f.key] }}
+        </p>
         <p
           v-if="f.type === 'json' && jsonFieldErrors[f.key]"
           class="settings-warn"
@@ -5587,7 +5619,7 @@ watch(() => obs.obsData.value, scheduleRun)
 
         <hr class="settings-sep" />
 
-        <label class="settings-row">
+        <label class="settings-row" :class="{ 'not-used': globalsFaded.seed }">
           <span
             class="settings-label"
             title="Seed CA's random processes (GA, multi-start sampling, Sobol sampling, MCMC) so calibration / sensitivity / UQ runs are reproducible. Leave blank for non-deterministic runs."
@@ -5605,6 +5637,9 @@ watch(() => obs.obsData.value, scheduleRun)
             data-testid="seed-input"
           />
         </label>
+        <p v-if="globalsFaded.seed" class="settings-hint" :data-testid="'not-used-seed'">
+          {{ globalsFaded.seed }}
+        </p>
         <p class="settings-hint">
           Set a seed to make calibration / sensitivity / UQ runs repeatable. Leave
           blank (clear it) for non-deterministic runs.
@@ -5664,6 +5699,21 @@ watch(() => obs.obsData.value, scheduleRun)
         <p v-if="notifyWarning" class="settings-warn" data-testid="notify-warning">
           ⚠ {{ notifyWarning }}
         </p>
+
+        <template v-if="workflowFileSteps.length">
+          <hr class="settings-sep" />
+          <h3 ref="stepSettingsHeading" class="settings-heading">Settings of each step</h3>
+          <p class="settings-hint">
+            What each step of the workflow runs with, as saved in the workflow's file. Its
+            analysis settings are changed in its panel. The global solver is not written into a
+            step: a step uses its own, else the workflow's, else the default.
+          </p>
+          <StepSettingsList
+            :steps="workflowFileSteps"
+            :settings="stepSettings"
+            :open-step="editingStep?.id ?? null"
+          />
+        </template>
       </div>
     </Dialog>
 
@@ -5976,6 +6026,13 @@ watch(() => obs.obsData.value, scheduleRun)
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
+}
+.settings-row.not-used {
+  opacity: 0.45;
+}
+.settings-heading {
+  margin: 0;
+  font-size: 1rem;
 }
 .settings-label {
   font-size: 0.9rem;
