@@ -32,40 +32,14 @@ pytestmark = pytest.mark.unit
 WCP_QUANTISATION = 0.02
 
 
-def _skip_without_wcp_reader():
-    """Skip when neither WCP reader is installed.
-
-    The backend unit tier installs a minimal dependency set on purpose -- no
-    myokit, no neo -- so there is nothing here for a WCP test to run on. Skipping
-    is the call conftest's other gating fixtures make; the tiers that install the
-    dependencies still cover it.
-    """
-    try:
-        import neo  # noqa: F401,PLC0415
-
-        return
-    except ImportError:
-        pass
-    try:
-        import myokit.formats.wcp  # noqa: F401,PLC0415
-    except ImportError:
-        pytest.skip("no WCP reader here (neither neo nor myokit is installed)")
-
-
-def _skip_without_myokit():
-    try:
-        import myokit  # noqa: F401,PLC0415
-    except ImportError:
-        pytest.skip("myokit is not installed")
-
-
 def _sweeps(n_sweeps=3, n=64):
     """Distinct per sweep, so a reader that returns the wrong one is caught."""
     return [[ramp(n, -80 + 5 * s, -20 + 5 * s), ramp(n, 0, 100 * (s + 1))]
             for s in range(n_sweeps)]
 
 
-@pytest.fixture(params=["wcp", "csv", "npy"])
+# Only the wcp case needs a reader the unit tier lacks; csv and npy run there.
+@pytest.fixture(params=[pytest.param("wcp", marks=pytest.mark.integration), "csv", "npy"])
 def recording(request, tmp_path):  # noqa: PT004
     """One synthesised recording per format, plus the values it was built from.
 
@@ -76,7 +50,7 @@ def recording(request, tmp_path):  # noqa: PT004
     data = _sweeps()
     fmt = request.param
     if fmt == "wcp":
-        _skip_without_wcp_reader()
+        request.getfixturevalue("requires_wcp_reader")
         path = write_wcp(tmp_path / "cell.1.Currentsteps.1.wcp", data)
         tol = WCP_QUANTISATION
     elif fmt == "csv":
@@ -123,8 +97,7 @@ def test_probe_reports_without_decoding(recording):
     assert {c["role"] for c in got["channels"]} == {VOLTAGE, CURRENT}
 
 
-def test_probe_never_raises_for_a_bad_file(tmp_path):
-    _skip_without_wcp_reader()
+def test_probe_never_raises_for_a_bad_file(tmp_path, requires_wcp_reader):
     """A scan of hundreds must not fail because one file is corrupt."""
     bad = tmp_path / "junk.1.Currentsteps.1.wcp"
     bad.write_bytes(b"this is not a WCP file at all")
@@ -150,8 +123,7 @@ def test_sweep_index_out_of_range(recording):
 # ---------------------------------------------------------------------------
 # Role resolution
 # ---------------------------------------------------------------------------
-def test_wcp_channel_order_does_not_decide_the_role(tmp_path):
-    _skip_without_wcp_reader()
+def test_wcp_channel_order_does_not_decide_the_role(tmp_path, requires_wcp_reader):
     """Units decide, not position.
 
     The real corpus records ``Im0`` first and ``Vm0`` second. A positional rule
@@ -171,9 +143,8 @@ def test_wcp_channel_order_does_not_decide_the_role(tmp_path):
     assert np.max(np.abs(signals["Vm0"] - data[0][0])) < WCP_QUANTISATION
 
 
-def test_myokit_sweeps_count_their_time_from_their_own_start(tmp_path):
+def test_myokit_sweeps_count_their_time_from_their_own_start(tmp_path, requires_myokit):
     """As neo's do: Myokit's times run on from one sweep to the next."""
-    _skip_without_myokit()
     path = write_wcp(tmp_path / "a.1.Currentsteps.1.wcp", _sweeps(n_sweeps=3, n=64),
                      record_times=[0.25, 1.4375, 2.84375])
     rec = readers._read_wcp_myokit(path, {})
@@ -182,7 +153,7 @@ def test_myokit_sweeps_count_their_time_from_their_own_start(tmp_path):
         np.testing.assert_allclose(t, np.arange(64) * 1e-4, atol=1e-6)
 
 
-def test_roles_fall_through_unit_then_name_then_position():
+def test_roles_fall_through_unit_then_name_then_position(requires_myokit):
     unit_decided, warns = resolve_roles(
         [ChannelInfo(0, "ch0", "[pA]"), ChannelInfo(1, "ch1", "[mV]")],
         unit_objects=_units(["pA", "mV"]))
@@ -204,7 +175,7 @@ def test_roles_fall_through_unit_then_name_then_position():
     assert "current-first" in warns[0]
 
 
-def test_an_explicit_role_beats_the_units():
+def test_an_explicit_role_beats_the_units(requires_myokit):
     got, _ = resolve_roles(
         [ChannelInfo(0, "ch0", "[pA]"), ChannelInfo(1, "ch1", "[mV]")],
         unit_objects=_units(["pA", "mV"]), explicit={0: VOLTAGE, 1: CURRENT})
@@ -221,8 +192,7 @@ def test_two_channels_claiming_one_role_keeps_the_first_and_warns():
 
 
 def _units(names):
-    """myokit Unit objects, for the dimension-comparison path specifically."""
-    _skip_without_myokit()
+    """myokit Unit objects, for the dimension-comparison path specifically (needs requires_myokit)."""
     import myokit
 
     return [myokit.parse_unit(n) for n in names]
@@ -353,8 +323,7 @@ ABF_CORPUS = os.path.expanduser("~/Documents/data/Sympathetic_Neuron")
 
 
 @pytest.mark.integration
-def test_abf_reads_a_real_recording():
-    _skip_without_myokit()
+def test_abf_reads_a_real_recording(requires_myokit):
     import glob
 
     files = sorted(glob.glob(os.path.join(ABF_CORPUS, "**", "*.abf"), recursive=True))
@@ -421,8 +390,7 @@ def test_a_recording_with_no_sweeps_is_refused(tmp_path):
     assert "no sweeps" in got["error"]
 
 
-def test_when_both_wcp_readers_fail_the_error_names_both(tmp_path, monkeypatch):
-    _skip_without_wcp_reader()
+def test_when_both_wcp_readers_fail_the_error_names_both(tmp_path, monkeypatch, requires_wcp_reader):
     """A one-sided message misleads: which reader was even tried depends on the
     machine, so a file that neither can open must say so about both."""
     from obs_extract import readers
@@ -441,8 +409,7 @@ def test_when_both_wcp_readers_fail_the_error_names_both(tmp_path, monkeypatch):
     assert "RTIME" in str(exc.value)
 
 
-def test_myokit_is_tried_after_neo_fails_not_only_when_neo_is_absent(tmp_path, monkeypatch):
-    _skip_without_wcp_reader()
+def test_myokit_is_tried_after_neo_fails_not_only_when_neo_is_absent(tmp_path, monkeypatch, requires_wcp_reader):
     """The two libraries reject different files, so the second chance is real."""
     from obs_extract import readers
 

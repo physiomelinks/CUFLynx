@@ -15,20 +15,6 @@ from pathlib import Path
 import myokit_import
 import pytest
 
-def _requires_engine_reader():
-    """Myokit, and a circulatory_autogen new enough to carry the reader.
-
-    The conversion lives in ``libcuflynx.parsers.MyokitParsers`` and this app
-    delegates to it with no local fallback, so a CA predating it cannot convert
-    anything. That is a skip, not a failure: CI pins the unit tier at a commit
-    on purpose, and the integration tier tracks CA's master, so both trail this
-    app by however long the engine side takes to land.
-    """
-    myokit = pytest.importorskip("myokit")
-    if myokit_import._ca_parser() is None:
-        pytest.skip("this circulatory_autogen has no libcuflynx.parsers.MyokitParsers")
-    return myokit
-
 
 MMT = b"""[[model]]
 name: tiny
@@ -132,14 +118,12 @@ def test_an_unwritable_output_dir_does_not_fail_the_conversion(requires_simulati
         ro.chmod(stat.S_IRWXU)
 
 
-def test_a_file_with_no_model_section_is_rejected_clearly(tmp_path):
-    _requires_engine_reader()
+def test_a_file_with_no_model_section_is_rejected_clearly(requires_myokit_parser, tmp_path):
     with pytest.raises(myokit_import.MyokitImportError):
         myokit_import.cellml_from_myokit(b"[[protocol]]\n", filename="x.mmt", out_dir=None)
 
 
-def test_unreadable_myokit_source_is_a_clear_error():
-    _requires_engine_reader()
+def test_unreadable_myokit_source_is_a_clear_error(requires_myokit_parser):
     with pytest.raises(myokit_import.MyokitImportError, match="could not read"):
         myokit_import.cellml_from_myokit(b"[[model]]\n!!! nonsense", filename="x.mmt", out_dir=None)
 
