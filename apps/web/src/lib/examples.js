@@ -1,6 +1,10 @@
 // PhLynx — the sibling model-builder web app. "Create" links here to build a
-// model from scratch; "Edit" sends the current study there.
-export const PHLYNX_URL = 'https://www.phlynx.com'
+// model from scratch; "Edit" sends the current study there. Where it is comes from
+// the server (`phlynx_default_url` in /api/config: phlynx.com in a released app,
+// staging in every test and dev build) unless Settings names one; this is only the
+// fallback before the server answers, staging so that an unknown build never sends
+// a study to the public site.
+export const PHLYNX_FALLBACK_URL = 'https://staging.phlynx.com'
 
 // How PhLynx takes a model from a link. Its `useLoadFromUrl` reads `?open=<keyword>`
 // to pick a loader and hands that loader the raw URL fragment; `urlLoaders.js`
@@ -12,13 +16,10 @@ export const PHLYNX_URL = 'https://www.phlynx.com'
 // will be passed — that is not what the loader does today, so this is the one
 // place to change if they land the tolerant version.)
 //
-// `baseUrl` overrides where it goes, for the "PhLynx URL" developer setting: the
-// two halves of this exchange live in separate repos, phlynx.com serves PhLynx's
-// `main`, and a PhLynx change under review is not there -- so checking the
-// exchange against a branch means pointing this at a dev server. Blank/absent is
-// the production PhLynx, which is what every ordinary user gets.
+// `baseUrl` is where it goes: the "PhLynx URL" setting, else the server's default
+// (App.vue's phlynxTarget).
 export function phlynxOpenUrl(base64, baseUrl = '') {
-  const base = (baseUrl || PHLYNX_URL).replace(/\/+$/, '')
+  const base = (baseUrl || PHLYNX_FALLBACK_URL).replace(/\/+$/, '')
   return `${base}/?open=omex#${base64}`
 }
 
