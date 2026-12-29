@@ -138,6 +138,15 @@ def start_server(port: int):
     return server
 
 
+def stop_server(server) -> None:
+    """Stop the live runs, then uvicorn: it waits for the open requests, and a live solve
+    can take minutes (#819). The server's thread installs no signal handlers of its own."""
+    from main import engine  # noqa: PLC0415 - after sys.path is set up
+
+    engine.cancel_live()
+    server.should_exit = True
+
+
 def _receive_ports():
     from inbox import RECEIVE_PORTS  # noqa: PLC0415 - after sys.path is set up
 
@@ -241,7 +250,7 @@ def wait_until_abandoned(server, presence, poll: float = 2.0) -> None:
             time.sleep(poll)
     except KeyboardInterrupt:
         pass
-    server.should_exit = True
+    stop_server(server)
 
 
 def serve_in_browser(url: str, server, open_browser: bool = True) -> int:
@@ -379,7 +388,7 @@ def main() -> int:
         return serve_in_browser(url, server)
 
     # The window closed — stop uvicorn so the process actually exits.
-    server.should_exit = True
+    stop_server(server)
     return 0
 
 

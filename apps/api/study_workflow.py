@@ -41,13 +41,17 @@ file, through CA's builder, and reads ``step_result.json`` back through ``ca_run
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import glob
 import hashlib
 import inspect
 import json
 import os
 import re
 import shutil
+import stat
+import tempfile
 import threading
 from pathlib import Path, PurePath
 
@@ -1113,14 +1117,56 @@ class Plan:
     def write(self) -> str:
         """Write the workflow. When the run changes a step, the steps it added go just above
         that step, and :attr:`run_steps` is that step, what it now takes from that the run
-        added, and every step below it that takes from it, in CA's order."""
+        added, and every step below it that takes from it, in CA's order.
+
+        A read-only workflow file is never written to: the builder writes a temporary file
+        beside it instead (so its relative paths resolve the same), which is compared with it
+        and removed. A run that leaves it as it was goes on with it untouched; one that would
+        change it is refused (StudyWorkflowError), with the builder's data and functions files
+        and its record of them put back as they were. In a read-only folder, where no
+        temporary file can be made, every run is refused."""
+        if _locked_mode(self.path) is None:
+            return self._write(self.path)
+        real, directory = self.path, os.fspath(self.builder.directory)
+        files = _builder_files(directory)
+        try:
+            handle, temp = tempfile.mkstemp(prefix=".", suffix=".json", dir=directory)
+        except OSError:
+            # no cause: callers that show the cause would show the temporary file's name
+            raise StudyWorkflowError(
+                f"{real} and its folder {directory} are read-only, so the changes were not "
+                f"saved: make the folder and the file writable and save again") from None
+        os.close(handle)
+        own = self.builder._path
+        kept = False
+        try:
+            self.builder._path = temp
+            try:
+                self._write(temp)
+            finally:
+                self.builder._path = own
+            with open(temp, "rb") as written:
+                kept = _holds(real, written.read())
+            if kept:
+                _rename_record(directory, temp, real)
+        finally:
+            with contextlib.suppress(OSError):
+                os.remove(temp)
+            if not kept:
+                _put_back(files, directory)
+        if not kept:
+            raise _read_only(real)
+        return real
+
+    def _write(self, path: str) -> str:
+        """Write the workflow to ``path`` (the builder writes to its own path, which
+        :meth:`write` points at ``path``)."""
         try:
             if self.edit:
                 self._drop_unused_points()
             self.builder.write()
         except (ValueError, OSError) as exc:
             raise StudyWorkflowError(f"the study workflow was not written: {exc}") from exc
-        path = self.path
         if self.edit:
             new = [s for s in self.added if s not in self.before]
             if new:
@@ -1484,9 +1530,100 @@ def _checked(raw: dict, path: str):
         raise StudyWorkflowError(str(exc)) from exc
 
 
+def _locked_mode(path: str) -> int | None:
+    """The permissions of the file ``path`` names (through a symbolic link) when it is
+    read-only; None when it is writable or there is no file yet."""
+    real = os.path.realpath(path)
+    try:
+        mode = stat.S_IMODE(os.stat(real).st_mode)
+    except FileNotFoundError:
+        return None
+    return None if os.access(real, os.W_OK) else mode
+
+
+def _read_only(path: str) -> StudyWorkflowError:
+    return StudyWorkflowError(f"{path} is read-only, so the changes were not saved: make it "
+                              f"writable and save again")
+
+
+def _writable_mode(path: str) -> int | None:
+    """The permissions of the file ``path`` names (through a symbolic link); None when there
+    is no file yet.
+
+    Raises:
+        StudyWorkflowError: the file is read-only, so a save must not replace it.
+    """
+    if _locked_mode(path) is not None:
+        raise _read_only(path)
+    try:
+        return stat.S_IMODE(os.stat(os.path.realpath(path)).st_mode)
+    except FileNotFoundError:
+        return None
+
+
+def _record_path(directory: str) -> str:
+    """CA's record of the files its builder wrote into ``directory``, by workflow file
+    name."""
+    return os.path.join(directory, ca_from("calibration_workflow.builder", "WRITTEN_FILES"))
+
+
+def _builder_files(directory: str) -> dict[str, bytes]:
+    """The files CA's builder writes beside a workflow (``data/*``, ``*_funcs.py`` and its
+    record of them, :func:`_record_path`) and their bytes."""
+    out = {}
+    for name in (*glob.glob(os.path.join(glob.escape(directory), "data", "*")),
+                 *glob.glob(os.path.join(glob.escape(directory), "*_funcs.py")),
+                 _record_path(directory)):
+        if os.path.isfile(name):
+            with open(name, "rb") as handle:
+                out[name] = handle.read()
+    return out
+
+
+def _put_back(files: dict[str, bytes], directory: str) -> None:
+    """The builder's files as :func:`_builder_files` gave them: new ones removed, changed ones
+    rewritten."""
+    for name, data in _builder_files(directory).items():
+        with contextlib.suppress(OSError):
+            if name not in files:
+                os.remove(name)
+            elif files[name] != data:
+                with open(name, "wb") as handle:
+                    handle.write(files[name])
+
+
+def _rename_record(directory: str, temp: str, path: str) -> None:
+    """Give the workflow file ``path`` what CA's builder recorded (:func:`_record_path`) for
+    the temporary file ``temp`` it wrote in its place, written as the builder writes it."""
+    record_path = _record_path(directory)
+    try:
+        with open(record_path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        entry = record["workflows"].pop(os.path.basename(temp))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return
+    record["workflows"].setdefault(os.path.basename(path), {}).update(entry)
+    with open(record_path, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, indent=1, sort_keys=True) + "\n")
+
+
+def _holds(path: str, data: bytes) -> bool:
+    """Whether the file ``path`` names holds ``data``."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read() == data
+    except OSError:
+        return False
+
+
 def _write_raw(path: str, raw: dict, style: dict | None = None) -> None:
     """Write ``raw`` to ``path`` in the file's own style (:func:`file_style`; ``style`` when
-    given)."""
+    given), through a symbolic link to the file it points to, keeping that file's permissions.
+    A file that holds it already is left as it is.
+
+    Raises:
+        StudyWorkflowError: the file is read-only and would change.
+    """
     if style is None:
         try:
             with open(path, "rb") as handle:
@@ -1495,10 +1632,16 @@ def _write_raw(path: str, raw: dict, style: dict | None = None) -> None:
             style = file_style(b"")
     text = json.dumps(raw, indent=style["indent"], ensure_ascii=style["ascii"], allow_nan=False)
     data = (style["bom"] + (text + "\n").replace("\n", style["newline"])).encode("utf-8")
-    tmp = f"{path}.tmp"
+    if _holds(path, data):
+        return
+    mode = _writable_mode(path)
+    real = os.path.realpath(path)
+    tmp = f"{real}.tmp"
     with open(tmp, "wb") as handle:
         handle.write(data)
-    os.replace(tmp, path)
+    if mode is not None:
+        os.chmod(tmp, mode)
+    os.replace(tmp, real)
 
 
 def _order_problem(steps: list[dict]) -> str | None:
@@ -1770,6 +1913,7 @@ def copy_step(path: str, step_id: str) -> str:
     Raises:
         StudyWorkflowError: no such step, or CA refuses the result.
     """
+    _writable_mode(path)
     raw = read_raw(path)
     steps = list(raw.get("steps") or [])
     ids = [s["id"] for s in steps]

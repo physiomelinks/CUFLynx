@@ -149,6 +149,14 @@ import bundled_library  # noqa: E402
 datas.append((str(bundled_library.build_archive(ROOT / "build" / "module_library")),
               bundled_library.FOLDER))
 
+# A released app's marker (runtime_paths.RELEASE_MARKER): release.yml sets
+# CUFLYNX_RELEASE_BUILD=1 for a v* tag only, so every other build defaults to staging PhLynx.
+if os.environ.get("CUFLYNX_RELEASE_BUILD") == "1":
+    _marker = ROOT / "build" / "RELEASE_BUILD"
+    _marker.parent.mkdir(parents=True, exist_ok=True)
+    _marker.write_text("released app: Send to PhLynx defaults to phlynx.com\n")
+    datas.append((str(_marker), "."))
+
 # UCUM's definitions and table of common units, read by unit_options (the plot's unit menu).
 datas.append((str(API_DIR / "ucum"), "ucum"))
 

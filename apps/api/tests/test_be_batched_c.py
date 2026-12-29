@@ -249,6 +249,39 @@ def test_build_failure_hint_names_cmake(reason):
     assert "CMake" in hint and "CVODE_myokit" in hint
 
 
+def test_analyser_failure_hint_names_cvode_myokit_not_tolerances():
+    """#767: an algebraic model with an unused time fails in libCellML's analyser; a component named
+    "inflow" must not pick the non-finite-value hint, and no tolerance can help."""
+    hint = engine_mod._failure_hint(
+        "KernelIRError: libCellML analyser errors:\n  The type of variable 'time' in component "
+        "'inflow' is unknown."
+    )
+    assert "CVODE_myokit" in hint and "algebraic" in hint
+    assert "MaximumStep" not in hint and "non-finite" not in hint
+
+
+def test_analyser_failure_hint_asks_for_equations_before_cvode_myokit():
+    """An undefined input (R = P/Q, Q with no value) is not a case for CVODE_myokit, which takes Q as
+    time and returns R = inf without an error: the hint asks for an equation or a value first, and
+    keeps CVODE_myokit for a time that nothing uses."""
+    hint = engine_mod._failure_hint(
+        "KernelIRError: libCellML analyser errors:\n  The type of variable 'Q' in component 'c' is "
+        "unknown.\n  The type of variable 'R' in component 'c' is unknown."
+    )
+    assert hint.index("an equation or a value") < hint.index("CVODE_myokit")
+    assert "time that nothing uses" in hint
+
+
+def test_a_number_with_no_units_keeps_the_units_hint():
+    """A <cn> with no cellml:units fails in libCellML's analyser: it is a units problem."""
+    hint = engine_mod._failure_hint(
+        "KernelIRError: libCellML analyser errors:\n  Math cn element with the value '1' does not have "
+        "a valid cellml:units attribute. CellML identifiers must contain one or more basic Latin "
+        "alphabetic characters."
+    )
+    assert hint == engine_mod._UNITS_HINT
+
+
 # ---------------------------------------------------------------------------
 # Packaging
 # ---------------------------------------------------------------------------
@@ -370,6 +403,26 @@ def test_live_simulation_matches_cvode_myokit(client, requires_batched_c, batche
         assert np.max(np.abs(got[key] - ref[key])) < 1e-3 * np.ptp(ref[key]), key
     # Built under the cache folder CUFLynx chose, not the system temp folder.
     assert list(batched_c_builds_in.glob("batched_c_*"))
+
+
+UNUSED_TIME_MODEL = Path(__file__).resolve().parent / "data" / "systemic_resistance_unused_time.cellml"
+
+
+@pytest.mark.integration
+def test_algebraic_model_with_an_unused_time_says_to_use_cvode_myokit(client, requires_batched_c):
+    """#767: the model preview's protocol run names the cause, not solver tolerances. libcuflynx 0.9.3
+    fails in libCellML's analyser (this app's analyser hint); 0.9.4 (CA #1123) says the model has no
+    variable of integration (the algebraic hint). Both send the user to CVODE_myokit."""
+    model_id = upload_model(client, UNUSED_TIME_MODEL)["model_id"]
+    _configure(client, "BE_batched_c", {})
+    resp = client.post("/api/protocol/run", json={
+        "model_id": model_id, "params": {}, "outputs": ["derivation/R"],
+        "protocol_info": {"pre_times": [0.0], "sim_times": [[1.0]]},
+    })
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert "CVODE_myokit" in detail
+    assert "Try a smaller MaximumStep" not in detail
 
 
 def _sn_protocol_v(client, model_id, protocol_info=None):

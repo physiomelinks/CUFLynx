@@ -7,6 +7,7 @@ the run would take from the previous best fit is the arrow drawn to the box inst
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import pytest
@@ -213,6 +214,8 @@ def test_a_step_opened_as_the_study_runs_on_the_workflows_own_target(tmp_path):
     assert own({"module_array": "../../a.csv", "parameters": "../../p.json"}) == (
         None, {"module_array": str(tmp_path / "a.csv"), "parameters": str(tmp_path / "p.json")})
     assert own({"module_type": "i_K1", "version": "v1"}) == (None, None)
+    # a target that names its module array file alone
+    assert own("../../a.csv") == (None, {"module_array": str(tmp_path / "a.csv")})
 
 
 def test_a_step_is_set_up_again_in_its_own_workflow_on_its_own_model(
@@ -944,3 +947,69 @@ def test_files_of_the_same_json_are_the_same_content(tmp_path):
     assert study_workflow.same_file_content(str(tmp_path), "a.json", "b.json")
     assert not study_workflow.same_file_content(str(tmp_path), "a.json", "c.json")
     assert not study_workflow.same_file_content(str(tmp_path), "a.json", "gone.json")
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+@pytest.mark.parametrize("style", ["cuflynx", "windows", "link"])
+def test_run_only_on_a_read_only_workflow_runs_only_when_it_leaves_the_file_as_it_was(
+        client, fake_runs, tmp_path, style):
+    """A read-only workflow file runs a step that changes nothing in it, also in another
+    style or opened through a symbolic link, and is never written to (same inode, times and
+    bytes; the link stays a link); a run that would change it is refused with a message
+    naming it, and nothing is left behind (#813)."""
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    if style == "windows":
+        _windows_style(path)
+    real = path
+    if style == "link":
+        real = path.with_name("kept_workflow.json")
+        path.rename(real)
+        path.symlink_to(real.name)
+    before, files = path.read_bytes(), sorted(p.name for p in path.parent.rglob("*"))
+    real.chmod(0o444)
+
+    def untouched():
+        now = os.stat(real)
+        return (path.read_bytes() == before and now.st_mode & 0o777 == 0o444
+                and path.is_symlink() == (style == "link")
+                and (now.st_ino, now.st_mtime_ns, now.st_ctime_ns) == (
+                    stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns))
+
+    stat = os.stat(real)
+    try:
+        r = _run_only(client, model_id, work, path, ["num_calls_to_function"],
+                      num_calls_to_function=90)
+        assert r.status_code == 422, r.text
+        assert "read-only" in r.json()["detail"] and str(path) in r.json()["detail"]
+        assert untouched()
+        assert sorted(p.name for p in path.parent.rglob("*")) == files
+
+        r = _run_only(client, model_id, work, path, [])
+        assert r.status_code == 200, r.text
+        assert untouched()
+    finally:
+        real.chmod(0o644)
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+@pytest.mark.parametrize("edited", [["num_calls_to_function"], []])
+def test_run_only_on_a_read_only_workflow_in_a_read_only_folder_is_refused(
+        client, fake_runs, tmp_path, edited):
+    """A read-only workflow file in a read-only folder, where nothing can be written beside
+    it, refuses a run with a message naming the folder, changed or not (#813)."""
+    model_id, work, path = _inheriting_step(client, tmp_path)
+    before, files = path.read_bytes(), sorted(p.name for p in path.parent.rglob("*"))
+    path.chmod(0o444)
+    path.parent.chmod(0o555)
+    try:
+        r = _run_only(client, model_id, work, path, edited, num_calls_to_function=90)
+        assert r.status_code == 422, r.text
+        detail = r.json()["detail"]
+        assert "read-only" in detail and f"folder {path.parent}" in detail
+        assert path.read_bytes() == before and path.stat().st_mode & 0o777 == 0o444
+        assert sorted(p.name for p in path.parent.rglob("*")) == files
+    finally:
+        path.parent.chmod(0o755)
+        path.chmod(0o644)
