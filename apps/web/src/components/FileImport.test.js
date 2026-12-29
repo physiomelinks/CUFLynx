@@ -23,7 +23,7 @@ vi.mock('../lib/api', () => ({
 }))
 
 import FileImport from './FileImport.vue'
-import { PHLYNX_URL, phlynxOpenUrl } from '../lib/examples'
+import { PHLYNX_FALLBACK_URL, phlynxOpenUrl } from '../lib/examples'
 import {
   uploadCellML,
   fetchModelFile,
@@ -884,7 +884,7 @@ describe('FileImport', () => {
     // PhLynx picks its loader from `?open=`, and its own decoder builds the
     // data URI, so the fragment is bare base64.
     const link = wrapper.find('[data-testid="phlynx-open-link"]')
-    expect(link.attributes('href')).toBe(`${PHLYNX_URL}/?open=omex#UEsDBBQ=`)
+    expect(link.attributes('href')).toBe(`${PHLYNX_FALLBACK_URL}/?open=omex#UEsDBBQ=`)
     expect(link.attributes('href')).toBe(phlynxOpenUrl('UEsDBBQ='))
     expect(link.attributes('target')).toBe('_blank')
     expect(link.attributes('rel')).toContain('noopener')

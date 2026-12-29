@@ -172,8 +172,11 @@ def test_opening_a_workflow_asks_ca_with_the_configured_libraries(
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["loaded"] and body["workflow"]["workflow_name"] == "demo"
-    # a workflow from outside the working dir runs into the working dir's workflow/<name>/
-    assert body["output_dir"] == str(outputs / "workflow" / "demo" / "output")
+    # a workflow from outside the working dir runs into a folder of its own in the working
+    # dir's workflow/ (#812)
+    run = Path(body["output_dir"])
+    assert run.name == "output" and run.parent.parent == outputs / "workflow"
+    assert run.parent.name.startswith("demo-")
     assert [s["id"] for s in body["plan"]["steps"]] == ["fit_a", "rest"]
     assert ("load", str(workflow_file), [str(library)]) in calls
     # nothing has run there yet, so there is no status to ask CA for

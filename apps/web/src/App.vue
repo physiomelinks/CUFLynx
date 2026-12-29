@@ -68,6 +68,7 @@ import {
   runProtocol,
   liveRunStopped,
   cancelLiveRun,
+  dropWaitingRuns,
   costSensitivity,
   costAtParams,
   getCalibrationDefaults,
@@ -572,9 +573,12 @@ const numCores = ref(1)
 const coresBarInvalid = computed(() => (numCores.value || 1) > 1 && !mpiexecAvailable.value)
 
 // Where the "Edit" button sends a study (Settings popup, developer setting).
-// Blank = the production PhLynx that `lib/examples.js` names. Persisted
-// server-side via /api/config, so it survives a restart.
+// Blank = the server's default (phlynx.com in a released app, staging in a test or
+// dev build). Persisted server-side via /api/config, so it survives a restart.
 const phlynxUrl = ref('')
+const phlynxDefaultUrl = ref('')
+// Where Send to PhLynx and Open PhLynx go: the setting, else the server's default.
+const phlynxTarget = computed(() => phlynxUrl.value || phlynxDefaultUrl.value)
 
 // Module libraries a calibration workflow's library modules are found in (Settings).
 // Persisted server-side via /api/config.
@@ -619,6 +623,7 @@ function applyConfigPayload(c) {
   serverNumCores = numCores.value
   phlynxUrl.value = c.phlynx_url ?? ''
   serverPhlynxUrl = phlynxUrl.value
+  phlynxDefaultUrl.value = c.phlynx_default_url ?? ''
   moduleLibraryDirs.value = [...(c.module_library_dirs ?? [])]
   pinnedModuleLibrary.value = c.pinned_module_library ?? null
   packaged.value = c.packaged ?? false
@@ -1383,6 +1388,8 @@ async function onSelectWorkflowTab(tabId, options = {}) {
     warmupWarning.value = opened.warmup_warning
       ? { modelId: opened.model_id, text: opened.warmup_warning } : null
     await onModelLoaded({ ...opened, filename: opened.model_filename })
+    stepTabModel = tabId === 'target' ? null : opened.model_id
+    dropLeftTabRuns()
     if (opened.obs_data && !opened.obs_data.error) {
       onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
     }
@@ -1421,13 +1428,14 @@ async function onSelectWorkflowTab(tabId, options = {}) {
 // again, as a click on its box would; inside a step that waits for the return to the chart,
 // unless the open step is one the run finished, so its Analysis shows the new result (#789). A
 // study the user has changed since (a slider, its obs_data) is left until they click a box.
+// A reopen still waiting when the next run starts waits for that run to end, also when it fails.
 const tabBehind = ref(false)
 watch(() => wf.jobState.value, (state, before) => {
   if (before === 'running' && state !== 'running'
     && Object.values(wf.jobStates.value).includes('done')) tabBehind.value = true
 })
 // 'chart' or 'step' (not true) so that a reopen skipped inside the step is tried again on the chart.
-watch(() => tabBehind.value && (workflowLevel.value === 'chart' ? 'chart'
+watch(() => tabBehind.value && wf.jobState.value !== 'running' && (workflowLevel.value === 'chart' ? 'chart'
   : !!openTab && wf.jobStates.value[openTab.tabId] === 'done' && 'step'), (reopen) => {
   if (!reopen || !openTab || openTab.options.inputs === false) return
   if (wf.selected.value !== openTab.tabId) return
@@ -4013,6 +4021,31 @@ async function runWithParams(params, { allOutputs = false } = {}) {
   return { experiments: data.experiments }
 }
 
+// The live runs of workflow step tabs not answered yet, as `{id, model, controller, dropped}`,
+// and the open step tab's model (null on Target and without a workflow tab).
+const stepTabRuns = new Set()
+let stepTabModel = null
+let lastRunId = 0
+/**
+ * Another workflow tab is open: the runs of step tabs left that still wait to solve are
+ * dropped, so this tab's run does not wait for them. A run that is solving goes on, and so
+ * does Target's.
+ */
+async function dropLeftTabRuns() {
+  const left = [...stepTabRuns].filter((r) => r.model !== model.modelId.value)
+  if (!left.length) return
+  try {
+    const dropped = await dropWaitingRuns(left.map((r) => r.id))
+    for (const run of left.filter((r) => dropped.includes(r.id))) {
+      run.dropped = true
+      // answered only once the solve ahead of it ends: its connection is free for the page now
+      run.controller.abort()
+    }
+  } catch {
+    /* they run, as they would have */
+  }
+}
+
 async function runSimulation() {
   // Nothing to run, or no window to run it over — see `canRun`. Silent on
   // purpose: the top bar already says what is missing, and a failed request or a
@@ -4027,6 +4060,9 @@ async function runSimulation() {
   const at = paramSignature()
   // a run at the values the step opened at is kept for it (taken now: another step may open meanwhile)
   const kept = runStep?.sig === stepRunSig() ? runStep : null
+  const run = {
+    id: ++lastRunId, model: model.modelId.value, controller: new AbortController(), dropped: false }
+  if (run.model === stepTabModel) stepTabRuns.add(run)
   try {
     // Protocol run: pre_times/sim_times come from the obs_data protocol_info,
     // the one place the run window is stated. Request the obs-referenced
@@ -4036,6 +4072,8 @@ async function runSimulation() {
     const data = await runProtocol(model.modelId.value, sliders.paramDict.value, {
       outputs,
       workingDir: workingDir.value.trim() || undefined,
+      run: run.id,
+      signal: run.controller.signal,
     })
     backendFallback.value = data.backend_fallback ?? null
     sim.setExperiments(
@@ -4055,11 +4093,18 @@ async function runSimulation() {
     // asked for it (#188).
     scheduleCostSensitivity()
   } catch (e) {
+    if (run.dropped) {
+      // the open tab may show saved results and start no run of its own
+      if (run.id === lastRunId) sim.setIdle()
+      return
+    }
     const stopped = liveRunStopped(e)
     // A newer run took over: it owns the status bar now.
     if (stopped === 'superseded') return
     if (stopped === 'cancelled') sim.setCancelled()
     else sim.setError(errorMessage(e))
+  } finally {
+    stepTabRuns.delete(run)
   }
 }
 
@@ -5224,7 +5269,7 @@ watch(() => obs.obsData.value, scheduleRun)
           v-model:working-dir="workingDir"
           @load-working-dir="loadOutputsFromDirectory"
           :model-id="model.modelId.value"
-          :phlynx-url="phlynxUrl"
+          :phlynx-url="phlynxTarget"
           :current-params="loadedParamsRaw"
           :model-variables="model.variables.value"
           :model-name="model.name.value"
@@ -5615,27 +5660,30 @@ watch(() => obs.obsData.value, scheduleRun)
         <!--
           Developer setting. phlynx.com serves PhLynx's `main`, so the exchange
           cannot be checked against a PhLynx branch without pointing "Edit"
-          somewhere else. Blank is production, which is what every ordinary user
-          wants -- hence the hint rather than a prominent control.
+          somewhere else. Blank is the server's default: production in a released
+          app, which is what every ordinary user wants -- hence the hint rather than a
+          prominent control.
         -->
         <label class="settings-row">
           <span
             class="settings-label"
-            title="Where the Edit button sends a study. Leave blank for the production PhLynx at phlynx.com."
+            :title="`Where the Edit button sends a study. Leave blank for ${phlynxDefaultUrl || 'the default'}.`"
           >
             PhLynx URL (developer)
           </span>
           <InputText
             v-model="phlynxUrl"
             size="small"
-            placeholder="https://www.phlynx.com"
+            :placeholder="phlynxDefaultUrl"
             data-testid="phlynx-url-input"
           />
         </label>
         <p class="settings-hint">
-          Where <strong>Edit</strong> sends a study. Leave blank for the production
-          PhLynx. Set it to a dev server (e.g. <code>http://localhost:5174</code>) to
-          check the exchange against a PhLynx branch before it is merged.
+          Where <strong>Edit</strong> sends a study. Leave blank for
+          <code data-testid="phlynx-default-url">{{ phlynxDefaultUrl }}</code>: the public
+          PhLynx in a released app, staging in a test or dev build. Set it to a dev
+          server (e.g. <code>http://localhost:5174</code>) to check the exchange
+          against a PhLynx branch before it is merged.
         </p>
 
         <hr class="settings-sep" />
