@@ -1492,6 +1492,12 @@ export async function getStepInputSave(modelId, role) {
   return data
 }
 
+/** The model a workflow step was last loaded as, `{model_id}` (null when none is). */
+export async function getWorkflowStepModel(stepId) {
+  const { data } = await axios.get(url('/api/workflow/step/model'), { params: { step_id: stepId } })
+  return data
+}
+
 /** A workflow step's obs_data or params_for_id as the workflow names it: {path, content}. */
 export async function getWorkflowStepInput(stepId, role) {
   const { data } = await axios.get(url('/api/workflow/step_input'), {
