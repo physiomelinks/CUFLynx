@@ -132,7 +132,8 @@ are kept in the page only, per workflow and box (`lib/keptSettings.js`, App.vue
 `keptSettings`): `leaveBox` before another box opens, `fillBox` puts them back over the step's
 file, `writeKept` writes those of every step a workflow run covers (`coveredSteps`) with
 `workflow_target.settings_only`, so the step keeps its own files and start point, on the model
-`GET /api/workflow/step/model` names. `fillHold` stops a fill being read as the user's change.
+`GET /api/workflow/step/model` names; they are written one by one, so a refusal names those
+already written. `fillHold` stops a fill being read as the user's change.
 The chart's "unsaved" is drawn beside the box, not in it: a box zoomed out shows only its name.
 A step that has run is
 held from the live run (`liveHold` in `scheduleRun`) until a value changes or the Output

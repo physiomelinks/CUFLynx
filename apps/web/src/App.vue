@@ -1749,9 +1749,11 @@ async function onRunWorkflow(which, settings = null) {
   const now = settings ?? (filled ? panelSettingsNow(step) : null)
   let run = which
   const notices = []
+  const written = [] // the steps whose kept settings are in the workflow already
   const refuse = (why) => {
     wf.jobState.value = 'error'
     wf.jobError.value = `Not run: ${why}`
+      + (written.length ? `${/[.!?]$/.test(why) ? '' : '.'} Those of ${written.join(', ')} were written to the workflow.` : '')
   }
   // a run that also made the calibration a step starts from wrote two steps: run both
   const wrote = (steps) => {
@@ -1768,6 +1770,7 @@ async function onRunWorkflow(which, settings = null) {
       return
     }
     dropKept(id)
+    written.push(id)
   }
   if (step && now && (settings || changedKeys(filled, now).length)) {
     try {

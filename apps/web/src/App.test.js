@@ -5642,6 +5642,46 @@ describe('App.vue settings kept for a step that is not open', () => {
     expect(kept(w)).toEqual(['kir'])
   })
 
+  it('a refused write names the steps written before it: they are in the workflow file', async () => {
+    const w = await mountStudy()
+    await open(w, 'kir')
+    await change(33)
+    await open(w, 'katp')
+    await change(44)
+    await open(w, 'uq-1')
+    api.startCalibration.mockClear()
+    const accept = api.startCalibration.getMockImplementation()
+    api.startCalibration.mockImplementation(async (...args) => {
+      if (args[1].workflow_target.step === 'katp') throw new Error('bad option')
+      return accept(...args)
+    })
+    await w.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(writes().map(([, p]) => p.workflow_target.step)).toEqual(['kir', 'katp'])
+    expect(api.runWorkflow).not.toHaveBeenCalled()
+    expect(w.vm.wf.jobError.value).toBe('Not run: the unsaved settings of katp were not written to it: '
+      + 'bad option. Those of kir were written to the workflow.')
+    expect(kept(w)).toEqual(['katp'])
+  })
+
+  it('the open step refused also names the kept steps written before it', async () => {
+    const w = await mountStudy()
+    await open(w, 'kir')
+    await change(33)
+    await open(w, 'katp')
+    await change(44)
+    const accept = api.startCalibration.getMockImplementation()
+    api.startCalibration.mockImplementation(async (...args) => {
+      if (args[1].workflow_target.step === 'katp') throw new Error('Bad option.')
+      return accept(...args)
+    })
+    await w.vm.onRunWorkflow({})
+    await flushPromises()
+    expect(api.runWorkflow).not.toHaveBeenCalled()
+    expect(w.vm.wf.jobError.value).toMatch(
+      /^Not run: the settings changed .* not written to katp: Bad option\. Those of kir were written to the workflow\.$/)
+  })
+
   it('a start from the current slider values, with none known for the step, is refused', async () => {
     const w = await mountStudy()
     await open(w, 'kir')
