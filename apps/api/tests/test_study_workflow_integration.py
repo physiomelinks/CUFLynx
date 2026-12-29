@@ -271,7 +271,7 @@ def test_an_external_python_calibration_is_a_step_with_an_external_target(
      None, ["calibration-2", "mcmc-1"]),
     ("sensitivity", {"method": "local", "nominal": "best_fit", "gradient_method": "FD",
                      "run_calibration_first": True}, None, ["calibration-2", "local-sa-1"]),
-    ("calibration", {"param_id_method": "genetic_algorithm", "start_from": "current"},
+    ("calibration", {"start_from": "current"},
      {f"{LV}/beta": 0.22, f"{LV}/gamma": 2.7}, ["sliders-1", "calibration-2"]),
 ], ids=["uq", "local-sa", "calibration-from-sliders"])
 def test_a_run_of_two_new_steps_finishes_beside_an_earlier_calibration(
@@ -281,9 +281,8 @@ def test_a_run_of_two_new_steps_finishes_beside_an_earlier_calibration(
     work = tmp_path / "study"
     model_id = _setup(client, work, _well_posed_obs(), WELL_POSED_PARAMS)
     common = {"config_outputs_dir": str(work), "dt": 0.01, "num_calls_to_function": 30,
-              "DEBUG": True}
-    _run(client, "calibration", {"model_id": model_id, "settings": {
-        **common, "param_id_method": "genetic_algorithm"}})
+              "param_id_method": "CMA-ES"}
+    _run(client, "calibration", {"model_id": model_id, "settings": common})
     _run(client, kind, {"model_id": model_id, **({"current_params": params} if params else {}),
                         "settings": {**common, **settings,
                                      "workflow_target": {"mode": "new_step"}}})
