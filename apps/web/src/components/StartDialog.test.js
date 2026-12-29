@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 
 import StartDialog from './StartDialog.vue'
 import {
-  PHLYNX_URL,
+  PHLYNX_FALLBACK_URL,
   PMR_URL,
   EXAMPLE_MODELS,
   EXTERNAL_PYTHON_TUTORIAL_URL,
@@ -24,11 +24,18 @@ const ButtonStub = {
 const stubs = { Dialog: DialogStub, Button: ButtonStub }
 
 describe('StartDialog', () => {
+  it('opens PhLynx at the address it is given, else staging', () => {
+    const at = (props) => mount(StartDialog, { props: { visible: true, ...props }, global: { stubs } })
+      .find('[data-testid="start-phlynx-link"]').attributes('href')
+    expect(at({ phlynxUrl: 'https://www.phlynx.com' })).toBe('https://www.phlynx.com')
+    expect(at({})).toBe('https://staging.phlynx.com')
+  })
+
   it('lists the 3compartment example and links to PhLynx and the PMR', () => {
     const wrapper = mount(StartDialog, { props: { visible: true }, global: { stubs } })
     const link = wrapper.find('[data-testid="start-phlynx-link"]')
     expect(link.exists()).toBe(true)
-    expect(link.attributes('href')).toBe(PHLYNX_URL)
+    expect(link.attributes('href')).toBe(PHLYNX_FALLBACK_URL)
     // Download-from-PMR option links to the Physiome Model Repository.
     const pmr = wrapper.find('[data-testid="start-pmr-link"]')
     expect(pmr.exists()).toBe(true)
