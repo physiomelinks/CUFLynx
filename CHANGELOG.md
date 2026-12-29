@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A workflow whose `target` names its module array file alone (`"target": "chain_module_array.json"`, as libcuflynx allows) opens in the Workflow view with its provenance (**How every value was set**); the view showed Internal Server Error there.
 - The desktop app starts when the home folder is read-only: Myokit keeps its settings in a private temp folder of its own, removed when the app closes. The app closed at launch with a PermissionError for `~/.config/myokit`. (#774)
 - A model with no derivatives that still declares a time, run with BE_batched_c (or another solver that generates code from the CellML), says that libCellML could not analyse it: give each variable named an equation or a value, or, when the only one named is a time nothing uses, switch to CVODE_myokit; it advised a smaller MaximumStep or looser tolerances, which cannot help. (#767)
 - A local sensitivity run from the Sensitivity tab names in its log each cell left empty because the model gave no derivative (the parameter, the data or prediction items, and why), also when it runs as a study workflow step, as it does with a working dir set, and with FSA or AD. A step's log named none, and a direct run named only the data items' cells of an FD run. (#745)

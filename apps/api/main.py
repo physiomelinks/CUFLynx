@@ -5493,6 +5493,8 @@ def _own_target(path: str) -> tuple[str | None, dict | None]:
         target = study_workflow.read_raw(path).get("target") or {}
     except (OSError, ValueError):
         return None, None
+    if isinstance(target, str):  # a module array file named alone, as libcuflynx reads it
+        target = {"module_array": target}
     directory = os.path.dirname(path)
     rel = target.get("cellml_model_path") or target.get("external_model_path")
     if isinstance(rel, str):
