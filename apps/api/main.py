@@ -5408,8 +5408,7 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
             # and names its constants as CA's step on the module does
             config["study_model"] = module
             config["obs_path"], config["params_path"] = workflow_manager.module_step_inputs(
-                config.get("obs_path"), config.get("params_path"),
-                str(UPLOAD_DIR / "module_step_inputs" / uuid.uuid4().hex))
+                config.get("obs_path"), config.get("params_path"), configured)
         else:
             _give_step_files(record, config)
         if editing:

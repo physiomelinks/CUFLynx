@@ -94,22 +94,22 @@ def module_step_name(name: str) -> str:
 
 
 def module_step_inputs(obs_path: str | None, params_path: str | None,
-                       out_dir: str) -> tuple[str | None, str | None]:
-    """Copies in ``out_dir`` of a study's obs_data and params_for_id (JSON) with the names its
-    library module's generated model gives (``parameters/K_mod``) put as a step on the module
-    names them (:func:`module_step_name`): the params_for_id's targets and names, the
-    obs_data's ``params_to_change``. A path that is not a file is returned as it is (#649)."""
-    def copy_to(path, change):
+                       directory: str) -> tuple[str | None, str | None]:
+    """Copies of a study's obs_data and params_for_id (JSON) with the names its library
+    module's generated model gives (``parameters/K_mod``) put as a step on the module names
+    them (:func:`module_step_name`): the params_for_id's targets and names, the obs_data's
+    ``params_to_change``. They are stored in the working dir ``directory``'s
+    ``inputs/<kind>/module_steps/``, a kind of their own, so none is read back as the study's
+    latest input. A path that is not a file is returned as it is (#649)."""
+    def copy_to(kind, path, change):
         if not path or not os.path.isfile(path):
             return path
         with open(path, encoding="utf-8") as handle:
             doc = json.load(handle)
         change(doc)
-        os.makedirs(out_dir, exist_ok=True)
-        out = os.path.join(out_dir, os.path.basename(path))
-        with open(out, "w", encoding="utf-8") as handle:
-            json.dump(doc, handle, indent=1)
-        return out
+        return str(working_dir.store(directory, f"{kind}/module_steps",
+                                     json.dumps(doc, indent=1).encode("utf-8"),
+                                     os.path.basename(path), saved=False))
 
     def params(doc):
         for entry in doc.get("params") or [] if isinstance(doc, dict) else []:
@@ -124,7 +124,8 @@ def module_step_inputs(obs_path: str | None, params_path: str | None,
         if isinstance(changes, dict):
             info["params_to_change"] = {module_step_name(k): v for k, v in changes.items()}
 
-    return copy_to(obs_path, obs), copy_to(params_path, params)
+    return (copy_to("obs_data", obs_path, obs),
+            copy_to("params_for_id", params_path, params))
 #: The provenance CA writes into a workflow run directory (``reporting.provenance``).
 PROVENANCE_FILES = {"svg": "provenance.svg", "graph": "provenance_graph.json"}
 #: A step's own input files, and the suffix a new one is named with (``<step><suffix>``).

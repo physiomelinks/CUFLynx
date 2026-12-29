@@ -1094,6 +1094,7 @@ class Plan:
             if new:
                 move_before(path, new, self.edit)
             self._keep_drawn(path)
+        if self.edited is not None or not self.edit:
             self._keep_untouched(path)
         self._suit_solvers(path)
         if self.edit:
@@ -1132,10 +1133,10 @@ class Plan:
     solver_aliases_by_type: dict | None = None
 
     def _keep_untouched(self, path: str) -> None:
-        """With :attr:`edited` set, the steps this run neither adds nor changes stay as the
-        file had them (CA's builder rewrites their paths), the file keeps its style
-        (:func:`file_style`), and a workflow left the same is left byte for byte."""
-        if self.edited is None or not self.bytes_before:
+        """The steps this run neither adds nor changes stay as the file had them (CA's builder
+        rewrites their paths), the file keeps its style (:func:`file_style`), and a workflow
+        left the same is left byte for byte."""
+        if not self.bytes_before:
             return
         original = json.loads(self.bytes_before.decode("utf-8-sig"))
         before = {s["id"]: s for s in original.get("steps") or []}
