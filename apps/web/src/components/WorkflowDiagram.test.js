@@ -932,7 +932,9 @@ describe('WorkflowDiagram', () => {
       layout: { positions: {}, links: [], drafts: [{ id: 'new-1' }] } })
     expect(c.findAll('[data-testid^="workflow-unsaved-"]').map((b) => b.text())).toEqual(['unsaved', 'unsaved'])
     for (const id of ['calibration-1', 'new-1']) {
-      expect(c.find(`[data-testid="workflow-unsaved-${id}"]`).exists()).toBe(true)
+      // beside the box, not in it: a box zoomed out shows only its name
+      expect(c.find(`[data-testid="workflow-node-${id}"] [data-testid="workflow-unsaved-${id}"]`).exists()).toBe(false)
+      expect(c.find(`[data-testid="workflow-node-${id}"]`).attributes('title')).toContain('not in the workflow yet')
       await c.find(`[data-testid="workflow-node-${id}"]`).trigger('contextmenu')
       await c.find('[data-testid="workflow-menu-discard"]').trigger('click')
     }
