@@ -2166,14 +2166,14 @@ function sectionOpen(key) {
 }
 /* Well under nominal is the finding, so it is marked rather than left to be
    spotted by comparing two columns of small numbers. */
+.coverage-low {
+  color: #c0392b;
+  font-weight: 600;
+}
 .held-note {
   margin: 0.25rem 0;
   font-size: 0.8rem;
   color: var(--p-orange-400, #d97706);
-}
-.coverage-low {
-  color: #c0392b;
-  font-weight: 600;
 }
 .predictive-band {
   position: absolute;
