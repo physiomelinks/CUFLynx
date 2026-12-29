@@ -30,6 +30,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -158,7 +159,50 @@ from emulator import emulator
 from rom import RomCallError, read_results, rom, summary_rows
 from uq import uq
 
-app = FastAPI(title="CUFLynx API", version=__version__)
+#: The signals that stop the server: uvicorn handles these.
+EXIT_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK")
+                if hasattr(signal, name)]
+
+
+def cancel_live_on_exit_signals() -> None:
+    """Make each exit signal stop the live runs before the server's own handler sees it.
+
+    uvicorn stops on a signal only once the open requests finish, and a live solve can take
+    minutes (#819); an app shutdown event runs after that, too late. Wraps the handlers
+    uvicorn installed, so it works only on the main thread: the desktop shell, which runs
+    the server on another thread, cancels the live runs itself before stopping it.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    cancelling = False
+    for sig in EXIT_SIGNALS:
+        handler = signal.getsignal(sig)
+        if callable(handler):
+            def on_exit(signum, frame, handler=handler):
+                # A second signal can land inside cancel_live, on this thread, while it holds
+                # locks that are not re-entrant: it skips the cancel. uvicorn's handler runs
+                # whatever the cancel does.
+                nonlocal cancelling
+                try:
+                    if not cancelling:
+                        cancelling = True
+                        try:
+                            engine.cancel_live()
+                        finally:
+                            cancelling = False
+                finally:
+                    handler(signum, frame)
+
+            signal.signal(sig, on_exit)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    cancel_live_on_exit_signals()
+    yield
+
+
+app = FastAPI(title="CUFLynx API", version=__version__, lifespan=_lifespan)
 
 #: The Vite dev server's page, which is CUFLynx's own.
 DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -5194,6 +5238,9 @@ def _study_running_step() -> str | None:
 
 
 def _study_entries(record: "_ModelRecord") -> list:
+    """The parsed entries of the model's params_for_id; [] when it has none or it is unreadable."""
+    if record.params_path is None:
+        return []
     try:
         return parse_params_for_id(Path(record.params_path).read_bytes(),
                                    funcs_dir=record.working_dir)
@@ -5449,6 +5496,8 @@ def _own_target(path: str) -> tuple[str | None, dict | None]:
         target = study_workflow.read_raw(path).get("target") or {}
     except (OSError, ValueError):
         return None, None
+    if isinstance(target, str):  # a module array file named alone, as libcuflynx reads it
+        target = {"module_array": target}
     directory = os.path.dirname(path)
     rel = target.get("cellml_model_path") or target.get("external_model_path")
     if isinstance(rel, str):
@@ -6292,6 +6341,8 @@ def _workflow_http(fn, *args, **kwargs):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:  # a step's input, or another file, that cannot be read or written
+        raise HTTPException(status_code=422, detail=workflow_manager.os_error_message(exc)) from exc
 
 
 def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False,
