@@ -1852,6 +1852,7 @@ function syncFormatToModel() {
 
 // Settings popup (CA dir + backend solver + theme).
 const settingsOpen = ref(false)
+const stepSettingsHeading = ref(null) // where the step settings start in it
 
 // Closing Settings after a backend-solver change (re)generates + caches the
 // model and runs it, so the new backend's outputs show immediately — and any
@@ -5284,6 +5285,10 @@ watch(() => obs.obsData.value, scheduleRun)
         <h3 v-if="workflowFileSteps.length" class="settings-heading" data-testid="global-settings-heading">
           Global settings
         </h3>
+        <p v-if="editingStep" class="settings-hint">
+          Step {{ editingStep.id }} is open: the values it does not run with are faded.
+          <a href="#" data-testid="to-step-settings" @click.prevent="stepSettingsHeading?.scrollIntoView({ behavior: 'smooth' })">Its own settings are below.</a>
+        </p>
         <label class="settings-row">
           <span class="settings-label">Colour scheme</span>
           <Select
@@ -5697,7 +5702,7 @@ watch(() => obs.obsData.value, scheduleRun)
 
         <template v-if="workflowFileSteps.length">
           <hr class="settings-sep" />
-          <h3 class="settings-heading">Settings of each step</h3>
+          <h3 ref="stepSettingsHeading" class="settings-heading">Settings of each step</h3>
           <p class="settings-hint">
             What each step of the workflow runs with, as saved in the workflow's file. Its
             analysis settings are changed in its panel. The global solver is not written into a

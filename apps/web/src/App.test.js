@@ -4903,6 +4903,10 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     await flushPromises()
     expect(list().props('openStep')).toBe('calib-1')
     expect(note().text()).toBe('calib-1 runs with BE_batched_c (its own)')
+    const scroll = vi.fn()
+    wrapper.vm.stepSettingsHeading.scrollIntoView = scroll
+    await wrapper.find('[data-testid="to-step-settings"]').trigger('click')
+    expect(scroll).toHaveBeenCalled()
     expect(wrapper.findAll('.settings-row.not-used').length).toBeGreaterThan(0)
     expect(chip()).toContain('Step calib-1, which is open, runs with BE_batched_c (its own).')
 
