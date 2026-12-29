@@ -1,0 +1,60 @@
+"""Where Send to PhLynx goes with the PhLynx URL setting blank (Q-0791): the public PhLynx
+only in a released app, staging.phlynx.com in every test and dev build, so a test rig never
+sends a study to the public site."""
+import pathlib
+import sys
+
+import pytest
+import yaml
+
+import main
+import runtime_paths
+
+_REPO = pathlib.Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture
+def frozen(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    return tmp_path
+
+
+def test_a_source_run_defaults_to_staging(client):
+    assert runtime_paths.is_release_build() is False
+    assert client.get("/api/config").json()["phlynx_default_url"] == "https://staging.phlynx.com"
+
+
+def test_a_frozen_test_build_defaults_to_staging(client, frozen):
+    assert client.get("/api/config").json()["phlynx_default_url"] == "https://staging.phlynx.com"
+
+
+def test_a_released_app_defaults_to_phlynx_com(client, frozen):
+    (frozen / runtime_paths.RELEASE_MARKER).write_text("released")
+    assert runtime_paths.is_release_build() is True
+    assert client.get("/api/config").json()["phlynx_default_url"] == "https://www.phlynx.com"
+
+
+@pytest.mark.parametrize("release", [False, True])
+def test_a_saved_address_is_kept_beside_the_default(client, frozen, release):
+    if release:
+        (frozen / runtime_paths.RELEASE_MARKER).write_text("released")
+    r = client.post("/api/config", json={"phlynx_url": "http://localhost:5174/"})
+    assert r.status_code == 200, r.text
+    config = client.get("/api/config").json()
+    assert config["phlynx_url"] == "http://localhost:5174"
+    assert config["phlynx_default_url"] == main.phlynx_default_url()
+    client.post("/api/config", json={"phlynx_url": ""})
+
+
+def test_only_a_tag_build_is_marked_released():
+    """release.yml sets CUFLYNX_RELEASE_BUILD for a v* tag only, and the spec bundles the
+    marker runtime_paths looks for only then."""
+    workflow = yaml.safe_load((_REPO / ".github/workflows/release.yml").read_text())
+    step = next(s for s in workflow["jobs"]["build"]["steps"]
+                if s.get("name") == "Build the app and its download")
+    assert step["env"]["CUFLYNX_RELEASE_BUILD"] == \
+        "${{ startsWith(github.ref, 'refs/tags/v') && '1' || '' }}"
+    spec = (_REPO / "packaging/cuflynx.spec").read_text()
+    assert 'os.environ.get("CUFLYNX_RELEASE_BUILD") == "1"' in spec
+    assert f'"build" / "{runtime_paths.RELEASE_MARKER}"' in spec

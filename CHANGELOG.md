@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Send to PhLynx and Open PhLynx go to staging.phlynx.com in a build run from source or a test build, unless an address is set in Settings; a released app still goes to phlynx.com. Settings shows the address used when the field is blank. (Q-0791)
 - Opening a workflow tab while a live run is solving no longer waits for the solve: the tab, and every Workflow tab clicked after it, stayed on "building its model" until the run finished. (#818)
 - Opening another workflow tab drops the live runs of step tabs already left that have not started solving, so the open tab's plots no longer wait behind them. A run that is solving goes on, and so does Target's. A step tab whose run was dropped runs again when it is opened. (#818)
 - **Run only** a step, and Configure, work on a workflow opened from outside the working dir: the settings go into that workflow's own file and it keeps its run directory and module libraries. A step the open outside workflow no longer has is refused, never changed in the working dir's workflow of that step. A refused change no longer leaves an empty `workflow/study-N` folder. A workflow whose folder is read-only gives a message naming its file, for Run only and Configure; it gave a server error. (#728)
