@@ -567,6 +567,66 @@ def test_a_workflow_in_a_read_only_folder_refuses_run_only_and_configure(
             assert path.read_bytes() == before
 
 
+def test_an_outside_workflow_of_the_same_name_leaves_the_working_dirs_runs_alone(
+        client, fake_runs, tmp_path):
+    """A workflow from outside the working dir named as the working dir's own workflow runs
+    into a folder of its own: the working dir's run folder and workflow file stay as they
+    were (#812)."""
+    import shutil  # noqa: PLC0415
+
+    from main import workflow  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    own_file = Path(study_workflow.workflow_path(str(work)))
+    own_runs = _study_runs(work)
+    before = _snapshot(own_runs), own_file.read_bytes()
+    other = tmp_path / "other"
+    shutil.copytree(work / "inputs", other / "inputs")
+    ext = other / "project" / "study" / own_file.name
+    ext.parent.mkdir(parents=True)
+    ext.write_bytes(own_file.read_bytes())
+    assert json.loads(ext.read_text())["workflow_name"] == "study"
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    assert not Path(workflow.output_dir).is_relative_to(own_runs.parent)
+    model = json.loads(ext.read_text())["steps"][-1]["model"]
+    draft = client.post("/api/workflow/draft", json={"col": 1, "row": 0, "model": model})
+    status = _calibrate(client, model_id, work, workflow_target={
+        "mode": "new_step", "draft": draft.json()["draft"], "workflow": str(ext)})
+    assert status["state"] == "done", status["lines"]
+    assert fake_runs()[-1]["workflow"] == str(ext)
+    assert (Path(workflow.output_dir) / "calibration-2" / "step_result.json").is_file()
+    after = _snapshot(own_runs)
+    assert {k for k in after.keys() | before[0].keys() if after.get(k) != before[0].get(k)} == set()
+    assert own_file.read_bytes() == before[1]
+
+
+def test_a_new_step_of_an_outside_workflow_never_takes_a_deleted_steps_results(
+        client, fake_runs, tmp_path):
+    """A step of an outside workflow deleted after it ran leaves its folder in that
+    workflow's own run directory: the next new step is numbered past it (#812)."""
+    from main import workflow  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    ext = _external_copy(work)
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    (Path(workflow.output_dir) / "calibration-2").mkdir(parents=True)
+    model = json.loads(ext.read_text())["steps"][-1]["model"]
+    draft = client.post("/api/workflow/draft", json={"col": 1, "row": 0, "model": model})
+    status = _calibrate(client, model_id, work, workflow_target={
+        "mode": "new_step", "draft": draft.json()["draft"], "workflow": str(ext)})
+    assert status["state"] == "done", status["lines"]
+    assert [s["id"] for s in json.loads(ext.read_text())["steps"]] == [
+        "calibration-1", "calibration-3"]
+
+
 def test_an_action_box_sets_values_by_hand(client, fake_runs, tmp_path):
     work = tmp_path / "w"
     model_id = _setup(client)
@@ -1372,6 +1432,75 @@ def test_a_sweep_step_is_edited_in_place_by_its_form(client, fake_runs, tmp_path
         {k: v for k, v in old.items() if k != sweep}
     # CA sees the edited step's definition changed (its result is stale), and no other's
     assert {s: _digest(work, s) != digests[s] for s in old} == {s: s == sweep for s in old}
+
+
+def test_a_sweep_step_keeps_the_groups_its_form_moves_together(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _, sweep = _sweep_steps(client, model_id)
+    alpha, beta, gamma = (f"{MODULE}/{n}" for n in ("alpha", "beta", "gamma"))
+    parameters = {alpha: {"values": [1.0, 2.0]}, beta: {"factors": [0.5, 2.0]},
+                  gamma: {"values": [1.0, 2.0, 3.0]}}
+
+    r = client.post("/api/workflow/sweep", json={
+        "step_id": sweep, "parameters": parameters, "zip": [[alpha, beta]]})
+    assert r.status_code == 200, r.text
+    assert _steps(work)[sweep]["sweep"]["zip"] == [[alpha, beta]]
+
+    # CA refuses a group whose parameters take different numbers of values
+    r = client.post("/api/workflow/sweep", json={
+        "step_id": sweep, "parameters": parameters, "zip": [[alpha, gamma]]})
+    assert r.status_code == 422 and "different numbers" in r.json()["detail"]
+    assert _steps(work)[sweep]["sweep"]["zip"] == [[alpha, beta]]
+
+    # saved with no group, the step has none
+    r = client.post("/api/workflow/sweep", json={"step_id": sweep, "parameters": parameters})
+    assert r.status_code == 200, r.text
+    assert "zip" not in _steps(work)[sweep]["sweep"]
+
+
+@pytest.mark.integration
+def test_a_zipped_sweep_runs_its_groups_together(client, requires_simulation, tmp_path):
+    """A sweep step saved with a group runs it as one axis: each point takes each member's
+    i-th value (CA's zip), and the design treats the group as one parameter."""
+    import shutil  # noqa: PLC0415
+
+    import numpy as np  # noqa: PLC0415
+    from ca_imports import ca_from  # noqa: PLC0415
+    from conftest import LV_MODEL_PATH, LV_OBS_DATA_PATH  # noqa: PLC0415
+
+    builder = ca_from("calibration_workflow", "WorkflowBuilder")
+    cellml_model = ca_from("calibration_workflow", "cellml_model")
+    for f in (LV_MODEL_PATH, LV_OBS_DATA_PATH):
+        shutil.copy(f, tmp_path)
+    wf = builder("zip", target=cellml_model(str(tmp_path / LV_MODEL_PATH.name)),
+                 directory=str(tmp_path / "wf"), settings={"dt": 0.01})
+    wf.add_simulate("scan", obs_data=str(tmp_path / LV_OBS_DATA_PATH.name),
+                    outputs=[f"{MODULE}/x"])
+    r = client.post("/api/workflow/load",
+                    json={"path": str(wf.write()), "config_outputs_dir": str(tmp_path / "out")})
+    assert r.status_code == 200, r.text
+    out = Path(r.json()["output_dir"])
+    alpha, beta, gamma = (f"{MODULE}/{n}" for n in ("alpha", "beta", "gamma"))
+    r = client.post("/api/workflow/sweep", json={"step_id": "scan", "design": "grid", "parameters": {
+        alpha: {"values": [0.5, 1.0, 1.5]}, beta: {"values": [0.1, 0.2, 0.3]},
+        gamma: {"values": [1.0, 2.0]}}, "zip": [[alpha, beta]]})
+    assert r.status_code == 200, r.text
+
+    job = client.post("/api/workflow/run", json={}).json()["job_id"]
+    deadline = time.time() + 240
+    while (status := client.get(f"/api/workflow/{job}/status").json())["state"] == "running":
+        assert time.time() < deadline, "the workflow did not finish"
+        time.sleep(0.2)
+    assert status["state"] == "done", status
+    data = np.load(out / "scan" / "sweep" / "sweep_results.npz", allow_pickle=True)
+    points = {tuple(row) for row in data["points"].tolist()}
+    names = list(data["parameters"])
+    # 3 zipped points times gamma's 2, never alpha and beta out of step
+    assert len(data["points"]) == 6 and not data["failed"].any()
+    a, b = names.index(alpha), names.index(beta)
+    assert {(p[a], p[b]) for p in points} == {(0.5, 0.1), (1.0, 0.2), (1.5, 0.3)}
 
 
 def test_a_simulate_step_becomes_a_sweep_and_back_in_place(client, fake_runs, tmp_path):

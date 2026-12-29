@@ -24,6 +24,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 import ca_imports
+import solver_yield
 from ca_imports import ca_from
 from compiler_check import compiler_hint
 from runtime_paths import is_frozen, solver_build_cache_dir
@@ -100,19 +101,22 @@ class LiveRunStopped(RuntimeError):
         self.reason = reason
 
 
-def _stop_reporter(stop: threading.Event):
-    """A Myokit progress reporter that ends the run once ``stop`` is set."""
+def _stop_reporter(stop: threading.Event, inner=None):
+    """A Myokit progress reporter that ends the run once ``stop`` is set, passing each call
+    on to ``inner`` (a reporter the run was given, such as :mod:`solver_yield`'s pause)."""
     import myokit  # noqa: PLC0415 - only a Myokit run gets here
 
     class _Stop(myokit.ProgressReporter):
         def enter(self, msg=None):
-            pass
+            if inner is not None:
+                inner.enter(msg)
 
         def exit(self):
-            pass
+            if inner is not None:
+                inner.exit()
 
         def update(self, progress):
-            return not stop.is_set()
+            return not stop.is_set() and (inner is None or inner.update(progress))
 
     return _Stop()
 
@@ -123,18 +127,21 @@ _thread_live_stop = threading.local()
 
 def _hook_stop(sim_class) -> None:
     """Give ``sim_class``'s ``run`` and ``pre`` a stop reporter while the calling thread runs
-    a live request. On the class, because libcuflynx rebuilds a helper's simulation part way
-    through a run when a traced input is bound; no other thread or call is affected."""
+    a live request, around any reporter the call names by keyword (:mod:`solver_yield`'s
+    pause, when it was laid over first). On the class, because libcuflynx rebuilds a helper's
+    simulation part way through a run when a traced input is bound; no other thread or call is
+    affected."""
     if sim_class.__dict__.get("_cuflynx_stop_hook"):
         return
     for name in ("run", "pre"):
         original = getattr(sim_class, name)
 
         @functools.wraps(original)
-        def hooked(self, *args, _original=original, **kwargs):
+        def hooked(self, *args, _original=original, _position=solver_yield.PROGRESS_POSITIONS[name],
+                   **kwargs):
             stop = getattr(_thread_live_stop, "event", None)
-            if stop is not None and "progress" not in kwargs:
-                kwargs["progress"] = _stop_reporter(stop)
+            if stop is not None and len(args) <= _position:
+                kwargs["progress"] = _stop_reporter(stop, kwargs.get("progress"))
             return _original(self, *args, **kwargs)
 
         setattr(sim_class, name, hooked)
@@ -902,6 +909,7 @@ def _default_helper_factory(
 ):
     _ensure_ca_on_path()
     get_simulation_helper = ca_from("solver_wrappers", "get_simulation_helper")
+    solver_yield.install()
 
     return get_simulation_helper(
         model_path=str(model_path),
@@ -919,6 +927,7 @@ def _default_runner_factory(
 ):
     _ensure_ca_on_path()
     ProtocolRunner = ca_from("protocol_runners", "ProtocolRunner")
+    solver_yield.install()
 
     return ProtocolRunner(
         str(model_path),
@@ -1076,7 +1085,7 @@ class SimulationEngine:
             self.model_settings[model_id] = own
         else:
             self.model_settings.pop(model_id, None)
-        with self._lock:
+        with solver_yield.holding(self._lock):
             for cache in (self._helpers, self._runners, self._runner_protocol_info):
                 for key in [k for k in cache if k[0] == model_id]:
                     cache.pop(key)
@@ -1218,7 +1227,7 @@ class SimulationEngine:
         """
         if forget_ca:
             ca_imports.reset_cache()
-        with self._lock:
+        with solver_yield.holding(self._lock):
             self._helpers.clear()
             self._runners.clear()
             self._runner_protocol_info.clear()
@@ -1584,7 +1593,7 @@ class SimulationEngine:
             )
 
         model_type, solver, fell_back = self.live_backend()
-        with self._lock:
+        with solver_yield.holding(self._lock):
             # Key the cache on the backend too: falling back must not hand back a
             # helper compiled for the format we could not run.
             cache_key = (model_id, model_type, solver)
@@ -1719,7 +1728,7 @@ class SimulationEngine:
             )
 
         model_type, solver, fell_back = self.live_backend()
-        with self._lock:
+        with solver_yield.holding(self._lock):
             cache_key = (model_id, model_type, solver)
             # See simulate(): an edited model file invalidates what was built
             # from it, protocol binding included.

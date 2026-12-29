@@ -5326,8 +5326,9 @@ describe('App.vue runs of the step open for editing', () => {
     const [, payload] = writes(api)[0]
     expect(payload.num_calls_to_function).toBe(5)
     expect(payload.workflow_target).toMatchObject(
-      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true,
-        app_solver: true })
+      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true })
+    // the app's solver settings are never the step's (Q-0777)
+    expect(payload.workflow_target).not.toHaveProperty('app_solver')
     // only what changed since the panel was filled is the step's to write (T-2224)
     expect(payload.workflow_target.edited).toContain('num_calls_to_function')
     expect(payload.workflow_target.edited).not.toContain('param_id_method')
@@ -5339,8 +5340,7 @@ describe('App.vue runs of the step open for editing', () => {
 
   it("the panel's split Run shows what setting the step up left out (T-2224)", async () => {
     const { wrapper, api } = await openStep()
-    const notice = 'Step calibration-1 runs with solver CVODE_myokit, so the solver settings '
-      + 'chosen in Settings (for BE_batched_c) are not written to it.'
+    const notice = 'This run changes step calibration-1 of workflow study.'
     api.startCalibration.mockResolvedValueOnce({ configured: ['calibration-1'], notices: [notice] })
     wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_calls_to_function: 5 },
       { only: 'calibration-1', writeCalibrated: false })
@@ -5360,6 +5360,25 @@ describe('App.vue runs of the step open for editing', () => {
     expect(wrapper.find('[data-testid="step-job-notice"]').exists()).toBe(false)
   })
 
+  it.each([false, true])("the Configure dialog's Save (and run now: %s) shows the step's solver notices", async (run) => {
+    const { wrapper, api } = await openStep()
+    const notice = 'Step calibration-2 runs as casadi_python, which its workflow\'s solver '
+      + 'CVODE_myokit cannot run, so the step was given casadi_integrator, the default for casadi_python.'
+    await wrapper.vm.onConfigureStep('calibration-2')
+    api.startCalibration.mockResolvedValueOnce({ configured: ['calibration-2'], notices: [notice] })
+    const said = await wrapper.vm.saveConfigured(
+      { form: 'calibration', settings: { param_id_method: 'CMA-ES', num_calls_to_function: 5 }, run })
+    await flushPromises()
+    expect(said).toBe('')
+    expect(writes(api).at(-1)[1].workflow_target).toMatchObject({ mode: 'edit', step: 'calibration-2' })
+    expect(api.runWorkflow).toHaveBeenCalledTimes(run ? 1 : 0)
+    // in the Workflow view, and in the step's own tab when it is open
+    expect(wrapper.vm.wf.jobNotices.value).toEqual([notice])
+    await wrapper.vm.onSelectWorkflowStep('calibration-2')
+    await flushPromises()
+    expect(wrapper.vm.stepJobNotices).toEqual([notice])
+  })
+
   it("the panel's split Run with its Cores cleared names no cores", async () => {
     const { wrapper, api } = await openStep()
     wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_cores: null },
@@ -5377,7 +5396,7 @@ describe('App.vue runs of the step open for editing', () => {
     expect(writes(api)).toHaveLength(1)
     expect(writes(api)[0][1].num_calls_to_function).toBe(5)
     expect(writes(api)[0][1].workflow_target).toMatchObject(
-      { edited: ['num_calls_to_function'], app_solver: false })
+      { edited: ['num_calls_to_function'] })
     expect(api.runWorkflow).toHaveBeenCalledWith(expect.objectContaining({ only: 'calibration-1' }))
     // written once: a second run with nothing changed since writes nothing
     api.startCalibration.mockClear()

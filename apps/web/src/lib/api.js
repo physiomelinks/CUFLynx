@@ -1347,6 +1347,15 @@ export async function setWorkflowDescription(description) {
   return data
 }
 
+/**
+ * Write the open workflow's complete run as the library model's parameter set it belongs to, with
+ * its calibration record (libcuflynx's write_default_set). Returns the workflow described again.
+ */
+export async function writeWorkflowParameterSet(replace = false) {
+  const { data } = await axios.post(url('/api/workflow/parameter_set'), { replace })
+  return data
+}
+
 /** A new stage at `fromCol`: the column names from there on move one column on. */
 export async function shiftWorkflowColumnNames(fromCol) {
   const { data } = await axios.post(url('/api/workflow/column/shift'), { from_col: fromCol })
@@ -1365,13 +1374,15 @@ export async function getWorkflowTargetModules() {
 /**
  * Make an after-target new step a simulation of the merged target: its protocol (`obsData`,
  * else the study `modelId`'s obs_data), `outputs` recorded, swept `parameters`
- * ({name: CA's sweep_range}), `design` and `dt`. With `stepId` instead of `draft`, that
- * simulate or sweep step is edited in place (its own obs_data kept unless `obsData` is given).
+ * ({name: CA's sweep_range}), `design`, `zip` (groups of parameters that move together) and
+ * `dt`. With `stepId` instead of `draft`, that simulate or sweep step is edited in place (its own
+ * obs_data kept unless `obsData` is given).
  */
 export async function makeWorkflowSweep({ draft = null, stepId = null, obsData = null,
-  modelId = null, outputs = [], parameters = {}, design = null, dt = null }) {
+  modelId = null, outputs = [], parameters = {}, design = null, zip = null, dt = null }) {
   const { data } = await axios.post(url('/api/workflow/sweep'), {
-    draft, step_id: stepId, obs_data: obsData, model_id: modelId, outputs, parameters, design, dt })
+    draft, step_id: stepId, obs_data: obsData, model_id: modelId, outputs, parameters, design,
+    zip, dt })
   return data
 }
 
