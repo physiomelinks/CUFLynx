@@ -9,6 +9,7 @@ GET  /api/models/{model_id}/source     the .py / .mmt the user actually wrote
 POST /api/models/{model_id}/edit       open that source in the user's own editor
 POST /api/simulate                     single run (circulatory_autogen helper)
 POST /api/protocol/run                 multi-experiment protocol run
+POST /api/simulate/drop_waiting        drop a page's live runs that wait to solve
 POST /api/obs_data/upload              load obs_data.json (protocol + overlays)
 POST /api/params_for_id/upload         load a params_for_id (JSON; a CSV is converted) -> slider specs
 
@@ -29,6 +30,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -78,12 +80,13 @@ from aadc_check import aadc_status
 import editor_launch
 from version import __version__
 from compiler_check import compiler_status
-from engine import DEFAULT_SOLVER, LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
+from engine import LiveRunStopped, SimulationError, engine, _circulatory_autogen_src
 from examples import EXAMPLE_MODELS, media_type as example_media_type
 from local_sensitivity import local_gradient_sources
 import ca_imports
 import export_pipeline
 import schema_checks
+import solver_yield
 from optimiser_budget import default_method as default_param_id_method
 from model_codegen import resolve_model_path, reset_cache as reset_codegen
 from obs_data import (
@@ -111,6 +114,7 @@ import study_workflow
 from params_for_id import ParamsForIdError, drop_missing_targets, parse_params_for_id
 import saved_runs
 from param_io import ParamIOError, load_param_values, save_param_values
+import runtime_paths
 from runtime_paths import default_python, frontend_dist, is_frozen, resources_dir
 import settings_store
 from solver_options import (
@@ -155,7 +159,50 @@ from emulator import emulator
 from rom import RomCallError, read_results, rom, summary_rows
 from uq import uq
 
-app = FastAPI(title="CUFLynx API", version=__version__)
+#: The signals that stop the server: uvicorn handles these.
+EXIT_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK")
+                if hasattr(signal, name)]
+
+
+def cancel_live_on_exit_signals() -> None:
+    """Make each exit signal stop the live runs before the server's own handler sees it.
+
+    uvicorn stops on a signal only once the open requests finish, and a live solve can take
+    minutes (#819); an app shutdown event runs after that, too late. Wraps the handlers
+    uvicorn installed, so it works only on the main thread: the desktop shell, which runs
+    the server on another thread, cancels the live runs itself before stopping it.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    cancelling = False
+    for sig in EXIT_SIGNALS:
+        handler = signal.getsignal(sig)
+        if callable(handler):
+            def on_exit(signum, frame, handler=handler):
+                # A second signal can land inside cancel_live, on this thread, while it holds
+                # locks that are not re-entrant: it skips the cancel. uvicorn's handler runs
+                # whatever the cancel does.
+                nonlocal cancelling
+                try:
+                    if not cancelling:
+                        cancelling = True
+                        try:
+                            engine.cancel_live()
+                        finally:
+                            cancelling = False
+                finally:
+                    handler(signum, frame)
+
+            signal.signal(sig, on_exit)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    cancel_live_on_exit_signals()
+    yield
+
+
+app = FastAPI(title="CUFLynx API", version=__version__, lifespan=_lifespan)
 
 #: The Vite dev server's page, which is CUFLynx's own.
 DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -246,6 +293,14 @@ async def _refuse_other_pages(request: Request, call_next):
         return JSONResponse(status_code=403, content={
             "detail": "only CUFLynx's own page may use this route"})
     return await call_next(request)
+
+
+@app.middleware("http")
+async def _count_requests(request: Request, call_next):
+    """Count the requests being served, so an in-process solve pauses for them
+    (:mod:`solver_yield`)."""
+    with solver_yield.request():
+        return await call_next(request)
 
 
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
@@ -922,6 +977,14 @@ class ProtocolRunRequest(BaseModel):
     outputs: list[str] | None = None
     config_outputs_dir: str = ""
     page: str | None = Field(default=None, max_length=64)  # see SimulateRequest
+    run: int | None = None  # the page's number for this run (see DropWaitingRequest)
+
+
+class DropWaitingRequest(BaseModel):
+    """The page's live runs to drop if they have not started to solve."""
+
+    page: str = Field(max_length=64)
+    runs: list[int]
 
 
 # ---------------------------------------------------------------------------
@@ -1007,8 +1070,20 @@ _analysis_seed: int | None = None
 #: Cores (MPI ranks) runs use unless a panel overrides it (the top bar's Cores).
 _num_cores: int = 1
 
-#: Where the "Edit" button sends a study. Blank means the production PhLynx that
-#: `lib/examples.js` defaults to. A developer setting: the two halves of this
+#: Where Send to PhLynx and Open PhLynx go when the PhLynx URL setting is blank
+#: (:func:`phlynx_default_url`): the public PhLynx in a released app, staging in every test
+#: and dev build, so a test rig never sends a study to the public site (Q-0791).
+PHLYNX_RELEASE_URL = "https://www.phlynx.com"
+PHLYNX_STAGING_URL = "https://staging.phlynx.com"
+
+
+def phlynx_default_url() -> str:
+    """:data:`PHLYNX_RELEASE_URL` in a released app, else :data:`PHLYNX_STAGING_URL`."""
+    return PHLYNX_RELEASE_URL if runtime_paths.is_release_build() else PHLYNX_STAGING_URL
+
+
+#: Where the "Edit" button sends a study. Blank means :func:`phlynx_default_url`.
+#: A developer setting: the two halves of this
 #: exchange live in separate repos, phlynx.com serves PhLynx's `main`, and a
 #: PhLynx change under review is not there -- so checking the exchange against a
 #: branch means pointing the button at a dev server. Persisted like any other
@@ -1171,8 +1246,9 @@ def _config_payload(output_dir: str = "") -> dict:
         "seed": _analysis_seed,
         # Cores runs use unless a panel overrides it.
         "num_cores": _num_cores,
-        # Where "Edit" sends a study; blank = the production PhLynx.
+        # Where "Edit" sends a study; blank = phlynx_default_url.
         "phlynx_url": _phlynx_url,
+        "phlynx_default_url": phlynx_default_url(),
         # Where calibration workflows find their library modules.
         "module_library_dirs": list(_module_library_dirs),
         # The library libcuflynx looks in after those (bundled_library.status).
@@ -3334,6 +3410,13 @@ def simulate_cancel(page: str | None = Query(None, max_length=64)) -> dict:
     return {"cancelled": False, "reason": "No stoppable live run is in progress."}
 
 
+@app.post("/api/simulate/drop_waiting")
+def simulate_drop_waiting(req: DropWaitingRequest) -> dict:
+    """Drop the page's live ``runs`` that still wait to solve (their workflow tabs were
+    left); ``dropped`` names those. A run that is solving goes on."""
+    return {"dropped": engine.drop_waiting(req.page, req.runs)}
+
+
 @app.post("/api/simulate")
 def simulate(req: SimulateRequest) -> dict:
     record = _get_model(req.model_id)
@@ -3424,6 +3507,7 @@ def protocol_run(req: ProtocolRunRequest) -> dict:
             outputs=outputs,
             live=True,
             page=req.page,
+            run=req.run,
         )
     except LiveRunStopped as exc:
         raise _live_run_stopped(exc) from exc
@@ -5098,16 +5182,6 @@ def _study_note(text: str) -> str:
     return f"Study workflow: {text}"
 
 
-def _chosen_solver_info() -> dict:
-    """The app's solver tuning that the user set in Settings: the keys that differ from CA's
-    defaults for the solver."""
-    from engine import default_solver_info  # noqa: PLC0415
-
-    defaults = default_solver_info(engine.solver)
-    return {key: value for key, value in (engine.solver_info or {}).items()
-            if defaults.get(key) != value}
-
-
 def _configuring(settings: dict | None) -> bool:
     """Whether a panel run only sets its step up in the study workflow, without running it
     (``workflow_target.configure_only``: the Workflow view's Configure dialog). The step then
@@ -5171,6 +5245,20 @@ def _study_entries(record: "_ModelRecord") -> list:
         return []
 
 
+def _opened_from_elsewhere(path: str | None) -> bool:
+    """Whether ``path`` is the open workflow and not one of a working dir's study workflows
+    (such as a workflow of module-library models)."""
+    return bool(path and workflow.loaded and os.path.abspath(path) == workflow.path
+                and not study_workflow.working_dir_of(workflow.path))
+
+
+def _keep_opened_run(plan) -> None:
+    """A run into a workflow opened from elsewhere goes to that workflow's own run directory,
+    with its module libraries."""
+    plan.external_run_dir = workflow.output_dir or None
+    plan.module_library_dirs = list(workflow.module_library_dirs or _module_library_dirs)
+
+
 def _external_draft_plan(configured: str, config: dict):
     """``(plan, notes)`` for a run that makes a model box of the open workflow when that
     workflow is not one of the working dir's study workflows (one opened from elsewhere, such
@@ -5185,10 +5273,8 @@ def _external_draft_plan(configured: str, config: dict):
 
     wanted = config.get("workflow_target") or {}
     path = wanted.get("workflow")
-    if wanted.get("mode") != "new_step" or not wanted.get("draft") or not path:
-        return None
-    if not workflow.loaded or os.path.abspath(path) != workflow.path \
-            or study_workflow.working_dir_of(workflow.path):
+    if wanted.get("mode") != "new_step" or not wanted.get("draft") \
+            or not _opened_from_elsewhere(path):
         return None
     draft = next((d for d in workflow_layout.read(path)["drafts"]
                   if d.get("id") == wanted["draft"]), None)
@@ -5204,8 +5290,7 @@ def _external_draft_plan(configured: str, config: dict):
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=422, detail=f"the workflow: {exc}") from exc
     plan = study_workflow.Plan(builder, configured)
-    plan.external_run_dir = workflow.output_dir or None
-    plan.module_library_dirs = list(workflow.module_library_dirs or _module_library_dirs)
+    _keep_opened_run(plan)
     plan.draft = draft["id"]
     # every step this run writes is on the box's model, not the study's: its paths resolved
     # against the workflow's folder, and none at all when it is the target (a step with no
@@ -5310,10 +5395,11 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
         open_path = wanted.get("workflow") or (
             workflow.path if study_workflow.working_dir_of(workflow.path) else None)
         editing = wanted.get("step") if wanted.get("mode") == "edit" else None
+        elsewhere = editing and _opened_from_elsewhere(open_path)
         module = _library_draft_model(open_path, wanted)
         builder, note = study_workflow.open_workflow(
             configured, target, path=open_path, new=wanted.get("mode") == "new_workflow",
-            step=editing, keep=module is not None)
+            step=editing, keep=module is not None, elsewhere=elsewhere)
         if module is not None:
             # the step is on the box's library module, not the study (its model, generated),
             # and names its constants as CA's step on the module does
@@ -5351,23 +5437,19 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
             f"steps that take from it (choose a new step in the Workflow view to add one "
             f"instead)."))
     plan = study_workflow.Plan(builder, configured, edit=edit)
+    if elsewhere and os.path.abspath(os.fspath(builder.path)) == workflow.path:
+        _keep_opened_run(plan)
     plan.configure_only = _configuring(config)
+    solvers = get_solver_options()
+    plan.solvers_by_type = solvers["solvers_by_format"]
+    plan.default_solver_by_type = solvers.get("default_solver_by_format")
+    plan.solver_aliases_by_type = solvers.get("solver_aliases_by_format")
     if edit and wanted.get("mode") == "edit":
         plan.keep_settings = True
         plan.sent = set(config.get("settings") or {})
         if isinstance(wanted.get("edited"), list):
             # the panel says what the user changed: the step's file changes only by that
             plan.edited = set(wanted["edited"])
-            # the app's Settings write only the solver tuning the user set there, not CA's
-            # defaults, and only to a step on their solver
-            plan.app_solver = _chosen_solver_info() if wanted.get("app_solver") else {}
-            solver = plan.runs_with().get("solver") or DEFAULT_SOLVER
-            if plan.app_solver and solver != engine.solver:
-                plan.app_solver = {}
-                said = (f"step {edit} runs with solver {solver}, so the solver settings chosen "
-                        f"in Settings (for {engine.solver}) are not written to it.")
-                notes.append(_study_note(said))
-                config.setdefault("study_notices", []).append(said[0].upper() + said[1:])
     # a new step the user put on the chart (a draft), which this run makes a step
     plan.draft = wanted.get("draft") if wanted.get("mode") == "new_step" else None
     if plan.draft:
@@ -5383,12 +5465,10 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
 
 
 def _study_settings(config: dict, settings: dict, extra: dict) -> dict:
-    """A step's settings: the solve and user funcs this run is given, and ``extra``."""
-    from calibration_runner import _solver_info_from_config  # noqa: PLC0415
-
+    """A step's settings: its model type, the user funcs this run is given, and ``extra``
+    (never the app's solver settings: :func:`study_workflow.step_settings`)."""
     out = study_workflow.step_settings(
-        model_type=config["model_type"], solver=config["solver"],
-        solver_info=_solver_info_from_config(config, settings), dt=settings.get("dt"),
+        model_type=config["model_type"],
         funcs={**user_func_paths(config["output_dir"], include_modules=False),
                **config.get("step_funcs", {})},
         debug=bool(settings.get("DEBUG")), extra=extra)
@@ -5540,8 +5620,17 @@ def _study_point(plan, model_id: str, qnames: list, key: str = "result_from") ->
 def _study_start(plan, config: dict, markers: tuple, notes: list) -> None:
     """Write the workflow, point ``config`` at its step and open it in the Workflow tab.
     A run made from a draft gives the new step the draft's place and arrows, checked by CA
-    (a 422 with CA's reason when it refuses one, before anything runs)."""
-    plan.write()
+    (a 422 with CA's reason when it refuses one, before anything runs). A workflow file
+    that cannot be written (such as one in a read-only folder) is a 422 naming it."""
+    try:
+        plan.write()
+    except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=(
+            f"nothing ran: the workflow {plan.path} could not be written "
+            f"({exc.__cause__ or exc})")) from exc
+    for said in getattr(plan, "notices", ()):
+        notes.append(_study_note(said[0].lower() + said[1:]))
+        config.setdefault("study_notices", []).append(said)
     if getattr(plan, "draft", None):
         import workflow_layout  # noqa: PLC0415
 
@@ -5570,7 +5659,7 @@ def _study_show(plan) -> None:
     if not workflow.busy and (not workflow.loaded or workflow.path == plan.path
                               or study_workflow.working_dir_of(workflow.path)):
         try:
-            workflow.load(plan.path, plan.run_dir, [])
+            workflow.load(plan.path, plan.run_dir, list(plan.module_library_dirs))
         except (workflow_manager.WorkflowError, workflow_manager.WorkflowUnavailable,
                 RuntimeError):
             pass
@@ -7795,6 +7884,21 @@ def workflow_values(req: WorkflowValuesRequest) -> dict:
     return _workflow_http(workflow.describe)
 
 
+class WorkflowParameterSetRequest(BaseModel):
+    # the user agreed to replace the set's files that exist (the describe's ``replaces``)
+    replace: bool = False
+
+
+@app.post("/api/workflow/parameter_set")
+def workflow_parameter_set(req: WorkflowParameterSetRequest | None = None) -> dict:
+    """Write the open workflow's complete run as the library model's parameter set it belongs to
+    (``parameterisations/<set>/<set>_parameters.json`` and its calibration record: libcuflynx's
+    ``write_default_set``). Refused (409) when those files exist, unless ``replace``. Returns the
+    workflow described again."""
+    return _with_warm_up(_workflow_http(workflow.write_parameter_set,
+                                        replace=bool(req and req.replace)))
+
+
 @app.post("/api/workflow/run")
 def workflow_run(req: WorkflowRunRequest) -> dict:
     """Run the open workflow with CA: all of it, from a step, one step, or up to a step."""
@@ -8071,6 +8175,8 @@ def _sensitivity_config(req: SensitivityRequest, study: bool = False) -> dict:
         "current_params": req.current_params,
         # Global random seed (Settings popup); None => non-deterministic run.
         "seed": _analysis_seed,
+        # recorded with a direct local result, which is judged by it when reopened
+        "cuflynx_version": __version__,
         # Evaluate the trained emulator instead of the solver when the Emulator
         # tab's tick box is on (CA #333).
         **_emulator_run_config(req.model_id, req.settings),
