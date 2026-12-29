@@ -213,7 +213,7 @@ defineExpose({ applySettings, buildSettings, coresInvalid, settings, optionValue
                 :binary="true"
                 input-id="uq-fresh-calib"
               />
-              <span title="Otherwise UQ reuses the latest completed calibration's best fit">
+              <span title="Otherwise UQ reuses the best fit of the latest calibration fitted to this obs_data and params_for_id">
                 Run a fresh calibration first
               </span>
             </label>

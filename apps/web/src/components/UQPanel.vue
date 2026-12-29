@@ -89,8 +89,9 @@ function onRun(coresInvalid, buildSettings, which = null) {
           Load a model, an obs_data.json and a params_for_id.json to run UQ.
         </p>
         <p v-else-if="!buildSettings().run_calibration_first" class="hint">
-          Reuses the latest completed calibration's best fit — run a calibration first, or
-          tick the box above.
+          Reuses the best fit of the latest calibration fitted to this obs_data and
+          params_for_id (of the latest one when none was, and the log says so) — run a
+          calibration first, or tick the box above.
         </p>
       </template>
     </UQSettingsForm>

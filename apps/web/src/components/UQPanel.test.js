@@ -37,6 +37,15 @@ describe('UQPanel UQ options from CA schema', () => {
     expect(wrapper.find('[data-testid="mcmc-opt-thin"]').exists()).toBe(true)
   })
 
+  it('says which calibration it takes the best fit from (#850)', () => {
+    const wrapper = mount(UQPanel, {
+      props: { canRun: true, defaults: { method: 'mcmc', uq_options: MCMC_OPTIONS } },
+      global: { stubs },
+    })
+    expect(wrapper.find('.hint').text().replace(/\s+/g, ' '))
+      .toContain('best fit of the latest calibration fitted to this obs_data and params_for_id')
+  })
+
   it('does not read the mcmc_options field', async () => {
     const wrapper = mount(UQPanel, {
       props: { canRun: true, defaults: { method: 'mcmc', mcmc_options: MCMC_OPTIONS } },
