@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A model with no derivatives that still declares a time, run with BE_batched_c (or another solver that generates code from the CellML), says that libCellML could not analyse it: give each variable named an equation or a value, or, when the only one named is a time nothing uses, switch to CVODE_myokit; it advised a smaller MaximumStep or looser tolerances, which cannot help. (#767)
 - A local sensitivity run from the Sensitivity tab names in its log each cell left empty because the model gave no derivative (the parameter, the data or prediction items, and why), also when it runs as a study workflow step, as it does with a working dir set, and with FSA or AD. A step's log named none, and a direct run named only the data items' cells of an FD run. (#745)
 - The server stops at once on `kill` while a live run is solving: the live runs are cancelled first. It waited for the solve to finish, which could take minutes. Closing the desktop window also stops the live run's simulation worker, which it left running. (#819)
 - Send to PhLynx and Open PhLynx go to staging.phlynx.com in a build run from source or a test build, unless an address is set in Settings; a released app still goes to phlynx.com. Settings shows the address used when the field is blank. (Q-0791)
