@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import io
+import json
 import math
 import os
 import subprocess
@@ -1077,18 +1078,13 @@ class SimulationEngine:
         """Run ``model_id`` with its own output step ``dt`` and ``solver_info`` (laid over
         the app's settings), as a workflow tab runs with its step's: a step calibrated at
         1e-6 s has nothing to show at the app's 0.01 s. Neither given: the app's again.
-        What was built with the old ones is dropped."""
+        What was built with the old ones is rebuilt at its next run
+        (:meth:`_drop_if_model_changed`), so this never waits for a running solve."""
         own = {key: value for key, value in (("dt", dt), ("solver_info", solver_info)) if value}
-        if own == self.model_settings.get(model_id, {}):
-            return
         if own:
             self.model_settings[model_id] = own
         else:
             self.model_settings.pop(model_id, None)
-        with solver_yield.holding(self._lock):
-            for cache in (self._helpers, self._runners, self._runner_protocol_info):
-                for key in [k for k in cache if k[0] == model_id]:
-                    cache.pop(key)
 
     def dt_for(self, model_id: str | None) -> float:
         """The output step ``model_id`` runs with: its own (:meth:`set_model_settings`),
@@ -1237,14 +1233,16 @@ class SimulationEngine:
             worker.stop()
 
     def _drop_if_model_changed(self, cache_key: tuple, model_path) -> None:
-        """Forget a cached helper/runner whose model file is no longer the one it
-        was built from. Call with the lock held, before the cache lookup.
+        """Forget a cached helper/runner whose model file, or the model's own settings
+        (:meth:`set_model_settings`), are no longer the ones it was built from. Call with
+        the lock held, before the cache lookup.
 
         Cheap by design — one ``stat`` — because it runs on every simulation, and
         the alternative (an explicit "reload" the user has to remember to press)
         fails exactly when it matters: silently, in favour of the old model.
         """
-        stamp = model_stamp(model_path)
+        stamp = (model_stamp(model_path),
+                 json.dumps(self.model_settings.get(cache_key[0]), sort_keys=True, default=str))
         if self._model_stamps.get(cache_key, stamp) != stamp:
             self._helpers.pop(cache_key, None)
             self._runners.pop(cache_key, None)
