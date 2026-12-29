@@ -368,3 +368,24 @@ def test_a_waiting_run_starts_however_often_the_run_ahead_is_stopped(engine_with
         t.join(10)
     assert a_box["error"].reason == c_box["error"].reason == "cancelled"
     assert b_box["value"]["result"]["model_id"] == "b", b_box
+
+
+def test_a_stop_that_lands_after_its_run_ended_does_not_stop_the_next(sleepy_worker, monkeypatch):
+    """The next run, sent before the worker died, was not the one stopped: it starts again."""
+    worker = SimWorker(sys.executable, SETTINGS, timeout=30)
+    worker.start()
+    try:
+        a, a_box = _in_thread(worker.call, "run_protocol", live=True, model_id="a", sleep=0.3,
+                              ready=_live_in_flight(lambda: worker))
+        kill = worker._proc.kill
+        monkeypatch.setattr(worker._proc, "kill", lambda: None)
+        assert worker.interrupt("superseded")
+        a.join(5)
+        assert a_box["value"]["ok"] is True
+        b, b_box = _in_thread(worker.call, "run_protocol", live=True, model_id="b", sleep=20,
+                              ready=_live_in_flight(lambda: worker))
+        kill()
+        b.join(5)
+        assert isinstance(b_box["error"], WorkerGone), b_box
+    finally:
+        worker.stop()

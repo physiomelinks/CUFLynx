@@ -100,6 +100,7 @@ class SimWorker:
         # the user may stop; None when the worker is idle.
         self._in_flight_live: bool | None = None
         self._in_flight_order = 0
+        self._interrupted_order = 0  # the call the worker was stopped under
         # The stop event of the live call in flight (see call()).
         self._in_flight_stop: threading.Event | None = None
         self._interrupted: str | None = None
@@ -217,12 +218,13 @@ class SimWorker:
         the stopped call raises ``WorkerStopped(reason)``, a call waiting behind
         it ``WorkerGone``, and the engine starts a new worker.
         """
+        order = self._in_flight_order
         if not self._in_flight_live:
             return False
         proc = self._proc
         if proc is None or proc.poll() is not None:
             return False
-        self._interrupted = reason
+        self._interrupted, self._interrupted_order = reason, order
         proc.kill()
         return True
 
@@ -279,7 +281,7 @@ class SimWorker:
             proc.stdin.write(json.dumps(request) + "\n")
             proc.stdin.flush()
         except (BrokenPipeError, OSError, ValueError) as exc:
-            raise WorkerError(self._died_message()) from exc
+            raise (WorkerGone if self._interrupted else WorkerError)(self._died_message()) from exc
 
         self._in_flight_order = order
         self._in_flight_live, self._in_flight_stop = live, stop
@@ -304,6 +306,9 @@ class SimWorker:
         if line is _EOF:
             if self._interrupted:
                 self.stop()
+                if self._interrupted_order != order:
+                    # stopped as the call ahead ended, and this one was already sent
+                    raise WorkerGone(self._died_message())
                 raise WorkerStopped(self._interrupted)
             raise WorkerError(self._died_message())
         try:
