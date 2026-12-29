@@ -335,25 +335,33 @@ def _run_laplace(monkeypatch, tmp_path, covariance, check):
         "best_params": {"m/a": 1.0, "m/b": 2.0, "m/c": 3.0}})
 
 
-def test_a_laplace_covariance_with_nan_samples_the_identified_parameters(
-        monkeypatch, tmp_path, capsys):
-    """CA gives NaN for the row and column of a parameter the data does not identify; numpy
-    cannot sample that covariance ("SVD did not converge")."""
+def _saved_check(seen):
+    """A fake CA posterior predictive check that saves its predictions where CA does."""
     import types
-
-    import ca_run_history
-
-    seen = {}
 
     def check(**kwargs):
         seen.update(kwargs)
+        np.savez(f"{kwargs['output_dir']}/posterior_predictive.npz",
+                 predictions=np.random.normal(size=(3, 1)), ground_truth=[0.0], std=[1.0],
+                 labels=["obs"])
         return types.SimpleNamespace(
-            summary=lambda: "", coverage={}, predictions=types.SimpleNamespace(shape=(3,)),
-            used_emulator=False, failures=0)
+            summary=lambda: "", coverage={"levels": {}},
+            predictions=types.SimpleNamespace(shape=(3,)), used_emulator=False, failures=0)
 
+    return check
+
+
+def test_a_laplace_covariance_with_nan_samples_the_identified_parameters(
+        client, monkeypatch, tmp_path, capsys):
+    """CA gives NaN for the row and column of a parameter the data does not identify; numpy
+    cannot sample that covariance ("SVD did not converge")."""
+    import ca_run_history
+
+    seen = {}
     nan = float("nan")
     result = _run_laplace(monkeypatch, tmp_path,
-                          [[0.04, nan, 0.03], [nan, nan, nan], [0.03, nan, 0.09]], check)
+                          [[0.04, nan, 0.03], [nan, nan, nan], [0.03, nan, 0.09]],
+                          _saved_check(seen))
 
     a, b, c = result["params"]
     assert a["std"] == pytest.approx(0.2, rel=0.05) and c["std"] == pytest.approx(0.3, rel=0.05)
@@ -368,6 +376,15 @@ def test_a_laplace_covariance_with_nan_samples_the_identified_parameters(
     out = capsys.readouterr().out
     assert "not identified by the Laplace approximation: m/b" in out
     assert "m/b held at the best fit" in out
+
+    # ... and so does the reopened check, until a run identifies every parameter
+    def reopened():
+        found = client.get("/api/working-dir/load", params={"dir": str(tmp_path)}).json()
+        return found["uq"]["posterior_predictive"]
+
+    assert reopened()["held"] == ["m/b"]
+    _run_laplace(monkeypatch, tmp_path, np.eye(3) * 0.04, _saved_check(seen))
+    assert reopened()["available"] and reopened()["held"] == []
 
 
 def test_a_laplace_covariance_that_identifies_nothing_stops_and_says_so(monkeypatch, tmp_path):

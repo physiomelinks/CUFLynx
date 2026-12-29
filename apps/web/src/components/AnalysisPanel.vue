@@ -801,6 +801,9 @@ const predictiveBars = computed(() => {
   })
 })
 
+/** The parameters a Laplace run's check held at their best fit (qnames). */
+const predictiveHeld = computed(() => props.posteriorPredictive?.held ?? [])
+
 const hasPredictive = computed(() => predictiveBars.value.length > 0)
 const predictiveBandLeft = computed(
   () => `${((PREDICTIVE_LIMIT - 1) / (2 * PREDICTIVE_LIMIT)) * 100}%`,
@@ -1571,6 +1574,14 @@ function sectionOpen(key) {
             Far below and the posterior is too narrow or biased; far above and it
             is too wide to be saying much.
           </p>
+          <p v-if="predictiveHeld.length" class="held-note" data-testid="coverage-held">
+            Leaves out the uncertainty of
+            <template v-for="(q, i) in predictiveHeld" :key="q"
+              ><template v-if="i">, </template
+              ><span v-html="renderMath(paramLabels[q] ?? q)"
+            /></template>
+            (not identifiable): held at the best fit, so the model's intervals can be too narrow.
+          </p>
           <table class="coverage-table" data-testid="coverage-table">
             <thead>
               <tr>
@@ -1603,6 +1614,14 @@ function sectionOpen(key) {
             that measurement's own standard deviation. The shaded band is the
             measurement ± 1 std, so a bar that misses it is an observable the fit
             does not reproduce.
+          </p>
+          <p v-if="predictiveHeld.length" class="held-note" data-testid="predictive-held">
+            Leaves out the uncertainty of
+            <template v-for="(q, i) in predictiveHeld" :key="q"
+              ><template v-if="i">, </template
+              ><span v-html="renderMath(paramLabels[q] ?? q)"
+            /></template>
+            (not identifiable): held at the best fit, so the model's intervals can be too narrow.
           </p>
           <div class="bar-list" data-testid="predictive-chart">
             <div v-for="(b, i) in predictiveBars" :key="`pp${i}`" class="bar-row">
@@ -2147,6 +2166,11 @@ function sectionOpen(key) {
 }
 /* Well under nominal is the finding, so it is marked rather than left to be
    spotted by comparing two columns of small numbers. */
+.held-note {
+  margin: 0.25rem 0;
+  font-size: 0.8rem;
+  color: var(--p-orange-400, #d97706);
+}
 .coverage-low {
   color: #c0392b;
   font-weight: 600;

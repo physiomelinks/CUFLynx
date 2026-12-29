@@ -819,6 +819,28 @@ describe('AnalysisPanel — posterior predictive', () => {
     expect(wrapper.find('[data-testid="posterior-predictive"]').exists()).toBe(false)
   })
 
+  it('names the parameters whose uncertainty the check leaves out', async () => {
+    const wrapper = mount(AnalysisPanel, {
+      props: {
+        uqParams: UQ_PARAMS, uqMethod: 'laplace', coverage: coverageStub(),
+        posteriorPredictive: { ...predictiveStub(), held: ['m/spare', 'm/k'] },
+        paramLabels: { 'm/k': 'k_{on}' },
+      },
+    })
+    for (const id of ['predictive-held', 'coverage-held']) {
+      const note = wrapper.find(`[data-testid="${id}"]`)
+      expect(note.text()).toContain('Leaves out the uncertainty of m/spare, ')
+      expect(note.text()).toContain('(not identifiable)')
+      expect(note.find('.katex').exists()).toBe(true)
+    }
+    for (const held of [[], undefined]) {
+      await wrapper.setProps({ posteriorPredictive: { ...predictiveStub(), held } })
+      expect(wrapper.find('[data-testid="predictive-chart"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="predictive-held"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="coverage-held"]').exists()).toBe(false)
+    }
+  })
+
   it('reports coverage against its nominal level', () => {
     const wrapper = mount(AnalysisPanel, {
       props: {

@@ -232,16 +232,17 @@ def _laplace_samples(mean, covariance, qnames):
 
 
 def _predictive_draws(flat, best, qnames):
-    """``flat`` with each parameter that has no samples held at its best fit."""
+    """``flat`` with each parameter that has no samples held at its best fit, and the names
+    of those parameters."""
     import numpy as np
 
     held = np.isnan(flat).all(axis=0)
     if not held.any():
-        return flat
-    names = ", ".join(name for name, h in zip(qnames, held) if h)
-    print(f"Posterior predictive: {names} held at the best fit (not identified), so the "
+        return flat, []
+    names = [name for name, h in zip(qnames, held) if h]
+    print(f"Posterior predictive: {', '.join(names)} held at the best fit (not identified), so the "
           "check leaves out their uncertainty.", flush=True)
-    return np.where(held, best, flat)
+    return np.where(held, best, flat), names
 
 
 def run(config: dict) -> dict:
@@ -369,12 +370,13 @@ def run(config: dict) -> dict:
     # saved beside them, in output_dir, which the meta line names for the manager.
     check = {}
     if laplace and settings.get("posterior_predictive", True):
-        check = {"samples": _predictive_draws(flat, laplace_mean, qnames),
-                 "output_dir": output_dir}
+        draws, held = _predictive_draws(flat, laplace_mean, qnames)
+        check = {"samples": draws, "output_dir": output_dir}
     coverage = _posterior_predictive(settings, engine, **check)
     meta = {"method": method}
     if laplace and coverage is not None:
         meta["predictive_dir"] = output_dir
+        ca_run_history.write_predictive_held(output_dir, held)
     print(META_MARKER + json.dumps(meta), flush=True)
     result = {"rank": 0, "method": method,
               "params": ca_run_history.uq_distributions(output_dir)}

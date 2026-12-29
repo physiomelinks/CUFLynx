@@ -1664,6 +1664,21 @@ def stored_sample_count(directory: str) -> int | None:
 PREDICTIVE_FILE = "posterior_predictive.npz"
 PREDICTIVE_COVERAGE_FILE = "posterior_predictive_coverage.json"
 PREDICTIVE_SERIES_FILE = "posterior_predictive_series.npz"
+#: Written by a direct Laplace run beside its check: the names of the parameters the
+#: approximation does not identify, which the check held at their best fit ([] for none).
+PREDICTIVE_HELD_FILE = "posterior_predictive_held.json"
+
+
+def write_predictive_held(directory: str, names: list) -> None:
+    with open(os.path.join(directory, PREDICTIVE_HELD_FILE), "w", encoding="utf-8") as fh:
+        json.dump(list(names), fh)
+
+
+def predictive_held(directory: str | None) -> list:
+    """The parameters the check in ``directory`` held at their best fit, so its intervals
+    leave out their uncertainty."""
+    found = _json(directory, PREDICTIVE_HELD_FILE) if directory else None
+    return found if isinstance(found, list) else []
 
 
 def predictive_coverage(directory: str | None) -> dict | None:
@@ -1689,7 +1704,8 @@ def posterior_predictive_band(directory: str | None, coverage: dict | None = Non
     """The posterior predictive check saved in ``directory``, for plotting: per observable,
     the 2.5 / 50 / 97.5 percentiles of the draws' predictions, in units of the measurement's
     standard deviation from the measured value (so observables on different scales share
-    one axis), and under ``outputs`` the draws themselves (:func:`predictive_outputs`).
+    one axis), under ``outputs`` the draws themselves (:func:`predictive_outputs`), and under
+    ``held`` the parameters whose uncertainty they leave out (:func:`predictive_held`).
     ``{"available": False, ...}`` when there is none, or it cannot be read."""
     import numpy as np  # noqa: PLC0415
 
@@ -1723,6 +1739,7 @@ def posterior_predictive_band(directory: str | None, coverage: dict | None = Non
         "median": centred(np.nanmedian(preds[:, idx], axis=0)),
         "hi": centred(np.nanpercentile(preds[:, idx], 97.5, axis=0)),
         "num_samples": int(preds.shape[0]),
+        "held": predictive_held(directory),
         "units": "measurement standard deviations from the measured value",
         "outputs": predictive_outputs(preds, truth, std, labels, _predictive_items(directory)),
     }
