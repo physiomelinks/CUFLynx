@@ -7815,6 +7815,25 @@ def workflow_step_input_save(model_id: str, role: str) -> dict:
     return {"step": files["step"], **_workflow_http(workflow.step_input_save, files["step"], role)}
 
 
+@app.get("/api/workflow/step/next")
+def workflow_next_step(step_id: str, flavour: str, model_id: str) -> dict:
+    """``{"step"}``: the step a run of this ``flavour`` (:func:`study_workflow.flavour`) from
+    step ``step_id``'s tab changes, as the run itself decides it (``from_step``); None when it
+    adds one. ``model_id`` is the study the run is on: its obs_data and params_for_id count."""
+    record = _get_model(model_id)
+    if not workflow.loaded:
+        return {"step": None}
+    config = {"obs_path": str(record.obs_path) if record.obs_path else None,
+              "params_path": str(record.params_path) if record.params_path else None}
+    _give_step_files(record, config)
+    try:
+        return {"step": study_workflow.edited_step(
+            study_workflow.load_builder(workflow.path), {"mode": "from_step", "step": step_id},
+            flavour, config["obs_path"], config["params_path"])}
+    except (study_workflow.StudyWorkflowError, ValueError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.get("/api/workflow/step_variables")
 def workflow_step_variables(step_id: str) -> dict:
     """The variables a step's obs_data can name (:func:`get_variables`' fields): its own
