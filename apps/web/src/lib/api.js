@@ -1357,6 +1357,15 @@ export async function setWorkflowDescription(description) {
   return data
 }
 
+/**
+ * Write the open workflow's complete run as the library model's parameter set it belongs to, with
+ * its calibration record (libcuflynx's write_default_set). Returns the workflow described again.
+ */
+export async function writeWorkflowParameterSet(replace = false) {
+  const { data } = await axios.post(url('/api/workflow/parameter_set'), { replace })
+  return data
+}
+
 /** A new stage at `fromCol`: the column names from there on move one column on. */
 export async function shiftWorkflowColumnNames(fromCol) {
   const { data } = await axios.post(url('/api/workflow/column/shift'), { from_col: fromCol })
