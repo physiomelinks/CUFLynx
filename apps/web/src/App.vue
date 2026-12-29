@@ -68,6 +68,7 @@ import {
   runProtocol,
   liveRunStopped,
   cancelLiveRun,
+  dropWaitingRuns,
   costSensitivity,
   costAtParams,
   getCalibrationDefaults,
@@ -1308,6 +1309,7 @@ const workflowEditor = {
   placeMany: (positions) => wf.placeMany(positions),
   nameColumn: (col, name) => wf.nameColumn(col, name),
   setDescription: (text) => wf.setDescription(text),
+  saveParameterSet: (replace) => wf.saveParameterSet(replace),
   shiftColumnNames: (fromCol) => wf.shiftColumnNames(fromCol),
   addDraft: async (col, row, onTarget, boxModel, action) => {
     if (wf.target.value.mode === 'new_workflow') {
@@ -1386,6 +1388,8 @@ async function onSelectWorkflowTab(tabId, options = {}) {
     warmupWarning.value = opened.warmup_warning
       ? { modelId: opened.model_id, text: opened.warmup_warning } : null
     await onModelLoaded({ ...opened, filename: opened.model_filename })
+    stepTabModel = tabId === 'target' ? null : opened.model_id
+    dropLeftTabRuns()
     if (opened.obs_data && !opened.obs_data.error) {
       onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
     }
@@ -4016,6 +4020,31 @@ async function runWithParams(params, { allOutputs = false } = {}) {
   return { experiments: data.experiments }
 }
 
+// The live runs of workflow step tabs not answered yet, as `{id, model, controller, dropped}`,
+// and the open step tab's model (null on Target and without a workflow tab).
+const stepTabRuns = new Set()
+let stepTabModel = null
+let lastRunId = 0
+/**
+ * Another workflow tab is open: the runs of step tabs left that still wait to solve are
+ * dropped, so this tab's run does not wait for them. A run that is solving goes on, and so
+ * does Target's.
+ */
+async function dropLeftTabRuns() {
+  const left = [...stepTabRuns].filter((r) => r.model !== model.modelId.value)
+  if (!left.length) return
+  try {
+    const dropped = await dropWaitingRuns(left.map((r) => r.id))
+    for (const run of left.filter((r) => dropped.includes(r.id))) {
+      run.dropped = true
+      // answered only once the solve ahead of it ends: its connection is free for the page now
+      run.controller.abort()
+    }
+  } catch {
+    /* they run, as they would have */
+  }
+}
+
 async function runSimulation() {
   // Nothing to run, or no window to run it over — see `canRun`. Silent on
   // purpose: the top bar already says what is missing, and a failed request or a
@@ -4030,6 +4059,9 @@ async function runSimulation() {
   const at = paramSignature()
   // a run at the values the step opened at is kept for it (taken now: another step may open meanwhile)
   const kept = runStep?.sig === stepRunSig() ? runStep : null
+  const run = {
+    id: ++lastRunId, model: model.modelId.value, controller: new AbortController(), dropped: false }
+  if (run.model === stepTabModel) stepTabRuns.add(run)
   try {
     // Protocol run: pre_times/sim_times come from the obs_data protocol_info,
     // the one place the run window is stated. Request the obs-referenced
@@ -4039,6 +4071,8 @@ async function runSimulation() {
     const data = await runProtocol(model.modelId.value, sliders.paramDict.value, {
       outputs,
       workingDir: workingDir.value.trim() || undefined,
+      run: run.id,
+      signal: run.controller.signal,
     })
     backendFallback.value = data.backend_fallback ?? null
     sim.setExperiments(
@@ -4058,11 +4092,18 @@ async function runSimulation() {
     // asked for it (#188).
     scheduleCostSensitivity()
   } catch (e) {
+    if (run.dropped) {
+      // the open tab may show saved results and start no run of its own
+      if (run.id === lastRunId) sim.setIdle()
+      return
+    }
     const stopped = liveRunStopped(e)
     // A newer run took over: it owns the status bar now.
     if (stopped === 'superseded') return
     if (stopped === 'cancelled') sim.setCancelled()
     else sim.setError(errorMessage(e))
+  } finally {
+    stepTabRuns.delete(run)
   }
 }
 
