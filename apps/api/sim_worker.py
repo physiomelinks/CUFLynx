@@ -20,6 +20,7 @@ import queue
 import subprocess
 import threading
 from collections import deque
+from collections.abc import Callable
 
 from runtime_paths import runner_command, runner_path, subprocess_env
 
@@ -230,7 +231,8 @@ class SimWorker:
         return self._in_flight_stop is stop and self.interrupt(reason)
 
     def call(self, op: str, *, live: bool = False, stop: threading.Event | None = None,
-             order: int | None = None, **payload) -> dict:
+             begin: Callable[[], bool] | None = None, order: int | None = None,
+             **payload) -> dict:
         """Send one request and return the worker's reply.
 
         Serialised: one worker, one model cache, one request at a time. That
@@ -243,7 +245,8 @@ class SimWorker:
         one it is itself the wasted work, and is not sent (``WorkerSkipped``). ``order``
         is the call's place in ``CALL_ORDER``, for a call that started over. A call whose
         ``stop`` is set by then, or when its turn comes, is never sent and stops
-        nothing (``WorkerSkipped``); once sent, :meth:`interrupt_for` stops it.
+        nothing (``WorkerSkipped``); once sent, :meth:`interrupt_for` stops it. ``begin`` is
+        asked just before a call is sent, and one it answers False is not sent either.
         """
         order = order or next(CALL_ORDER)
         if live and not self._lock.acquire(timeout=SUPERSEDE_AFTER):
@@ -256,7 +259,7 @@ class SimWorker:
         elif not live:
             self._lock.acquire()
         try:
-            if stop is not None and stop.is_set():
+            if (stop is not None and stop.is_set()) or (begin is not None and not begin()):
                 raise WorkerSkipped("cancelled")
             return self._call_locked(op, live, payload, stop, order)
         finally:

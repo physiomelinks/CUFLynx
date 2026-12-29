@@ -27,14 +27,47 @@ copies in the bundle rather than to wherever the build machine happened to keep
 them. Same class of bug, same fix.
 """
 
+import atexit
 import os
 import pathlib
+import shutil
 import sys
 import sysconfig
+import tempfile
+
+
+def _import_myokit_with_temp_home():
+    """Import Myokit with its user folder in a new private temp folder.
+
+    Myokit makes ``~/.config/myokit`` and writes ``myokit.ini`` there on import, so
+    a read-only home raises an OSError before the app starts. Each process gets its
+    own ``mkdtemp`` folder (mode 0700), so no other user can prepare its
+    ``myokit.ini`` or block it; it is removed at exit. Myokit keeps the folder it was
+    given as ``DIR_USER``; HOME and USERPROFILE are restored afterwards.
+    """
+    for name in [m for m in sys.modules if m == "myokit" or m.startswith("myokit.")]:
+        del sys.modules[name]
+    home = tempfile.mkdtemp(prefix="cuflynx-myokit-home-")
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    saved = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE")}
+    os.environ["HOME"] = os.environ["USERPROFILE"] = home
+    try:
+        import myokit
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return myokit
+
 
 if hasattr(sys, "_MEIPASS"):
     try:
-        import myokit
+        try:
+            import myokit
+        except OSError:  # read-only home (#774)
+            myokit = _import_myokit_with_temp_home()
     except ImportError:  # myokit not bundled — nothing to fix
         pass
     else:

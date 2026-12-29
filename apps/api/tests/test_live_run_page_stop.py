@@ -18,7 +18,7 @@ from conftest import LV_MODEL_PATH, upload_model
 LONG_WARM_UP = 1e6  # s of model time: minutes of solving at MaximumStep 1e-3
 
 
-def _in_thread(run, **kwargs):
+def _in_thread(run, /, **kwargs):
     """Start ``run`` in a thread; return it and its outcome box."""
     box: dict = {}
 
@@ -40,11 +40,11 @@ def _wait_for(cond, what):
         time.sleep(0.02)
 
 
-def _live(eng, page, pre_time=LONG_WARM_UP):
+def _live(eng, page, pre_time=LONG_WARM_UP, run=None):
     return _in_thread(
         eng.simulate, model_id="lv", model_path=str(LV_MODEL_PATH), params={},
         sim_time=1.0, pre_time=pre_time, outputs=["Lotka_Volterra_module/x"],
-        live=True, page=page,
+        live=True, page=page, run=run,
     )
 
 
@@ -200,3 +200,47 @@ def test_a_page_leaving_stops_its_run_and_the_routes_pass_the_page(client, monke
               "protocol_info": {"sim_times": [[1.0]], "pre_times": [0.0]}},
     )
     assert resp.status_code == 409 and seen == {True: "tab-c"}
+
+
+def test_a_left_tabs_waiting_run_is_dropped_and_a_solving_one_goes_on(slow_engine):
+    """Q-0806: another workflow tab opened drops the page's named runs that wait to solve. The
+    run solving, a waiting run not named (Target's) and another page's go on."""
+    eng = slow_engine
+    _runs(eng)
+    solving = _live(eng, "tab-a", run=1)
+    _wait_for(lambda: any(r.solving for r in eng._live_requests), "the first run never solved")
+    left = _live(eng, "tab-a", pre_time=0.0, run=2)
+    target = _live(eng, "tab-a", pre_time=0.0, run=3)
+    other = _live(eng, "tab-b", pre_time=0.0, run=2)
+    _wait_for(lambda: len(eng._live_requests) == 4, "the runs never queued")
+
+    assert eng.drop_waiting("tab-a", [1, 2]) == [2]
+    time.sleep(0.5)
+    assert solving[0].is_alive(), solving[1]
+
+    (first,) = [r for r in eng._live_requests if r.run == 1]
+    first.stop.set()  # the user's Cancel, so the test need not wait for the warm-up
+    _stopped(*solving)
+    _stopped(*left, within=30)
+    for t, box in (target, other):
+        t.join(30)
+        assert len(box["result"]["time"]) > 1, box
+
+
+def test_the_routes_name_the_run_and_drop_the_waiting_ones(client, monkeypatch):
+    seen = {}
+
+    def run(**kwargs):
+        seen["run"] = kwargs.get("run")
+        raise engine_mod.LiveRunStopped("cancelled")
+
+    monkeypatch.setattr(main.engine, "run_protocol", run)
+    monkeypatch.setattr(main.engine, "drop_waiting",
+                        lambda page, runs: seen.update(page=page, runs=runs) or [5])
+    model_id = upload_model(client, LV_MODEL_PATH)["model_id"]
+    client.post("/api/protocol/run",
+                json={"model_id": model_id, "params": {}, "page": "tab-a", "run": 7,
+                      "protocol_info": {"sim_times": [[1.0]], "pre_times": [0.0]}})
+    resp = client.post("/api/simulate/drop_waiting", json={"page": "tab-a", "runs": [5, 7]})
+    assert resp.json() == {"dropped": [5]}
+    assert seen == {"run": 7, "page": "tab-a", "runs": [5, 7]}

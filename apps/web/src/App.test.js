@@ -39,6 +39,7 @@ vi.mock('./lib/api', () => ({
   getWarmupWarning: vi.fn().mockResolvedValue(null),
   simulate: vi.fn().mockResolvedValue({ time: [], outputs: {} }),
   runProtocol: vi.fn().mockResolvedValue({ experiments: [] }),
+  dropWaitingRuns: vi.fn().mockResolvedValue([]),
   // As the real one: every failed live run asks it why, so a mock without it turns
   // any run that fails during a test into an unhandled rejection.
   liveRunStopped: (e) =>
@@ -235,6 +236,26 @@ describe('App.vue', () => {
 
     releasePythons()
     await flushPromises()
+  })
+
+  // Q-0791: the server says where PhLynx is by default (staging in a test or dev build,
+  // phlynx.com in a released app); an address saved in Settings wins over it.
+  it.each([
+    ['', 'https://staging.phlynx.com', 'https://staging.phlynx.com'],
+    ['', 'https://www.phlynx.com', 'https://www.phlynx.com'],
+    ['http://localhost:5174', 'https://staging.phlynx.com', 'http://localhost:5174'],
+    ['http://localhost:5174', 'https://www.phlynx.com', 'http://localhost:5174'],
+  ])('sends to PhLynx at the saved address %j, else the default %s', async (saved, fallback, used) => {
+    getConfig.mockResolvedValueOnce({
+      ca_dir: '', ca_exists: true, phlynx_url: saved, phlynx_default_url: fallback,
+    })
+    const wrapper = shallowMount(App, {
+      global: { stubs: { Dialog: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'FileImport' }).props('phlynxUrl')).toBe(used)
+    expect(wrapper.find('[data-testid="phlynx-url-input"]').attributes('placeholder')).toBe(fallback)
+    expect(wrapper.find('[data-testid="phlynx-default-url"]').text()).toBe(fallback)
   })
 
   // The solver decides what a run is, and is otherwise visible only in Settings.
@@ -2387,6 +2408,76 @@ describe('App.vue blocks running without a protocol', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('App.vue live runs of workflow tabs left (Q-0806)', () => {
+  // each live run answers when the test says, or fails when the page aborts it, as axios does
+  const mountTabs = async () => {
+    const api = await import('./lib/api')
+    api.openWorkflowView.mockImplementation(async (view) => ({
+      model_id: `${view}-model`, model_filename: `${view}.cellml`, workflow_view: { view } }))
+    const answers = {}
+    api.runProtocol.mockReset()
+    api.runProtocol.mockImplementation((id, params, { signal }) => new Promise((resolve, reject) => {
+      answers[id] = resolve
+      signal.addEventListener('abort', () => reject(new Error('canceled')))
+    }))
+    api.dropWaitingRuns.mockReset()
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    const open = async (view, { run = true } = {}) => {
+      await wrapper.vm.onSelectWorkflowTab(view)
+      wrapper.vm.obs.setObsData({ has_protocol: true, data_items: [] })
+      if (run) wrapper.vm.runSimulation()
+      await flushPromises()
+      return api.runProtocol.mock.calls.at(-1)[2].run
+    }
+    return { api, wrapper, open, answers, sim: wrapper.vm.sim }
+  }
+  afterEach(async () => {
+    const api = await import('./lib/api')
+    api.openWorkflowView.mockReset().mockResolvedValue(null)
+    api.runProtocol.mockReset().mockResolvedValue({ experiments: [] })
+    api.dropWaitingRuns.mockReset().mockResolvedValue([])
+  })
+
+  it("asks to drop the step tabs' runs, never Target's, and frees those dropped", async () => {
+    const { api, wrapper, open, sim } = await mountTabs()
+    await open('target')
+    const kir = await open('kir')
+    expect(api.dropWaitingRuns).not.toHaveBeenCalled()
+    // kir's run is solving: the server keeps it
+    api.dropWaitingRuns.mockResolvedValueOnce([])
+    const nka = await open('nka')
+    expect(api.dropWaitingRuns).toHaveBeenLastCalledWith([kir])
+    api.dropWaitingRuns.mockResolvedValueOnce([nka])
+    await open('glut2')
+    expect(api.dropWaitingRuns).toHaveBeenLastCalledWith([kir, nka])
+    const aborted = api.runProtocol.mock.calls.map((c) => c[2].signal.aborted)
+    expect(aborted).toEqual([false, false, true, false])
+    // the dropped run says nothing over the open tab's
+    expect(sim.status.value).toBe('running')
+    wrapper.unmount()
+  })
+
+  it('a dropped run leaves no "Simulating..." on a tab that starts no run', async () => {
+    const { api, wrapper, open, sim } = await mountTabs()
+    const kir = await open('kir')
+    expect(sim.status.value).toBe('running')
+    api.dropWaitingRuns.mockResolvedValueOnce([kir])
+    await open('nka', { run: false })
+    expect(sim.status.value).toBe('idle')
+    wrapper.unmount()
+  })
+
+  it('a tab that fails to open drops nothing', async () => {
+    const { api, wrapper, open } = await mountTabs()
+    await open('kir')
+    api.openWorkflowView.mockResolvedValueOnce(null)
+    await wrapper.vm.onSelectWorkflowTab('nka')
+    expect(api.dropWaitingRuns).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })
 
@@ -4998,6 +5089,67 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
         await flushPromises()
         expect(openWorkflowView).toHaveBeenCalledTimes(1)
       })
+
+    // T-2342: a reopen skipped after one run does not fire in the middle of the next
+    it('a reopen skipped inside the step waits for the end of the next run', async () => {
+      const { getWorkflowStatus } = await import('./lib/api')
+      const wrapper = await atChart()
+      await wrapper.vm.onSelectWorkflowTab('calib-1')
+      await flushPromises()
+      wrapper.vm.workflowLevel = 'step'
+      openWorkflowView.mockClear()
+      const was = wrapper.vm.sliders.paramDict.value['m/a']
+      wrapper.vm.sliders.setValue('m/a', 1.5) // moved during the run: no reopen
+      getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+        step_states: { 'calib-1': 'done' } })
+      await wrapper.vm.wf.run({ only: 'calib-1' })
+      await flushPromises()
+      wrapper.vm.sliders.setValue('m/a', was)
+      await flushPromises()
+      vi.useFakeTimers()
+      try {
+        // the next run finishes the open step while it is still running
+        getWorkflowStatus.mockResolvedValueOnce({ state: 'running', lines: [], next_offset: 0,
+          step_states: { 'calib-1': 'done' } })
+        getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+          step_states: { 'calib-1': 'done' } })
+        await wrapper.vm.wf.run({ only: 'calib-1' })
+        await flushPromises()
+        expect(wrapper.vm.wf.jobState.value).toBe('running')
+        expect(openWorkflowView).not.toHaveBeenCalled()
+        await vi.runOnlyPendingTimersAsync()
+        await flushPromises()
+        expect(wrapper.vm.wf.jobState.value).toBe('done')
+        expect(openWorkflowView).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('a reopen skipped inside the step still waits when the next run fails', async () => {
+      const { getWorkflowStatus } = await import('./lib/api')
+      const wrapper = await atChart()
+      await wrapper.vm.onSelectWorkflowTab('calib-1')
+      await flushPromises()
+      wrapper.vm.workflowLevel = 'step'
+      openWorkflowView.mockClear()
+      const was = wrapper.vm.sliders.paramDict.value['m/a']
+      wrapper.vm.sliders.setValue('m/a', 1.5) // moved during the run: no reopen
+      getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+        step_states: { 'calib-1': 'done' } })
+      await wrapper.vm.wf.run({ only: 'calib-1' })
+      await flushPromises()
+      wrapper.vm.sliders.setValue('m/a', was)
+      // the next run fails before any step is done
+      getWorkflowStatus.mockResolvedValueOnce({ state: 'error', lines: [], next_offset: 0,
+        step_states: { 'calib-1': 'error' } })
+      await wrapper.vm.wf.run({ only: 'calib-1' })
+      await flushPromises()
+      expect(openWorkflowView).not.toHaveBeenCalled()
+      wrapper.vm.workflowLevel = 'chart'
+      await flushPromises()
+      expect(openWorkflowView).toHaveBeenCalledTimes(1)
+    })
   })
 
   // T-1052: the left column is Parameters and the Step tab
