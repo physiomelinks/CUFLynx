@@ -308,6 +308,10 @@ jobs:
           # pytensor). Empty for every other matrix entry, so those four bundles are
           # byte-for-byte what they were before this asset existed.
           CUFLYNX_BUNDLE_FULL: ${{ matrix.full }}
+          # Marks a tag's build as a released app (runtime_paths.is_release_build), whose
+          # Send to PhLynx defaults to phlynx.com; a manual run's build is a test build and
+          # defaults to staging.phlynx.com (Q-0791).
+          CUFLYNX_RELEASE_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '' }}
           # Pin the macOS floor for the same reason ubuntu-22.04 is pinned above.
           # Without this the deployment target defaults to the build SDK, so as
           # the floating macos-latest image advances the binary's LC_BUILD_VERSION

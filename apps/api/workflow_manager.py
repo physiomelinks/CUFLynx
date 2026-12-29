@@ -300,6 +300,12 @@ class UnsetParameters(WorkflowError):
         return {"step_id": self.step_id, "names": self.names}
 
 
+def os_error_message(exc: OSError) -> str:
+    """``<file>: <reason>`` for a file that cannot be read or written, or just the reason."""
+    reason = exc.strerror or str(exc)
+    return f"{exc.filename}: {reason}" if exc.filename else reason
+
+
 def ca_workflow(name: str):
     """``libcuflynx.calibration_workflow.<name>`` from the configured CA.
 
@@ -314,6 +320,48 @@ def ca_workflow(name: str):
         return ca_from("calibration_workflow", name)
     except CaImportError as exc:
         raise WorkflowUnavailable(NEEDS_CA) from exc
+
+
+#: A module library model's parameter sets: ``<model>/parameterisations/<set>/``. A workflow in one
+#: of them is that set's calibration workflow, whose run libcuflynx writes as the set.
+PARAMETER_SETS = "parameterisations"
+
+
+def model_parameter_set(path: str) -> dict | None:
+    """The parameter set a workflow in a library model's ``parameterisations/<set>/`` folder writes
+    (libcuflynx's ``default_set``): ``{parameterisation, parameters, stale}``, ``stale`` being why the
+    set is not the workflow's result for its inputs now (``[]`` when it is). None for any other
+    workflow, or a libcuflynx without the default-set writer."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.basename(os.path.dirname(folder)) != PARAMETER_SETS:
+        return None
+    try:
+        paths, stale = ca_workflow("default_set_paths"), ca_workflow("default_set_stale")
+        ca_workflow("write_default_set")
+    except WorkflowUnavailable:
+        return None
+    name = os.path.basename(folder)
+    try:
+        reasons = stale(path, name)
+    except (OSError, ValueError) as exc:   # an unreadable record, or one its schema refuses
+        reasons = [str(exc)]
+    parameters, record = paths(path, name)
+    return {"parameterisation": name, "parameters": parameters, "stale": reasons,
+            "replaces": [p for p in (parameters, record) if os.path.isfile(p)],
+            "summary_only": os.path.isfile(record) and not _records_inputs(record)}
+
+
+def _records_inputs(record: str) -> bool:
+    """Whether the calibration record ``record`` is one a workflow wrote (it records the inputs);
+    False for a hand-written calibration summary, or a record libcuflynx cannot read."""
+    try:
+        return ca_workflow("read_calibration_record")(record).get("inputs") is not None
+    except (OSError, ValueError, WorkflowUnavailable):
+        return False
+
+
+class ParameterSetExists(RuntimeError):
+    """Saving would replace a parameter set's files the user has not agreed to replace."""
 
 
 def upload_hint(missing: list[str], libraries: list[str]) -> str | None:
@@ -733,6 +781,9 @@ class WorkflowManager:
         if (out["value_origins"] or {}).get("editable"):
             # what an origin can be, for the box's form (libcuflynx's parameters_file.ORIGINS)
             out["value_origins"]["origins"] = list(ca_import("utilities.parameters_file").ORIGINS)
+        parameter_set = model_parameter_set(path)
+        if parameter_set:
+            out["parameter_set"] = parameter_set
         job = self._job
         if job is not None:
             with job.lock:
@@ -1422,6 +1473,36 @@ class WorkflowManager:
         name, csv_text = phlynx_parameters_csv(params)
         files[name] = csv_text.encode("utf-8")
         return files, unmatched
+
+    def write_parameter_set(self, replace: bool = False) -> dict:
+        """Write the run as the model's parameter set the workflow belongs to
+        (:func:`model_parameter_set`), with its calibration record (libcuflynx's ``write_default_set``);
+        returns the workflow described again. WorkflowError when the workflow is in no such folder,
+        or the run is not complete and current (CA's reason); ParameterSetExists when the set's
+        files exist and ``replace`` is not given."""
+        if self.busy:
+            raise RuntimeError("a workflow is running; write its result once it has finished")
+        with self._lock:
+            path, output_dir, libs = self.path, self.output_dir, self.module_library_dirs
+        if path is None:
+            raise WorkflowError("no workflow is open")
+        parameter_set = model_parameter_set(path)
+        if parameter_set is None:
+            raise WorkflowError(
+                f"the workflow is not in a model's {PARAMETER_SETS}/<set>/ folder, or libcuflynx "
+                "has no default-set writer")
+        if not output_dir:
+            raise WorkflowError("the workflow has no run directory")
+        if parameter_set["replaces"] and not replace:
+            raise ParameterSetExists(
+                "saving replaces " + " and ".join(os.path.basename(p) for p in parameter_set["replaces"])
+                + "; save again with replace to confirm")
+        try:
+            _ca_call("write_default_set", path, output_dir, parameter_set["parameterisation"],
+                     module_library_dirs=libs)
+        except OSError as exc:      # a file that cannot be read or written: libcuflynx names it
+            raise WorkflowError(os_error_message(exc)) from exc
+        return self.describe()
 
     # -- running -------------------------------------------------------------
 

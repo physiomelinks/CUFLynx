@@ -34,6 +34,18 @@ def is_frozen() -> bool:
     return getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS")
 
 
+#: The file a release build carries at the bundle root (packaging/cuflynx.spec writes it when
+#: ``CUFLYNX_RELEASE_BUILD=1``, which release.yml sets only for a ``v*`` tag).
+RELEASE_MARKER = "RELEASE_BUILD"
+
+
+def is_release_build() -> bool:
+    """True in a released desktop app: frozen, with :data:`RELEASE_MARKER` in the bundle.
+    False from source and in a frozen test build (scripts/package.py by hand, a manual
+    release.yml run)."""
+    return bool(is_frozen()) and resource_path(RELEASE_MARKER).is_file()
+
+
 def bundle_root() -> Path:
     """Directory that bundled data files live in.
 
