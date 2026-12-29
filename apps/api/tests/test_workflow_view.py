@@ -17,9 +17,11 @@ import study_workflow
 from test_study_workflow import (  # noqa: F401  (fake_runs is a fixture)
     NEW_STEP,
     _calibrate,
+    _reduce,
     _run,
     _setup,
     _steps,
+    _steps_profile,
     _workflow,
     _workflow_dir,
     fake_runs,
@@ -127,6 +129,55 @@ def test_a_calibration_from_an_analysis_tab_leaves_the_one_above_it(client, fake
         steps = _steps(work)
         assert list(steps) == ["calibration-1", "sobol-1", "calibration-2"]
         assert steps["calibration-1"] == before
+
+
+def test_a_laplace_run_from_a_profile_steps_tab_changes_the_one_it_added(
+        client, fake_runs, tmp_path, monkeypatch):
+    """On one tab in the app: both take their point from the calibration, not from each other."""
+    _steps_profile(monkeypatch, True)
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    laplace = {"method": "laplace", "ia_options": {"method": "laplace"}}
+    profile = {"method": "laplace", "ia_options": {"method": "profile_likelihood", "num_points": 3}}
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _from_step(client, "uq", model_id, work, laplace)
+    before = _steps(work)["laplace-1"]
+    assert _calibrate(client, model_id, work, workflow_target=NEW_STEP)["state"] == "done"
+    _from_step(client, "uq", model_id, work, profile, step="calibration-2")
+    assert _steps(work)["profile-likelihood-1"]["result_from"] == "calibration-2"
+    for _ in range(2):
+        _from_step(client, "uq", model_id, work, laplace, step="profile-likelihood-1")
+        steps = _steps(work)
+        assert list(steps) == ["calibration-1", "laplace-1", "calibration-2",
+                               "profile-likelihood-1", "laplace-2"]
+        assert steps["laplace-1"] == before
+        assert steps["laplace-2"]["result_from"] == "calibration-2"
+
+
+@pytest.mark.parametrize("ia, label", [
+    ({"method": "laplace"}, "laplace"),
+    ({"method": "profile_likelihood", "num_points": 3}, "profile-likelihood")])
+def test_an_identifiability_run_from_a_reductions_tab_leaves_the_one_above_alone(
+        client, fake_runs, tmp_path, monkeypatch, ia, label):
+    """The one tab with the Run of another kind (Reduce and Run): a reduction gives no point,
+    so the step its Run added is the one below it on this run's files."""
+    _steps_profile(monkeypatch, True)
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    options = {"method": "laplace", "ia_options": ia}
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    _from_step(client, "uq", model_id, work, options)
+    before = _steps(work)[f"{label}-1"]
+    _reduce(client, model_id, work)
+    expected = [*_steps(work), f"{label}-2"]
+    for _ in range(2):
+        _from_step(client, "uq", model_id, work, options, step="reduction-1")
+        steps = _steps(work)
+        assert list(steps) == expected
+        assert steps[f"{label}-1"] == before
+        assert steps[f"{label}-2"]["result_from"] == "calibration-1"
+        # on the reduction's model, its Sobol step's, not the workflow's target by default
+        assert steps[f"{label}-2"]["model"] == steps["sobol-1"]["model"]
 
 
 def test_a_uq_run_that_calibrates_first_adds_its_two_steps_once(client, fake_runs, tmp_path):

@@ -5436,8 +5436,7 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
         if opened:
             # the run is on the open step's own model, not the study's (a packed copy of it):
             # none when it runs on the target
-            found = next((s for s in study_workflow.file_steps(builder) if s["id"] == opened),
-                         None)
+            found = study_workflow.model_step(study_workflow.file_steps(builder), opened)
             if found is not None:
                 own_model = found.get("model")
                 config["study_model"] = study_workflow.resolved_model(

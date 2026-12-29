@@ -542,6 +542,15 @@ def file_steps(builder) -> list[dict]:
     return list(builder.to_dict().get("steps") or [])
 
 
+def model_step(steps: list[dict], step_id: str) -> dict | None:
+    """The step whose model and funcs ``step_id`` is on: a reduction names none, it is on its
+    Sobol step's; any other step's are its own. None when ``steps`` lack it."""
+    found = next((s for s in steps if s["id"] == step_id), None)
+    if found is not None and found.get("kind") == "reduction":
+        return next((s for s in steps if s["id"] == found.get("sensitivity_from")), found)
+    return found
+
+
 def _file_content(path: str | None, *, any_cost: bool = False):
     """The JSON in ``path`` (its bytes when it is not JSON), None when it cannot be read.
     ``any_cost``: without the data items' ``cost_type``, which a uq run sets in its copy."""
@@ -567,14 +576,18 @@ def step_from(builder, step_id: str, flavour_name: str, obs_data: str | None,
     """The latest step of this flavour that starts from ``step_id``, or None: one that takes
     its point, emulator or parameters from it, or one below it that takes them from no step
     (a Sobol analysis has no point; a point set or a calibration made first for the step
-    itself is no source), on its model and on this run's own ``obs_data`` and
-    ``params_for_id``."""
+    itself is no source), from the ones ``step_id`` does (two analyses of one calibration), or
+    from any when ``step_id`` is a reduction (it gives no point), on its model
+    (:func:`model_step`) and on this run's own ``obs_data`` and ``params_for_id``."""
     steps = file_steps(builder)
     ids = [s["id"] for s in steps]
     if step_id not in ids:
         raise StudyWorkflowError(f"workflow {builder.name} has no step {step_id!r} to start from")
     directory = os.path.dirname(os.fspath(builder.path))
     opened = steps[ids.index(step_id)]
+    model = model_step(steps, step_id).get("model")
+    shared = set(ids) if opened.get("kind") == "reduction" else \
+        {r for k, r in references(opened) if k in _SINGLE_KEYS}
     points = {s["id"] for s in steps if s.get("kind") == "set" and s.get("point")}
     any_cost = kind_of(flavour_name) in ("uq", "identifiability")
 
@@ -592,8 +605,9 @@ def step_from(builder, step_id: str, flavour_name: str, obs_data: str | None,
         sources = {r for k, r in references(step) if k in _SINGLE_KEYS}
         if step_id in sources:
             return step["id"]
-        if not sources - points - made_first and ids.index(step["id"]) > ids.index(step_id) \
-                and step.get("model") == opened.get("model") \
+        if not sources - points - made_first - shared \
+                and ids.index(step["id"]) > ids.index(step_id) \
+                and step.get("model") == model \
                 and same_file(step, "obs_data", obs_data) \
                 and same_file(step, "params_for_id", params_for_id):
             return step["id"]
