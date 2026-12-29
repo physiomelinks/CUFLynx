@@ -39,6 +39,7 @@ vi.mock('./lib/api', () => ({
   getWarmupWarning: vi.fn().mockResolvedValue(null),
   simulate: vi.fn().mockResolvedValue({ time: [], outputs: {} }),
   runProtocol: vi.fn().mockResolvedValue({ experiments: [] }),
+  dropWaitingRuns: vi.fn().mockResolvedValue([]),
   // As the real one: every failed live run asks it why, so a mock without it turns
   // any run that fails during a test into an unhandled rejection.
   liveRunStopped: (e) =>
@@ -2387,6 +2388,76 @@ describe('App.vue blocks running without a protocol', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('App.vue live runs of workflow tabs left (Q-0806)', () => {
+  // each live run answers when the test says, or fails when the page aborts it, as axios does
+  const mountTabs = async () => {
+    const api = await import('./lib/api')
+    api.openWorkflowView.mockImplementation(async (view) => ({
+      model_id: `${view}-model`, model_filename: `${view}.cellml`, workflow_view: { view } }))
+    const answers = {}
+    api.runProtocol.mockReset()
+    api.runProtocol.mockImplementation((id, params, { signal }) => new Promise((resolve, reject) => {
+      answers[id] = resolve
+      signal.addEventListener('abort', () => reject(new Error('canceled')))
+    }))
+    api.dropWaitingRuns.mockReset()
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    const open = async (view, { run = true } = {}) => {
+      await wrapper.vm.onSelectWorkflowTab(view)
+      wrapper.vm.obs.setObsData({ has_protocol: true, data_items: [] })
+      if (run) wrapper.vm.runSimulation()
+      await flushPromises()
+      return api.runProtocol.mock.calls.at(-1)[2].run
+    }
+    return { api, wrapper, open, answers, sim: wrapper.vm.sim }
+  }
+  afterEach(async () => {
+    const api = await import('./lib/api')
+    api.openWorkflowView.mockReset().mockResolvedValue(null)
+    api.runProtocol.mockReset().mockResolvedValue({ experiments: [] })
+    api.dropWaitingRuns.mockReset().mockResolvedValue([])
+  })
+
+  it("asks to drop the step tabs' runs, never Target's, and frees those dropped", async () => {
+    const { api, wrapper, open, sim } = await mountTabs()
+    await open('target')
+    const kir = await open('kir')
+    expect(api.dropWaitingRuns).not.toHaveBeenCalled()
+    // kir's run is solving: the server keeps it
+    api.dropWaitingRuns.mockResolvedValueOnce([])
+    const nka = await open('nka')
+    expect(api.dropWaitingRuns).toHaveBeenLastCalledWith([kir])
+    api.dropWaitingRuns.mockResolvedValueOnce([nka])
+    await open('glut2')
+    expect(api.dropWaitingRuns).toHaveBeenLastCalledWith([kir, nka])
+    const aborted = api.runProtocol.mock.calls.map((c) => c[2].signal.aborted)
+    expect(aborted).toEqual([false, false, true, false])
+    // the dropped run says nothing over the open tab's
+    expect(sim.status.value).toBe('running')
+    wrapper.unmount()
+  })
+
+  it('a dropped run leaves no "Simulating..." on a tab that starts no run', async () => {
+    const { api, wrapper, open, sim } = await mountTabs()
+    const kir = await open('kir')
+    expect(sim.status.value).toBe('running')
+    api.dropWaitingRuns.mockResolvedValueOnce([kir])
+    await open('nka', { run: false })
+    expect(sim.status.value).toBe('idle')
+    wrapper.unmount()
+  })
+
+  it('a tab that fails to open drops nothing', async () => {
+    const { api, wrapper, open } = await mountTabs()
+    await open('kir')
+    api.openWorkflowView.mockResolvedValueOnce(null)
+    await wrapper.vm.onSelectWorkflowTab('nka')
+    expect(api.dropWaitingRuns).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })
 

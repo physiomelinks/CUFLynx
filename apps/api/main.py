@@ -9,6 +9,7 @@ GET  /api/models/{model_id}/source     the .py / .mmt the user actually wrote
 POST /api/models/{model_id}/edit       open that source in the user's own editor
 POST /api/simulate                     single run (circulatory_autogen helper)
 POST /api/protocol/run                 multi-experiment protocol run
+POST /api/simulate/drop_waiting        drop a page's live runs that wait to solve
 POST /api/obs_data/upload              load obs_data.json (protocol + overlays)
 POST /api/params_for_id/upload         load a params_for_id (JSON; a CSV is converted) -> slider specs
 
@@ -931,6 +932,14 @@ class ProtocolRunRequest(BaseModel):
     outputs: list[str] | None = None
     config_outputs_dir: str = ""
     page: str | None = Field(default=None, max_length=64)  # see SimulateRequest
+    run: int | None = None  # the page's number for this run (see DropWaitingRequest)
+
+
+class DropWaitingRequest(BaseModel):
+    """The page's live runs to drop if they have not started to solve."""
+
+    page: str = Field(max_length=64)
+    runs: list[int]
 
 
 # ---------------------------------------------------------------------------
@@ -3343,6 +3352,13 @@ def simulate_cancel(page: str | None = Query(None, max_length=64)) -> dict:
     return {"cancelled": False, "reason": "No stoppable live run is in progress."}
 
 
+@app.post("/api/simulate/drop_waiting")
+def simulate_drop_waiting(req: DropWaitingRequest) -> dict:
+    """Drop the page's live ``runs`` that still wait to solve (their workflow tabs were
+    left); ``dropped`` names those. A run that is solving goes on."""
+    return {"dropped": engine.drop_waiting(req.page, req.runs)}
+
+
 @app.post("/api/simulate")
 def simulate(req: SimulateRequest) -> dict:
     record = _get_model(req.model_id)
@@ -3433,6 +3449,7 @@ def protocol_run(req: ProtocolRunRequest) -> dict:
             outputs=outputs,
             live=True,
             page=req.page,
+            run=req.run,
         )
     except LiveRunStopped as exc:
         raise _live_run_stopped(exc) from exc
