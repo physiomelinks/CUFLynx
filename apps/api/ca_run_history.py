@@ -1021,6 +1021,9 @@ def _entry_name(name) -> str:
 #: this go -- see the handover.)
 UQ_SAMPLES_FILE = "uq_posterior_samples.npy"
 
+#: Beside the samples: ``{"method": "laplace" | "mcmc"}``.
+UQ_METHOD_FILE = "uq_method.json"
+
 #: Histogram resolution for the posterior plots. Shared, so the value the runner
 #: sampled at and the value the manager bins at cannot drift apart.
 NUM_BINS = 40
@@ -1409,8 +1412,9 @@ def emulator_metadata(emu_dir: str) -> dict | None:
     }
 
 
-def write_uq_samples(output_dir: str, flat, qnames, best=None) -> str:
-    """Persist the posterior samples plus their labels.
+def write_uq_samples(output_dir: str, flat, qnames, best=None, method: str = "mcmc") -> str:
+    """Persist the posterior samples plus their labels, and the ``method`` that made them
+    (:func:`uq_method`).
 
     ``best`` (the best fit, given for a Laplace approximation) is written beside the name
     of each parameter whose samples are all NaN: one the approximation does not identify,
@@ -1429,7 +1433,18 @@ def write_uq_samples(output_dir: str, flat, qnames, best=None) -> str:
     with open(os.path.join(output_dir, "uq_param_names.csv"), "w", newline="",
               encoding="utf-8") as fh:
         csv.writer(fh).writerows(rows)
+    with open(os.path.join(output_dir, UQ_METHOD_FILE), "w", encoding="utf-8") as fh:
+        json.dump({"method": method}, fh)
     return path
+
+
+def uq_method(output_dir: str) -> str | None:
+    """How the posterior :func:`uq_distributions` reads was made: ``laplace`` or ``mcmc``.
+    None when the samples were saved with no record of it."""
+    if not os.path.isfile(os.path.join(output_dir, UQ_SAMPLES_FILE)):
+        return "mcmc"  # read from a chain
+    found = _json(output_dir, UQ_METHOD_FILE)
+    return found.get("method") if isinstance(found, dict) else None
 
 
 def _chain_samples(output_dir: str):

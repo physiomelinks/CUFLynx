@@ -364,7 +364,7 @@ def run(config: dict) -> dict:
 
     laplace = method == "laplace"
     ca_run_history.write_uq_samples(output_dir, np.asarray(flat), qnames,
-                                    best=laplace_mean if laplace else None)
+                                    best=laplace_mean if laplace else None, method=method)
 
     # A Laplace approximation has no chain: its check draws from the samples above and is
     # saved beside them, in output_dir, which the meta line names for the manager.

@@ -49,6 +49,7 @@ to have somewhere to keep what it was run from.
 │                                    posterior statistics, median and mean, the posterior predictive check
 │                                    (<obs> is uq_obs_data for a UQ run from the app)
 ├─ uq_posterior_samples.npy          the posterior a UQ run from the app settled on, + uq_param_names.csv
+│                                    and uq_method.json (laplace or mcmc)
 ├─ posterior_predictive*             a Laplace run's posterior predictive check; _held.json names the
 │                                    parameters it held at their best fit (not identifiable)
 ├─ sensitivity/                      Sobol indices and local sensitivity, with their plots (SA_plots/)

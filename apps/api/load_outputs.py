@@ -554,6 +554,8 @@ def _uq(output_dir, run_dir, missing):
     }
     # After the read, because that is what decides which run answered.
     payload["run_dir"] = uq_source["path"]
+    payload["method"] = (ca_run_history.uq_method(uq_source["path"])
+                         if payload["params"] else None)
     # Follow the run that actually supplied the posterior, not the one chosen for the
     # directory as a whole. This module's own docstring says the coverage and the posterior
     # have to describe the same run -- and once the posterior can come from a different run
