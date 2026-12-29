@@ -24,6 +24,7 @@ vi.mock('./lib/api', () => ({
   // slow machine lands after a test has opened its workflow. Tests of the follow set an answer.
   followWorkingDir: vi.fn().mockResolvedValue(null),
   openWorkflowView: vi.fn().mockResolvedValue(null),
+  getWorkflowNextStep: vi.fn().mockResolvedValue(null),
   runWorkflow: vi.fn().mockResolvedValue({ job_id: 'w1' }),
   getWorkflowStatus: vi.fn().mockResolvedValue({ state: 'done', lines: [], next_offset: 0 }),
   cancelWorkflow: vi.fn().mockResolvedValue({ cancelled: true }),
@@ -3272,6 +3273,19 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.wf.error.value).toBe('')
     expect(wrapper.vm.leftTab).toBe('calibration')
     expect(wrapper.vm.wf.runTarget('calibration')).toMatchObject({ mode: 'from_step', step: 'sliders-1' })
+
+    // from a step of another kind, the chart marks the step the server says the run changes
+    // (whatever it takes from), and a new step when it says none (#826)
+    const { getWorkflowNextStep } = await import('./lib/api')
+    await flushPromises()
+    expect(wrapper.vm.workflowSummary).toMatchObject({ mode: 'new_step', step: null })
+    getWorkflowNextStep.mockResolvedValue('calibration-2')
+    wrapper.vm.wf.described.value = { ...wrapper.vm.wf.described.value }
+    await flushPromises()
+    expect(getWorkflowNextStep).toHaveBeenLastCalledWith('sliders-1', 'calibration', 'abc')
+    expect(wrapper.vm.workflowSummary).toMatchObject(
+      { mode: 'edit', step: 'calibration-2', text: 'Changing step calibration-2 of study' })
+    getWorkflowNextStep.mockResolvedValue(null)
 
     // a second calibration has to be asked for: New step puts a box on the chart, and the
     // next run makes it, once

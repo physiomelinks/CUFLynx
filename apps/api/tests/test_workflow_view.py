@@ -170,7 +170,17 @@ def test_an_identifiability_run_from_a_reductions_tab_leaves_the_one_above_alone
     before = _steps(work)[f"{label}-1"]
     _reduce(client, model_id, work)
     expected = [*_steps(work), f"{label}-2"]
-    for _ in range(2):
+
+    def marked() -> str | None:
+        """The step the chart marks as the one the next Run from reduction-1's tab changes."""
+        got = client.get("/api/workflow/step/next", params={
+            "step_id": "reduction-1", "model_id": model_id,
+            "flavour": "laplace" if label == "laplace" else "identifiability"})
+        assert got.status_code == 200, got.text
+        return got.json()["step"]
+
+    for marks in (None, f"{label}-2"):
+        assert marked() == marks
         _from_step(client, "uq", model_id, work, options, step="reduction-1")
         steps = _steps(work)
         assert list(steps) == expected

@@ -535,6 +535,12 @@ def kind_of(flavour_name: str) -> str:
             "laplace": "uq"}.get(flavour_name, flavour_name)
 
 
+def load_builder(path):
+    """CA's builder of the workflow file ``path``."""
+    (Builder,) = _ca("WorkflowBuilder")
+    return Builder.load(path)
+
+
 def file_steps(builder) -> list[dict]:
     """The builder's steps as its file has them (none for a new workflow)."""
     if not builder.steps:

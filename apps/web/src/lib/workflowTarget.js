@@ -84,9 +84,10 @@ const KIND_NAMES = { calibration: 'calibration', sensitivity: 'sensitivity analy
 
 /**
  * What the next run from the panel making `kind` steps will be, for the Workflow bar's
- * highlight: `{mode: 'new_workflow' | 'new_step' | 'edit', step, text}`.
+ * highlight: `{mode: 'new_workflow' | 'new_step' | 'edit', step, text}`. `next`: the step the
+ * server says a run from the open step of another kind changes, null when it adds one.
  */
-export function modeSummary(target, kind, described) {
+export function modeSummary(target, kind, described, next = null) {
   const name = described?.workflow?.workflow_name ?? ''
   const what = KIND_NAMES[kind] ?? kind
   const sent = runTargetFor(target, kind, described)
@@ -102,10 +103,8 @@ export function modeSummary(target, kind, described) {
     return { mode: 'edit', step: sent.step, text: `Changing step ${sent.step} of ${name}` }
   }
   if (sent.mode === 'from_step') {
-    const linked = fileSteps(described)
-      .filter((s) => kindOf(s) === kind && REF_KEYS.some((k) => s[k] === sent.step)).pop()
-    return linked
-      ? { mode: 'edit', step: linked.id, text: `Changing step ${linked.id} of ${name}` }
+    return next
+      ? { mode: 'edit', step: next, text: `Changing step ${next} of ${name}` }
       : { mode: 'new_step', step: null, text: `A ${what} step for ${sent.step} in ${name}` }
   }
   const latest = fileSteps(described).filter((s) => kindOf(s) === kind).pop()

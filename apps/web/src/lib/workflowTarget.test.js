@@ -107,8 +107,8 @@ describe('modeSummary', () => {
     expect(modeSummary({ mode: 'default' }, 'uq', only).mode).toBe('new_step')
   })
 
-  it('from a step of another kind, only a step that starts from it is changed (#826)', () => {
-    expect(modeSummary({ mode: 'edit', step: 'calibration-2' }, 'uq', described)).toEqual({
+  it('from a step of another kind, the step the server says is changed (#826)', () => {
+    expect(modeSummary({ mode: 'edit', step: 'calibration-2' }, 'uq', described, 'mcmc-1')).toEqual({
       mode: 'edit', step: 'mcmc-1', text: 'Changing step mcmc-1 of study' })
     expect(modeSummary({ mode: 'edit', step: 'calibration-1' }, 'uq', described)).toEqual({
       mode: 'new_step', step: null, text: 'A UQ step for calibration-1 in study' })

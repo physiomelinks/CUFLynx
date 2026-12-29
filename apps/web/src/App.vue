@@ -89,6 +89,7 @@ import {
   errorMessage,
   loadWorkingDir,
   openStudyFromOutputs,
+  getWorkflowNextStep,
   getWorkflowStepInput,
   getWorkflowStepVariables,
   workflowReductionCandidates,
@@ -728,8 +729,25 @@ const workflowStates = computed(() =>
 // (a tab that runs nothing of its own runs as Calibration, as workflowSummary does)
 const WORKFLOW_TAB_NAMES = { calibration: 'Calibration', sensitivity: 'Sensitivity', uq: 'UQ',
   emulator: 'Surrogate', ia: 'Identifiability' }
+// What the open tab's Run makes: its step kind, and its flavour (main.py's: a method for the
+// kinds the server tells apart by one).
+const tabRun = computed(() => {
+  const kind = PANEL_KINDS[leftTab.value] ?? 'calibration'
+  const settings = ['sensitivity', 'uq', 'ia'].includes(leftTab.value)
+    ? PANEL_REFS[leftTab.value].value?.currentSettings?.() : null
+  if (leftTab.value === 'ia') {
+    const made = stepKindOf('ia', settings ?? {})
+    return { kind: made, flavour: made === 'uq' ? 'laplace' : made }
+  }
+  if (kind === 'sensitivity') return { kind, flavour: settings?.method === 'local' ? 'local' : 'sobol' }
+  return { kind, flavour: kind === 'uq' ? settings?.method ?? 'mcmc' : kind }
+})
+// The step a run from the open step of another kind changes: the server's answer, asked again
+// when the step, the tab's analysis, the study or the workflow changes.
+const nextStep = ref(null)
+let nextAsked = null
 const workflowSummary = computed(() =>
-  modeSummary(wf.target.value, PANEL_KINDS[leftTab.value] ?? 'calibration', wf.described.value),
+  modeSummary(wf.target.value, tabRun.value.kind, wf.described.value, nextStep.value),
 )
 // The Analysis tab's section for the workflow step selected (a step clicked in the workflow):
 // only it is open by default. No step selected: every section is.
@@ -1925,6 +1943,18 @@ useRunNotifications(
 // Left column tab: 'params' | 'emulator' | 'ia' | 'sensitivity' | 'calibration' | 'uq'. The
 // column has two tabs, Parameters and the Step tab showing one of the others' panels.
 const leftTab = ref('params')
+watch(() => {
+  const sent = wf.runTarget(tabRun.value.kind)
+  return [sent.mode === 'from_step' ? sent.step : null, tabRun.value.flavour, model.modelId.value,
+    obs.obsData.value, loadedParamsRaw.value, wf.described.value]
+}, async ([step, flavour, modelId], before) => {
+  if (step !== before?.[0] || flavour !== before?.[1]) nextStep.value = null
+  const asked = {}
+  nextAsked = asked
+  if (!step || !modelId) return
+  const found = await getWorkflowNextStep(step, flavour, modelId).catch(() => null)
+  if (asked === nextAsked) nextStep.value = found
+})
 // The Step tab's panels, in its menu's order
 const ANALYSIS_TABS = ['emulator', 'ia', 'sensitivity', 'calibration', 'uq']
 // The analysis the tab's menu shows outside the Workflow view: the last one open

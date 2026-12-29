@@ -1122,6 +1122,14 @@ export async function saveWorkflowStepSettings(stepId, settings) {
   return data
 }
 
+/** The step a run of `flavour` (sobol, local, mcmc, laplace, else the step kind) from step
+ * `stepId`'s tab changes, with study `modelId` loaded: its id, or null when it adds one. */
+export async function getWorkflowNextStep(stepId, flavour, modelId) {
+  const { data } = await axios.get(url('/api/workflow/step/next'),
+    { params: { step_id: stepId, flavour, model_id: modelId } })
+  return data?.step ?? null
+}
+
 /**
  * Draw or change an arrow of the open workflow:`target` takes `source` by `key` (CA's key),
  * with a list key's `options` ({kind, inflate, parameters, objective}); `old_key` when
