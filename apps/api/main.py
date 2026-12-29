@@ -5225,6 +5225,23 @@ def _configuring(settings: dict | None) -> bool:
     return isinstance(target, dict) and bool(target.get("configure_only"))
 
 
+def _settings_only(config: dict) -> set | None:
+    """The panel settings (``workflow_target.edited``) a set-up run writes to a step that is
+    not the open study (``workflow_target.settings_only``), or None for any other run. The
+    step keeps its own obs_data and params_for_id, and its point unless that is edited."""
+    target = config.get("workflow_target")
+    if not _configuring(config) or not target.get("settings_only"):
+        return None
+    return set(target.get("edited") or [])
+
+
+def _keeps_point(config: dict, point_keys: set) -> bool:
+    """Whether a :func:`_settings_only` run leaves the step at its own point: none of the
+    panel settings that choose it (``point_keys``) is edited."""
+    edited = _settings_only(config)
+    return edited is not None and not edited & point_keys
+
+
 def _configured(config: dict, what: str) -> dict:
     """The answer of a run that only set its steps up: ``{configured: [step ids]}``, with
     ``notices`` for the user when setting them up left something out (``study_notices``), or a
@@ -5444,6 +5461,9 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
                 # and its own funcs files, not the working dir's latest (#616)
                 config["step_funcs"] = study_workflow.step_funcs(
                     found, os.path.dirname(os.fspath(builder.path)))
+                if _settings_only(config) is not None:
+                    config.update(study_workflow.step_input_files(
+                        found, os.path.dirname(os.fspath(builder.path))))
         # a CellML target given its own parameters file (#517): CA needs every step on that
         # model to name the same file, so this run's step takes the target's model
         own = builder.target
@@ -5468,6 +5488,7 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
     plan.solver_aliases_by_type = solvers.get("solver_aliases_by_format")
     if edit and wanted.get("mode") == "edit":
         plan.keep_settings = True
+        plan.keep_inputs = _settings_only(config) is not None
         plan.sent = set(config.get("settings") or {})
         if isinstance(wanted.get("edited"), list):
             # the panel says what the user changed: the step's file changes only by that
@@ -5732,6 +5753,9 @@ def _study_calibration(record, req, config: dict, configured: str) -> list:
     settings = config["settings"]
     start_from = settings.get("start_from") or (
         "current" if settings.get("start_from_current") else "model")
+    own_point = _keeps_point(config, {"start_from"})
+    if own_point:
+        start_from = "model"
     try:
         held_out = has_held_out_data(json.loads(Path(config["obs_path"]).read_text()))
     except (OSError, ValueError):
@@ -5743,7 +5767,7 @@ def _study_calibration(record, req, config: dict, configured: str) -> list:
         if plan is None:
             return notes
         qnames = [q for e in _study_entries(record) for q in e.qnames]
-        start = None
+        start = plan.own_point("start_from") if own_point else None
         if start_from == "current" and req.current_params:
             start = plan.add_set("sliders", study_workflow.set_entries(
                 req.current_params, qnames, study_workflow.SLIDER_REASON))
@@ -5779,6 +5803,10 @@ def _study_sensitivity(record, req, config: dict, configured: str) -> list:
     local = method == "local"
     first = local and bool(settings.get("run_calibration_first"))
     nominal = str(settings.get("nominal", "current"))
+    own_point = not first and _keeps_point(config,
+                                           {"method", "nominal", "run_calibration_first"})
+    if own_point:
+        nominal = ""
     needs_point = local and not first and (
         nominal in ("best_fit", "midpoint", "geometric")
         or (nominal == "current" and bool(req.current_params)))
@@ -5790,7 +5818,7 @@ def _study_sensitivity(record, req, config: dict, configured: str) -> list:
         entries = _study_entries(record)
         qnames = [q for e in entries for q in e.qnames]
         own = plan.main_id(study_workflow.LABELS["local" if local else "sobol"])
-        at = None
+        at = plan.own_point("result_from") if own_point and local else None
         if first:
             ga = {"param_id_method": (settings.get("param_id_method") or default_param_id_method()),
                   "optimiser_options": _study_ga_options(settings, {"cost_convergence": 0.0001})}
@@ -5989,7 +6017,9 @@ def _study_uq(record, config: dict, configured: str) -> list:
                           settings=_study_settings(config, settings, ga),
                           description=study_workflow.first_description(own))
         else:
-            at = _study_point(plan, record.model_id, qnames)
+            at = (_keeps_point(config, {"run_calibration_first"})
+                  and plan.own_point("result_from")
+                  or _study_point(plan, record.model_id, qnames))
         if profile:
             # a profile likelihood re-calibrates at each held value: it needs the budget a
             # calibration made first gets (CA's GA refuses a step with none)
@@ -7288,6 +7318,18 @@ def workflow_step_move(req: WorkflowStepMoveRequest) -> dict:
         except (study_workflow.StudyWorkflowError, OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _reopen_edited(path)
+
+
+@app.get("/api/workflow/step/model")
+def workflow_step_model(step_id: str) -> dict:
+    """The model a step of the open workflow was last loaded as (``model_id``: its own tab, or
+    the target's with its inputs), without loading it; null when it has not been, or no longer
+    is. Settings kept for a step that is not the open study are written on it."""
+    for (path, view, inputs, inputs_from), model_id in reversed(_tab_models.items()):
+        if path == workflow.path and inputs and model_id in _models \
+                and step_id in (view, inputs_from):
+            return {"model_id": model_id}
+    return {"model_id": None}
 
 
 def _bind_tab_dir(result: dict, config_outputs_dir: str | None) -> None:

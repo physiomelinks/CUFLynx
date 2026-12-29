@@ -492,6 +492,14 @@ def step_funcs(step: dict, directory: str) -> dict:
             if isinstance(settings.get(k), str) and settings[k]}
 
 
+def step_input_files(step: dict, directory: str) -> dict:
+    """The obs_data and params_for_id files ``step`` names, as a run config's keys, made
+    absolute against the workflow's folder ``directory``."""
+    return {attr: _abs(step[key], directory)
+            for key, attr in (("obs_data", "obs_path"), ("params_for_id", "params_path"))
+            if isinstance(step.get(key), str) and step[key]}
+
+
 def model_words(model) -> str:
     """A step's model in a few words, for the run log: ``i_K1 · krapivinsky1998``, a file's
     name, or ``the target``."""
@@ -1057,6 +1065,11 @@ class Plan:
                     and source in self.builder.steps:
                 self.builder.remove_step(source)
 
+    def own_point(self, key: str) -> str | None:
+        """The step the changed step already takes its point from by ``key``, or None."""
+        source = (self.before.get(self.edit) or {}).get(key)
+        return source if source in self.builder.steps else None
+
     def add(self, adder: str, step_id: str, *args, **kwargs) -> str:
         try:
             getattr(self.builder, adder)(step_id, *args, **kwargs)
@@ -1144,6 +1157,9 @@ class Plan:
     #: (``workflow_target.edited``): when set, the step's own settings change only by those
     #: (:func:`own_settings`) and its obs_data and params_for_id only when their content did.
     edited: set | None = None
+    #: The step's obs_data and params_for_id stay as they were whatever the run was started
+    #: on (``workflow_target.settings_only``), unless a UQ run needs its MLE copy.
+    keep_inputs: bool = False
     #: The solvers each model_type can run (``solver_options``' ``solvers_by_format``): a
     #: changed step whose model_type the run changes keeps its own solver only if it is one.
     solvers_by_type: dict | None = None
@@ -1231,6 +1247,9 @@ class Plan:
                                                        merged_settings(raw.get("settings"),
                                                                        step.get("settings"))))):
                     step[key] = old[key]
+                    changed = True
+                elif self.keep_inputs and key not in old and key in step:
+                    step.pop(key)
                     changed = True
         elif self.keep_settings:
             settings = kept_settings(old.get("settings") or {}, step.get("settings") or {},

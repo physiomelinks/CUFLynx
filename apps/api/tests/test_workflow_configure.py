@@ -21,6 +21,7 @@ from test_study_workflow import (  # noqa: F401  (fake_runs is a fixture)
     _steps,
     fake_runs,
 )
+from conftest import LV_OBS_DATA_PATH, LV_PARAMS_CSV_PATH
 from test_workflow_editor import _draft, _link, _new_workflow
 
 
@@ -944,3 +945,90 @@ def test_files_of_the_same_json_are_the_same_content(tmp_path):
     assert study_workflow.same_file_content(str(tmp_path), "a.json", "b.json")
     assert not study_workflow.same_file_content(str(tmp_path), "a.json", "c.json")
     assert not study_workflow.same_file_content(str(tmp_path), "a.json", "gone.json")
+
+
+# -- settings kept for a step that is not the open study (workflow_target.settings_only) ----
+def _hidden_study(client):
+    """Another study than the step's: an obs_data and params_for_id of other content."""
+    obs = json.loads(LV_OBS_DATA_PATH.read_text())
+    obs["data_items"][0]["value"] = 12345.0
+    model_id = _setup(client, obs)
+    rows = LV_PARAMS_CSV_PATH.read_text().splitlines()[:3]
+    r = client.post(f"/api/params_for_id/upload?model_id={model_id}",
+                    files={"file": ("other.csv", "\n".join(rows) + "\n", "text/csv")})
+    assert r.status_code == 200, r.text
+    return model_id
+
+
+def _write_hidden(client, kind, model_id, work, path, step, edited, **settings):
+    return _configure(client, kind, model_id, work, {
+        "mode": "edit", "step": step, "workflow": str(path), "edited": edited,
+        "settings_only": True}, **settings)
+
+
+def test_settings_of_a_step_not_open_change_only_that_steps_settings(client, fake_runs, tmp_path):
+    """Written while another study is open: the step keeps its own obs_data, params_for_id and
+    the slider point it starts from, and every other step is as it was."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work, start_from="current")["state"] == "done"
+    path = work / "workflow" / "study" / "calibration_workflow.json"
+    before = {s["id"]: s for s in json.loads(path.read_text())["steps"]}
+    assert before["calibration-1"]["start_from"] in before
+
+    r = _write_hidden(client, "calibration", _hidden_study(client), work, path, "calibration-1",
+                      ["num_calls_to_function"], param_id_method="CMA-ES",
+                      num_calls_to_function=33, start_from="current")
+    assert r.status_code == 200, r.text
+    after = {s["id"]: s for s in json.loads(path.read_text())["steps"]}
+    changed = after["calibration-1"]
+    assert changed["settings"]["optimiser_options"]["num_calls_to_function"] == 33
+    changed["settings"]["optimiser_options"]["num_calls_to_function"] = \
+        before["calibration-1"]["settings"]["optimiser_options"]["num_calls_to_function"]
+    assert after == before
+
+
+def test_settings_of_a_uq_step_not_open_keep_its_inputs_and_point(client, fake_runs, tmp_path):
+    _, work, path, uq = _uq_step(client, tmp_path)
+    before = {s["id"]: s for s in json.loads(path.read_text())["steps"]}
+    r = _write_hidden(client, "uq", _hidden_study(client), work, path, uq["id"], ["num_steps"],
+                      method="mcmc", num_steps=77)
+    assert r.status_code == 200, r.text
+    after = {s["id"]: s for s in json.loads(path.read_text())["steps"]}
+    assert after[uq["id"]]["settings"]["UQ_options"].pop("num_steps") == 77
+    before[uq["id"]]["settings"]["UQ_options"].pop("num_steps", None)
+    assert after == before
+
+
+def test_a_local_sensitivity_step_not_open_keeps_its_slider_point(client, fake_runs, tmp_path):
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _configure(client, "sensitivity", model_id, work, {"mode": "new_step"}, method="local",
+                      nominal="current", gradient_method="FD").status_code == 200
+    path = work / "workflow" / "study" / "calibration_workflow.json"
+    before = {s["id"]: s for s in json.loads(path.read_text())["steps"]}
+    step = next(i for i, s in before.items() if s.get("kind") == "sensitivity")
+    assert before[step]["result_from"] in before
+    r = _write_hidden(client, "sensitivity", _hidden_study(client), work, path, step,
+                      ["rel_step"], method="local", nominal="current", gradient_method="FD",
+                      rel_step=0.05)
+    assert r.status_code == 200, r.text
+    after = {s["id"]: s for s in json.loads(path.read_text())["steps"]}
+    assert after[step]["settings"]["sa_options"].pop("fd_rel_step") == 0.05
+    before[step]["settings"]["sa_options"].pop("fd_rel_step")
+    assert after == before
+
+
+def test_the_model_a_step_was_last_loaded_as(client, monkeypatch):
+    """Its own tab's or the target's with its inputs, the latest; none once forgotten, and not
+    a tab opened without its inputs."""
+    monkeypatch.setattr(main.workflow, "path", "/w/wf.json")
+    monkeypatch.setattr(main, "_tab_models", {
+        ("/w/wf.json", "kir", True, None): "own", ("/w/wf.json", "target", True, "sweep"): "on",
+        ("/w/wf.json", "k1", False, None): "bare", ("/w/wf.json", "gone", True, None): "old",
+        ("/w/other.json", "k2", True, None): "own"})
+    monkeypatch.setattr(main, "_models", {"own": object(), "on": object(), "bare": object()})
+
+    def model(step):
+        return client.get("/api/workflow/step/model", params={"step_id": step}).json()["model_id"]
+    assert [model(s) for s in ("kir", "sweep", "k1", "gone", "k2")] == ["own", "on", None, None, None]
