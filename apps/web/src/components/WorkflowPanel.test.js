@@ -91,6 +91,14 @@ describe('WorkflowPanel', () => {
     expect(wrapper.find('[data-testid="workflow-warm-up"]').exists()).toBe(false)
   })
 
+  it("shows what setting a run's step up left out (T-2224)", () => {
+    const panel = mountPanel({ described, tabs, jobNotices: ['Step a runs with solver X.'] })
+    const shown = panel.findAll('[data-testid="workflow-job-notice"]')
+    expect(shown.map((m) => m.text())).toEqual(['Step a runs with solver X.'])
+    expect(mountPanel({ described, tabs }).find('[data-testid="workflow-job-notice"]').exists())
+      .toBe(false)
+  })
+
   it('Export .omex is one plain download link, carrying the working dir', () => {
     const panel = mountPanel({ described, tabs, workingDir: '/out dir' })
     const link = panel.find('[data-testid="workflow-export"]')
@@ -611,7 +619,9 @@ describe('WorkflowPanel intro', () => {
     expect(unset.text()).toBe('Runs go to the working dir, once one is set.')
     expect(unset.find('code').exists()).toBe(false)
     const set = runHint(mountPanel({ described: { loaded: false }, tabs: [], workingDir: '/w' }))
-    expect(set.find('code').text()).toBe('/w/workflow/<name>/output')
+    expect(set.findAll('code').map((c) => c.text())).toEqual([
+      '/w/workflow/<name>/output', '/w/workflow/<name>-<code>/output'])
+    expect(set.text()).toContain('opened from outside the working dir')
   })
 })
 
@@ -730,5 +740,119 @@ describe('WorkflowPanel description', () => {
     await find(w, '-save').trigger('click')
     await flushPromises()
     expect(save).toHaveBeenCalledWith('New one')
+  })
+})
+
+describe('WorkflowPanel: the model parameter set a workflow writes', () => {
+  const setDescribed = (stale, complete = true, parameterisation = 'default', extra = {}) => ({
+    ...described,
+    path: `/lib/cell/parameterisations/${parameterisation}/cell_calibration_workflow.json`,
+    status: { complete, steps: {} },
+    parameter_set: {
+      parameterisation, stale,
+      parameters: `/lib/cell/parameterisations/${parameterisation}/${parameterisation}_parameters.json`,
+      ...extra,
+    },
+  })
+  const find = (w, id) => w.find(`[data-testid="workflow-parameter-set${id}"]`)
+  const NO_RECORD = 'the parameter set default has no default_calibration.json: it was not written by the workflow'
+
+  it("says why the default set is not the workflow's result, and saves a complete run as it", async () => {
+    const save = vi.fn(async () => '')
+    const w = mountPanel({ described: setDescribed([NO_RECORD]), tabs, saveParameterSet: save })
+    expect(find(w, '').text()).toContain("The model's default set (default_parameters.json)")
+    expect(find(w, '').text()).toContain(`is out of date: ${NO_RECORD}.`)
+    expect(find(w, '-save').text()).toBe("Save this run as the model's default set")
+    await find(w, '-save').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledOnce()
+    // the workflow described again: the set is now its result
+    await w.setProps({ described: setDescribed([]) })
+    expect(find(w, '').exists()).toBe(false)
+    // the file named as the notice names it
+    expect(find(w, '-saved').text()).toBe(
+      "Saved this run as the model's default set: default_parameters.json, with its calibration record.")
+  })
+
+  it('asks before replacing the files of a set, saying a hand-written record is lost', async () => {
+    const save = vi.fn(async () => '')
+    const replaces = ['/lib/cell/parameterisations/default/default_parameters.json',
+      '/lib/cell/parameterisations/default/default_calibration.json']
+    const w = mountPanel({
+      described: setDescribed([NO_RECORD], true, 'default', { replaces, summary_only: true }),
+      tabs, saveParameterSet: save,
+    })
+    await find(w, '-save').trigger('click')
+    expect(save).not.toHaveBeenCalled()
+    expect(find(w, '-confirm').text()).toContain(
+      'Saving replaces default_parameters.json and default_calibration.json')
+    expect(find(w, '-confirm').text()).toContain(
+      'the calibration record default_calibration.json was written by hand, not by a workflow run, and is lost')
+    await find(w, '-cancel').trigger('click')
+    expect(find(w, '-confirm').exists()).toBe(false)
+    expect(save).not.toHaveBeenCalled()
+    await find(w, '-save').trigger('click')
+    await find(w, '-replace').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith(true)
+  })
+
+  it('a second click on Save, or Replace once a run starts, overwrites nothing', async () => {
+    const save = vi.fn(async () => '')
+    const replaces = ['/lib/cell/parameterisations/default/default_parameters.json']
+    const w = mountPanel({
+      described: setDescribed([NO_RECORD], true, 'default', { replaces }), tabs, saveParameterSet: save,
+    })
+    await find(w, '-save').trigger('click')
+    await find(w, '-save').trigger('click')
+    await flushPromises()
+    expect(save).not.toHaveBeenCalled()
+    expect(find(w, '-save').attributes('disabled')).toBeDefined()
+    await w.setProps({ jobState: 'running' })
+    expect(find(w, '-replace').attributes('disabled')).toBeDefined()
+    await find(w, '-replace').trigger('click')
+    await flushPromises()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('saves without asking when the set has no files yet', async () => {
+    const save = vi.fn(async () => '')
+    const w = mountPanel({ described: setDescribed([NO_RECORD], true, 'default', { replaces: [] }), tabs, saveParameterSet: save })
+    await find(w, '-save').trigger('click')
+    await flushPromises()
+    expect(find(w, '-confirm').exists()).toBe(false)
+    expect(save).toHaveBeenCalledWith(false)
+  })
+
+  it('waits for a complete run, and for a running one to finish', async () => {
+    const w = mountPanel({ described: setDescribed([NO_RECORD], false), tabs, saveParameterSet: vi.fn() })
+    expect(find(w, '-save').attributes('disabled')).toBeDefined()
+    expect(find(w, '-save').attributes('title')).toContain('Run every step first')
+    await w.setProps({ described: setDescribed([NO_RECORD], true), jobState: 'running' })
+    expect(find(w, '-save').attributes('disabled')).toBeDefined()
+    await w.setProps({ jobState: 'done' })
+    expect(find(w, '-save').attributes('disabled')).toBeUndefined()
+  })
+
+  it('names another set by its folder and lists at most three reasons', () => {
+    const stale = ['a.json changed', 'b.json changed', 'c.json added', 'd.json removed', 'e.json added']
+    const w = mountPanel({ described: setDescribed(stale, true, 'rat'), tabs, saveParameterSet: vi.fn() })
+    expect(find(w, '-save').text()).toBe("Save this run as the model's rat set")
+    expect(find(w, '').text()).toContain('a.json changed; b.json changed; c.json added; 2 more.')
+  })
+
+  it("shows libcuflynx's refusal and nothing for a current set or another workflow", async () => {
+    const w = mountPanel({
+      described: setDescribed([NO_RECORD]), tabs,
+      saveParameterSet: vi.fn(async () => 'steps rest have no current result'),
+    })
+    await find(w, '-save').trigger('click')
+    await flushPromises()
+    expect(find(w, '-error').text()).toBe('steps rest have no current result')
+    expect(find(w, '-saved').exists()).toBe(false)
+    await w.setProps({ described: setDescribed([]) })
+    expect(find(w, '').exists()).toBe(false)
+    await w.setProps({ described })
+    expect(find(w, '').exists()).toBe(false)
   })
 })

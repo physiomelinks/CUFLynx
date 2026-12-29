@@ -1,6 +1,8 @@
 """A workflow tab runs live as its step's runs do: with the func files its workflow names
 (not the working dir's) and its step's output step and solver settings (T-0311)."""
 import json
+import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -113,16 +115,47 @@ def test_a_tab_runs_with_its_steps_output_step_and_solver_settings(open_workflow
 
 def test_model_settings_drop_only_that_models_builds():
     eng = engine_mod.SimulationEngine()
-    for model in ("a", "b"):
-        eng._helpers[(model, "cellml", "CVODE_myokit")] = object()
-        eng._runners[(model, "cellml", "CVODE_myokit")] = object()
+    keys = {model: (model, "cellml", "CVODE_myokit") for model in ("a", "b")}
+    for key in keys.values():
+        eng._helpers[key] = eng._runners[key] = object()
+        eng._drop_if_model_changed(key, LV_MODEL_PATH)               # built at these settings
     eng.set_model_settings("a", dt=1e-6, solver_info={"MaximumStep": 1e-6})
-    assert ("a", "cellml", "CVODE_myokit") not in eng._helpers
-    assert ("a", "cellml", "CVODE_myokit") not in eng._runners
-    assert ("b", "cellml", "CVODE_myokit") in eng._helpers
+    for key in keys.values():                                        # each run's lookup
+        eng._drop_if_model_changed(key, LV_MODEL_PATH)
+    assert keys["a"] not in eng._helpers and keys["a"] not in eng._runners
+    assert keys["b"] in eng._helpers and keys["b"] in eng._runners
     assert eng.dt_for("a") == 1e-6 and eng.dt_for("b") == eng.dt
+    eng._helpers[keys["a"]] = object()
+    eng._drop_if_model_changed(keys["a"], LV_MODEL_PATH)             # same settings: kept
+    assert keys["a"] in eng._helpers
     eng.set_model_settings("a")                                       # back to the app's
     assert eng.dt_for("a") == eng.dt and "a" not in eng.model_settings
+    eng._drop_if_model_changed(keys["a"], LV_MODEL_PATH)
+    assert keys["a"] not in eng._helpers
+
+
+def test_a_tab_opens_while_a_solve_holds_the_engine(open_workflow, monkeypatch):
+    """#818: a live run holds the engine for its whole solve; opening a tab with settings
+    of its own must not wait for it, or every other Workflow tab waits behind this one."""
+    record = main._ModelRecord("m", LV_MODEL_PATH, None)
+    monkeypatch.setitem(main._models, "m", record)
+    monkeypatch.setattr(main.engine, "model_settings", {})
+    monkeypatch.setattr(main.engine, "solver", "CVODE_myokit")
+    monkeypatch.setattr(main, "_workflow_view_models", {})
+    monkeypatch.setattr(workflow_manager.workflow, "view_models", {})
+    monkeypatch.setattr(workflow_manager.workflow, "view",
+                        lambda name, work_dir: {"view": name, "kind": "step"})
+    monkeypatch.setattr(main, "_load_cellml_view", lambda view, prefix: {"model_id": "m"})
+    opened = threading.Event()
+
+    def open_tab():
+        main._generate_view(main.WorkflowViewRequest(view="kinetics"), None)
+        opened.set()
+
+    with main.engine._lock:                                           # the solve
+        threading.Thread(target=open_tab, daemon=True).start()
+        assert opened.wait(5), "the tab waited for the running solve"
+    assert main.engine.dt_for("m") == 1e-6
 
 
 def test_a_model_with_its_own_dt_is_built_and_run_with_it(fake_helper, monkeypatch):
@@ -138,3 +171,68 @@ def test_a_model_with_its_own_dt_is_built_and_run_with_it(fake_helper, monkeypat
                                sim_time=1e-4, pre_time=0.0, outputs=[])
     assert built == [1e-6]
     assert times[-1][0] == 1e-6
+
+
+def _tab_with_warm_up(monkeypatch, pre_times):
+    record = main._ModelRecord("m", LV_MODEL_PATH, None)
+    record.obs_data = SimpleNamespace(protocol_info={"pre_times": pre_times, "sim_times": [[1]]})
+    monkeypatch.setitem(main._models, "m", record)
+    monkeypatch.setattr(main.engine, "model_settings", {})
+    monkeypatch.setattr(main.engine, "solver", "CVODE_myokit")
+    monkeypatch.setattr(main.engine, "_solver_info", {"MaximumStep": 1e-3})
+
+
+def test_a_tab_says_when_its_warm_up_is_millions_of_steps(monkeypatch):
+    """#735, Q-0775: a 1e6 s warm-up at the 1e-3 step cap is a billion steps."""
+    _tab_with_warm_up(monkeypatch, [600_000.0, 400_000.0])
+    warning = main._warmup_warning("m")
+    assert "1,000,000,000 solver steps at MaximumStep 0.001" in warning
+    assert warning == ("Slow plots: the protocol's warm-up of 1e+06 s takes about 1,000,000,000 "
+                       "solver steps at MaximumStep 0.001 (Settings → Max step). A larger step "
+                       "is faster but can step over a short stimulus.")
+
+    main.engine.set_model_settings("m", solver_info={"MaximumStep": 1e-2})
+    warning = main._warmup_warning("m")
+    assert "MaximumStep 0.01 (this step's solver_info)" in warning
+    assert "Settings" not in warning
+
+
+def test_an_offline_warm_up_counts(monkeypatch):
+    """The first live run spends the offline warm-up too: 1e6 s at 1e-3 says so."""
+    _tab_with_warm_up(monkeypatch, [0.0])
+    main._models["m"].obs_data.protocol_info["offline_pre_time"] = 1e6
+    warning = main._warmup_warning("m")
+    assert warning.startswith("Slow plots: the protocol's offline warm-up of 1e+06 s takes about "
+                              "1,000,000,000 solver steps")
+    main._models["m"].obs_data.protocol_info["pre_times"] = [500.0]
+    assert "warm-up of 500 s and offline warm-up of 1e+06 s take" in main._warmup_warning("m")
+
+
+def test_a_short_warm_up_or_no_cap_says_nothing(monkeypatch):
+    _tab_with_warm_up(monkeypatch, [500.0])   # 500,000 steps: under a million
+    assert main._warmup_warning("m") is None
+    _tab_with_warm_up(monkeypatch, [0.0])
+    assert main._warmup_warning("m") is None
+    _tab_with_warm_up(monkeypatch, [1e6])
+    monkeypatch.setattr(main.engine, "run_solver_info", lambda solver, model_id=None: {})
+    assert main._warmup_warning("m") is None
+    main._models["m"].obs_data = None
+    assert main._warmup_warning("m") is None
+
+
+def test_the_tab_route_returns_the_warning_each_time(monkeypatch):
+    """Not from the cached view: Settings' Max step may change between two opens."""
+    monkeypatch.setattr(main, "_workflow_view", lambda req: {"model_id": "m"})
+    monkeypatch.setattr(main, "_drop_superseded", lambda model_id: None)
+    monkeypatch.setattr(main, "_warmup_warning", lambda model_id: f"slow {model_id}")
+    assert main.workflow_view(main.WorkflowViewRequest(view="kinetics"))["warmup_warning"] == "slow m"
+
+
+def test_the_warning_route_follows_a_max_step_change(monkeypatch):
+    """A page asks again after Settings change: the answer follows Max step both ways."""
+    _tab_with_warm_up(monkeypatch, [1e6])
+    assert "MaximumStep 0.001" in main.get_warmup_warning("m")["warmup_warning"]
+    monkeypatch.setattr(main.engine, "_solver_info", {"MaximumStep": 1.0})
+    assert main.get_warmup_warning("m") == {"warmup_warning": None}
+    monkeypatch.setattr(main.engine, "_solver_info", {"MaximumStep": 1e-3})
+    assert main.get_warmup_warning("m")["warmup_warning"] is not None

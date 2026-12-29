@@ -1239,6 +1239,12 @@ def _build_options(schema: dict, differentiable: dict[str, bool]) -> dict:
         "model_formats": formats,
         "solvers_by_format": solvers_by_format,
         "default_solver_by_format": default_solver_by_format,
+        # The shorthands libcuflynx reads as a format's solver (``CVODE`` for cellml is
+        # CVODE_myokit), as ``resolve_solver_alias`` does.
+        "solver_aliases_by_format": {
+            m: dict(a) for m, a in (schema.get("solver_aliases_by_model_type") or {}).items()
+            if m in formats
+        },
         "methods_by_solver": {
             s: list(m) for s, m in methods_by_solver.items() if s not in unsupported
         },

@@ -23,6 +23,7 @@ import ca_run_history
 import engine as engine_mod
 import load_outputs
 import main
+import study_workflow
 import user_funcs
 import workflow_manager as workflow_mod
 from conftest import set_ca_module
@@ -503,7 +504,8 @@ def test_a_tab_carries_its_step_s_other_results(
 # provenance
 # ---------------------------------------------------------------------------
 def test_the_run_s_provenance_is_served_once_ca_has_written_it(client, opened):
-    run_dir = opened / "workflow" / "heat" / "output"
+    run_dir = Path(main.workflow.output_dir)
+    assert run_dir.parent.parent == opened / "workflow"
     assert client.get("/api/workflow/provenance/provenance.svg").status_code == 404
     run_dir.mkdir(parents=True)
     (run_dir / "provenance.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
@@ -532,7 +534,7 @@ def test_each_workflow_and_each_run_serves_its_own_provenance(client, monkeypatc
         work = tmp_path / work_name
         work.mkdir()
         for wf_file, name in (("workflow.json", "heat"), ("workflow_fine.json", "heat-fine")):
-            run_dir = work / "workflow" / name / "output"
+            run_dir = Path(study_workflow.run_dir(str(study / wf_file), name, str(work)))
             run_dir.mkdir(parents=True)
             graph = {"schema_version": 3, "workflow": {"name": name, "output_dir": str(run_dir)},
                      "nodes": [], "edges": []}
@@ -624,7 +626,7 @@ def test_a_run_passes_write_calibrated_to_the_runner(client, opened, tmp_path):
     while client.get(f"/api/workflow/{job}/status").json()["state"] == "running":
         assert time.time() < deadline
         time.sleep(0.05)
-    seen = json.loads((opened / "workflow" / "heat" / "output" / "seen_config.json").read_text())
+    seen = json.loads((Path(main.workflow.output_dir) / "seen_config.json").read_text())
     assert seen["write_calibrated"] is True
 
 

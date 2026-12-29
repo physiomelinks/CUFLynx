@@ -21,6 +21,19 @@ function form(props = {}) {
 }
 
 describe('CalibrationSettingsForm', () => {
+  it('shows a small float in scientific notation and keeps it exact (T-2224)', async () => {
+    const w = mount(CalibrationSettingsForm, { global: { stubs }, props: { defaults: { methods: [
+      { value: 'CMA-ES', label: 'CMA-ES', gradient_based: false, options: [
+        { name: 'cost_convergence', type: 'float', default: 1e-4 }] }] } } })
+    w.vm.applySettings({ param_id_method: 'CMA-ES', cost_convergence: 1e-12 })
+    await w.vm.$nextTick()
+    const box = w.find('[data-testid="calib-opt-cost_convergence"]')
+    expect(box.element.value).toBe('1e-12')
+    expect(w.vm.buildSettings().cost_convergence).toBe(1e-12)
+    await box.setValue('2.5e-9')
+    expect(w.vm.buildSettings().cost_convergence).toBe(2.5e-9)
+  })
+
   it("builds the settings: the method, only that method's options, and the form's own", () => {
     const w = form()
     expect(w.vm.buildSettings()).toEqual({
