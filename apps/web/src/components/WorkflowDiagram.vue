@@ -1674,7 +1674,7 @@ onBeforeUnmount(closeMenu)
             class="wf-badge warn"
             :title="results[b.step.id].warning"
             :data-testid="`workflow-step-warning-${b.step.id}`"
-          >⚠ {{ results[b.step.id].warning.split(' ')[0] }}</span>
+          >⚠ {{ results[b.step.id].warning.match(/^\d+/)?.[0] }}</span>
           <button
             v-if="kindOf(b.step) === 'reduction'"
             class="wf-calibrate"

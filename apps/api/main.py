@@ -5522,7 +5522,7 @@ def _study_point(plan, record: "_ModelRecord", config: dict, notes: list,
     its copy ``obs_path`` with an MLE cost) and params_for_id. They are, in this order when
     several are as good: this session's (one stopped early counts, with its best so far), the
     one the study was opened with, then the workflow's done ones, the latest first. When the one
-    used was fitted to other files, ``notes`` says so.
+    used was fitted to other files, ``notes`` and the step's warning say so.
 
     That calibration's step when it finished in this workflow, else a set step with its best
     fit, its reason saying which. A step only set up takes it from the ``key`` arrow drawn to it
@@ -5571,9 +5571,10 @@ def _study_point(plan, record: "_ModelRecord", config: dict, notes: list,
     other = [key for key, same in fitted(fit).items() if same is False]
     if other:
         name = f"calibration step {fit['step']}" if fit["step"] else "the previous calibration"
-        notes.append(_study_note(
+        plan.warning = (
             f"it takes its best fit from {name}, which was fitted to another "
-            f"{' and another '.join(other)}: no calibration here was fitted to this run's own."))
+            f"{' and another '.join(other)}: no calibration here was fitted to this run's own.")
+        notes.append(_study_note(plan.warning))
     if fit["whole"] and fit["workflow"] == plan.path and fit["step"] in plan.builder.steps:
         if fit["step"] != plan.edit:
             return fit["step"]

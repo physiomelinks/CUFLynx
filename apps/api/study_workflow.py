@@ -1032,6 +1032,8 @@ class Plan:
         #: What writing the steps left out or added, for the user (:func:`kept_solve`,
         #: :func:`suited_solver`).
         self.notices: list[str] = []
+        #: What the step's box warns of once it has run, kept with its result.
+        self.warning: str | None = None
         #: What :func:`kept_solve` dropped from the changed step, by step id.
         self._dropped: dict[str, str] = {}
 
@@ -1346,7 +1348,8 @@ class Plan:
             "write_calibrated": not self.external_run_dir and self.completes(),
             "study_step": {"workflow": self.path, "run_dir": self.run_dir,
                            "step": self.step, "steps": steps,
-                           "step_dir": self.step_dir(), "edited": self.edit},
+                           "step_dir": self.step_dir(), "edited": self.edit,
+                           "warning": self.warning},
             "workflow": self.path,
             "workflow_output_dir": self.run_dir,
             "only": only,

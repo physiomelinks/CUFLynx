@@ -1530,6 +1530,30 @@ def test_a_panel_run_the_step_failed_shows_it_failed_though_a_copy_wrote_its_res
     assert row["status"] == "done" and "error" not in row
 
 
+def test_a_panel_runs_warning_stays_beside_a_failed_or_done_step_until_a_run_without_it(
+        client, opened):
+    out = Path(opened["output_dir"])
+    (out / "fit_a").mkdir(parents=True)
+    (out / "fit_a" / "step_result.json").write_text("{}")
+    step = {"step": "fit_a", "run_dir": str(out), "step_dir": str(out / "fit_a")}
+
+    def row(lines, code, **extra):
+        workflow_mod.record_study_step({**step, **extra}, _runner_lines(lines), code, time.time())
+        return client.get("/api/workflow").json()["status"]["steps"]["fit_a"]
+
+    failed = row(SINGLETONS_RUNNER, 1, warning="fitted to another obs_data")
+    assert failed["error"] and failed["warning"] == "fitted to another obs_data"
+    assert row(TEARDOWN_RUNNER, 15, warning="fitted to another obs_data")["warning"]
+    assert "warning" not in row(TEARDOWN_RUNNER, 15, warning=None)
+
+
+def test_a_steps_warning_gives_its_failed_simulations_first():
+    job = workflow_mod.WorkflowJob("panel", "")
+    job.sim_failures["fit_a"], job.notes["fit_a"] = 3, "fitted to another obs_data"
+    assert workflow_mod.WorkflowManager.step_warnings(job) == {
+        "fit_a": "3 simulations failed; fitted to another obs_data"}
+
+
 def test_an_earlier_runs_result_stays_done_beside_a_later_failure(client, opened):
     """The result CA has is from before the run that failed: done, with the error beside."""
     out = Path(opened["output_dir"])
