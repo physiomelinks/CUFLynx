@@ -5238,6 +5238,9 @@ def _study_running_step() -> str | None:
 
 
 def _study_entries(record: "_ModelRecord") -> list:
+    """The parsed entries of the model's params_for_id; [] when it has none or it is unreadable."""
+    if record.params_path is None:
+        return []
     try:
         return parse_params_for_id(Path(record.params_path).read_bytes(),
                                    funcs_dir=record.working_dir)

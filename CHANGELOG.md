@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Opening Send to PhLynx on a model with no params_for_id (such as a module-array target in a workflow tab), in a working dir with a finished calibration, no longer gives a server error when the dialog checks for a best fit; sending with the best fit says there is none. (#808)
 - A workflow step's tab whose reopen after a run was skipped (its sliders had moved) no longer reopens in the middle of the next run, when that run finishes the step; it reopens once, when the run ends, also when that run fails. (T-2342)
 - When CVODE_myokit refuses a model that uses a variable with no value in the CellML (libcuflynx 0.9.4), the hint says to give it an initial_value or an equation in the CellML, and that setting it as a parameter or protocol input runs only the live simulation (calibration and sensitivity runs need the value in the CellML). It said to try a smaller MaximumStep or looser rtol/atol, or, for a variable whose name contains "inf", to check for a non-finite value.
 - A workflow whose `target` names its module array file alone (`"target": "chain_module_array.json"`, as libcuflynx allows) opens in the Workflow view with its provenance (**How every value was set**); the view showed Internal Server Error there.
