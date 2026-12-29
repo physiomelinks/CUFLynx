@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When the open workflow's file can no longer be read, opening a step's tab or New step says which file and why (`<file>: Permission denied`); it was a bare server error. An edit in the Workflow view that is saved, but after which the workflow cannot be shown, says that it is saved.
 - A failed calibration or emulator run says why it failed (such as a CellML model that cannot be analysed); it said only "runner exited with code 1" and the reason was only in the log. (#804)
 - Opening or reloading a workflow whose step input (such as an obs_data file) cannot be read says which file and why (`<file>: Permission denied`); it failed with a bare server error. (#799)
 - Opening Send to PhLynx on a model with no params_for_id (such as a module-array target in a workflow tab), in a working dir with a finished calibration, no longer gives a server error when the dialog checks for a best fit; sending with the best fit says there is none. (#808)
