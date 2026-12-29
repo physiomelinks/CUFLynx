@@ -503,6 +503,38 @@ def test_a_new_step_on_a_library_module_box_stays_in_the_open_workflow(
     assert "study-2" in os.fspath(builder.path)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_of_two_workflows_that_are_one_file_a_run_goes_to_the_one_named(
+        client, fake_runs, tmp_path):
+    """A run naming no step goes to the workflow named, not to another of the working dir that
+    is the same file (a link to it, to its file or its folder), whichever is listed first and
+    however the working dir is spelled."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    folder = work / "workflow"
+    (folder / "study").rename(folder / "study-2")
+    real = folder / "study-2" / "calibration_workflow.json"
+    (folder / "aaa").mkdir()
+    (folder / "aaa" / "calibration_workflow.json").symlink_to(real)
+    (folder / "zzz").symlink_to(folder / "study-2", target_is_directory=True)
+    linked = tmp_path / "link"
+    linked.symlink_to(work, target_is_directory=True)
+    target = json.loads(real.read_text())["target"]
+
+    def opened(working_dir, path):
+        # the target as a run sends it: spelled through the working dir as the user names it
+        model = study_workflow.resolved_model(target, str(Path(working_dir) / "workflow" / "aaa"))
+        builder, _ = study_workflow.open_workflow(str(working_dir), model, path=str(path))
+        return Path(os.fspath(builder.path)).parent.name
+
+    for working_dir in (work, linked):
+        for name in ("study-2", "aaa", "zzz"):
+            assert opened(working_dir, folder / name / "calibration_workflow.json") == name
+            assert opened(working_dir, Path(working_dir) / "workflow" / name
+                          / "calibration_workflow.json") == name
+
+
 @pytest.mark.integration
 def test_the_workflow_opens_in_the_workflow_tab_and_again_with_the_working_dir(
         client, fake_runs, tmp_path):
