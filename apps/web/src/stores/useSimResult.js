@@ -31,6 +31,12 @@ export function useSimResult() {
     startedAt.value = Date.now()
   }
 
+  // The run in progress is no longer wanted, and none replaces it.
+  function setIdle() {
+    status.value = 'idle'
+    startedAt.value = null
+  }
+
   // The user stopped the run: the last result stays on screen.
   function setCancelled(msg = '') {
     status.value = 'cancelled'
@@ -89,6 +95,7 @@ export function useSimResult() {
     lastRunMs,
     startedAt,
     setRunning,
+    setIdle,
     setCancelled,
     setResult,
     setExperiments,

@@ -52,8 +52,8 @@ const props = defineProps({
   loadedFilename: { type: String, default: null },
   // For the obs_data Edit dialog: the loaded obs filename, for versioning.
   loadedObsFilename: { type: String, default: null },
-  // Where "Edit" sends the study. Blank = the production PhLynx; set from the
-  // developer setting so the exchange can be checked against a PhLynx branch.
+  // Where "Edit" and Open PhLynx go: the developer setting, else the server's
+  // default (App.vue's phlynxTarget).
   phlynxUrl: { type: String, default: '' },
   // Enables the pipeline/plotting export buttons (a model must be loaded).
   canExport: { type: Boolean, default: false },
@@ -1070,7 +1070,7 @@ async function onParamsDrop(event) {
         class="params-edit-btn span-two"
         data-testid="obs-edit"
         :class="{ attention: needsObsData && !obsLoaded }"
-        title="Edit obs_data items, save a new dated JSON"
+        title="Edit the obs_data items and save them"
         :disabled="!modelId"
         @click="editObsOpen = true"
       />
@@ -1102,7 +1102,7 @@ async function onParamsDrop(event) {
         size="small"
         class="params-edit-btn span-two"
         data-testid="params-edit"
-        title="Edit included parameters and ranges, save a new dated JSON"
+        title="Edit the included parameters and their ranges, and save them"
         :disabled="!modelId"
         @click="editParamsOpen = true"
       />
@@ -1226,6 +1226,7 @@ async function onParamsDrop(event) {
 
     <StartDialog
       v-model:visible="startOpen"
+      :phlynx-url="phlynxUrl"
       @select-example="onSelectExample"
     />
 

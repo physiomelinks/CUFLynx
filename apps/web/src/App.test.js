@@ -39,6 +39,7 @@ vi.mock('./lib/api', () => ({
   getWarmupWarning: vi.fn().mockResolvedValue(null),
   simulate: vi.fn().mockResolvedValue({ time: [], outputs: {} }),
   runProtocol: vi.fn().mockResolvedValue({ experiments: [] }),
+  dropWaitingRuns: vi.fn().mockResolvedValue([]),
   // As the real one: every failed live run asks it why, so a mock without it turns
   // any run that fails during a test into an unhandled rejection.
   liveRunStopped: (e) =>
@@ -235,6 +236,26 @@ describe('App.vue', () => {
 
     releasePythons()
     await flushPromises()
+  })
+
+  // Q-0791: the server says where PhLynx is by default (staging in a test or dev build,
+  // phlynx.com in a released app); an address saved in Settings wins over it.
+  it.each([
+    ['', 'https://staging.phlynx.com', 'https://staging.phlynx.com'],
+    ['', 'https://www.phlynx.com', 'https://www.phlynx.com'],
+    ['http://localhost:5174', 'https://staging.phlynx.com', 'http://localhost:5174'],
+    ['http://localhost:5174', 'https://www.phlynx.com', 'http://localhost:5174'],
+  ])('sends to PhLynx at the saved address %j, else the default %s', async (saved, fallback, used) => {
+    getConfig.mockResolvedValueOnce({
+      ca_dir: '', ca_exists: true, phlynx_url: saved, phlynx_default_url: fallback,
+    })
+    const wrapper = shallowMount(App, {
+      global: { stubs: { Dialog: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'FileImport' }).props('phlynxUrl')).toBe(used)
+    expect(wrapper.find('[data-testid="phlynx-url-input"]').attributes('placeholder')).toBe(fallback)
+    expect(wrapper.find('[data-testid="phlynx-default-url"]').text()).toBe(fallback)
   })
 
   // The solver decides what a run is, and is otherwise visible only in Settings.
@@ -2390,6 +2411,76 @@ describe('App.vue blocks running without a protocol', () => {
   })
 })
 
+describe('App.vue live runs of workflow tabs left (Q-0806)', () => {
+  // each live run answers when the test says, or fails when the page aborts it, as axios does
+  const mountTabs = async () => {
+    const api = await import('./lib/api')
+    api.openWorkflowView.mockImplementation(async (view) => ({
+      model_id: `${view}-model`, model_filename: `${view}.cellml`, workflow_view: { view } }))
+    const answers = {}
+    api.runProtocol.mockReset()
+    api.runProtocol.mockImplementation((id, params, { signal }) => new Promise((resolve, reject) => {
+      answers[id] = resolve
+      signal.addEventListener('abort', () => reject(new Error('canceled')))
+    }))
+    api.dropWaitingRuns.mockReset()
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    const open = async (view, { run = true } = {}) => {
+      await wrapper.vm.onSelectWorkflowTab(view)
+      wrapper.vm.obs.setObsData({ has_protocol: true, data_items: [] })
+      if (run) wrapper.vm.runSimulation()
+      await flushPromises()
+      return api.runProtocol.mock.calls.at(-1)[2].run
+    }
+    return { api, wrapper, open, answers, sim: wrapper.vm.sim }
+  }
+  afterEach(async () => {
+    const api = await import('./lib/api')
+    api.openWorkflowView.mockReset().mockResolvedValue(null)
+    api.runProtocol.mockReset().mockResolvedValue({ experiments: [] })
+    api.dropWaitingRuns.mockReset().mockResolvedValue([])
+  })
+
+  it("asks to drop the step tabs' runs, never Target's, and frees those dropped", async () => {
+    const { api, wrapper, open, sim } = await mountTabs()
+    await open('target')
+    const kir = await open('kir')
+    expect(api.dropWaitingRuns).not.toHaveBeenCalled()
+    // kir's run is solving: the server keeps it
+    api.dropWaitingRuns.mockResolvedValueOnce([])
+    const nka = await open('nka')
+    expect(api.dropWaitingRuns).toHaveBeenLastCalledWith([kir])
+    api.dropWaitingRuns.mockResolvedValueOnce([nka])
+    await open('glut2')
+    expect(api.dropWaitingRuns).toHaveBeenLastCalledWith([kir, nka])
+    const aborted = api.runProtocol.mock.calls.map((c) => c[2].signal.aborted)
+    expect(aborted).toEqual([false, false, true, false])
+    // the dropped run says nothing over the open tab's
+    expect(sim.status.value).toBe('running')
+    wrapper.unmount()
+  })
+
+  it('a dropped run leaves no "Simulating..." on a tab that starts no run', async () => {
+    const { api, wrapper, open, sim } = await mountTabs()
+    const kir = await open('kir')
+    expect(sim.status.value).toBe('running')
+    api.dropWaitingRuns.mockResolvedValueOnce([kir])
+    await open('nka', { run: false })
+    expect(sim.status.value).toBe('idle')
+    wrapper.unmount()
+  })
+
+  it('a tab that fails to open drops nothing', async () => {
+    const { api, wrapper, open } = await mountTabs()
+    await open('kir')
+    api.openWorkflowView.mockResolvedValueOnce(null)
+    await wrapper.vm.onSelectWorkflowTab('nka')
+    expect(api.dropWaitingRuns).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
 describe('App.vue a live run that answers without a result', () => {
   const runFailing = async (error) => {
     const wrapper = shallowMount(App)
@@ -3019,6 +3110,35 @@ describe('analysis runs carry the protocol window', () => {
     answer({ model_id: 'kir-model', model_filename: 'kir.cellml', workflow_view: {} })
     await click
     expect(wrapper.vm.model.modelId.value).not.toBe('kir-model')
+  })
+
+  it('a file picked for the open step opens its tab again, for another step it does not', async () => {
+    const { openWorkflowView, saveWorkflowStepInput } = await import('./lib/api')
+    const wrapper = await mountApp()
+    const described = {
+      loaded: true, path: '/p/w.json',
+      workflow: { workflow_name: 'w', target: { cellml_model_path: 'm.cellml' },
+                  steps: [{ id: 'man' }, { id: 'kir' }] },
+    }
+    wrapper.vm.wf.described.value = described
+    const open = wrapper.vm.model.modelId.value
+    const pick = async (stepId, openIn) => {
+      openWorkflowView.mockClear()
+      saveWorkflowStepInput.mockResolvedValueOnce({ path: '/p/x.json', workflow: described, open_in: openIn })
+      await wrapper.vm.onPickStepInput({ stepId, role: 'params_for_id',
+        file: { name: 'x.json', text: async () => '{"params": []}' } })
+      return openWorkflowView.mock.calls.map(([view]) => view)
+    }
+    expect(open).toBeTruthy()
+    expect(await pick('man', ['older', open])).toEqual(['man'])
+    expect(await pick('kir', ['another'])).toEqual([])
+    // picked while the step's tab is still loading: what it shows may be the earlier file
+    let answer
+    openWorkflowView.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const click = wrapper.vm.onSelectWorkflowTab('kir')
+    expect(await pick('kir', [])).toEqual(['kir'])
+    answer(null)
+    await click
   })
 
   it("a clicked step on the target shows the target's model with its own obs_data", async () => {
@@ -4925,6 +5045,50 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
       await flushPromises()
       expect(openWorkflowView).toHaveBeenCalledTimes(1)
     })
+
+    // #789: Run only from a step's own tab shows its new result there
+    it('inside the step the run finished, opens it again at once', async () => {
+      const { getWorkflowStatus } = await import('./lib/api')
+      const wrapper = await atChart()
+      const outputs = (label) => ({ ...study('calib-1'), workflow_view: { view: 'calib-1',
+        step_outputs: { found: [], missing: [], sensitivity: { local: {
+          indices: [[label]], param_names: ['m/a'], output_names: ['y'] } } } } })
+      openWorkflowView.mockResolvedValueOnce(outputs('before'))
+      await wrapper.vm.onSelectWorkflowTab('calib-1')
+      await flushPromises()
+      wrapper.vm.workflowLevel = 'step'
+      openWorkflowView.mockClear()
+      openWorkflowView.mockResolvedValue(outputs('after'))
+      getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+        step_states: { 'calib-1': 'done' } })
+      await wrapper.vm.wf.run({ only: 'calib-1' })
+      await flushPromises()
+      expect(openWorkflowView).toHaveBeenCalledTimes(1)
+      expect(openWorkflowView).toHaveBeenCalledWith('calib-1', expect.anything(), {})
+      expect(wrapper.vm.sa.results.value.map((r) => r.indices)).toEqual([[['after']]])
+      expect(wrapper.vm.workflowLevel).toBe('step')
+    })
+
+    it('inside the step the run finished, a skipped reopen is tried again back on the chart',
+      async () => {
+        const { getWorkflowStatus } = await import('./lib/api')
+        const wrapper = await atChart()
+        await wrapper.vm.onSelectWorkflowTab('calib-1')
+        await flushPromises()
+        wrapper.vm.workflowLevel = 'step'
+        openWorkflowView.mockClear()
+        const was = wrapper.vm.sliders.paramDict.value['m/a']
+        wrapper.vm.sliders.setValue('m/a', 1.5) // moved during the run: no reopen
+        getWorkflowStatus.mockResolvedValueOnce({ state: 'done', lines: [], next_offset: 0,
+          step_states: { 'calib-1': 'done' } })
+        await wrapper.vm.wf.run({ only: 'calib-1' })
+        await flushPromises()
+        expect(openWorkflowView).not.toHaveBeenCalled()
+        wrapper.vm.sliders.setValue('m/a', was) // moved back, then back to the chart
+        wrapper.vm.workflowLevel = 'chart'
+        await flushPromises()
+        expect(openWorkflowView).toHaveBeenCalledTimes(1)
+      })
   })
 
   // T-1052: the left column is Parameters and the Step tab
@@ -5253,8 +5417,9 @@ describe('App.vue runs of the step open for editing', () => {
     const [, payload] = writes(api)[0]
     expect(payload.num_calls_to_function).toBe(5)
     expect(payload.workflow_target).toMatchObject(
-      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true,
-        app_solver: true })
+      { mode: 'edit', step: 'calibration-1', workflow: PATH, configure_only: true })
+    // the app's solver settings are never the step's (Q-0777)
+    expect(payload.workflow_target).not.toHaveProperty('app_solver')
     // only what changed since the panel was filled is the step's to write (T-2224)
     expect(payload.workflow_target.edited).toContain('num_calls_to_function')
     expect(payload.workflow_target.edited).not.toContain('param_id_method')
@@ -5266,14 +5431,43 @@ describe('App.vue runs of the step open for editing', () => {
 
   it("the panel's split Run shows what setting the step up left out (T-2224)", async () => {
     const { wrapper, api } = await openStep()
-    const notice = 'Step calibration-1 runs with solver CVODE_myokit, so the solver settings '
-      + 'chosen in Settings (for BE_batched_c) are not written to it.'
+    const notice = 'This run changes step calibration-1 of workflow study.'
     api.startCalibration.mockResolvedValueOnce({ configured: ['calibration-1'], notices: [notice] })
     wrapper.vm.onRunCalibration({ param_id_method: 'CMA-ES', num_calls_to_function: 5 },
       { only: 'calibration-1', writeCalibrated: false })
     await flushPromises()
     expect(api.runWorkflow).toHaveBeenCalled()
     expect(wrapper.vm.wf.jobNotices.value).toEqual([notice])
+    // shown in the step's own tab too, not only in the Workflow view (#766)
+    await wrapper.vm.$nextTick()
+    // (shallowMount stubs the Message, so its text is read from the state it shows)
+    // in one capped wrapper, so several notices never take the settings' room (#766)
+    expect(wrapper.findAll('[data-testid="step-job-notices"] [data-testid="step-job-notice"]'))
+      .toHaveLength(1)
+    expect(wrapper.find('[data-testid="step-job-notices"]').classes()).toContain('step-job-notices')
+    expect(wrapper.vm.stepJobNotices).toEqual([notice])
+    wrapper.vm.leftTab = 'uq'
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="step-job-notice"]').exists()).toBe(false)
+  })
+
+  it.each([false, true])("the Configure dialog's Save (and run now: %s) shows the step's solver notices", async (run) => {
+    const { wrapper, api } = await openStep()
+    const notice = 'Step calibration-2 runs as casadi_python, which its workflow\'s solver '
+      + 'CVODE_myokit cannot run, so the step was given casadi_integrator, the default for casadi_python.'
+    await wrapper.vm.onConfigureStep('calibration-2')
+    api.startCalibration.mockResolvedValueOnce({ configured: ['calibration-2'], notices: [notice] })
+    const said = await wrapper.vm.saveConfigured(
+      { form: 'calibration', settings: { param_id_method: 'CMA-ES', num_calls_to_function: 5 }, run })
+    await flushPromises()
+    expect(said).toBe('')
+    expect(writes(api).at(-1)[1].workflow_target).toMatchObject({ mode: 'edit', step: 'calibration-2' })
+    expect(api.runWorkflow).toHaveBeenCalledTimes(run ? 1 : 0)
+    // in the Workflow view, and in the step's own tab when it is open
+    expect(wrapper.vm.wf.jobNotices.value).toEqual([notice])
+    await wrapper.vm.onSelectWorkflowStep('calibration-2')
+    await flushPromises()
+    expect(wrapper.vm.stepJobNotices).toEqual([notice])
   })
 
   it("the panel's split Run with its Cores cleared names no cores", async () => {
@@ -5293,7 +5487,7 @@ describe('App.vue runs of the step open for editing', () => {
     expect(writes(api)).toHaveLength(1)
     expect(writes(api)[0][1].num_calls_to_function).toBe(5)
     expect(writes(api)[0][1].workflow_target).toMatchObject(
-      { edited: ['num_calls_to_function'], app_solver: false })
+      { edited: ['num_calls_to_function'] })
     expect(api.runWorkflow).toHaveBeenCalledWith(expect.objectContaining({ only: 'calibration-1' }))
     // written once: a second run with nothing changed since writes nothing
     api.startCalibration.mockClear()
