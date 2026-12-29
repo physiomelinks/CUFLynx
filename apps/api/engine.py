@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import io
+import json
 import math
 import os
 import subprocess
@@ -150,24 +151,28 @@ def _hook_stop(sim_class) -> None:
 
 class _LiveRequest:
     """A page's live run, from the request's arrival until it returns: ``stop`` is set to
-    stop it, and ``unstoppable`` while it solves in a way that cannot be stopped."""
+    stop it, ``solving`` once it has started to solve, and ``unstoppable`` while it solves in
+    a way that cannot be stopped. ``run`` is the page's own number for it."""
 
-    def __init__(self, page: str | None):
+    def __init__(self, page: str | None, run: int | None = None):
         self.page = page
+        self.run = run
         self.stop = threading.Event()
+        self.solving = False
         self.unstoppable = False
 
 
 def _registers_live_request(method):
-    """Turn a run method's ``live``/``page`` arguments into a registered ``req``
+    """Turn a run method's ``live``/``page``/``run`` arguments into a registered ``req``
     (:class:`_LiveRequest`, or None for a run that is not live) for the whole call, waiting
     on locks and building the model included, so :meth:`Engine.cancel_live` reaches it."""
 
     @functools.wraps(method)
-    def wrapper(self, *args, live: bool = False, page: str | None = None, **kwargs):
+    def wrapper(self, *args, live: bool = False, page: str | None = None,
+                run: int | None = None, **kwargs):
         if not live:
             return method(self, *args, req=None, **kwargs)
-        req = _LiveRequest(page)
+        req = _LiveRequest(page, run)
         with self._live_lock:
             self._live_requests.append(req)
         try:
@@ -1077,18 +1082,13 @@ class SimulationEngine:
         """Run ``model_id`` with its own output step ``dt`` and ``solver_info`` (laid over
         the app's settings), as a workflow tab runs with its step's: a step calibrated at
         1e-6 s has nothing to show at the app's 0.01 s. Neither given: the app's again.
-        What was built with the old ones is dropped."""
+        What was built with the old ones is rebuilt at its next run
+        (:meth:`_drop_if_model_changed`), so this never waits for a running solve."""
         own = {key: value for key, value in (("dt", dt), ("solver_info", solver_info)) if value}
-        if own == self.model_settings.get(model_id, {}):
-            return
         if own:
             self.model_settings[model_id] = own
         else:
             self.model_settings.pop(model_id, None)
-        with solver_yield.holding(self._lock):
-            for cache in (self._helpers, self._runners, self._runner_protocol_info):
-                for key in [k for k in cache if k[0] == model_id]:
-                    cache.pop(key)
 
     def dt_for(self, model_id: str | None) -> float:
         """The output step ``model_id`` runs with: its own (:meth:`set_model_settings`),
@@ -1237,14 +1237,16 @@ class SimulationEngine:
             worker.stop()
 
     def _drop_if_model_changed(self, cache_key: tuple, model_path) -> None:
-        """Forget a cached helper/runner whose model file is no longer the one it
-        was built from. Call with the lock held, before the cache lookup.
+        """Forget a cached helper/runner whose model file, or the model's own settings
+        (:meth:`set_model_settings`), are no longer the ones it was built from. Call with
+        the lock held, before the cache lookup.
 
         Cheap by design — one ``stat`` — because it runs on every simulation, and
         the alternative (an explicit "reload" the user has to remember to press)
         fails exactly when it matters: silently, in favour of the old model.
         """
-        stamp = model_stamp(model_path)
+        stamp = (model_stamp(model_path),
+                 json.dumps(self.model_settings.get(cache_key[0]), sort_keys=True, default=str))
         if self._model_stamps.get(cache_key, stamp) != stamp:
             self._helpers.pop(cache_key, None)
             self._runners.pop(cache_key, None)
@@ -1332,7 +1334,8 @@ class SimulationEngine:
             if worker is None:
                 return {}
             try:
-                reply = worker.call(op, live=live, stop=req and req.stop, **payload)
+                reply = worker.call(op, live=live, stop=req and req.stop,
+                                    begin=req and (lambda: self._begin_solving(req)), **payload)
                 break
             except WorkerSkipped as exc:
                 raise LiveRunStopped(exc.reason) from exc
@@ -1340,8 +1343,10 @@ class SimulationEngine:
                 self._forget_worker(worker)
                 raise LiveRunStopped(exc.reason) from exc
             except WorkerGone as exc:
-                # Stopped under the run this one waited behind: start anew.
+                # Stopped under the run this one waited behind: start anew, waiting again.
                 self._forget_worker(worker)
+                if req is not None:
+                    req.solving = False
                 if attempt:
                     raise SimulationError(self.failure_message(str(exc), **extra)) from exc
             except WorkerError as exc:
@@ -1379,6 +1384,22 @@ class SimulationEngine:
                 worker.interrupt_for(req.stop, "cancelled")
         return bool(stoppable)
 
+    def drop_waiting(self, page: str, runs: list[int]) -> list[int]:
+        """Stop those of ``page``'s live ``runs`` that have not started to solve; the ones
+        stopped. A run that is solving goes on."""
+        with self._live_lock:
+            waiting = [r for r in self._live_requests
+                       if r.page == page and r.run in runs and not r.solving]
+            for req in waiting:
+                req.stop.set()
+        return [r.run for r in waiting]
+
+    def _begin_solving(self, req: _LiveRequest) -> bool:
+        """Mark ``req`` as solving, unless it was stopped while it waited; whether it may."""
+        with self._live_lock:
+            req.solving = not req.stop.is_set()
+            return req.solving
+
     @contextlib.contextmanager
     def _live_run(self, req: _LiveRequest | None, helper):
         """Solve ``req``'s in-process run so that :meth:`cancel_live` can stop it.
@@ -1397,6 +1418,7 @@ class SimulationEngine:
         myokit_run = type(sim).__module__.startswith("myokit")
         with self._live_lock:
             self._raise_if_stopped(req.stop)
+            req.solving = True
             req.unstoppable = not myokit_run
         if myokit_run:
             _hook_stop(type(sim))
