@@ -5911,7 +5911,9 @@ def _study_uq(record, config: dict, configured: str) -> list:
         else:
             uq_options = dict(_uq_options(study_workflow.options(settings), _analysis_seed),
                               method=method)
-            extra = {"ia_options": ia} if method == "laplace" else {}
+            # among the settings too, for their debug_ copy (_study_settings)
+            extra = {"UQ_options": uq_options,
+                     **({"ia_options": ia} if method == "laplace" else {})}
             plan.add("add_uq", own,
                      **_study_inputs(config, obs), uq_options=uq_options, result_from=at,
                      settings=_study_settings(config, settings, extra))

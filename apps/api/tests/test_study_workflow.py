@@ -1071,6 +1071,29 @@ def _steps_profile(monkeypatch, records: bool):
         else real(kind, output)))
 
 
+@pytest.mark.parametrize("method", ["laplace", "mcmc"])
+def test_a_uq_step_with_debug_has_its_options_as_debug_options(
+        client, fake_runs, tmp_path, method):
+    """CA's uq step reads ``debug_UQ_options`` under DEBUG, with no fallback (#854)."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    run = {"config_outputs_dir": str(work), "method": method, "num_steps": 20, "num_walkers": 8}
+    _run(client, "uq", {"model_id": model_id, "settings": {**run, "DEBUG": True}})
+    settings = _steps(work)[f"{method}-1"]["settings"]
+    assert settings["UQ_options"]["num_steps"] == 20
+    assert settings["debug_UQ_options"] == settings["UQ_options"]
+
+    # run again with other options: the copy follows, and goes with DEBUG
+    _run(client, "uq", {"model_id": model_id, "settings": {
+        **run, "DEBUG": True, "num_steps": 30}})
+    settings = _steps(work)[f"{method}-1"]["settings"]
+    assert settings["debug_UQ_options"]["num_steps"] == 30
+    _run(client, "uq", {"model_id": model_id, "settings": run})
+    settings = _steps(work)[f"{method}-1"]["settings"]
+    assert "DEBUG" not in settings and "debug_UQ_options" not in settings
+
+
 def test_a_profile_likelihood_is_an_identifiability_step(client, fake_runs, tmp_path,
                                                          monkeypatch):
     """CA #673: an identifiability step records its profile likelihood, so the run is a step
