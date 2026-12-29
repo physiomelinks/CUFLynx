@@ -389,3 +389,35 @@ def test_a_stop_that_lands_after_its_run_ended_does_not_stop_the_next(sleepy_wor
         assert isinstance(b_box["error"], WorkerGone), b_box
     finally:
         worker.stop()
+
+
+@pytest.mark.parametrize("by", ["a waiting run", "its stop event"])
+def test_a_stop_leaves_a_newer_run_that_starts_just_before_it_alone(sleepy_worker, monkeypatch, by):
+    """The run to stop ends and the newest starts just as the stop is made."""
+    worker = SimWorker(sys.executable, SETTINGS, timeout=30)
+    worker.start()
+    interrupt, newest = worker.interrupt, {}
+    stop = threading.Event()
+    try:
+        a, a_box = _in_thread(worker.call, "run_protocol", live=True, stop=stop, model_id="a",
+                              sleep=1, ready=_live_in_flight(lambda: worker))
+
+        def swap_then_interrupt(*args, **kwargs):
+            a.join(10)
+            newest["run"] = _in_thread(worker.call, "run_protocol", live=True, model_id="c",
+                                       sleep=1, ready=_live_in_flight(lambda: worker))
+            return interrupt(*args, **kwargs)
+
+        monkeypatch.setattr(worker, "interrupt", swap_then_interrupt)
+        if by == "a waiting run":
+            with pytest.raises(WorkerSkipped) as skipped:
+                worker.call("run_protocol", live=True, model_id="b")
+            assert skipped.value.reason == "superseded"
+        else:
+            assert worker.interrupt_for(stop, "cancelled") is False
+        c, c_box = newest["run"]
+        c.join(10)
+        assert a_box["value"]["ok"] is True
+        assert c_box["value"]["result"]["model_id"] == "c", c_box
+    finally:
+        worker.stop()
