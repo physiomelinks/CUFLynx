@@ -1659,8 +1659,14 @@ function sectionOpen(key) {
           class="empty-hint"
           data-testid="no-coverage"
         >
-          This run was not scored against its data — the engine it ran on has no
-          posterior predictive check, or it was turned off for the run.
+          <template v-if="uqPlots.some((p) => !p.geom)">
+            This run was not scored against its data: the parameters that are not
+            identifiable have no spread to draw from.
+          </template>
+          <template v-else>
+            This run was not scored against its data — the engine it ran on has no
+            posterior predictive check, or it was turned off for the run.
+          </template>
         </p>
       </template>
     </section>
