@@ -35,6 +35,8 @@ import { notesTitle } from '../lib/workflowOverwrites'
 const props = defineProps({
   // The workflow file's steps ({id, kind, result_from, settings, ...}), in order.
   steps: { type: Array, default: () => [] },
+  // The ids of the steps and new steps whose settings are changed and not in the workflow yet.
+  unsaved: { type: Array, default: () => [] },
   // The tabs' words for each step (workflowTabs): id -> {detail, calibrates, ...}.
   details: { type: Object, default: () => ({}) },
   // id -> 'done' | 'stale' | 'not_run' | 'queued' | 'running' | 'failed' | 'cancelled'
@@ -77,6 +79,8 @@ const emit = defineEmits(['select', 'open', 'pick', 'key', 'new-step-instead', '
   'name-column', 'shift-columns',
   'connect', 'edit-edge', 'select-draft', 'delete-draft', 'setup-sweep', 'open-target', 'edge',
   'figure', 'origin', 'refused', 'notice', 'run-only', 'run-from', 'rename', 'calibrate-reduction',
+  // the settings kept for a step or new step put away: its id
+  'discard-kept',
   // an arrow's Remove (its menu, or Delete on it selected): {source, target, keys}
   'remove-edge'])
 
@@ -1275,6 +1279,13 @@ const menu = ref(null) // {x, y, items: [{id, label, icon, disabled, act}]} whil
 const ADD_WORDS = { cell: 'Add a step to this column', gap: 'Add a step in a new column here',
   after: 'Add a simulation of the target' }
 
+const UNSAVED_TITLE = 'Settings changed here are not in the workflow yet: they are written when '
+  + 'the step runs, and lost when the page is reloaded'
+const boxTitle = (step) => (props.unsaved.includes(step.id) ? `${UNSAVED_TITLE}\n\n` : '')
+  + (step.placeholder ? placeholderHelp.value : step.draft ? draftHelp : data(step))
+const discardItem = (id) => (props.unsaved.includes(id) ? [{ id: 'discard',
+  label: 'Discard unsaved settings', icon: 'pi pi-undo', act: () => emit('discard-kept', id) }] : [])
+
 function menuItems(event) {
   const id = event.target.closest?.('[data-node]')?.getAttribute('data-node')
   const step = id ? byId.value[id]?.step : null
@@ -1282,6 +1293,7 @@ function menuItems(event) {
   if (step?.draft) {
     return [
       { id: 'configure', label: 'Configure', icon: 'pi pi-cog', act: () => openBox(step) },
+      ...discardItem(step.id),
       { id: 'delete', label: 'Delete', icon: 'pi pi-trash', danger: true, disabled: props.busy,
         act: () => emit('delete-draft', step.id) },
     ]
@@ -1290,6 +1302,7 @@ function menuItems(event) {
     const noRun = props.busy || !props.canRun
     return [
       { id: 'edit', label: 'Edit settings', icon: 'pi pi-pencil', act: () => openBox(step) },
+      ...discardItem(step.id),
       ...(kindOf(step) === 'reduction' ? [{ id: 'calibrate', label: 'Calibrate these',
         icon: 'pi pi-arrow-right', disabled: props.busy,
         title: 'A calibration box right of it, fitting only the parameters it keeps',
@@ -1610,7 +1623,7 @@ onBeforeUnmount(closeMenu)
           failed: isFailed(b.step),
         }]"
         :style="boxStyle(b)"
-        :title="b.step.placeholder ? placeholderHelp : b.step.draft ? draftHelp : data(b.step)"
+        :title="boxTitle(b.step)"
         :data-node="b.step.id"
         :data-testid="`workflow-node-${b.step.id}`"
         @pointerdown="onBoxDown($event, b.step.id)"
@@ -1636,9 +1649,7 @@ onBeforeUnmount(closeMenu)
           <div class="wf-row2">
             <span class="wf-detail">{{ draftWords(b.step)[0] }}</span>
           </div>
-          <div class="wf-tag">
-            {{ draftWords(b.step)[1] }}
-          </div>
+          <div class="wf-tag">{{ draftWords(b.step)[1] }}</div>
         </template>
         <template v-else>
         <div class="wf-row1">
@@ -1736,6 +1747,14 @@ onBeforeUnmount(closeMenu)
         :title="results[b.step.id]?.error ?? 'this step failed'"
         :data-testid="`workflow-failed-${b.step.id}`"
       >!</span>
+      <!-- on the box's top edge at every zoom (the box hides its tag zoomed out); its tooltip
+           is the box's -->
+      <span
+        v-if="unsaved.includes(b.step.id)"
+        class="wf-unsaved"
+        :style="{ left: boxStyle(b).left, top: boxStyle(b).top }"
+        :data-testid="`workflow-unsaved-${b.step.id}`"
+      >unsaved</span>
       <!-- across the box's top edge, beside it like the port: the box clips its text -->
       <div v-if="valueNotes[b.step.id]" class="wf-notes" :style="notesStyle(b)">
         <span
@@ -2500,6 +2519,19 @@ onBeforeUnmount(closeMenu)
 }
 .wf-badge.warn {
   background: color-mix(in srgb, #d29922 40%, transparent);
+}
+.wf-unsaved {
+  --wf-chip-k: max(var(--wf-scale, 1), 0.5);
+  position: absolute;
+  z-index: 3;
+  transform: translate(calc(6px / var(--wf-chip-k)), -55%);
+  padding: 0 calc(5px / var(--wf-chip-k));
+  border-radius: 999px;
+  background: color-mix(in srgb, #d29922 40%, var(--p-content-background, #1e1e1e));
+  color: var(--p-text-color, #ddd);
+  font-size: calc(10px / var(--wf-chip-k));
+  line-height: 1.4;
+  pointer-events: none;
 }
 .wf-notes {
   position: absolute;

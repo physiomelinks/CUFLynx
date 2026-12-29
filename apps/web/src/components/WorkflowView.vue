@@ -102,6 +102,8 @@ const props = defineProps({
   runTab: { type: String, default: null },
   // whether that tab's Run makes a new step no box stands for yet (a dashed placeholder)
   nextRunNew: { type: Boolean, default: false },
+  // The steps and new steps with settings kept in the page, not in the workflow: {id: left tab}.
+  kept: { type: Object, default: () => ({}) },
   // A delete waiting for a confirmation ({step, deleted, rewired, dropped}), or null.
   pendingDelete: { type: Object, default: null },
   busy: { type: Boolean, default: false },
@@ -150,6 +152,8 @@ const emit = defineEmits([
   // simulation: true}: its model as the study, alone, asking for its obs_data; {draft,
   // sweep: true}: a Sweep box, whose form is open here, asking for the study's obs_data
   'draft-action',
+  // the settings kept for a step or new step put away
+  'discard-kept',
   // open the study's obs_data in its editor (a Simulate or Sweep box's protocol)
   'edit-obs-data',
   // the waiting simulation was made (or put off: true)
@@ -397,7 +401,9 @@ async function onAddDraft({ col = null, row = null, shift = null, onTarget = fal
 function onSelectDraft(id) {
   const d = (props.layout?.drafts ?? []).find((x) => x.id === id)
   if (!d) return
-  if (d.model) choosing.value = d
+  // one whose analysis was chosen opens on it again (Discard asks anew)
+  if (props.kept[id]) emit('draft-action', { draft: id, model: d.model ?? null, panel: props.kept[id] })
+  else if (d.model) choosing.value = d
   else if (d.action === 'set') setDraft.value = id
   else if (d.action === 'combine') combineDraft.value = id
   else if (d.action === 'shared_fit') sharedFitDraft.value = id
@@ -842,6 +848,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :run-tab="runTab"
           :next-run-new="blank || nextRunNew"
           :doomed="blank ? [] : doomed"
+          :unsaved="blank ? [] : Object.keys(kept)"
+          @discard-kept="(id) => emit('discard-kept', id)"
           :layout="blank ? null : layout"
           :busy="busy || running"
           @open="(id) => emit('open-step', id)"

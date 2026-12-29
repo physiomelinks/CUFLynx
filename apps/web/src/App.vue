@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef } from 'vue'
 import ControlPanel from './components/ControlPanel.vue'
 import VariableList from './components/VariableList.vue'
 import PlotPanel from './components/PlotPanel.vue'
@@ -18,6 +18,7 @@ import WorkflowView from './components/WorkflowView.vue'
 import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
+import { coveredSteps, drop, dropGone, keep, keptKey, withEdits } from './lib/keptSettings'
 import { PANEL_KINDS, changedKeys, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { useLate } from './lib/late'
 import { createStepRuns } from './lib/stepRuns'
@@ -91,7 +92,9 @@ import {
   openStudyFromOutputs,
   getWorkflowNextStep,
   getWorkflowStepInput,
+  getWorkflowStepModel,
   getWorkflowStepVariables,
+  openWorkflowView,
   workflowReductionCandidates,
   adoptWorkflowReduction,
   workflowFigureFunctions,
@@ -801,23 +804,16 @@ async function onSelectWorkflowStep(stepId) {
  */
 async function editWorkflowStep(step, { showPanel = false } = {}) {
   wf.error.value = ''
+  leaveBox()
   wf.editStep(step.id)
   const panel = stepPanel(step.kind)
-  const fill = PANEL_REFS[panel]
-    ? () => PANEL_REFS[panel].value?.applySettings?.(panelSettings(step, wf.described.value))
-    : null
-  if (fill && showPanel) {
+  if (PANEL_REFS[panel] && showPanel) {
     leftTab.value = panel
     await nextTick()
   }
-  fill?.()
-  await noteFilled(step)
-  const loaded = await loadWorkflowStep(step)
-  // a study loaded may re-seed a panel's defaults: fill it again, if still this step's
-  if (loaded && fill && wf.target.value?.step === step.id) {
-    fill()
-    await noteFilled(step)
-  }
+  await fillBox()
+  // a study loaded may re-seed a panel's defaults: onSelectWorkflowTab fills it again
+  await loadStepOfBox(step)
 }
 
 // The step open for editing ("Editing"): the left panel showing its settings runs it with
@@ -845,13 +841,169 @@ function panelStepProps(tab) {
 function panelSettingsNow(step) {
   return PANEL_REFS[stepPanel(step.kind)]?.value?.currentSettings?.(step.kind ?? 'calibration') ?? null
 }
-// What the open step's panel showed when it was filled from (or last written to) the step,
-// {step, json}: a change since is written to the step before a workflow run.
-let filledSettings = null
-async function noteFilled(step) {
-  await nextTick()
-  const now = panelSettingsNow(step)
-  filledSettings = now ? { step: step.id, json: JSON.stringify(now) } : null
+
+// ----- settings changed for a step and not run yet (#833) --------------------------------
+// They are kept in the page (lib/keptSettings) when another box is opened, shown again when
+// theirs is, and written to the workflow by the next run that covers their step.
+const keptSettings = shallowRef({})
+// The box whose settings its panel holds: {id, draft, panel, kind, base, filled, loaded}.
+// `base`: the panel before the user changed anything, put back when another box takes the
+// panel; `filled`: the settings the step's file gives (a change since is the user's);
+// `loaded`: its own study is the open one, so the sliders are its. Null while none is.
+const openFill = shallowRef(null)
+// While above 0 a panel's settings change by themselves (a fill, a model loading): not kept.
+const fillHold = ref(0)
+let fillSeq = 0
+const panelBases = {}
+const workflowPath = () => wf.described.value?.path ?? ''
+const keptOf = (id) => keptSettings.value[keptKey(workflowPath(), id)] ?? null
+/** The box the next panel Run makes or changes, when a panel holds its settings. */
+const openBox = computed(() => {
+  const t = wf.target.value
+  if (t?.mode === 'new_step' && t.draft) {
+    const panel = draftPanels.value[t.draft]
+    return panel ? { id: t.draft, draft: true, panel, kind: PANEL_KINDS[panel] } : null
+  }
+  const step = editingStep.value
+  const panel = step && stepPanel(step.kind)
+  return panel ? { id: step.id, draft: false, panel, kind: step.kind ?? 'calibration' } : null
+})
+/** openFill, when it is still the open box's. */
+const boxFill = () => (openFill.value && openBox.value?.id === openFill.value.id
+  && openBox.value.draft === openFill.value.draft ? openFill.value : null)
+function keepNow() {
+  const fill = boxFill()
+  const now = fill && !fillHold.value ? panelSettingsNow(fill) : null
+  if (!now) return
+  keptSettings.value = keep(keptSettings.value, {
+    workflow: workflowPath(), id: fill.id, draft: fill.draft, panel: fill.panel, kind: fill.kind,
+    base: fill.base, filled: fill.filled, now,
+    params: fill.loaded ? { ...sliders.analysisDict.value } : null })
+}
+watch(() => {
+  const fill = fillHold.value ? null : boxFill()
+  return fill && JSON.stringify([fill.filled, panelSettingsNow(fill)])
+}, (json) => { if (json) keepNow() })
+/** Another box is about to be opened: keep what the open one's panel holds. */
+function leaveBox() {
+  keepNow()
+  if (openFill.value) panelBases[openFill.value.panel] = openFill.value.base
+  openFill.value = null
+  fillSeq += 1
+}
+/** Fill the open box's panel: its step's settings, then the ones kept for it. */
+async function fillBox() {
+  const box = openBox.value
+  const panel = box && PANEL_REFS[box.panel].value
+  if (!panel) return
+  const mine = ++fillSeq
+  const before = boxFill()
+  const kept = keptOf(box.id)
+  const step = box.draft ? null : editingStep.value
+  // twice: a form answers some settings (DEBUG, a method) by setting others at the next tick
+  const apply = async (...all) => {
+    for (let i = 0; i < 2 && mine === fillSeq; i += 1) {
+      for (const values of all) if (values) panel.applySettings?.(values)
+      await nextTick()
+    }
+  }
+  fillHold.value += 1
+  try {
+    await apply(before?.base ?? panelBases[box.panel],
+      step ? panelSettings(step, wf.described.value) : kept?.base)
+    if (mine !== fillSeq) return
+    const filled = panelSettingsNow(box)
+    if (!filled) return
+    const base = before?.base ?? filled
+    if (kept) await apply(withEdits(filled, kept.filled, kept.now))
+    if (mine !== fillSeq) return
+    openFill.value = { ...box, base, filled, loaded: before?.loaded ?? false }
+  } finally {
+    fillHold.value -= 1
+  }
+  keepNow()
+}
+/** Load the open step's study; its slider values are then the step's own. */
+async function loadStepOfBox(step) {
+  const loaded = await loadWorkflowStep(step)
+  if (loaded && boxFill()?.id === step.id) openFill.value = { ...openFill.value, loaded: true }
+  return loaded
+}
+/** The open step's settings were written to it as its panel has them. */
+function noteWritten(step) {
+  dropKept(step.id)
+  const filled = panelSettingsNow(step)
+  if (filled && boxFill()?.id === step.id) openFill.value = { ...openFill.value, filled }
+}
+function dropKept(id) {
+  keptSettings.value = drop(keptSettings.value, keptKey(workflowPath(), id))
+}
+/** Discard the settings kept for a box: a step's panel shows its file's again; a new step
+ * forgets the kind chosen for it. */
+async function discardKept(id) {
+  const kept = keptOf(id)
+  const open = boxFill()?.id === id
+  dropKept(id)
+  if (!kept?.draft) {
+    if (open) await fillBox()
+    return
+  }
+  if (open) {
+    fillSeq += 1
+    openFill.value = null
+    PANEL_REFS[kept.panel].value?.applySettings?.(kept.base)
+    panelBases[kept.panel] = kept.base
+  }
+  const { [id]: _, ...rest } = draftPanels.value
+  draftPanels.value = rest
+  if (wf.target.value?.draft === id) wf.useDefault()
+}
+/** The kept boxes of the open workflow, `{id: panel}`, for the chart's "unsaved". */
+const keptPanels = computed(() => Object.fromEntries(Object.values(keptSettings.value)
+  .filter((e) => e.workflow === workflowPath()).map((e) => [e.id, e.panel])))
+/** The open box, when the left tab shows its panel and it has settings kept. */
+const unsavedOpen = computed(() => {
+  const box = openBox.value
+  return box && box.panel === leftTab.value && box.id in keptPanels.value ? box : null
+})
+watch(() => wf.described.value, (d) => { keptSettings.value = dropGone(keptSettings.value, d) })
+/** Rename a step: the settings kept for it follow its new name. '' when done, else why not. */
+async function renameWorkflowStepKept(stepId, to) {
+  keepNow()
+  const kept = keptOf(stepId)
+  const why = await wf.renameStep(stepId, to)
+  if (why) return why
+  const id = String(to).trim()
+  if (openFill.value?.id === stepId) openFill.value = { ...openFill.value, id }
+  if (kept) {
+    dropKept(stepId)
+    keptSettings.value = keep(keptSettings.value, { ...kept, id })
+  }
+  return ''
+}
+/** The model to write a step's kept settings on: the one it was last loaded as, else its own
+ * loaded now (not as the study); the open study's for a step with no model (a reduction). */
+async function modelOfStep(step) {
+  const { model_id: known } = (await getWorkflowStepModel(step.id)) ?? {}
+  if (known) return known
+  const view = workflowDetails.value[step.id]?.viewable !== false ? step.id
+    : step.on_target ? 'target' : null
+  if (!view) return model.modelId.value
+  const opened = await openWorkflowView(view, workingDir.value.trim(),
+    view === 'target' ? { inputsFrom: step.id } : {})
+  return opened.model_id
+}
+/** Write the settings kept for `step`, which is not the open study: it keeps its own
+ * obs_data, params_for_id and start point (workflow_target.settings_only). */
+async function writeKept(step, kept) {
+  const edited = changedKeys(kept.filled, kept.now)
+  if (!kept.params && ['start_from', 'nominal'].some((k) => edited.includes(k) && kept.now[k] === 'current')) {
+    throw new Error('it starts from the current slider values, which are only known with the '
+      + 'step open: open it, then run')
+  }
+  return writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], kept.now,
+    { mode: 'edit', step: step.id, edited, settings_only: true },
+    { modelId: await modelOfStep(step), params: kept.params })
 }
 
 // A step that has run, opened: its saved results are what is shown (Progress, Analysis), and
@@ -884,7 +1036,10 @@ function liveRunHeld() {
 let runStep = null
 const stepRuns = createStepRuns()
 const stepRunSig = () => `${JSON.stringify(sliders.paramDict.value)}\n${JSON.stringify(obs.obsData.value)}`
-watch(workingDir, () => stepRuns.clear())
+watch(workingDir, () => {
+  stepRuns.clear()
+  keptSettings.value = {}
+})
 /** The Output plots' Simulate, on a step's saved results: the live run at these values. */
 function onSimulateSavedStep() {
   releaseLiveHold()
@@ -948,6 +1103,7 @@ async function loadWorkflowStep(step) {
 /** "New step": the next run, of whatever kind, is added as a step. */
 /** New step: a new box on the workflow chart, which the next run of any kind makes a step. */
 async function onNewWorkflowStep() {
+  leaveBox()
   if (wf.loaded.value) await wf.addDraft()
   else wf.newStep()
 }
@@ -966,6 +1122,12 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
     needsObsData.value = !loadedObsFilename.value
     return
   }
+  // the new step already open in its panel: nothing to load again
+  if (!configure && PANEL_REFS[panel] && boxFill()?.id === draft && openFill.value.panel === panel) {
+    leftTab.value = panel
+    return
+  }
+  leaveBox()
   if (PANEL_REFS[panel]) draftPanels.value = { ...draftPanels.value, [draft]: panel }
   const same = (m) => JSON.stringify(m ?? null) === JSON.stringify(boxModel ?? null)
   const step = boxModel ? workflowFileSteps.value.find((s) => s.model && same(s.model)) : null
@@ -1011,7 +1173,11 @@ async function onWorkflowDraftAction({ draft, model: boxModel, panel, simulation
     return
   }
   wf.chooseDraft(draft)
-  if (PANEL_REFS[panel]) leftTab.value = panel
+  if (!PANEL_REFS[panel]) return
+  leftTab.value = panel
+  await fillBox()
+  // its study is the open one: a start at the slider values is at these
+  if (boxFill()?.id === draft) openFill.value = { ...openFill.value, loaded: true }
 }
 
 // ----- the Workflow view's Configure dialog: a step set up without running it -----------
@@ -1093,11 +1259,16 @@ async function onConfigureStep(stepId) {
   const step = workflowFileSteps.value.find((s) => s.id === stepId)
   if (!step) return
   wf.error.value = ''
+  leaveBox()
   wf.editStep(stepId)
+  const kept = keptOf(stepId)
+  const initial = panelSettings(step, wf.described.value)
   configureParamsAtOpen.value = null
   configureBox.value = { id: stepId, form: STEP_FORMS[step.kind ?? 'calibration'],
-    mode: 'step', tab: stepPanel(step.kind), initial: panelSettings(step, wf.described.value) }
-  await loadWorkflowStep(step)
+    mode: 'step', tab: stepPanel(step.kind),
+    initial: kept ? withEdits(initial, kept.filled, kept.now) : initial }
+  await fillBox()
+  await loadStepOfBox(step)
   if (configureBox.value?.id === stepId) {
     configureParamsAtOpen.value = JSON.stringify(loadedParamsRaw.value)
   }
@@ -1126,6 +1297,12 @@ async function saveConfigured({ form, settings, run, fit = null }) {
   } catch (e) {
     return errorMessage(e)
   }
+  // the box is as the dialog left it: nothing is kept for it, open in its panel or not
+  if (openFill.value?.id === box.id) {
+    panelBases[openFill.value.panel] = openFill.value.base
+    openFill.value = null
+  }
+  dropKept(box.id)
   wf.useDefault()
   // what setting the step up left out or gave it: in the Workflow view and the step's tab
   noticesStep.value = steps.at(-1) ?? null
@@ -1142,13 +1319,15 @@ async function saveConfigured({ form, settings, run, fit = null }) {
  * Write `settings` (a run of `form`'s) to the step `where` names (a workflow_target), with
  * workflow_target.configure_only, so nothing runs; the workflow is read again. The ids of the
  * steps written (a run that makes a calibration first writes two). Throws when refused.
+ * `modelId`, `params`: the model and slider values to write it on, else the open study's.
  */
-async function writeStepSettings(form, settings, where) {
+async function writeStepSettings(form, settings, where,
+  { modelId = model.modelId.value, params = { ...sliders.analysisDict.value } } = {}) {
   const [kind, start, slidersToo] = FORM_RUNS[form]
   const target = { ...where, workflow: wf.described.value?.path ?? undefined,
     configure_only: true }
-  const made = await start(model.modelId.value, runPayload(kind, settings, target),
-    slidersToo ? { ...sliders.analysisDict.value } : null)
+  const made = await start(modelId, runPayload(kind, settings, target),
+    slidersToo ? params : null)
   stepNotices = made?.notices ?? []
   await wf.refresh()
   return made?.configured ?? []
@@ -1359,7 +1538,10 @@ const workflowEditor = {
   calibrateReduction: (stepId) => onCalibrateReduction(stepId),
   // a simulation's protocol is the study's obs_data unless its form names a file
   makeSweep: (form) => wf.makeSweep({ ...form, modelId: model.modelId.value }),
-  chooseDraft: (draft) => wf.chooseDraft(draft),
+  chooseDraft: (draft) => {
+    leaveBox()
+    wf.chooseDraft(draft)
+  },
   deleteDraft: (draft) => wf.deleteDraft(draft),
 }
 
@@ -1394,8 +1576,16 @@ const warmupWarning = ref(null)
 async function onOpenStepTab(tabId) {
   const step = workflowFileSteps.value.find((s) => s.id === tabId)
   if (step) return editWorkflowStep(step)
+  leaveBox()
   if (wf.target.value.mode === 'edit') wf.useDefault()
   return onSelectWorkflowTab(tabId)
+}
+/** The panels settle once the loaded model's config is read: the open box's is filled again. */
+async function refillAfterLoad() {
+  await configRead
+  await nextTick()
+  fillHold.value -= 1
+  if (!fillHold.value && boxFill()) await fillBox()
 }
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
@@ -1406,6 +1596,7 @@ async function onSelectWorkflowTab(tabId, options = {}) {
   const box = options.inputsFrom || tabId
   loadingStudy.value = box === 'target' ? 'the target' : box
   let opened
+  let held = false
   // loading until its model and inputs are in, so what they replace holds its place till then
   try {
     opened = await wf.select(tabId, workingDir.value.trim(), options)
@@ -1416,6 +1607,10 @@ async function onSelectWorkflowTab(tabId, options = {}) {
     }
     warmupWarning.value = opened.warmup_warning
       ? { modelId: opened.model_id, text: opened.warmup_warning } : null
+    // the model and inputs going in change the panels' settings by themselves
+    keepNow()
+    held = true
+    fillHold.value += 1
     await onModelLoaded({ ...opened, filename: opened.model_filename })
     if (opened.obs_data && !opened.obs_data.error) {
       onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
@@ -1429,6 +1624,7 @@ async function onSelectWorkflowTab(tabId, options = {}) {
     }
   } finally {
     if (mine === selectSeq) loadingStudy.value = ''
+    if (held) refillAfterLoad()
   }
   // Before the results are read, which changes no slider: one moved meanwhile is the user's.
   await nextTick()
@@ -1542,32 +1738,53 @@ watch(() => wf.stepProgress.value, (p) => {
  * since the panel was filled, or always when that panel's own Run started this (`settings`,
  * its settings then): so the step runs what its panel shows, or the run is refused saying so.
  * Only the settings the user changed are written (`edited`); the app's solver settings never
- * are (the step runs with its own and the workflow's).
+ * are (the step runs with its own and the workflow's). The settings kept for the other steps
+ * the run covers (keptSettings) are written to them before that.
  */
 async function onRunWorkflow(which, settings = null) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
+  keepNow()
   const step = editingStep.value
-  const filled = step && filledSettings?.step === step.id ? filledSettings : null
+  const filled = step && boxFill()?.id === step.id ? openFill.value.filled : null
   const now = settings ?? (filled ? panelSettingsNow(step) : null)
   let run = which
-  if (step && now && (settings || JSON.stringify(now) !== filled.json)) {
-    let steps
+  const notices = []
+  const written = [] // the steps whose kept settings are in the workflow already
+  const refuse = (why) => {
+    wf.jobState.value = 'error'
+    wf.jobError.value = `Not run: ${why}`
+      + (written.length ? `${/[.!?]$/.test(why) ? '' : '.'} Those of ${written.join(', ')} were written to the workflow.` : '')
+  }
+  // a run that also made the calibration a step starts from wrote two steps: run both
+  const wrote = (steps) => {
+    if (run.only && run.only === steps.at(-1) && steps.length > 1) run = { ...run, only: '', toStep: steps.at(-1) }
+    notices.push(...stepNotices)
+  }
+  for (const id of coveredSteps(which, workflowFileSteps.value)) {
+    const kept = keptOf(id)
+    if (!kept || id === step?.id) continue
     try {
-      steps = await writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], now,
-        { mode: 'edit', step: step.id,
-          ...(filled ? { edited: changedKeys(JSON.parse(filled.json), now) } : {}) })
+      wrote(await writeKept(workflowFileSteps.value.find((s) => s.id === id), kept))
     } catch (e) {
-      wf.jobState.value = 'error'
-      wf.jobError.value = `Not run: the settings changed in the ${stepPanel(step.kind)} tab were `
-        + `not written to ${step.id}: ${errorMessage(e)}`
+      refuse(`the unsaved settings of ${id} were not written to it: ${errorMessage(e)}`)
       return
     }
-    await noteFilled(step)
-    // a run that also made the calibration it starts from wrote two steps: run both
-    if (run.only && steps.length > 1) run = { ...run, only: '', toStep: steps.at(-1) }
-    run = { ...run, notices: stepNotices }
+    dropKept(id)
+    written.push(id)
+  }
+  if (step && now && (settings || changedKeys(filled, now).length)) {
+    try {
+      wrote(await writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], now,
+        { mode: 'edit', step: step.id, ...(filled ? { edited: changedKeys(filled, now) } : {}) }))
+    } catch (e) {
+      refuse(`the settings changed in the ${stepPanel(step.kind)} tab were `
+        + `not written to ${step.id}: ${errorMessage(e)}`)
+      return
+    }
+    noteWritten(step)
     noticesStep.value = step.id
   }
+  if (notices.length) run = { ...run, notices }
   wf.run(run)
 }
 
@@ -3671,10 +3888,12 @@ function clearStudyInputs() {
   loadedObsDropped.value = null
 }
 
+// The config read the last model load started (refreshConfig never throws).
+let configRead = null
 async function onModelLoaded(data) {
   // Not awaited: the solver settings an import adopted only need to reach the
   // Settings dialog, and the model must not wait on them.
-  refreshConfig()
+  configRead = refreshConfig()
   // a reload's summary describes what it loaded: not a model loaded after it
   loadedOutputsSummary.value = ''
   // any model but a step's own load (loadWorkflowStep) runs live as always
@@ -4574,6 +4793,20 @@ watch(() => obs.obsData.value, scheduleRun)
             {{ notice }}
           </Message>
         </div>
+        <div v-if="unsavedOpen" class="step-unsaved" data-testid="step-unsaved">
+          <span>{{ unsavedOpen.draft
+            ? `${unsavedOpen.id} is not in the workflow yet: running it from this tab adds it.`
+            : `Unsaved settings: ${unsavedOpen.id} gets them when it runs.` }}</span>
+          <Button
+            label="Discard"
+            size="small"
+            text
+            :title="unsavedOpen.draft ? 'Forget the analysis chosen for this new step and its settings'
+              : `Show the settings ${unsavedOpen.id} has in the workflow again`"
+            data-testid="step-unsaved-discard"
+            @click="discardKept(unsavedOpen.id)"
+          />
+        </div>
         <div
           v-if="leftTab !== 'params' && analysisEmpty"
           class="left-pane left-pane-empty"
@@ -4756,7 +4989,8 @@ watch(() => obs.obsData.value, scheduleRun)
           :workflow-target="wf.described.value?.workflow?.target ?? null"
           :figures="wf.described.value?.workflow?.external_figures ?? []"
           :origins="wf.described.value?.value_origins ?? null"
-          :rename-step="(step, to) => wf.renameStep(step, to)"
+          :rename-step="renameWorkflowStepKept"
+          :kept="keptPanels"
           :save-step-settings="(step, s) => wf.saveStepSettings(step, s)"
           :save-shared-fit="(form) => wf.saveSharedFit(form)"
           :calibration-defaults="calibDefaults"
@@ -4814,6 +5048,7 @@ watch(() => obs.obsData.value, scheduleRun)
           @new-step-instead="wf.newStep(PANEL_KINDS[leftTab] ?? 'calibration')"
           @draft-action="onWorkflowDraftAction"
           @configure-step="onConfigureStep"
+          @discard-kept="discardKept"
           @simulation-made="onSimulationMade"
           @edit-obs-data="openObsDataEditor"
           @reduction-made="onReductionMade"
@@ -6220,6 +6455,14 @@ watch(() => obs.obsData.value, scheduleRun)
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+.step-unsaved {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.2rem 0.75rem;
+  font-size: 0.85rem;
 }
 .step-job-notices {
   flex: none;
