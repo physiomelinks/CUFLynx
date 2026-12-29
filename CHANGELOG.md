@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When CVODE_myokit refuses a model that uses a variable with no value in the CellML (libcuflynx 0.9.4), the hint says to give it an initial_value or an equation in the CellML, and that setting it as a parameter or protocol input runs only the live simulation (calibration and sensitivity runs need the value in the CellML). It said to try a smaller MaximumStep or looser rtol/atol, or, for a variable whose name contains "inf", to check for a non-finite value.
 - A workflow whose `target` names its module array file alone (`"target": "chain_module_array.json"`, as libcuflynx allows) opens in the Workflow view with its provenance (**How every value was set**); the view showed Internal Server Error there.
 - The desktop app starts when the home folder is read-only: Myokit keeps its settings in a private temp folder of its own, removed when the app closes. The app closed at launch with a PermissionError for `~/.config/myokit`. (#774)
 - A model with no derivatives that still declares a time, run with BE_batched_c (or another solver that generates code from the CellML), says that libCellML could not analyse it: give each variable named an equation or a value, or, when the only one named is a time nothing uses, switch to CVODE_myokit; it advised a smaller MaximumStep or looser tolerances, which cannot help. (#767)
