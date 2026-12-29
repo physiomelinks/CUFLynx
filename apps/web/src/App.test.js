@@ -3271,7 +3271,7 @@ describe('analysis runs carry the protocol window', () => {
     await wrapper.vm.onSelectWorkflowStep('sliders-1')
     expect(wrapper.vm.wf.error.value).toBe('')
     expect(wrapper.vm.leftTab).toBe('calibration')
-    expect(wrapper.vm.wf.runTarget('calibration')).not.toMatchObject({ step: 'sliders-1' })
+    expect(wrapper.vm.wf.runTarget('calibration')).toMatchObject({ mode: 'from_step', step: 'sliders-1' })
 
     // a second calibration has to be asked for: New step puts a box on the chart, and the
     // next run makes it, once

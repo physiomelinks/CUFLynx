@@ -8,6 +8,8 @@
  * - `new_step`: a step is added: the user chose "New step" in the Workflow view, and the
  *   next run they start, of whatever kind, is that step;
  * - `edit` + `step`: that step is changed (the user clicked it in the Workflow view);
+ * - `from_step` + `step`: the open step is of another kind than the panel: the step of the
+ *   panel's kind that starts from it is changed, or one is added; no other step changes;
  * - `new_workflow`: a new workflow is started (the user chose "New workflow").
  *
  * So a second calibration is never made by accident: it has to be asked for.
@@ -63,7 +65,7 @@ export function runTargetFor(target, kind, described) {
   }
   if (mode === 'edit') {
     const step = fileSteps(described).find((s) => s.id === target.step)
-    if (step && kindOf(step) === kind) return { mode, step: step.id, workflow }
+    if (step) return { mode: kindOf(step) === kind ? mode : 'from_step', step: step.id, workflow }
   }
   return { mode: 'default', workflow }
 }
@@ -98,6 +100,13 @@ export function modeSummary(target, kind, described) {
   }
   if (sent.mode === 'edit') {
     return { mode: 'edit', step: sent.step, text: `Changing step ${sent.step} of ${name}` }
+  }
+  if (sent.mode === 'from_step') {
+    const linked = fileSteps(described)
+      .filter((s) => kindOf(s) === kind && REF_KEYS.some((k) => s[k] === sent.step)).pop()
+    return linked
+      ? { mode: 'edit', step: linked.id, text: `Changing step ${linked.id} of ${name}` }
+      : { mode: 'new_step', step: null, text: `A ${what} step for ${sent.step} in ${name}` }
   }
   const latest = fileSteps(described).filter((s) => kindOf(s) === kind).pop()
   if (latest) {

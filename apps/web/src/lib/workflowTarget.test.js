@@ -69,7 +69,11 @@ describe('runTargetFor', () => {
       step: 'mcmc-1',
       workflow: described.path,
     })
-    expect(runTargetFor(target, 'calibration', described).mode).toBe('default')
+  })
+
+  it('a run of another kind than the open step starts from it (#826)', () => {
+    expect(runTargetFor({ mode: 'edit', step: 'calibration-1' }, 'uq', described)).toEqual({
+      mode: 'from_step', step: 'calibration-1', workflow: described.path })
   })
 
   it('a new workflow names none', () => {
@@ -101,6 +105,13 @@ describe('modeSummary', () => {
   it('a kind with no step yet gets a new one', () => {
     const only = { ...described, workflow: { ...described.workflow, steps: [described.workflow.steps[1]] } }
     expect(modeSummary({ mode: 'default' }, 'uq', only).mode).toBe('new_step')
+  })
+
+  it('from a step of another kind, only a step that starts from it is changed (#826)', () => {
+    expect(modeSummary({ mode: 'edit', step: 'calibration-2' }, 'uq', described)).toEqual({
+      mode: 'edit', step: 'mcmc-1', text: 'Changing step mcmc-1 of study' })
+    expect(modeSummary({ mode: 'edit', step: 'calibration-1' }, 'uq', described)).toEqual({
+      mode: 'new_step', step: null, text: 'A UQ step for calibration-1 in study' })
   })
 
   it('no workflow open means a new one', () => {
