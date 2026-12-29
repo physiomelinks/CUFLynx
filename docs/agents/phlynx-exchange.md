@@ -50,7 +50,7 @@ Three traps:
   `https://www.phlynx.com` only in a released app (`runtime_paths.is_release_build()`:
   frozen with the `RELEASE_BUILD` marker that `packaging/cuflynx.spec` bundles when
   release.yml builds a `v*` tag), `https://staging.phlynx.com` from source and in any other
-  frozen build. `/api/config` gives it as `phlynx_default_url`; App.vue's `phlynxTarget`
+  frozen build; release.yml's smoke test checks it on every OS. `/api/config` gives it as `phlynx_default_url`; App.vue's `phlynxTarget`
   passes it down. Never default a test or dev build to the public site.
 - **The source archive has to be kept to be returned.** `UPLOAD_DIR/<model_id>.omex`,
   `_ModelRecord.archive_path`, restored by `_get_model`'s disk-recovery path.
