@@ -975,6 +975,16 @@ describe('WorkflowDiagram', () => {
     expect(c.find('[data-testid="workflow-node-once"]').text()).toContain('simulation')
   })
 
+  it("counts a sweep's zip group once in its runs", () => {
+    const c = chart({ steps: [
+      { id: 'scan', kind: 'sweep', on_target: true, sweep: { design: 'one_at_a_time',
+        parameters: { 'm/alpha': { values: [1, 2, 3] }, 'm/beta': { factors: [0.5, 1, 2] },
+          'm/gamma': { values: [1, 2] } }, zip: [['m/alpha', 'm/beta']] } }],
+    details: {}, states: {}, results: {} })
+    // alpha and beta as one axis of 3, then gamma's 2 (not 3 + 3 + 2)
+    expect(c.find('[data-testid="workflow-node-scan"]').text()).toContain('sweep · 5 runs')
+  })
+
   it('Simulate and Sweep boxes go after the target, saying so when dropped elsewhere', async () => {
     const c = chart()
     const pan = c.find('[data-testid="workflow-pan"]')

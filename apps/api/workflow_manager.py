@@ -53,6 +53,7 @@ import uuid
 from pathlib import Path
 
 import ca_run_history
+import run_requests
 from ca_imports import CaImportError, ca_from, ca_import, ensure_ca_path
 from calibration import (
     _warn_no_mpiexec,
@@ -299,6 +300,12 @@ class UnsetParameters(WorkflowError):
         return {"step_id": self.step_id, "names": self.names}
 
 
+def os_error_message(exc: OSError) -> str:
+    """``<file>: <reason>`` for a file that cannot be read or written, or just the reason."""
+    reason = exc.strerror or str(exc)
+    return f"{exc.filename}: {reason}" if exc.filename else reason
+
+
 def ca_workflow(name: str):
     """``libcuflynx.calibration_workflow.<name>`` from the configured CA.
 
@@ -313,6 +320,48 @@ def ca_workflow(name: str):
         return ca_from("calibration_workflow", name)
     except CaImportError as exc:
         raise WorkflowUnavailable(NEEDS_CA) from exc
+
+
+#: A module library model's parameter sets: ``<model>/parameterisations/<set>/``. A workflow in one
+#: of them is that set's calibration workflow, whose run libcuflynx writes as the set.
+PARAMETER_SETS = "parameterisations"
+
+
+def model_parameter_set(path: str) -> dict | None:
+    """The parameter set a workflow in a library model's ``parameterisations/<set>/`` folder writes
+    (libcuflynx's ``default_set``): ``{parameterisation, parameters, stale}``, ``stale`` being why the
+    set is not the workflow's result for its inputs now (``[]`` when it is). None for any other
+    workflow, or a libcuflynx without the default-set writer."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.basename(os.path.dirname(folder)) != PARAMETER_SETS:
+        return None
+    try:
+        paths, stale = ca_workflow("default_set_paths"), ca_workflow("default_set_stale")
+        ca_workflow("write_default_set")
+    except WorkflowUnavailable:
+        return None
+    name = os.path.basename(folder)
+    try:
+        reasons = stale(path, name)
+    except (OSError, ValueError) as exc:   # an unreadable record, or one its schema refuses
+        reasons = [str(exc)]
+    parameters, record = paths(path, name)
+    return {"parameterisation": name, "parameters": parameters, "stale": reasons,
+            "replaces": [p for p in (parameters, record) if os.path.isfile(p)],
+            "summary_only": os.path.isfile(record) and not _records_inputs(record)}
+
+
+def _records_inputs(record: str) -> bool:
+    """Whether the calibration record ``record`` is one a workflow wrote (it records the inputs);
+    False for a hand-written calibration summary, or a record libcuflynx cannot read."""
+    try:
+        return ca_workflow("read_calibration_record")(record).get("inputs") is not None
+    except (OSError, ValueError, WorkflowUnavailable):
+        return False
+
+
+class ParameterSetExists(RuntimeError):
+    """Saving would replace a parameter set's files the user has not agreed to replace."""
 
 
 def upload_hint(missing: list[str], libraries: list[str]) -> str | None:
@@ -502,6 +551,8 @@ class WorkflowJob:
         self.proc: subprocess.Popen | None = None
         self.config_path: str | None = None
         self.started_at = time.time()
+        # when the run was asked for, recorded for each step that finishes (run_requests)
+        self.asked = run_requests.now()
         self.lock = threading.Lock()
 
 
@@ -730,6 +781,9 @@ class WorkflowManager:
         if (out["value_origins"] or {}).get("editable"):
             # what an origin can be, for the box's form (libcuflynx's parameters_file.ORIGINS)
             out["value_origins"]["origins"] = list(ca_import("utilities.parameters_file").ORIGINS)
+        parameter_set = model_parameter_set(path)
+        if parameter_set:
+            out["parameter_set"] = parameter_set
         job = self._job
         if job is not None:
             with job.lock:
@@ -1034,6 +1088,13 @@ class WorkflowManager:
                 if isinstance(step.get(role), str) and step[role] else None
                 for role in STEP_INPUTS}
 
+    def input_paths(self, view: str) -> list:
+        """The obs_data and params_for_id files a tab may show (None for one a step names none
+        of): the step's, or every step's for the target, which shows those of a step on it."""
+        steps = ([s["id"] for s in self._read_raw().get("steps") or [] if s.get("id")]
+                 if view == "target" else [view])
+        return [path for step in steps for path in self.step_input_paths(step).values()]
+
     def step_settings(self, view: str) -> dict:
         """The settings a tab's runs use: the workflow's with the step's on top, one level
         of dict merge (CA's ``step_settings``), and a shared fit part's (``step/part``) over its
@@ -1297,6 +1358,38 @@ class WorkflowManager:
         step = self._step(raw, step_id, role)
         if role == "params_for_id":
             content = _params_for_id_json(content)
+        path, new = self._step_input_file(raw, step, step_id, role)
+        if new:
+            named = step.get(role)
+            if self._edit_root and named and not working_dir.is_inside(
+                    self._edit_root, self._resolve(named)):
+                self.upload_missing = [f for f in self.upload_missing
+                                       if os.path.normpath(f) != os.path.normpath(named)]
+            step[role] = new
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(content)
+        if new:
+            with open(self.path, "w") as fh:
+                json.dump(raw, fh, indent=2)
+                fh.write("\n")
+        return path
+
+    def step_input_save(self, step_id: str, role: str) -> dict:
+        """What :meth:`write_step_input` would do: ``{path, mode}``. ``mode`` is ``overwrite``
+        (the step's own file ``path``), ``new`` (a new file ``path``, which the step then
+        names) or ``version`` (a new version of a workflow stored in a working dir)."""
+        raw = self._read_raw()
+        path, new = self._step_input_file(raw, self._step(raw, step_id, role), step_id, role)
+        stored = working_dir.stored_version(self.path)
+        if stored and not working_dir.one_copy(stored[0]):
+            return {"path": path, "mode": "version"}
+        return {"path": path, "mode": "new" if new else "overwrite"}
+
+    def _step_input_file(self, raw: dict, step: dict, step_id: str, role: str,
+                         ) -> tuple[str, str | None]:
+        """``(path, new)``: the file an edit of the step's ``role`` input is written to, and the
+        name the step is to give it when that is a new file (None: its own, overwritten)."""
         named = step.get(role)
         path = first = None
         if isinstance(named, str) and named and (
@@ -1306,41 +1399,34 @@ class WorkflowManager:
                 # a stored version keeps only its own folder: a file it names outside it (an
                 # uploaded workflow's "../" path) is written beside the workflow instead
                 path, first = None, os.path.basename(named)
-                self.upload_missing = [f for f in self.upload_missing
-                                       if os.path.normpath(f) != os.path.normpath(named)]
         elif isinstance(named, str) and named:
             first = os.path.splitext(named)[0] + ".json"    # a CSV's .json beside the CSV
-        if path is not None and not self._owns(raw, step_id, role, path):
+        if path is not None and not self._owns(raw, step, path):
             # a file other steps (or the study's stored inputs) read too: the step gets one of
             # its own, so an edit for it is not theirs
             path, first = None, None
-        if path is None:
-            # a new file; one already there is never taken over
-            first = first or f"{step_id}{STEP_INPUTS[role]}"
-            name, n = first, 2
-            while os.path.exists(self._resolve(name)):
-                stem, ext = os.path.splitext(first)
-                name, n = f"{stem}_{n}{ext}", n + 1
-            path = self._resolve(name)
-            step[role] = name
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            fh.write(content)
-        if step.get(role) != named:
-            with open(self.path, "w") as fh:
-                json.dump(raw, fh, indent=2)
-                fh.write("\n")
-        return path
+        if path is not None:
+            return path, None
+        # a new file; one already there is never taken over
+        first = first or f"{step_id}{STEP_INPUTS[role]}"
+        name, n = first, 2
+        while os.path.exists(self._resolve(name)):
+            stem, ext = os.path.splitext(first)
+            name, n = f"{stem}_{n}{ext}", n + 1
+        return self._resolve(name), name
 
-    def _owns(self, raw: dict, step_id: str, role: str, path: str) -> bool:
-        """Whether ``path`` (the ``role`` file the step names) is the step's own to overwrite:
-        inside the workflow's folder, and named by no other step for any input."""
+    def _owns(self, raw: dict, step: dict, path: str) -> bool:
+        """Whether ``path`` (a file ``step``, one of ``raw``'s steps or parts, names) is its own
+        to overwrite: inside the workflow's folder, and named by no other step or part of a
+        shared fit for any input."""
         folder = os.path.dirname(os.path.abspath(self.path))
         if not working_dir.is_inside(folder, path):
             return False
         mine = os.path.normcase(os.path.realpath(path))
-        for other in raw.get("steps") or []:
-            if other.get("id") == step_id:
+        steps = raw.get("steps") or []
+        parts = [p for s in steps for p in s.get("parts") or [] if isinstance(p, dict)]
+        for other in steps + parts:
+            if other is step:
                 continue
             for key in STEP_INPUTS:
                 named = other.get(key)
@@ -1382,6 +1468,36 @@ class WorkflowManager:
         files[name] = csv_text.encode("utf-8")
         return files, unmatched
 
+    def write_parameter_set(self, replace: bool = False) -> dict:
+        """Write the run as the model's parameter set the workflow belongs to
+        (:func:`model_parameter_set`), with its calibration record (libcuflynx's ``write_default_set``);
+        returns the workflow described again. WorkflowError when the workflow is in no such folder,
+        or the run is not complete and current (CA's reason); ParameterSetExists when the set's
+        files exist and ``replace`` is not given."""
+        if self.busy:
+            raise RuntimeError("a workflow is running; write its result once it has finished")
+        with self._lock:
+            path, output_dir, libs = self.path, self.output_dir, self.module_library_dirs
+        if path is None:
+            raise WorkflowError("no workflow is open")
+        parameter_set = model_parameter_set(path)
+        if parameter_set is None:
+            raise WorkflowError(
+                f"the workflow is not in a model's {PARAMETER_SETS}/<set>/ folder, or libcuflynx "
+                "has no default-set writer")
+        if not output_dir:
+            raise WorkflowError("the workflow has no run directory")
+        if parameter_set["replaces"] and not replace:
+            raise ParameterSetExists(
+                "saving replaces " + " and ".join(os.path.basename(p) for p in parameter_set["replaces"])
+                + "; save again with replace to confirm")
+        try:
+            _ca_call("write_default_set", path, output_dir, parameter_set["parameterisation"],
+                     module_library_dirs=libs)
+        except OSError as exc:      # a file that cannot be read or written: libcuflynx names it
+            raise WorkflowError(os_error_message(exc)) from exc
+        return self.describe()
+
     # -- running -------------------------------------------------------------
 
     def build_command(self, config: dict, config_path: str) -> list[str]:
@@ -1406,6 +1522,7 @@ class WorkflowManager:
         left)."""
         if len([s for s in (from_step, only, to_step, stale_only) if s]) > 1:
             raise WorkflowError("give one of from_step, only, to_step and stale_only")
+        asked = run_requests.now()
         with self._lock:
             if not self.loaded:
                 raise WorkflowError("no workflow is open")
@@ -1433,6 +1550,7 @@ class WorkflowManager:
             os.makedirs(self.output_dir, exist_ok=True)
             config_path = write_run_config(config, "workflow_config.json")
             job = WorkflowJob(uuid.uuid4().hex, self.output_dir)
+            job.asked = asked
             job.config_path = config_path
             job.first_step = only or from_step or None
             # queued from the start: each of run_steps is a run of its own, naming only itself
@@ -1500,6 +1618,9 @@ class WorkflowManager:
             job.step_info[step] = {"kind": event.get("kind"), "started_at": time.time()}
         elif kind == "step_finished":
             job.step_states[step] = "done"
+            if step and job.output_dir:
+                result = ca_run_history.step_result(os.path.join(job.output_dir, step))
+                run_requests.record(job.output_dir, step, job.asked, (result or {}).get("started"))
             job.current_step = None
             job.step_info.setdefault(step, {}).update(
                 best_cost=event.get("best_cost"), duration_s=event.get("duration_s"))
@@ -1709,6 +1830,7 @@ def record_study_step(step: dict | None, lines: list[str], code: int,
 
         job = WorkflowJob("panel", step["run_dir"])
         job.first_step, job.started_at = step["step"], started_at
+        job.asked = run_requests.at(started_at)
         for line in lines:
             if line.startswith(EVENT_MARKER):
                 try:

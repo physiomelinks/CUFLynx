@@ -1474,3 +1474,14 @@ def test_an_int_solver_info_field_is_marked_integer():
     assert whole["type"] == real["type"] == "number"
     assert whole["integer"] is True
     assert "integer" not in real
+
+
+def test_solver_shorthands_come_from_cas_schema():
+    """CA's solver shorthands per model type are passed on for the formats offered (a step's
+    workflow solver ``CVODE`` on a cellml step is CVODE_myokit), and none without them."""
+    schema = {**so.FALLBACK_SOLVER_SCHEMA,
+              "solver_aliases_by_model_type": {"cellml": {"CVODE": "CVODE_myokit"},
+                                               "no_such_format": {"X": "Y"}}}
+    opts = so._build_options(schema, {})
+    assert opts["solver_aliases_by_format"] == {"cellml": {"CVODE": "CVODE_myokit"}}
+    assert so._build_options(so.FALLBACK_SOLVER_SCHEMA, {})["solver_aliases_by_format"] == {}

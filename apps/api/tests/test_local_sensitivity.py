@@ -273,8 +273,17 @@ def test_a_failed_stepped_run_leaves_its_cell_empty_and_keeps_the_rest(monkeypat
                      "y_min": {"a/x": -2.0, "b/y": None}}
     log = capsys.readouterr().out
     assert ("no value for b/y on y_max, y_min: the model did not converge, or gave no "
-            "finite value, at a stepped value of the parameter" in log)
+            "finite value or derivative, for this parameter" in log)
     assert "a/x" not in log
+
+
+def test_a_nan_derivative_leaves_its_cell_empty_and_is_logged(monkeypatch, capsys):
+    """FSA and AD give NaN, not None, where they have no derivative (#745)."""
+    sens = {"obs0": {"a/x": 4.0, "b/y": float("nan")}, "obs1": {"a/x": -8.0, "b/y": 2.0}}
+    local = _local_with(monkeypatch, sens)
+    assert local["y_max"] == {"a/x": 2.0, "b/y": None}
+    assert local["y_min"]["b/y"] == pytest.approx(1.5)
+    assert "no value for b/y on y_max: " in capsys.readouterr().out
 
 
 def test_no_failure_is_logged_when_every_stepped_run_converged(monkeypatch, capsys):

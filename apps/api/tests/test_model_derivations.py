@@ -184,6 +184,16 @@ def test_the_working_dir_copy_and_a_run_input_made_from_it_run_the_same(
 
 
 @pytest.mark.integration
+def test_the_generated_model_a_direct_run_keeps_has_its_files(client, derivations, tmp_path):
+    record = main._models[_loaded(_upload(client, _files()))]
+    record.generated_model = True
+    config = {"model_path": str(record.path)}
+    main._keep_generated_model(record, str(tmp_path), config)
+    assert tmp_path in Path(config["model_path"]).parents
+    assert _x_of(config["model_path"]) == pytest.approx(0.5, rel=1e-3)
+
+
+@pytest.mark.integration
 def test_a_workflow_views_flat_model_keeps_its_files(client, derivations, tmp_path):
     files = _files()
     files["toy_flat.cellml"] = files.pop("toy.cellml")
