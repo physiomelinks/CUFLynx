@@ -26,6 +26,7 @@ from calibration import (  # noqa: F401  (list_python_interpreters re-exported)
     WORKFLOW_RUNNER_PATH,
     _warn_no_mpiexec,
     clear_run_config,
+    fail_message,
     finished_before_exiting,
     read_meta_line,
     list_python_interpreters,
@@ -82,14 +83,6 @@ class SensitivityJob:
         self.study_step: dict | None = None
         self.meta: dict = {}
         self.lock = threading.Lock()
-
-
-def _failure_reason(lines: list[str], fail_marker: str) -> str | None:
-    """The text of the runner's last ``<FAIL_MARKER> reason`` line, or None."""
-    for line in reversed(lines):
-        if line.startswith(fail_marker):
-            return line[len(fail_marker):].strip() or None
-    return None
 
 
 def _step_empty_cell_lines(result: dict | None) -> list:
@@ -285,7 +278,7 @@ class SensitivityManager:
                 # The runner's own reason when it gave one -- e.g. libcuflynx refusing an
                 # emulator trained without the prediction features this run includes
                 # ("Retrain it with emulator_settings.include_prediction_items: true").
-                job.error = job.error or _failure_reason(job.lines, FAIL_MARKER) or (
+                job.error = job.error or fail_message(job.lines, FAIL_MARKER) or (
                     f"runner exited with code {code}")
 
     @staticmethod
@@ -361,20 +354,6 @@ class SensitivityManager:
                 if job.proc and job.proc.poll() is None:
                     job.proc.terminate()
         return True
-
-
-def fail_message(lines: list, fail_marker: str) -> str | None:
-    """The message the runner printed after its FAIL marker, or None.
-
-    CA's own wording -- e.g. a SensitivityFilesError saying which Sobol files a
-    reduction is missing and to rerun the Sobol analysis -- is what the user needs,
-    rather than an exit code.
-    """
-    for line in reversed(lines):
-        if fail_marker in line:
-            message = line.split(fail_marker, 1)[1].strip()
-            return message or None
-    return None
 
 
 # Module-level singletons shared by the FastAPI routes. Parameter reduction runs

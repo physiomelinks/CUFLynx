@@ -98,6 +98,29 @@ def test_a_run_that_never_finished_is_still_an_error(tmp_path):
     assert "exited with code 1" in job.error
 
 
+def test_a_failed_run_reports_the_runners_reason(tmp_path):
+    """#804: the status error is the reason after the FAIL marker, not the exit code."""
+    reason = ("the CellML model m.cellml cannot be analysed: "
+              "The type of variable 'R' in component 'c' is unknown.")
+    job = _finalized_job(tmp_path, 1, ["running", f"{FAIL} {reason}", "Traceback ..."],
+                         results=False)
+
+    assert job.state == "error"
+    assert job.error == reason
+
+
+def test_a_failed_emulator_reports_the_runners_reason(tmp_path):
+    import emulator as emulator_mod
+    from emulator_runner import FAIL_MARKER
+
+    job = emulator_mod.EmulatorJob("e", str(tmp_path))
+    job.lines = ["training", f"{FAIL_MARKER} no observables to emulate"]
+    emulator_mod.EmulatorManager()._finalize(job, 1)
+
+    assert job.state == "error"
+    assert job.error == "no observables to emulate"
+
+
 # ---------------------------------------------------------------------------
 # ...and NOT by second-guessing libfabric
 # ---------------------------------------------------------------------------

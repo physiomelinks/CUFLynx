@@ -364,6 +364,7 @@ def make_sweep(workflow_path: str, draft: str | None = None, *, obs_data: str | 
     With ``step_id`` instead of ``draft``, the simulate or sweep step ``step_id`` is rewritten
     in place (a simulate may become a sweep and back): same id and place, its model, arrows
     and other keys kept, its obs_data kept when none is given."""
+    study_workflow._writable_mode(workflow_path)  # before copying data beside it
     _one_of(draft, step_id)
     layout = read(workflow_path)
     raw = copy.deepcopy(study_workflow.read_raw(workflow_path))
@@ -941,6 +942,7 @@ def make_manual_reduction(workflow_path: str, draft: str | None, params_for_id: 
     calibration taking it with params_for_id_from). With ``step_id`` instead, that reduction
     keeps other parameters of its own params_for_id, or another reason (its Edit settings,
     #517). Checked by CA."""
+    study_workflow._writable_mode(workflow_path)  # before copying data beside it
     _one_of(draft, step_id)
     layout = read(workflow_path)
     if draft and not any(d.get("id") == draft for d in layout["drafts"]):
