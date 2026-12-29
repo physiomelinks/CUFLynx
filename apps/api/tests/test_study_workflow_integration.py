@@ -264,3 +264,30 @@ def test_an_external_python_calibration_is_a_step_with_an_external_target(
     raw = json.loads((work / "workflow" / "study" / "calibration_workflow.json").read_text())
     assert "external_model_path" in raw["target"] and step["model"] == raw["target"]
     assert (_study_runs(work) / "provenance.svg").is_file()
+
+
+@pytest.mark.parametrize("kind, settings, params, added", [
+    ("uq", {"method": "mcmc", "num_steps": 12, "num_walkers": 8, "run_calibration_first": True},
+     None, ["calibration-2", "mcmc-1"]),
+    ("sensitivity", {"method": "local", "nominal": "best_fit", "gradient_method": "FD",
+                     "run_calibration_first": True}, None, ["calibration-2", "local-sa-1"]),
+    ("calibration", {"param_id_method": "genetic_algorithm", "start_from": "current"},
+     {f"{LV}/beta": 0.22, f"{LV}/gamma": 2.7}, ["sliders-1", "calibration-2"]),
+], ids=["uq", "local-sa", "calibration-from-sliders"])
+def test_a_run_of_two_new_steps_finishes_beside_an_earlier_calibration(
+        client, requires_simulation, study_workflow_on, tmp_path, kind, settings, params, added):
+    """A calibration made first (or a set step) gives the target the parameters that
+    calibration-1 already gives it: the run finishes in one press (#849)."""
+    work = tmp_path / "study"
+    model_id = _setup(client, work, _well_posed_obs(), WELL_POSED_PARAMS)
+    common = {"config_outputs_dir": str(work), "dt": 0.01, "num_calls_to_function": 30,
+              "DEBUG": True}
+    _run(client, "calibration", {"model_id": model_id, "settings": {
+        **common, "param_id_method": "genetic_algorithm"}})
+    _run(client, kind, {"model_id": model_id, **({"current_params": params} if params else {}),
+                        "settings": {**common, **settings,
+                                     "workflow_target": {"mode": "new_step"}}})
+    assert [s["id"] for s in _steps(work)] == ["calibration-1", *added]
+    run = work / "workflow" / "study" / "output"
+    for step in added:
+        assert json.loads((run / step / "step_result.json").read_text())["status"] == "done"

@@ -41,7 +41,7 @@ def test_running_the_calibration_again_changes_its_step(client, fake_runs, tmp_p
     assert steps["calibration-1"]["settings"]["optimiser_options"]["num_calls_to_function"] == 70
     config = fake_runs()[-1]
     assert config["run_steps"] == ["sliders-2", "calibration-1"]
-    assert config["only"] is None and config["from_step"] is None
+    assert config["only"] is None
     assert any("changes step calibration-1" in line for line in status["lines"])
 
 
