@@ -811,6 +811,21 @@ describe('AnalysisPanel — posterior predictive', () => {
     expect(wrapper.find('[data-testid="coverage-table"]').exists()).toBe(false)
   })
 
+  it('says a run is not scored because a parameter is not identifiable', () => {
+    const wrapper = mount(AnalysisPanel, {
+      props: {
+        uqParams: [...UQ_PARAMS, {
+          qname: 'm/spare', mean: 1, std: null, q05: null, q50: 1, q95: null,
+          bins: [], counts: [], not_identifiable: 'not identifiable',
+        }],
+        uqMethod: 'laplace',
+      },
+    })
+    const hint = wrapper.find('[data-testid="no-coverage"]').text()
+    expect(hint).toContain('not identifiable')
+    expect(hint).not.toContain('turned off')
+  })
+
   it('shows nothing at all until a UQ run exists', () => {
     const wrapper = mount(AnalysisPanel, {
       props: { coverage: coverageStub(), posteriorPredictive: predictiveStub() },
