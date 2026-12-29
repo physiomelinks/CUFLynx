@@ -41,11 +41,17 @@ Three traps:
   "param" would make it the params_for_id. A params_for_id must be matched against `.json` too:
   CUFLynx stores the canonical JSON form, so without that an archive CUFLynx writes
   is not one CUFLynx can read.
-- **The send URL is `${PHLYNX_URL}/?open=omex#<bare base64>`** (`phlynxOpenUrl` in
+- **The send URL is `${base}/?open=omex#<bare base64>`** (`phlynxOpenUrl` in
   `lib/examples.js`). PhLynx has no `phlynx://openFile/` scheme — `useLoadFromUrl`
   reads `?open=<keyword>` and `urlLoaders` registers `omex` — and its `base64ToBlob`
   builds the `data:` URI itself, so a data URI in the fragment arrives
   double-prefixed. One function owns the URL for when that changes.
+- **Where PhLynx is: the PhLynx URL setting, else `main.phlynx_default_url()`** (Q-0791):
+  `https://www.phlynx.com` only in a released app (`runtime_paths.is_release_build()`:
+  frozen with the `RELEASE_BUILD` marker that `packaging/cuflynx.spec` bundles when
+  release.yml builds a `v*` tag), `https://staging.phlynx.com` from source and in any other
+  frozen build. `/api/config` gives it as `phlynx_default_url`; App.vue's `phlynxTarget`
+  passes it down. Never default a test or dev build to the public site.
 - **The source archive has to be kept to be returned.** `UPLOAD_DIR/<model_id>.omex`,
   `_ModelRecord.archive_path`, restored by `_get_model`'s disk-recovery path.
   Deliberately **not** in `MODEL_SOURCE_SUFFIXES`: that tuple drives "Edit source",

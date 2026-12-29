@@ -30,6 +30,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -113,6 +114,7 @@ import study_workflow
 from params_for_id import ParamsForIdError, drop_missing_targets, parse_params_for_id
 import saved_runs
 from param_io import ParamIOError, load_param_values, save_param_values
+import runtime_paths
 from runtime_paths import default_python, frontend_dist, is_frozen, resources_dir
 import settings_store
 from solver_options import (
@@ -157,7 +159,50 @@ from emulator import emulator
 from rom import RomCallError, read_results, rom, summary_rows
 from uq import uq
 
-app = FastAPI(title="CUFLynx API", version=__version__)
+#: The signals that stop the server: uvicorn handles these.
+EXIT_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK")
+                if hasattr(signal, name)]
+
+
+def cancel_live_on_exit_signals() -> None:
+    """Make each exit signal stop the live runs before the server's own handler sees it.
+
+    uvicorn stops on a signal only once the open requests finish, and a live solve can take
+    minutes (#819); an app shutdown event runs after that, too late. Wraps the handlers
+    uvicorn installed, so it works only on the main thread: the desktop shell, which runs
+    the server on another thread, cancels the live runs itself before stopping it.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    cancelling = False
+    for sig in EXIT_SIGNALS:
+        handler = signal.getsignal(sig)
+        if callable(handler):
+            def on_exit(signum, frame, handler=handler):
+                # A second signal can land inside cancel_live, on this thread, while it holds
+                # locks that are not re-entrant: it skips the cancel. uvicorn's handler runs
+                # whatever the cancel does.
+                nonlocal cancelling
+                try:
+                    if not cancelling:
+                        cancelling = True
+                        try:
+                            engine.cancel_live()
+                        finally:
+                            cancelling = False
+                finally:
+                    handler(signum, frame)
+
+            signal.signal(sig, on_exit)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    cancel_live_on_exit_signals()
+    yield
+
+
+app = FastAPI(title="CUFLynx API", version=__version__, lifespan=_lifespan)
 
 #: The Vite dev server's page, which is CUFLynx's own.
 DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -1025,8 +1070,20 @@ _analysis_seed: int | None = None
 #: Cores (MPI ranks) runs use unless a panel overrides it (the top bar's Cores).
 _num_cores: int = 1
 
-#: Where the "Edit" button sends a study. Blank means the production PhLynx that
-#: `lib/examples.js` defaults to. A developer setting: the two halves of this
+#: Where Send to PhLynx and Open PhLynx go when the PhLynx URL setting is blank
+#: (:func:`phlynx_default_url`): the public PhLynx in a released app, staging in every test
+#: and dev build, so a test rig never sends a study to the public site (Q-0791).
+PHLYNX_RELEASE_URL = "https://www.phlynx.com"
+PHLYNX_STAGING_URL = "https://staging.phlynx.com"
+
+
+def phlynx_default_url() -> str:
+    """:data:`PHLYNX_RELEASE_URL` in a released app, else :data:`PHLYNX_STAGING_URL`."""
+    return PHLYNX_RELEASE_URL if runtime_paths.is_release_build() else PHLYNX_STAGING_URL
+
+
+#: Where the "Edit" button sends a study. Blank means :func:`phlynx_default_url`.
+#: A developer setting: the two halves of this
 #: exchange live in separate repos, phlynx.com serves PhLynx's `main`, and a
 #: PhLynx change under review is not there -- so checking the exchange against a
 #: branch means pointing the button at a dev server. Persisted like any other
@@ -1189,8 +1246,9 @@ def _config_payload(output_dir: str = "") -> dict:
         "seed": _analysis_seed,
         # Cores runs use unless a panel overrides it.
         "num_cores": _num_cores,
-        # Where "Edit" sends a study; blank = the production PhLynx.
+        # Where "Edit" sends a study; blank = phlynx_default_url.
         "phlynx_url": _phlynx_url,
+        "phlynx_default_url": phlynx_default_url(),
         # Where calibration workflows find their library modules.
         "module_library_dirs": list(_module_library_dirs),
         # The library libcuflynx looks in after those (bundled_library.status).

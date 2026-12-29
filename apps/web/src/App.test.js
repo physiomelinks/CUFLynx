@@ -239,6 +239,26 @@ describe('App.vue', () => {
     await flushPromises()
   })
 
+  // Q-0791: the server says where PhLynx is by default (staging in a test or dev build,
+  // phlynx.com in a released app); an address saved in Settings wins over it.
+  it.each([
+    ['', 'https://staging.phlynx.com', 'https://staging.phlynx.com'],
+    ['', 'https://www.phlynx.com', 'https://www.phlynx.com'],
+    ['http://localhost:5174', 'https://staging.phlynx.com', 'http://localhost:5174'],
+    ['http://localhost:5174', 'https://www.phlynx.com', 'http://localhost:5174'],
+  ])('sends to PhLynx at the saved address %j, else the default %s', async (saved, fallback, used) => {
+    getConfig.mockResolvedValueOnce({
+      ca_dir: '', ca_exists: true, phlynx_url: saved, phlynx_default_url: fallback,
+    })
+    const wrapper = shallowMount(App, {
+      global: { stubs: { Dialog: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'FileImport' }).props('phlynxUrl')).toBe(used)
+    expect(wrapper.find('[data-testid="phlynx-url-input"]').attributes('placeholder')).toBe(fallback)
+    expect(wrapper.find('[data-testid="phlynx-default-url"]').text()).toBe(fallback)
+  })
+
   // The solver decides what a run is, and is otherwise visible only in Settings.
   it('names the selected solver in the top bar, before Python, and opens Settings', async () => {
     getConfig.mockResolvedValueOnce({
