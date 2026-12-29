@@ -13,8 +13,8 @@ draws it after every run.
 * **Which step** a run is comes from its ``workflow_target`` (the Workflow view): by default
   it changes the workflow's latest step of the same kind (:func:`edited_step`), and runs that
   step and the steps that take from it; a new step, or a new workflow, has to be asked for.
-  A run that adds a step runs it alone (``only=<step>``, or ``from_step=`` when the run added a
-  set step it starts from).
+  A run that adds a step runs it alone (``only=<step>``), after the set step or calibration
+  added with it, if any.
 * **The target** is the loaded model: ``cellml_model`` for a CellML (a ``.mmt`` runs as the
   CellML it was converted into) or ``external_model`` for an external Python model, the stored
   copy in ``<W>/inputs/``. Every step names the same model, as CA requires. A run of another
@@ -1292,23 +1292,21 @@ class Plan:
     def runner_config(self, markers: dict) -> dict:
         """The keys a manager's config gains so it runs the step through workflow_runner.
 
-        One step runs ``only``; a run that added several (a set step, or a calibration, then
-        the step that uses it) runs ``from_step`` its first, which are the last in the file.
+        One step runs ``only``. A run of several (``run_steps``) runs each ``only`` in turn, as
+        libcuflynx refuses one run of several steps when two of the workflow's steps give the
+        target one parameter, also steps this run does not cover. A run that added several
+        runs those: a set step, or a calibration, then the step that uses it.
 
         ``write_calibrated``: the study's target is a CellML or external model, so a run
         writes the merged values beside it (``<stem>_calibrated_parameters.json``, and for a
         CellML the calibrated CellML) -- when it leaves the workflow complete, as CA refuses
         the write for an incomplete run (an earlier step failed or was cancelled).
 
-        A run that changes a step runs :attr:`run_steps`, each ``only`` in turn
-        (``run_steps``): the step, then what takes from it, but not the workflow's other
-        steps, which ``from_step`` would run too.
+        A run that changes a step runs :attr:`run_steps`: the step, then what takes from it,
+        but not the workflow's other steps.
         """
-        if self.run_steps is not None:
-            only, from_step, steps = None, None, list(self.run_steps)
-        else:
-            only = self.added[0] if len(self.added) == 1 else None
-            from_step, steps = (None if only else self.added[0]), list(self.added)
+        steps = list(self.added if self.run_steps is None else self.run_steps)
+        only = steps[0] if self.run_steps is None and len(steps) == 1 else None
         return {
             # a workflow opened from elsewhere writes its own calibrated values when it runs
             "write_calibrated": not self.external_run_dir and self.completes(),
@@ -1318,8 +1316,7 @@ class Plan:
             "workflow": self.path,
             "workflow_output_dir": self.run_dir,
             "only": only,
-            "from_step": from_step,
-            "run_steps": steps if self.run_steps is not None else None,
+            "run_steps": None if only else steps,
             "module_library_dirs": list(self.module_library_dirs),
             "markers": markers,
         }

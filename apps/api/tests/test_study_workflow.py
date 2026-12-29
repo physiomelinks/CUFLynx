@@ -185,8 +185,8 @@ def test_a_calibration_from_the_sliders_is_a_set_step_and_a_calibration(
     assert cal["params_for_id"].startswith("../../inputs/params_for_id/")
 
     (config,) = fake_runs()
-    # the set step runs first, so the run starts from it rather than running one step
-    assert config["only"] is None and config["from_step"] == "sliders-1"
+    # the set step runs first, then the calibration
+    assert config["only"] is None and config["run_steps"] == ["sliders-1", "calibration-1"]
     assert config["workflow_output_dir"] == str(work / "workflow" / "study" / "output")
     # one folder for the workflow and its runs (T-0317): no workflows/ beside workflow/
     assert not (work / "workflows").exists()
@@ -331,7 +331,7 @@ def test_a_sobol_first_reduction_is_a_sobol_step_and_its_reduction(client, fake_
     assert "do_param_reduction" not in steps["sobol-1"]["settings"]["sa_options"]
     assert steps["reduction-1"]["sensitivity_from"] == "sobol-1"
     config = fake_runs()[-1]
-    assert config["from_step"] == "sobol-1"
+    assert config["run_steps"] == ["sobol-1", "reduction-1"]
     assert config["study_step"]["steps"] == ["sobol-1", "reduction-1"]
     assert status["reduction"]["report_dir"] == str(work / "workflow" / "study" / "output" / "reduction-1")
     assert status["param_names"] == QNAMES
@@ -410,7 +410,8 @@ def test_a_local_analysis_at_the_sliders_and_after_a_fresh_calibration(
     assert steps["local-sa-2"]["result_from"] == "calibration-1"
     opts = steps["calibration-1"]["settings"]["optimiser_options"]
     assert opts["num_calls_to_function"] == 40
-    assert [c["from_step"] for c in fake_runs()] == ["sliders-1", "calibration-1"]
+    assert [c["run_steps"] for c in fake_runs()] == [
+        ["sliders-1", "local-sa-1"], ["calibration-1", "local-sa-2"]]
 
 
 @pytest.mark.parametrize("method", ["laplace", "mcmc"])
@@ -447,7 +448,7 @@ def test_uq_with_a_fresh_calibration_runs_both_steps(client, fake_runs, tmp_path
     steps = _steps(work)
     assert list(steps) == ["calibration-1", "mcmc-1"]
     assert steps["mcmc-1"]["result_from"] == "calibration-1"
-    assert fake_runs()[-1]["from_step"] == "calibration-1"
+    assert fake_runs()[-1]["run_steps"] == ["calibration-1", "mcmc-1"]
 
 
 def test_another_model_in_the_working_dir_starts_a_new_workflow(client, fake_runs, tmp_path):
