@@ -9,6 +9,10 @@ export function optionLabel(name) {
   return s.charAt(0).toUpperCase() + s.slice(1)
 }
 
+/** An enum descriptor's choices for a Select: the raw value, labelled as a name is. */
+export const labelledChoices = (descriptor) =>
+  (descriptor.choices ?? []).map((value) => ({ value, label: optionLabel(value) }))
+
 /** Seed each descriptor's default, keeping any value the user already chose. */
 export function seed(values, descriptors) {
   for (const o of descriptors) {

@@ -14,7 +14,7 @@ import InputText from 'primevue/inputtext'
 import Select from 'primevue/select'
 import SettingsSections from './SettingsSections.vue'
 import { differs } from '../lib/advancedSettings'
-import { collect, optionLabel, renderable, seed } from '../lib/optionForms'
+import { collect, labelledChoices, optionLabel, renderable, seed } from '../lib/optionForms'
 
 const props = defineProps({
   // GET /api/identifiability/defaults: { param_reduction: {options}, ia_options }
@@ -86,7 +86,8 @@ defineExpose({ applySettings, buildSettings, settings: iaValues })
         </label>
         <label v-else-if="opt.type === 'enum'" class="field">
           <span :title="opt.description">{{ optionLabel(opt.name) }}</span>
-          <Select v-model="iaValues[opt.name]" :options="opt.choices ?? []" size="small"
+          <Select v-model="iaValues[opt.name]" :options="labelledChoices(opt)"
+                  option-label="label" option-value="value" size="small"
                   :data-testid="'ia-opt-' + opt.name" />
         </label>
         <label v-else-if="opt.type === 'str'" class="field">
