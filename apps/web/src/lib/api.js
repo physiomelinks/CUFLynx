@@ -257,12 +257,22 @@ export async function cancelLiveRun() {
   return data
 }
 
+/**
+ * Stop those of this page's live `runs` (the numbers given to runProtocol) that wait to
+ * solve; resolves to the ones stopped. A run that is solving goes on.
+ */
+export async function dropWaitingRuns(runs) {
+  const { data } = await axios.post(url('/api/simulate/drop_waiting'), { page: PAGE_ID, runs })
+  return data.dropped
+}
+
 export async function runProtocol(modelId, params, options = {}) {
   const body = { model_id: modelId, params, page: PAGE_ID }
+  if (options.run != null) body.run = options.run
   if (options.protocolInfo != null) body.protocol_info = options.protocolInfo
   if (options.outputs != null) body.outputs = options.outputs
   if (options.workingDir) body.working_dir = options.workingDir
-  const { data } = await axios.post(url('/api/protocol/run'), body)
+  const { data } = await axios.post(url('/api/protocol/run'), body, { signal: options.signal })
   return data
 }
 
@@ -1344,6 +1354,15 @@ export async function nameWorkflowColumn(col, name) {
 /** Set the open workflow's description; '' removes it. Returns the workflow's description. */
 export async function setWorkflowDescription(description) {
   const { data } = await axios.post(url('/api/workflow/description'), { description })
+  return data
+}
+
+/**
+ * Write the open workflow's complete run as the library model's parameter set it belongs to, with
+ * its calibration record (libcuflynx's write_default_set). Returns the workflow described again.
+ */
+export async function writeWorkflowParameterSet(replace = false) {
+  const { data } = await axios.post(url('/api/workflow/parameter_set'), { replace })
   return data
 }
 

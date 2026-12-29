@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
 import pytest
@@ -443,6 +444,222 @@ def test_a_model_box_on_a_workflow_from_elsewhere_is_made_there_by_a_panel_run(
     assert config["write_calibrated"] is False
     # the study workflow in the working dir is untouched
     assert list(_steps(work)) == ["calibration-1"]
+
+
+def test_a_step_of_a_workflow_from_elsewhere_is_changed_in_its_own_file(
+        client, fake_runs, tmp_path):
+    """Run only a step of a workflow opened from elsewhere (#728): the panel's settings go
+    into that workflow's file, its run directory and module libraries stay, and the working
+    dir gains no workflow."""
+    from main import workflow
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    ext = _external_copy(work)
+    run_dir, empty, library = tmp_path / "ext_run", tmp_path / "empty", tmp_path / "library"
+    library.mkdir()
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(run_dir)})
+    assert r.status_code == 200, r.text
+    workflow.module_library_dirs = [str(library)]
+    opened_run_dir = workflow.output_dir
+    before = json.loads(ext.read_text())["steps"][-1]
+    target = {"mode": "edit", "step": "calibration-1", "workflow": str(ext)}
+
+    r = client.post("/api/calibration/run", json={"model_id": model_id, "settings": {
+        "config_outputs_dir": str(empty), "num_calls_to_function": 77,
+        "workflow_target": {**target, "configure_only": True}}})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"configured": ["calibration-1"]}
+    (step,) = json.loads(ext.read_text())["steps"]
+    assert step["settings"]["optimiser_options"]["num_calls_to_function"] == 77
+    assert step.get("model") == before.get("model")
+    assert (workflow.path, workflow.output_dir, workflow.module_library_dirs) == (
+        str(ext), opened_run_dir, [str(library)])
+    assert not list(empty.glob("workflow/*"))
+
+    status = _calibrate(client, model_id, empty, workflow_target=target)
+    assert status["state"] == "done", status["lines"]
+    config = fake_runs()[-1]
+    assert config["workflow"] == str(ext) and config["run_steps"] == ["calibration-1"]
+    assert config["workflow_output_dir"] == opened_run_dir
+    assert config["module_library_dirs"] == [str(library)]
+    assert not list(empty.glob("workflow/*"))
+    assert list(_steps(work)) == ["calibration-1"]
+
+
+def test_changing_a_step_no_workflow_has_leaves_no_new_workflow(client, fake_runs, tmp_path):
+    """A refused change of a step makes no workflow folder (#728)."""
+    empty = tmp_path / "empty"
+    r = client.post("/api/calibration/run", json={"model_id": _setup(client), "settings": {
+        "config_outputs_dir": str(empty),
+        "workflow_target": {"mode": "edit", "step": "gone", "workflow": str(tmp_path / "x.json")}}})
+    assert r.status_code == 422
+    assert "gone" in r.json()["detail"]
+    assert not list(empty.glob("workflow/*"))
+
+
+def _snapshot(folder: Path) -> dict:
+    """``{relative path: bytes}`` of every file under ``folder``."""
+    return {f.relative_to(folder).as_posix(): f.read_bytes() for f in folder.rglob("*") if f.is_file()}
+
+
+def _edit(client, model_id, work, ext, **target):
+    return client.post("/api/calibration/run", json={"model_id": model_id, "settings": {
+        "config_outputs_dir": str(work), "num_calls_to_function": 33, "workflow_target": {
+            "mode": "edit", "step": "calibration-1", "workflow": str(ext), **target}}})
+
+
+def test_changing_a_step_the_open_outside_workflow_lost_changes_no_workflow(
+        client, fake_runs, tmp_path):
+    """Run only a step the open outside workflow's file no longer has, which the working
+    dir's workflow has: refused, and neither workflow's file or results change (#728)."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    ext, run_dir = _external_copy(work), tmp_path / "ext_run"
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(run_dir)})
+    assert r.status_code == 200, r.text
+    status = _calibrate(client, model_id, work, workflow_target={
+        "mode": "edit", "step": "calibration-1", "workflow": str(ext)})
+    assert status["state"] == "done", status["lines"]
+    data = json.loads(ext.read_text())
+    data["steps"] = []
+    ext.write_text(json.dumps(data))
+    before = _snapshot(tmp_path)
+    assert any(k.startswith("ext_run/") for k in before)
+
+    r = _edit(client, model_id, work, ext)
+    assert r.status_code == 422, r.text
+    assert "calibration-1" in r.json()["detail"] and str(ext) in r.json()["detail"]
+    # the input store's index only notes when the run's inputs were last given
+    changed = {k for k, v in _snapshot(tmp_path).items() ^ before.items()} - {"w/inputs/index.json"}
+    assert changed == set()
+
+
+@pytest.mark.skipif(sys.platform.startswith("win") or os.geteuid() == 0,
+                    reason="root, or Windows, writes into a chmod 0o555 folder")
+def test_a_workflow_in_a_read_only_folder_refuses_run_only_and_configure(
+        client, fake_runs, tmp_path):
+    """Run only or Configure of a step whose workflow's folder is read-only: a 422 naming
+    the workflow file, and the file is unchanged, for an outside workflow and the working
+    dir's own (#728)."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    ext = _external_copy(work)
+    own = _workflow_dir(work) / "calibration_workflow.json"
+    for path, run_dir in ((ext, tmp_path / "ext_run"), (own, "")):
+        r = client.post("/api/workflow/load", json={"path": str(path), "run_dir": "",
+                                                    "config_outputs_dir": str(run_dir or work)})
+        assert r.status_code == 200, r.text
+        for configure in (True, False):
+            before = path.read_bytes()
+            path.parent.chmod(0o555)
+            try:
+                r = _edit(client, model_id, work, path, configure_only=configure)
+            finally:
+                path.parent.chmod(0o755)
+            assert r.status_code == 422, r.text
+            assert str(path) in r.json()["detail"] and "nothing ran" in r.json()["detail"]
+            assert path.read_bytes() == before
+
+
+def test_an_outside_workflow_of_the_same_name_leaves_the_working_dirs_runs_alone(
+        client, fake_runs, tmp_path):
+    """A workflow from outside the working dir named as the working dir's own workflow runs
+    into a folder of its own: the working dir's run folder and workflow file stay as they
+    were (#812)."""
+    import shutil  # noqa: PLC0415
+
+    from main import workflow  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    own_file = Path(study_workflow.workflow_path(str(work)))
+    own_runs = _study_runs(work)
+    before = _snapshot(own_runs), own_file.read_bytes()
+    other = tmp_path / "other"
+    shutil.copytree(work / "inputs", other / "inputs")
+    ext = other / "project" / "study" / own_file.name
+    ext.parent.mkdir(parents=True)
+    ext.write_bytes(own_file.read_bytes())
+    assert json.loads(ext.read_text())["workflow_name"] == "study"
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    assert not Path(workflow.output_dir).is_relative_to(own_runs.parent)
+    model = json.loads(ext.read_text())["steps"][-1]["model"]
+    draft = client.post("/api/workflow/draft", json={"col": 1, "row": 0, "model": model})
+    status = _calibrate(client, model_id, work, workflow_target={
+        "mode": "new_step", "draft": draft.json()["draft"], "workflow": str(ext)})
+    assert status["state"] == "done", status["lines"]
+    assert fake_runs()[-1]["workflow"] == str(ext)
+    assert (Path(workflow.output_dir) / "calibration-2" / "step_result.json").is_file()
+    after = _snapshot(own_runs)
+    assert {k for k in after.keys() | before[0].keys() if after.get(k) != before[0].get(k)} == set()
+    assert own_file.read_bytes() == before[1]
+
+
+def test_run_only_in_an_outside_workflow_of_the_same_name_keeps_to_its_own_folder(
+        client, fake_runs, tmp_path):
+    """Run only a step of an outside workflow named as the working dir's own: the step's
+    results go to the outside workflow's own folder and its settings to its own file; the
+    working dir's workflow file and runs stay as they were (#728, #812)."""
+    import shutil  # noqa: PLC0415
+
+    from main import workflow  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    own_file, own_runs = Path(study_workflow.workflow_path(str(work))), _study_runs(work)
+    before = _snapshot(own_runs), own_file.read_bytes()
+    other = tmp_path / "other"
+    shutil.copytree(work / "inputs", other / "inputs")
+    ext = other / "project" / "study" / own_file.name
+    ext.parent.mkdir(parents=True)
+    ext.write_bytes(own_file.read_bytes())
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    opened_run_dir = workflow.output_dir
+    assert not Path(opened_run_dir).is_relative_to(own_runs.parent)
+
+    status = _calibrate(client, model_id, work, num_calls_to_function=33, workflow_target={
+        "mode": "edit", "step": "calibration-1", "workflow": str(ext)})
+    assert status["state"] == "done", status["lines"]
+    assert fake_runs()[-1]["workflow_output_dir"] == opened_run_dir == workflow.output_dir
+    assert (Path(opened_run_dir) / "calibration-1" / "step_result.json").is_file()
+    (step,) = json.loads(ext.read_text())["steps"]
+    assert step["settings"]["optimiser_options"]["num_calls_to_function"] == 33
+    assert (_snapshot(own_runs), own_file.read_bytes()) == before
+
+
+def test_a_new_step_of_an_outside_workflow_never_takes_a_deleted_steps_results(
+        client, fake_runs, tmp_path):
+    """A step of an outside workflow deleted after it ran leaves its folder in that
+    workflow's own run directory: the next new step is numbered past it (#812)."""
+    from main import workflow  # noqa: PLC0415
+
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    assert _calibrate(client, model_id, work)["state"] == "done"
+    ext = _external_copy(work)
+    r = client.post("/api/workflow/load", json={"path": str(ext), "run_dir": "",
+                                                "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    (Path(workflow.output_dir) / "calibration-2").mkdir(parents=True)
+    model = json.loads(ext.read_text())["steps"][-1]["model"]
+    draft = client.post("/api/workflow/draft", json={"col": 1, "row": 0, "model": model})
+    status = _calibrate(client, model_id, work, workflow_target={
+        "mode": "new_step", "draft": draft.json()["draft"], "workflow": str(ext)})
+    assert status["state"] == "done", status["lines"]
+    assert [s["id"] for s in json.loads(ext.read_text())["steps"]] == [
+        "calibration-1", "calibration-3"]
 
 
 def test_an_action_box_sets_values_by_hand(client, fake_runs, tmp_path):

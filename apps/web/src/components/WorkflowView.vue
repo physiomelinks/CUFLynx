@@ -566,6 +566,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       :blank="blank"
       :picked="pickedStep?.id ?? null"
       :save-description="editor?.setDescription ?? null"
+      :save-parameter-set="editor?.saveParameterSet ?? null"
       @edit-input="(p) => emit('edit-input', p)"
       @pick-input="(p) => emit('pick-input', p)"
     >
