@@ -14,6 +14,12 @@ import re
 _STEP_NAME = re.compile(r"mod(?P<sub>__\w+?)?(_module)?/(?P<var>[^/]+)")
 
 
+def at_place(name: str, place: str) -> str:
+    """``name`` as the target names it when it is of the step's instance, at ``place``."""
+    match = _STEP_NAME.fullmatch(name)
+    return f"{place}{match['sub'] or ''}/{match['var']}" if match else name
+
+
 def named_at(variables: dict, place: str) -> dict:
     """``variables`` (``GET /api/models/{id}/variables``) of a step at the target's instance
     ``place``, in the target's names. A parameter of the instance, listed as
@@ -21,9 +27,7 @@ def named_at(variables: dict, place: str) -> dict:
     names = {}
 
     def rename(name: str) -> str:
-        match = _STEP_NAME.fullmatch(name)
-        return names.get(name) or (
-            f"{place}{match['sub'] or ''}/{match['var']}" if match else name)
+        return names.get(name) or at_place(name, place)
 
     for alias, name in variables["aliases"].items():
         match = _STEP_NAME.fullmatch(alias)

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { startPresence } from './presence.js'
+import { PAGE_ID, startPresence } from './presence.js'
 
 function fakeWindow() {
   const target = new EventTarget()
@@ -44,6 +44,8 @@ describe('startPresence', () => {
     const beat = win.fetch.mock.calls[0][0]
     expect(leave).toMatch(/\/api\/presence\/leave\?client=/)
     expect(leave.split('client=')[1]).toBe(beat.split('client=')[1])
+    // The page id its live runs carry, so leaving stops them (#735).
+    expect(leave.split('client=')[1]).toBe(encodeURIComponent(PAGE_ID))
   })
 
   it('falls back to a keepalive fetch when the beacon is refused', () => {

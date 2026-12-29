@@ -42,15 +42,18 @@ file, through CA's builder, and reads ``step_result.json`` back through ``ca_run
 from __future__ import annotations
 
 import copy
+import hashlib
 import inspect
 import json
 import os
 import re
 import shutil
 import threading
+from pathlib import Path, PurePath
 
 import ca_run_history
 import settings_store
+from obs_data import data_items_of
 from ca_imports import CaImportError, ca_from, ensure_ca_path
 
 WORKFLOW_DIR = "workflow"
@@ -241,20 +244,61 @@ def remember_workflow(working_dir: str, path: str) -> None:
 
 
 def _inside(path: str, folder: str) -> bool:
-    path, folder = os.path.abspath(path), os.path.abspath(folder)
-    return os.path.commonpath([path, folder]) == folder
+    """Whether ``path`` is in ``folder``, by the paths as given or by their real paths: a
+    folder of the working dir linked in from another place is still inside it, and so is a
+    file named through a link to the working dir."""
+    return any(_within(Path(p), Path(f)) for p, f in (
+        (os.path.abspath(path), os.path.abspath(folder)),
+        (os.path.realpath(path), os.path.realpath(folder))))
+
+
+def _within(path: PurePath, folder: PurePath) -> bool:
+    """Whether ``path`` is ``folder`` or in it, by their parts (case ignored on Windows); a
+    path on another drive is not in it."""
+    return path == folder or folder in path.parents
+
+
+def _runs_of(folder: str, path: str) -> bool:
+    """Whether the runs in ``folder`` are those of the workflow file ``path``: its
+    ``workflow_result.json`` names that file."""
+    try:
+        with open(os.path.join(folder, "workflow_result.json"), encoding="utf-8") as handle:
+            ran = json.load(handle).get("workflow_file")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(ran, str) and os.path.realpath(ran) == os.path.realpath(path)
+
+
+def _outside_home(path: str, name: str, working_dir: str) -> str:
+    """Where a workflow file from outside ``working_dir`` keeps its runs in it.
+    ``<W>/workflow/<name>/`` only when its finished runs there are this file's (a run
+    stopped part-way has no ``workflow_result.json``) and no working-dir workflow lives
+    there; else ``<W>/workflow/<name>-<hash of the file's path>/``, its own
+    (#812). Never a folder whose runs may be another workflow's."""
+    shared = os.path.join(working_dir, WORKFLOW_DIR, name)
+    own = f"{shared}-{hashlib.sha1(os.path.realpath(path).encode()).hexdigest()[:8]}"
+    if os.path.isdir(own) or os.path.isfile(os.path.join(shared, WORKFLOW_FILE_NAME)):
+        return own
+    runs = [os.path.join(shared, RUNS_DIR), os.path.join(shared, CA_RUNS_DIR, name)]
+    return shared if any(_runs_of(d, path) for d in runs) else own
 
 
 def run_dir(path: str | None, name: str, working_dir: str | None = None) -> str:
     """The run directory of workflow ``name`` whose file is ``path``: ``output/`` beside the
-    file (:data:`RUNS_DIR`). A workflow from outside ``working_dir`` (a module library's) runs
-    into ``<W>/workflow/<name>/output``, so the working dir gains no other folder. A workflow
-    whose runs are already elsewhere, and not in ``output/``, keeps using that folder, so its
-    results stay reusable: CA's default ``workflow_output/<name>/`` beside the file
-    (:data:`CA_RUNS_DIR`, a run of ``cuflynx-calibration-workflow`` in that folder), else an older working
-    dir's ``<W>/workflows/<name>/`` (:data:`LEGACY_RUNS_DIR`)."""
+    file (:data:`RUNS_DIR`). A workflow file from outside ``working_dir`` (a module library's)
+    runs into a folder of its own under ``<W>/workflow/`` (:func:`_outside_home`), so the
+    working dir gains no other folder and no workflow of the working dir is overwritten; with
+    no file, ``<W>/workflow/<name>/``. A workflow whose runs are already elsewhere, and not in
+    ``output/``, keeps using that folder, so its results stay reusable: CA's default
+    ``workflow_output/<name>/`` beside the file (:data:`CA_RUNS_DIR`, a run of
+    ``cuflynx-calibration-workflow`` in that folder), else an older working dir's
+    ``<W>/workflows/<name>/`` (:data:`LEGACY_RUNS_DIR`), for a workflow from outside only when
+    its runs there are its own."""
     home = os.path.dirname(os.path.abspath(path)) if path else None
-    if working_dir and (home is None or not _inside(home, working_dir)):
+    outside = bool(working_dir and home is not None and not _inside(home, working_dir))
+    if outside:
+        home = _outside_home(path, name, working_dir)
+    elif working_dir and home is None:
         home = os.path.join(working_dir, WORKFLOW_DIR, name)
     if home is None:
         raise ValueError("a workflow's run directory needs its file or a working dir")
@@ -264,7 +308,8 @@ def run_dir(path: str | None, name: str, working_dir: str | None = None) -> str:
     earlier = [os.path.join(home, CA_RUNS_DIR, name)]
     if working_dir:
         earlier.append(os.path.join(working_dir, LEGACY_RUNS_DIR, name))
-    return next((d for d in earlier if os.path.isdir(d)), new)
+    return next((d for d in earlier if os.path.isdir(d)
+                 and (not outside or _runs_of(d, path))), new)
 
 
 def run_dirs(working_dir: str) -> list[str]:
@@ -416,7 +461,8 @@ def is_empty(raw: dict) -> bool:
 
 
 def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
-                  new: bool = False, step: str | None = None, keep: bool = False):
+                  new: bool = False, step: str | None = None, keep: bool = False,
+                  elsewhere: bool = False):
     """``(builder, note)``: the workflow a run of ``target`` goes to, and a note for the run
     log when it is not the one asked for (None when it is).
 
@@ -425,17 +471,24 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
     model: a library module's or a module array's step has no CellML of the study's), or
     ``keep`` (the run makes a step of it on a model of its own: a library module's new step,
     #649), or is of this model; else the working dir's latest workflow of this model; else a
-    new one.
+    new one. ``elsewhere``: ``path`` is the open workflow, in no working dir: the run changes
+    its ``step``, never another workflow's.
+
+    Raises:
+        StudyWorkflowError: the run changes ``step`` and no workflow here is of this model,
+            or ``elsewhere`` and ``path`` has no ``step``.
     """
     (Builder,) = _ca("WorkflowBuilder")
     if new:
         return new_workflow(working_dir, target), None
     files = [w["path"] for w in list_workflows(working_dir)]
     asked = os.path.abspath(path) if path else None
-    if step and asked in files:
+    if step and (elsewhere or asked in files):
         builder = Builder.load(asked)
         if any(s["id"] == step for s in file_steps(builder)):
             return builder, None
+        if elsewhere:
+            raise StudyWorkflowError(f"the open workflow {asked} has no step {step!r} to change")
     if keep and asked in files:
         return Builder.load(asked), None
     if asked in files:
@@ -452,6 +505,8 @@ def open_workflow(working_dir: str, target: dict, *, path: str | None = None,
                 note = (f"the open workflow {asked} is not of this model, so this run is a "
                         f"step of {candidate}, which is")
             return builder, note
+    if step:
+        raise StudyWorkflowError(f"no workflow of this study has a step {step!r} to change")
     builder = new_workflow(working_dir, target)
     note = None
     if asked:
@@ -622,37 +677,30 @@ def reduction_options(options: dict, add_reduction) -> tuple[dict, list[str]]:
     return kwargs, left_out
 
 
-def next_id(builder, label: str, working_dir: str) -> str:
-    """``<label>-<n>``: one more than any step (or step directory) of that label."""
+def next_id(builder, label: str, runs: str) -> str:
+    """``<label>-<n>``: one more than any step of that label, or step directory in the
+    workflow's run directory ``runs``, so a new step never takes a deleted one's results."""
     pattern = re.compile(rf"{re.escape(label)}-(\d+)")
     taken = list(builder.steps)
-    runs = run_dir(working_dir, builder.name)
     if os.path.isdir(runs):
         taken += os.listdir(runs)
     numbers = [int(m.group(1)) for s in taken if (m := pattern.fullmatch(s))]
     return f"{label}-{max(numbers, default=0) + 1}"
 
 
-def step_settings(*, model_type: str, solver: str | None, solver_info: dict | None,
-                  dt: float | None, funcs: dict, debug: bool = False,
+def step_settings(*, model_type: str, funcs: dict, debug: bool = False,
                   extra: dict | None = None) -> dict:
-    """A step's settings: the solve and the user funcs the run is given, and ``extra``.
+    """A step's settings: its model type, the user funcs the run is given, and ``extra``.
 
-    Per step rather than the workflow's, so changing the solver for one run does not make
-    every earlier step stale. An external model's solver is CA's to set (``external_inputs``),
-    and so is the values file each step's model is generated with.
+    The app's solver, ``solver_info`` and ``dt`` (its Settings) are never written: a step runs
+    with its own and the workflow's, so runs in and outside the app agree. An external model's
+    solver is CA's to set (``external_inputs``), and so is the values file each step's model is
+    generated with.
     """
     out: dict = {}
     if model_type != "external_python" and runs_from_cellml(model_type):
         # CA generates this backend from the step's CellML; without it the step runs as cellml
         out["model_type"] = model_type or "cellml"
-        if solver:
-            out["solver"] = solver
-    if solver_info:
-        out["solver_info"] = {k: v for k, v in solver_info.items()
-                              if k != "external_parameters_file"}
-    if dt not in (None, ""):
-        out["dt"] = float(dt)
     if debug:
         out["DEBUG"] = True
     for key, path in funcs.items():
@@ -665,6 +713,9 @@ def step_settings(*, model_type: str, solver: str | None, solver_info: dict | No
 #: The settings a run always decides itself: one it does not write is off, or the default.
 RUN_SETTINGS = ("model_type", "solver", "solver_info", "dt", "pre_time", "sim_time", "DEBUG",
                 "emulator_settings")
+#: The solve settings a run never writes (:func:`step_settings`): a step keeps its own
+#: (:func:`kept_solve`).
+SOLVE_SETTINGS = ("solver", "solver_info", "dt")
 
 
 def kept_settings(old: dict, new: dict, sent=()) -> dict:
@@ -672,7 +723,8 @@ def kept_settings(old: dict, new: dict, sent=()) -> dict:
     not give: the options of the same method (an optimiser's ``cost_type`` and ``seed``, which
     the panel does not show) and any other key but the run's own (:data:`RUN_SETTINGS`, its
     funcs files, the ``debug_`` copies). ``sent``: the options the panel sent, which it decides
-    even where the run writes none (one emptied, or a box unticked)."""
+    even where the run writes none (one emptied, or a box unticked). Its solve is
+    :func:`kept_solve`'s."""
     out = dict(new)
     for key, value in old.items():
         if key == "solver_info" or key.startswith("debug_"):
@@ -689,6 +741,221 @@ def kept_settings(old: dict, new: dict, sent=()) -> dict:
         if key.startswith("debug_") and key[len("debug_"):] in out:
             out[key] = copy.deepcopy(out[key[len("debug_"):]])
     return out
+
+
+def step_solver(inherited: dict, settings: dict, aliases=None) -> tuple[str | None, bool]:
+    """The solver a step with these own ``settings`` runs with under its workflow's
+    (``inherited``), as libcuflynx reads it: the settings merged one level
+    (:func:`merged_settings`), then ``solver_info.solver`` over ``solver``, a shorthand of
+    ``aliases`` (``solver_options``' ``solver_aliases_by_format``) read as the solver it names
+    for the step's model_type. The second item says whether that solver is the step's own
+    (None when no solver is named)."""
+    merged = merged_settings(inherited, settings)
+    info = merged.get("solver_info") if isinstance(merged.get("solver_info"), dict) else {}
+    solver = info.get("solver", merged.get("solver"))
+    if not solver:
+        return None, False
+    own_info = settings.get("solver_info") if isinstance(settings.get("solver_info"), dict) else {}
+    own = "solver" in own_info or ("solver" in settings and "solver" not in info)
+    model_type = merged.get("model_type") or "cellml"
+    return (aliases or {}).get(model_type, {}).get(solver, solver), own
+
+
+def kept_solve(old: dict, new: dict, inherited: dict, solvers_by_type=None,
+               aliases=None) -> tuple[dict, str]:
+    """``new``, a changed step's settings as the run leaves them, with the step's own solve from
+    ``old`` (its settings before): its ``solver``, ``solver_info`` and ``dt``, which no run
+    writes (:data:`SOLVE_SETTINGS`). When the run changes the step's model_type (its own over
+    the workflow's, ``inherited``), its solver and solver_info stay only if the solver it runs
+    with is its own (:func:`step_solver`) and one of ``solvers_by_type`` for the new type; else
+    they are dropped, as they belong to the old backend (:func:`suited_solver` then says which
+    solver the step runs with). The second item says what was dropped ("" when nothing was),
+    for a notice."""
+    out = dict(new)
+    for key in SOLVE_SETTINGS:
+        if key in old:
+            out[key] = copy.deepcopy(old[key])
+    was = merged_settings(inherited, old).get("model_type") or "cellml"
+    now = merged_settings(inherited, new).get("model_type") or "cellml"
+    solver, own = step_solver(inherited, {**old, "model_type": now}, aliases)
+    if was == now or not {"solver", "solver_info"} & set(old) \
+            or (own and solver in (solvers_by_type or {}).get(now, ())):
+        return out, ""
+    out.pop("solver", None)
+    out.pop("solver_info", None)
+    info = old.get("solver_info") if isinstance(old.get("solver_info"), dict) else {}
+    written = info.get("solver", old.get("solver"))
+    options = bool(set(info) - {"solver"})
+    if not written:
+        return out, (f"runs as {now} now (it ran as {was}), so its own solver options were "
+                     f"dropped: they belong to {was}.")
+    if options:
+        return out, (f"runs as {now} now (it ran as {was}), so its own solver {written} and "
+                     f"solver options were dropped: they belong to {was}.")
+    return out, (f"runs as {now} now (it ran as {was}), so its own solver {written} was "
+                 f"dropped: it belongs to {was}.")
+
+
+def suited_solver(settings: dict, inherited: dict, solvers_by_type=None,
+                  default_by_type=None, aliases=None) -> tuple[dict, str]:
+    """A step's own ``settings`` with a solver its model_type can run. When the solver it runs
+    with (:func:`step_solver`) comes from its workflow (``inherited``) and is not in
+    ``solvers_by_type`` for the step's model_type, the step is given libcuflynx's default
+    solver for that type (``default_by_type``) in ``solver``, and in ``solver_info.solver`` too
+    when the workflow's solver_info names one (which would win otherwise): the only solver a
+    run ever writes into a step (Q-0777). A step's own solver is left as it is. The second item
+    says which solver the step runs with: why one was written, else (for a step whose own
+    solver was dropped) the workflow's or the default."""
+    now = merged_settings(inherited, settings).get("model_type") or "cellml"
+    solver, own = step_solver(inherited, settings, aliases)
+    suited = (solvers_by_type or {}).get(now)
+    default = (default_by_type or {}).get(now)
+    if solver and not own and suited is not None and solver not in suited and default:
+        out = {**settings, "solver": default}
+        wf_info = (inherited or {}).get("solver_info")
+        wf_info = wf_info if isinstance(wf_info, dict) else {}
+        source = f"its workflow's solver {solver}"
+        if "solver" in wf_info:
+            own_info = settings.get("solver_info") if isinstance(settings.get("solver_info"),
+                                                                 dict) else {}
+            out["solver_info"] = {**own_info, "solver": default}
+            source = f"its workflow's solver_info solver {solver}"
+            if settings.get("solver"):
+                source += f" (which wins over the step's own solver {settings['solver']})"
+        said = (f"runs as {now}, which {source} cannot run, so the step was given {default}, "
+                f"the default for {now}.")
+        others = sorted(k for k in wf_info if k != "solver" and k not in out.get("solver_info", {}))
+        if others:
+            said += (f" Its workflow's other solver options ({', '.join(others)}) still apply "
+                     f"to it.")
+        return out, said
+    if solver and own:
+        return settings, ""
+    return settings, (f"It runs with its workflow's solver {solver}." if solver
+                      else f"It runs with libcuflynx's default solver for {now}.")
+
+
+def merged_settings(base: dict | None, over: dict | None) -> dict:
+    """``over`` on top of ``base`` as libcuflynx merges a step's settings over its workflow's
+    (``Workflow.step_settings``): one level of dict merge."""
+    out = copy.deepcopy(base or {})
+    for key, value in (over or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = {**out[key], **copy.deepcopy(value)}
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def own_settings(inherited: dict, own: dict, new: dict, edited) -> dict:
+    """A changed step's own settings when its panel's run writes only what the user changed.
+
+    ``own`` (the step's settings before) with, from ``new`` (the run's settings in full), only
+    the panel settings named in ``edited``: a top-level key of that name, a key of that name in
+    any options block (``optimiser_options``, ``sa_options``, ...), or ``block.key``, that key
+    of that block only. An edited key the run no longer gives is removed; one now equal to the
+    workflow's (``inherited``) is removed so the step inherits it again. A ``debug_<block>``
+    takes the edits of its block (from the run's ``debug_`` copy, or its block when it writes
+    none), where the step runs with one (libcuflynx puts it over, or in place of, the block
+    under DEBUG); one the step does not have is not added. ``solver_info`` is no panel's: the
+    step keeps its own."""
+    edited = set(edited) | ({"fd_rel_step"} if "rel_step" in edited else set())
+    plain = {k for k in edited if "." not in k}
+    dotted = {}
+    for name in edited - plain:
+        block, sub = name.split(".", 1)
+        dotted.setdefault(block, set()).add(sub)
+    runs_with = merged_settings(inherited, own)
+
+    def subs(key):
+        return plain | dotted.get(key.removeprefix("debug_"), set())
+
+    out = copy.deepcopy(own)
+    for key in set(new) | set(runs_with):
+        if key == "solver_info" or (key.startswith("debug_") and key not in runs_with):
+            continue
+        given, mine = new.get(key), own.get(key)
+        if given is None and key.startswith("debug_") and new.get("DEBUG"):
+            given = new.get(key.removeprefix("debug_"))  # a run that writes no debug_ copy
+        if key in plain:
+            if key in new:
+                out[key] = copy.deepcopy(given)
+            else:
+                out.pop(key, None)
+        elif isinstance(given, dict) and isinstance(mine, (dict, type(None))):
+            block = dict(mine or {})
+            for sub in subs(key) & (set(given) | set(block)):
+                if sub in given:
+                    block[sub] = copy.deepcopy(given[sub])
+                else:
+                    block.pop(sub, None)
+            if block or key in own:
+                out[key] = block
+    for key in list(out):
+        value, base = out[key], inherited.get(key)
+        if isinstance(value, dict) and isinstance(base, dict):
+            for sub in [k for k in value if (k in subs(key) or key in plain)
+                        and k in base and value[k] == base[k]]:
+                value.pop(sub)
+            if not value and own.get(key) != value:
+                out.pop(key)
+        elif key in plain and key in inherited and value == base:
+            out.pop(key)
+    return out
+
+
+def kept_obs_data(old: dict, new: dict, settings: dict) -> bool:
+    """Whether a UQ step may keep obs_data ``old`` in place of ``new``, the run's copy of it
+    with an MLE ``cost_type`` on every item: whether ``old``, each item without a cost type
+    given the one libcuflynx gives it (``paramID.ensure_mle_cost_type_for_bayesian_inner``: the
+    first options block of the step's ``settings`` that names one, else ``gaussian_MLE``), is
+    ``new``."""
+    blocks = (("debug_optimiser_options", "debug_UQ_options") if settings.get("DEBUG")
+              else ()) + ("optimiser_options", "UQ_options")
+    fallback = next((settings[b]["cost_type"] for b in blocks
+                     if isinstance(settings.get(b), dict) and settings[b].get("cost_type")),
+                    "gaussian_MLE")
+    filled = copy.deepcopy(old)
+    for item in data_items_of(filled):
+        if isinstance(item, dict):
+            item.setdefault("cost_type", fallback)
+    return filled == new
+
+
+def same_file_content(folder: str, old: str, new: str) -> bool:
+    """Whether workflow paths ``old`` and ``new`` (relative to ``folder``) name files with the
+    same JSON, or the same bytes when either is not JSON."""
+    def read(rel):
+        with open(os.path.join(folder, rel), "rb") as handle:
+            data = handle.read()
+        try:
+            return json.loads(data)
+        except ValueError:
+            return data
+    try:
+        return read(old) == read(new)
+    except OSError:
+        return False
+
+
+def file_style(data: bytes) -> dict:
+    """How a JSON file's bytes are written, to write it again the same way: its indent
+    (:func:`file_indent`), line ending, byte-order mark, and whether it escapes every
+    non-ASCII character (``ascii``: it has none written as itself). A new file (``b""``): an
+    indent of 1, LF, no BOM, escaped."""
+    text = data.decode("utf-8-sig")
+    return {"indent": file_indent(text), "newline": "\r\n" if "\r\n" in text else "\n",
+            "bom": "\ufeff" if data.startswith(b"\xef\xbb\xbf") else "", "ascii": text.isascii()}
+
+
+def file_indent(text: str):
+    """The JSON indent ``text`` uses: its first indented line's leading whitespace (a tab, or
+    a number of spaces); 1 for none."""
+    match = re.search(r"\n([ \t]+)\S", text or "")
+    if not match:
+        return 1
+    lead = match.group(1)
+    return lead if "\t" in lead else len(lead)
 
 
 def options(settings: dict, reserved=(), keep=()) -> dict:
@@ -722,8 +989,19 @@ class Plan:
         self.edit = edit
         #: The workflow's steps before this run, by id.
         self.before = {s["id"]: s for s in file_steps(builder)}
+        #: The workflow file's bytes before this run (b"" for a new one).
+        try:
+            with open(self.path, "rb") as handle:
+                self.bytes_before = handle.read()
+        except OSError:
+            self.bytes_before = b""
         #: Every step the run runs, in CA's order (set by :meth:`write` when changing a step).
         self.run_steps: list[str] | None = None
+        #: What writing the steps left out or added, for the user (:func:`kept_solve`,
+        #: :func:`suited_solver`).
+        self.notices: list[str] = []
+        #: What :func:`kept_solve` dropped from the changed step, by step id.
+        self._dropped: dict[str, str] = {}
 
     def main_id(self, label: str) -> str:
         """The id of the run's own step: the step it changes, else a new ``<label>-<n>``."""
@@ -764,7 +1042,7 @@ class Plan:
         return step_id
 
     def new_id(self, label: str) -> str:
-        return next_id(self.builder, label, self.working_dir)
+        return next_id(self.builder, label, self.run_dir)
 
     def add_set(self, kind: str, entries: list[dict]) -> str | None:
         """A set step of ``entries``, its id labelled by ``kind`` (:data:`LABELS`). It is only
@@ -816,6 +1094,9 @@ class Plan:
             if new:
                 move_before(path, new, self.edit)
             self._keep_drawn(path)
+            self._keep_untouched(path)
+        self._suit_solvers(path)
+        if self.edit:
             raw = read_raw(path)
             wanted = set(self.added) | {self.edit} | descendants(raw, self.edit)
             order = [s.id for s in _checked(raw, path).topological_order()]
@@ -835,13 +1116,52 @@ class Plan:
     #: names those it did).
     keep_settings: bool = False
     sent: frozenset | set = frozenset()
+    #: The panel settings the user changed since the panel was filled from the step
+    #: (``workflow_target.edited``): when set, the step's own settings change only by those
+    #: (:func:`own_settings`) and its obs_data and params_for_id only when their content did.
+    edited: set | None = None
+    #: The solvers each model_type can run (``solver_options``' ``solvers_by_format``): a
+    #: changed step whose model_type the run changes keeps its own solver only if it is one.
+    solvers_by_type: dict | None = None
+    #: libcuflynx's default solver for each model_type (``solver_options``'
+    #: ``default_solver_by_format``): what a step gets when its workflow's solver does not suit
+    #: its model_type (:func:`suited_solver`).
+    default_solver_by_type: dict | None = None
+    #: The shorthands libcuflynx reads as each model_type's solver (``solver_options``'
+    #: ``solver_aliases_by_format``): ``CVODE`` on a cellml step is CVODE_myokit.
+    solver_aliases_by_type: dict | None = None
+
+    def _keep_untouched(self, path: str) -> None:
+        """With :attr:`edited` set, the steps this run neither adds nor changes stay as the
+        file had them (CA's builder rewrites their paths), the file keeps its style
+        (:func:`file_style`), and a workflow left the same is left byte for byte."""
+        if self.edited is None or not self.bytes_before:
+            return
+        original = json.loads(self.bytes_before.decode("utf-8-sig"))
+        before = {s["id"]: s for s in original.get("steps") or []}
+        raw = read_raw(path)
+        mine = set(self.added) | {self.edit}
+        raw["steps"] = [before[s["id"]] if s["id"] in before and s["id"] not in mine else s
+                        for s in raw.get("steps") or []]
+        if raw == original:
+            with open(path, "wb") as handle:
+                handle.write(self.bytes_before)
+        else:
+            _write_raw(path, raw, file_style(self.bytes_before))
+
+    def runs_with(self) -> dict:
+        """The settings the changed step runs with before this run: the workflow's with the
+        step's own on top (:func:`merged_settings`)."""
+        original = json.loads(self.bytes_before.decode("utf-8-sig")) if self.bytes_before else {}
+        step = self.before.get(self.edit) or {}
+        return merged_settings(original.get("settings"), step.get("settings"))
 
     def own_options(self, block: str, method: str, keys) -> dict:
-        """Those of ``keys`` the changed step's own options ``block`` sets, for a run whose
-        panel does not show them; none for another method, or when :attr:`keep_settings` is off."""
-        step = (self.before.get(self.edit) or {}) if self.keep_settings else {}
-        own = (step.get("settings") or {}).get(block) or {}
-        return {k: own[k] for k in keys if k in own} if own.get("method") == method else {}
+        """Those of ``keys`` the changed step's options ``block`` sets (its own or its
+        workflow's), for a run whose panel does not show them; none for another method, or
+        when :attr:`keep_settings` is off."""
+        opts = (self.runs_with().get(block) or {}) if self.keep_settings else {}
+        return {k: opts[k] for k in keys if k in opts} if opts.get("method") == method else {}
 
     def _keep_drawn(self, path: str) -> None:
         """The changed step keeps the arrows drawn to it in the Workflow view, a prior's
@@ -869,12 +1189,39 @@ class Plan:
                     continue
                 step[key] = copy.deepcopy(value)
                 changed = True
-        if self.keep_settings:
+        if self.keep_settings and self.edited is not None:
+            settings = own_settings(raw.get("settings") or {}, old.get("settings") or {},
+                                    step.get("settings") or {}, self.edited)
+            if settings != step.get("settings"):
+                if settings or "settings" in old:
+                    step["settings"] = settings
+                else:
+                    step.pop("settings", None)
+                changed = True
+            folder = os.path.dirname(path)
+            for key in ("obs_data", "params_for_id"):
+                if key in old and step.get(key) not in (None, old[key]) \
+                        and (same_file_content(folder, old[key], step[key])
+                             or (key == "obs_data" and step.get("kind") == "uq"
+                                 and self._mle_copy_of(folder, old[key], step[key],
+                                                       merged_settings(raw.get("settings"),
+                                                                       step.get("settings"))))):
+                    step[key] = old[key]
+                    changed = True
+        elif self.keep_settings:
             settings = kept_settings(old.get("settings") or {}, step.get("settings") or {},
                                      self.sent)
             if settings != (step.get("settings") or {}):
                 step["settings"] = settings
                 changed = True
+        settings, dropped = kept_solve(old.get("settings") or {}, step.get("settings") or {},
+                                       raw.get("settings") or {}, self.solvers_by_type,
+                                       self.solver_aliases_by_type)
+        if dropped:
+            self._dropped[self.edit] = dropped
+        if settings != (step.get("settings") or {}):
+            step["settings"] = settings
+            changed = True
         objective = (old.get("settings") or {}).get("optimiser_options", {}).get("objective_function")
         if objective and step.get("priors_from"):
             opts = step.setdefault("settings", {}).setdefault("optimiser_options", {})
@@ -889,6 +1236,46 @@ class Plan:
         if changed:
             _checked(raw, path)
             _write_raw(path, raw)
+
+    def _suit_solvers(self, path: str) -> None:
+        """Every step this run adds or changes runs with a solver its model_type can run
+        (:func:`suited_solver`), and the notices say which."""
+        if not (self.solvers_by_type and self.default_solver_by_type) and not self._dropped:
+            return  # no solver to check against, and nothing dropped to say
+        raw = read_raw(path)
+        mine = set(self.added) | ({self.edit} if self.edit else set())
+        changed = False
+        for step in raw.get("steps") or []:
+            if step["id"] not in mine:
+                continue
+            settings, said = suited_solver(step.get("settings") or {}, raw.get("settings") or {},
+                                           self.solvers_by_type, self.default_solver_by_type,
+                                           self.solver_aliases_by_type)
+            dropped = self._dropped.get(step["id"])
+            if settings != (step.get("settings") or {}):
+                step["settings"] = settings
+                changed = True
+                if dropped:
+                    self.notices.append(f"Step {step['id']} {dropped}")
+                self.notices.append(f"Step {step['id']} {said}")
+            elif dropped:
+                self.notices.append(f"Step {step['id']} {dropped} {said}")
+        if changed:
+            _checked(raw, path)
+            _write_raw(path, raw)
+
+    @staticmethod
+    def _mle_copy_of(folder: str, old: str, new: str, settings: dict) -> bool:
+        """Whether obs_data ``new`` (a UQ run's MLE copy) scores as ``old`` does in a step with
+        these ``settings`` (:func:`kept_obs_data`)."""
+        try:
+            docs = []
+            for rel in (old, new):
+                with open(os.path.join(folder, rel), "rb") as handle:
+                    docs.append(json.loads(handle.read()))
+        except (OSError, ValueError):
+            return False
+        return kept_obs_data(docs[0], docs[1], settings)
 
     def completes(self) -> bool:
         """Whether every step outside this run has a done result, so a run whose own steps
@@ -1065,10 +1452,20 @@ def _checked(raw: dict, path: str):
         raise StudyWorkflowError(str(exc)) from exc
 
 
-def _write_raw(path: str, raw: dict) -> None:
+def _write_raw(path: str, raw: dict, style: dict | None = None) -> None:
+    """Write ``raw`` to ``path`` in the file's own style (:func:`file_style`; ``style`` when
+    given)."""
+    if style is None:
+        try:
+            with open(path, "rb") as handle:
+                style = file_style(handle.read())
+        except OSError:
+            style = file_style(b"")
+    text = json.dumps(raw, indent=style["indent"], ensure_ascii=style["ascii"], allow_nan=False)
+    data = (style["bom"] + (text + "\n").replace("\n", style["newline"])).encode("utf-8")
     tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(raw, indent=1, allow_nan=False) + "\n")
+    with open(tmp, "wb") as handle:
+        handle.write(data)
     os.replace(tmp, path)
 
 

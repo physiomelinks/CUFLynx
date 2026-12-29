@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { relativePath } from './droppedFiles.js'
+import { PAGE_ID } from './presence.js'
 
 // Default to same-origin: in production the FastAPI server serves this built app
 // and the API under /api; in dev the Vite proxy forwards /api to :8000. Override
@@ -216,8 +217,15 @@ export async function getUnitOptions(modelId) {
   return data
 }
 
+/** Why the model's plots will be slow (a long warm-up at the step cap, #735), or null. */
+export async function getWarmupWarning(modelId) {
+  const { data } = await axios.get(url(`/api/models/${modelId}/warmup_warning`))
+  return data.warmup_warning ?? null
+}
+
+// Live runs name their page, so the server stops one whose page has gone (#735).
 export async function simulate(modelId, params, options = {}) {
-  const body = { model_id: modelId, params }
+  const body = { model_id: modelId, params, page: PAGE_ID }
   if (options.simTime != null) body.sim_time = options.simTime
   if (options.preTime != null) body.pre_time = options.preTime
   if (options.outputs != null) body.outputs = options.outputs
@@ -241,20 +249,30 @@ export function liveRunStopped(e) {
 }
 
 /**
- * Stop the live run in flight. Resolves to {cancelled, reason?}: only a run in
- * the simulation worker (a Python chosen in Settings) can be stopped.
+ * Stop this page's live run in flight. Resolves to {cancelled, reason?}: a run in
+ * the simulation worker or an in-process Myokit run can be stopped.
  */
 export async function cancelLiveRun() {
-  const { data } = await axios.post(url('/api/simulate/cancel'))
+  const { data } = await axios.post(url('/api/simulate/cancel'), null, { params: { page: PAGE_ID } })
   return data
 }
 
+/**
+ * Stop those of this page's live `runs` (the numbers given to runProtocol) that wait to
+ * solve; resolves to the ones stopped. A run that is solving goes on.
+ */
+export async function dropWaitingRuns(runs) {
+  const { data } = await axios.post(url('/api/simulate/drop_waiting'), { page: PAGE_ID, runs })
+  return data.dropped
+}
+
 export async function runProtocol(modelId, params, options = {}) {
-  const body = { model_id: modelId, params }
+  const body = { model_id: modelId, params, page: PAGE_ID }
+  if (options.run != null) body.run = options.run
   if (options.protocolInfo != null) body.protocol_info = options.protocolInfo
   if (options.outputs != null) body.outputs = options.outputs
   if (options.workingDir) body.working_dir = options.workingDir
-  const { data } = await axios.post(url('/api/protocol/run'), body)
+  const { data } = await axios.post(url('/api/protocol/run'), body, { signal: options.signal })
   return data
 }
 
@@ -399,11 +417,22 @@ export async function phlynxBestFitAvailable(modelId, workingDir = '') {
   return data.available
 }
 
+// How an editor's Save asks the server to write the file: under `filename` in `workingDir`, or,
+// with `forStep` in a workflow step's tab, to the file the step names (the reply's `filename`).
+function saveParamsOf(save) {
+  if (!save?.filename) return {}
+  return {
+    filename: save.filename,
+    working_dir: save.workingDir || '',
+    ...(save.forStep ? { for_step: true } : {}),
+  }
+}
+
 export async function uploadObsData(modelId, obsData, save = null) {
   const { data } = await axios.post(
     url('/api/obs_data/upload'),
     { model_id: modelId, obs_data: obsData },
-    { params: save?.filename ? { filename: save.filename, working_dir: save.workingDir || '' } : {} },
+    { params: saveParamsOf(save) },
   )
   return data
 }
@@ -474,7 +503,7 @@ export async function uploadParamsForId(file, modelId, save = null) {
   form.append('file', file)
   if (modelId) form.append('model_id', modelId)
   const { data } = await axios.post(url('/api/params_for_id/upload'), form, {
-    params: save?.filename ? { filename: save.filename, working_dir: save.workingDir || '' } : {},
+    params: saveParamsOf(save),
   })
   return data
 }
@@ -1328,6 +1357,15 @@ export async function setWorkflowDescription(description) {
   return data
 }
 
+/**
+ * Write the open workflow's complete run as the library model's parameter set it belongs to, with
+ * its calibration record (libcuflynx's write_default_set). Returns the workflow described again.
+ */
+export async function writeWorkflowParameterSet(replace = false) {
+  const { data } = await axios.post(url('/api/workflow/parameter_set'), { replace })
+  return data
+}
+
 /** A new stage at `fromCol`: the column names from there on move one column on. */
 export async function shiftWorkflowColumnNames(fromCol) {
   const { data } = await axios.post(url('/api/workflow/column/shift'), { from_col: fromCol })
@@ -1346,13 +1384,15 @@ export async function getWorkflowTargetModules() {
 /**
  * Make an after-target new step a simulation of the merged target: its protocol (`obsData`,
  * else the study `modelId`'s obs_data), `outputs` recorded, swept `parameters`
- * ({name: CA's sweep_range}), `design` and `dt`. With `stepId` instead of `draft`, that
- * simulate or sweep step is edited in place (its own obs_data kept unless `obsData` is given).
+ * ({name: CA's sweep_range}), `design`, `zip` (groups of parameters that move together) and
+ * `dt`. With `stepId` instead of `draft`, that simulate or sweep step is edited in place (its own
+ * obs_data kept unless `obsData` is given).
  */
 export async function makeWorkflowSweep({ draft = null, stepId = null, obsData = null,
-  modelId = null, outputs = [], parameters = {}, design = null, dt = null }) {
+  modelId = null, outputs = [], parameters = {}, design = null, zip = null, dt = null }) {
   const { data } = await axios.post(url('/api/workflow/sweep'), {
-    draft, step_id: stepId, obs_data: obsData, model_id: modelId, outputs, parameters, design, dt })
+    draft, step_id: stepId, obs_data: obsData, model_id: modelId, outputs, parameters, design,
+    zip, dt })
   return data
 }
 
@@ -1443,6 +1483,21 @@ export async function openWorkflowView(view, workingDir = '', { inputs = true, i
     ...(inputsFrom ? { inputs_from: inputsFrom } : {}),
     // a library module no step uses yet: its model alone, as a new step on it runs it (#649)
     ...(module ? { module } : {}),
+  })
+  return data
+}
+
+/**
+ * Where an editor's Save writes the open study's input.
+ *
+ * @param {string} modelId - The study's model.
+ * @param {string} role - 'obs_data' or 'params_for_id'.
+ * @returns {Promise<{step: string|null, path: string, mode: 'overwrite'|'new'|'version'}>} The
+ *   workflow step's file it writes; `step` null when the study is not a step's tab.
+ */
+export async function getStepInputSave(modelId, role) {
+  const { data } = await axios.get(url('/api/workflow/step_input/save'), {
+    params: { model_id: modelId, role },
   })
   return data
 }

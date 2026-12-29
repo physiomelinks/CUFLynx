@@ -53,7 +53,7 @@ def test_the_target_view_takes_a_step_on_the_targets_inputs(open_workflow, monke
     loaded = []
     monkeypatch.setattr(main, "_load_cellml_view",
                         lambda view, prefix: loaded.append(view) or {"model_id": "m"})
-    monkeypatch.setitem(main._models, "m", types.SimpleNamespace())
+    monkeypatch.setitem(main._models, "m", types.SimpleNamespace(obs_path=None, params_path=None))
     monkeypatch.setattr(main, "_workflow_view_models", {})
     monkeypatch.setattr(workflow_manager.workflow, "view_models", {})
     result = main._generate_view(main.WorkflowViewRequest(view="target", inputs_from="fig16_sweep"), None)
@@ -71,7 +71,7 @@ def _load_stub(monkeypatch):
     def load(view, prefix):
         loaded.append(view)
         model_id = f"m{len(loaded)}"
-        main._models[model_id] = types.SimpleNamespace()
+        main._models[model_id] = types.SimpleNamespace(obs_path=None, params_path=None)
         return {"model_id": model_id}
 
     monkeypatch.setattr(main, "_load_cellml_view", load)

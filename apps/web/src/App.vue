@@ -18,7 +18,7 @@ import WorkflowView from './components/WorkflowView.vue'
 import WorkflowStepConfigure from './components/WorkflowStepConfigure.vue'
 import { fitChoices, fitDocs } from './lib/fitSubset'
 import WorkflowMiniMap from './components/WorkflowMiniMap.vue'
-import { PANEL_KINDS, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
+import { PANEL_KINDS, changedKeys, fixedFromEntries, modeSummary, panelSettings, stepPanel } from './lib/workflowTarget'
 import { useLate } from './lib/late'
 import { createStepRuns } from './lib/stepRuns'
 import { workflowFigures } from './lib/workflowFigures'
@@ -62,11 +62,13 @@ import {
 import {
   getVariables,
   getUnitOptions,
+  getWarmupWarning,
   // No `simulate`: a run is a protocol run now, because the run window is the
   // protocol's and a single run has no other way to say how long it lasts.
   runProtocol,
   liveRunStopped,
   cancelLiveRun,
+  dropWaitingRuns,
   costSensitivity,
   costAtParams,
   getCalibrationDefaults,
@@ -571,9 +573,12 @@ const numCores = ref(1)
 const coresBarInvalid = computed(() => (numCores.value || 1) > 1 && !mpiexecAvailable.value)
 
 // Where the "Edit" button sends a study (Settings popup, developer setting).
-// Blank = the production PhLynx that `lib/examples.js` names. Persisted
-// server-side via /api/config, so it survives a restart.
+// Blank = the server's default (phlynx.com in a released app, staging in a test or
+// dev build). Persisted server-side via /api/config, so it survives a restart.
 const phlynxUrl = ref('')
+const phlynxDefaultUrl = ref('')
+// Where Send to PhLynx and Open PhLynx go: the setting, else the server's default.
+const phlynxTarget = computed(() => phlynxUrl.value || phlynxDefaultUrl.value)
 
 // Module libraries a calibration workflow's library modules are found in (Settings).
 // Persisted server-side via /api/config.
@@ -618,6 +623,7 @@ function applyConfigPayload(c) {
   serverNumCores = numCores.value
   phlynxUrl.value = c.phlynx_url ?? ''
   serverPhlynxUrl = phlynxUrl.value
+  phlynxDefaultUrl.value = c.phlynx_default_url ?? ''
   moduleLibraryDirs.value = [...(c.module_library_dirs ?? [])]
   pinnedModuleLibrary.value = c.pinned_module_library ?? null
   packaged.value = c.packaged ?? false
@@ -1083,7 +1089,8 @@ async function onConfigureStep(stepId) {
 /**
  * The dialog's Save: the run its tab would make, with workflow_target.configure_only, so the
  * step is written and nothing runs; Save and run now then runs it (and a calibration it made
- * first) in the workflow. '' when done, else why not.
+ * first) in the workflow. Either shows the answer's notices (the solver a step was given or
+ * lost) in the Workflow view and the step's tab. '' when done, else why not.
  */
 async function saveConfigured({ form, settings, run, fit = null }) {
   const box = configureBox.value
@@ -1103,8 +1110,13 @@ async function saveConfigured({ form, settings, run, fit = null }) {
     return errorMessage(e)
   }
   wf.useDefault()
+  // what setting the step up left out or gave it: in the Workflow view and the step's tab
+  noticesStep.value = steps.at(-1) ?? null
   if (run && steps.length) {
-    onRunWorkflow(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) })
+    onRunWorkflow({ ...(steps.length === 1 ? { only: steps[0] } : { toStep: steps.at(-1) }),
+      notices: stepNotices })
+  } else {
+    wf.jobNotices.value = stepNotices
   }
   return ''
 }
@@ -1120,9 +1132,20 @@ async function writeStepSettings(form, settings, where) {
     configure_only: true }
   const made = await start(model.modelId.value, runPayload(kind, settings, target),
     slidersToo ? { ...sliders.analysisDict.value } : null)
+  stepNotices = made?.notices ?? []
   await wf.refresh()
   return made?.configured ?? []
 }
+
+/** What the last writeStepSettings left out of the step, for the user (`notices`). */
+let stepNotices = []
+// The step whose run gave the Workflow store's jobNotices: its own tab shows them too (#766).
+const noticesStep = ref(null)
+const stepJobNotices = computed(() => {
+  const step = editingStep.value
+  return step && step.id === noticesStep.value && stepPanel(step.kind) === leftTab.value
+    ? wf.jobNotices.value : []
+})
 
 /**
  * Run `save` with the study's params_for_id cut to the entries `keep` names (a new stored
@@ -1286,6 +1309,7 @@ const workflowEditor = {
   placeMany: (positions) => wf.placeMany(positions),
   nameColumn: (col, name) => wf.nameColumn(col, name),
   setDescription: (text) => wf.setDescription(text),
+  saveParameterSet: (replace) => wf.saveParameterSet(replace),
   shiftColumnNames: (fromCol) => wf.shiftColumnNames(fromCol),
   addDraft: async (col, row, onTarget, boxModel, action) => {
     if (wf.target.value.mode === 'new_workflow') {
@@ -1341,6 +1365,9 @@ let openTab = null
 const studyParams = () => JSON.stringify(sliders.paramDict.value)
 // The workflow box whose study is loading, named in Imports until it arrives.
 const loadingStudy = ref('')
+// Why the open workflow tab's plots will be slow (a long warm-up at the step cap, #735), as
+// `{modelId, text}`: shown while that tab's model is the one loaded.
+const warmupWarning = ref(null)
 async function onSelectWorkflowTab(tabId, options = {}) {
   runStep = null
   needsObsData.value = false
@@ -1358,7 +1385,11 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       if (wf.error.value) sim.setError(wf.error.value)
       return false
     }
+    warmupWarning.value = opened.warmup_warning
+      ? { modelId: opened.model_id, text: opened.warmup_warning } : null
     await onModelLoaded({ ...opened, filename: opened.model_filename })
+    stepTabModel = tabId === 'target' ? null : opened.model_id
+    dropLeftTabRuns()
     if (opened.obs_data && !opened.obs_data.error) {
       onObsDataLoaded({ ...opened.obs_data, model_id: opened.model_id })
     }
@@ -1394,14 +1425,17 @@ async function onSelectWorkflowTab(tabId, options = {}) {
 
 // A workflow run has finished steps since the open tab was opened, so the values fixed in it
 // and what it says is not yet calibrated may be out of date. On the chart the tab is opened
-// again, as a click on its box would; inside a step that waits for the return to the chart. A
+// again, as a click on its box would; inside a step that waits for the return to the chart,
+// unless the open step is one the run finished, so its Analysis shows the new result (#789). A
 // study the user has changed since (a slider, its obs_data) is left until they click a box.
 const tabBehind = ref(false)
 watch(() => wf.jobState.value, (state, before) => {
   if (before === 'running' && state !== 'running'
     && Object.values(wf.jobStates.value).includes('done')) tabBehind.value = true
 })
-watch(() => tabBehind.value && workflowLevel.value === 'chart', (reopen) => {
+// 'chart' or 'step' (not true) so that a reopen skipped inside the step is tried again on the chart.
+watch(() => tabBehind.value && (workflowLevel.value === 'chart' ? 'chart'
+  : !!openTab && wf.jobStates.value[openTab.tabId] === 'done' && 'step'), (reopen) => {
   if (!reopen || !openTab || openTab.options.inputs === false) return
   if (wf.selected.value !== openTab.tabId) return
   if (openTab.params !== studyParams() || openTab.obs !== obs.obsData.value) return
@@ -1479,17 +1513,21 @@ watch(() => wf.stepProgress.value, (p) => {
  * step open for editing, its panel's settings are written to it first when they changed
  * since the panel was filled, or always when that panel's own Run started this (`settings`,
  * its settings then): so the step runs what its panel shows, or the run is refused saying so.
+ * Only the settings the user changed are written (`edited`); the app's solver settings never
+ * are (the step runs with its own and the workflow's).
  */
 async function onRunWorkflow(which, settings = null) {
   if (refuseWithoutWorkingDir(wf, 'jobState', 'jobError')) return
   const step = editingStep.value
-  const now = settings ?? (step && filledSettings?.step === step.id ? panelSettingsNow(step) : null)
+  const filled = step && filledSettings?.step === step.id ? filledSettings : null
+  const now = settings ?? (filled ? panelSettingsNow(step) : null)
   let run = which
-  if (step && now && (settings || JSON.stringify(now) !== filledSettings.json)) {
+  if (step && now && (settings || JSON.stringify(now) !== filled.json)) {
     let steps
     try {
       steps = await writeStepSettings(STEP_FORMS[step.kind ?? 'calibration'], now,
-        { mode: 'edit', step: step.id })
+        { mode: 'edit', step: step.id,
+          ...(filled ? { edited: changedKeys(JSON.parse(filled.json), now) } : {}) })
     } catch (e) {
       wf.jobState.value = 'error'
       wf.jobError.value = `Not run: the settings changed in the ${stepPanel(step.kind)} tab were `
@@ -1499,6 +1537,8 @@ async function onRunWorkflow(which, settings = null) {
     await noteFilled(step)
     // a run that also made the calibration it starts from wrote two steps: run both
     if (run.only && steps.length > 1) run = { ...run, only: '', toStep: steps.at(-1) }
+    run = { ...run, notices: stepNotices }
+    noticesStep.value = step.id
   }
   wf.run(run)
 }
@@ -1553,11 +1593,16 @@ function onStepObsSaved({ stepId }) {
   setTimeout(() => onSelectWorkflowTab(stepId))
 }
 
-/** A file the user picked becomes a step's own obs_data or params_for_id. */
+/** A file the user picked becomes a step's own obs_data or params_for_id. The step's tab, when
+ * it is the open study, is opened again on it, so its editors and runs use the picked file. */
 async function onPickStepInput({ stepId, role, file }) {
   try {
     const text = await file.text()
-    await wf.saveStepInput(stepId, role, role === 'obs_data' ? JSON.parse(text) : text)
+    const saved = await wf.saveStepInput(stepId, role, role === 'obs_data' ? JSON.parse(text) : text)
+    const step = workflowFileSteps.value.find((s) => s.id === stepId)
+    if (step && (saved.open_in?.includes(model.modelId.value) || loadingStudy.value === stepId)) {
+      await loadWorkflowStep(step)
+    }
   } catch (e) {
     sim.setError(e instanceof SyntaxError ? `${file.name} is not JSON: ${e.message}` : errorMessage(e))
   }
@@ -1808,8 +1853,21 @@ watch(settingsOpen, (open) => {
   if (!open && solverConfigDirty.value) {
     solverConfigDirty.value = false
     scheduleRun()
+    refreshWarmupWarning()
   }
 })
+
+// The open workflow tab's warm-up warning again, for a Max step changed in Settings.
+async function refreshWarmupWarning() {
+  const modelId = model.modelId.value
+  if (!openTab || !modelId) return
+  try {
+    const text = await getWarmupWarning(modelId)
+    if (model.modelId.value === modelId) warmupWarning.value = text ? { modelId, text } : null
+  } catch {
+    /* keep what is shown */
+  }
+}
 
 // Colour scheme: toggles the `.cellml-dark` class PrimeVue keys off. Persisted.
 const themeOptions = [
@@ -3962,6 +4020,31 @@ async function runWithParams(params, { allOutputs = false } = {}) {
   return { experiments: data.experiments }
 }
 
+// The live runs of workflow step tabs not answered yet, as `{id, model, controller, dropped}`,
+// and the open step tab's model (null on Target and without a workflow tab).
+const stepTabRuns = new Set()
+let stepTabModel = null
+let lastRunId = 0
+/**
+ * Another workflow tab is open: the runs of step tabs left that still wait to solve are
+ * dropped, so this tab's run does not wait for them. A run that is solving goes on, and so
+ * does Target's.
+ */
+async function dropLeftTabRuns() {
+  const left = [...stepTabRuns].filter((r) => r.model !== model.modelId.value)
+  if (!left.length) return
+  try {
+    const dropped = await dropWaitingRuns(left.map((r) => r.id))
+    for (const run of left.filter((r) => dropped.includes(r.id))) {
+      run.dropped = true
+      // answered only once the solve ahead of it ends: its connection is free for the page now
+      run.controller.abort()
+    }
+  } catch {
+    /* they run, as they would have */
+  }
+}
+
 async function runSimulation() {
   // Nothing to run, or no window to run it over — see `canRun`. Silent on
   // purpose: the top bar already says what is missing, and a failed request or a
@@ -3976,6 +4059,9 @@ async function runSimulation() {
   const at = paramSignature()
   // a run at the values the step opened at is kept for it (taken now: another step may open meanwhile)
   const kept = runStep?.sig === stepRunSig() ? runStep : null
+  const run = {
+    id: ++lastRunId, model: model.modelId.value, controller: new AbortController(), dropped: false }
+  if (run.model === stepTabModel) stepTabRuns.add(run)
   try {
     // Protocol run: pre_times/sim_times come from the obs_data protocol_info,
     // the one place the run window is stated. Request the obs-referenced
@@ -3985,6 +4071,8 @@ async function runSimulation() {
     const data = await runProtocol(model.modelId.value, sliders.paramDict.value, {
       outputs,
       workingDir: workingDir.value.trim() || undefined,
+      run: run.id,
+      signal: run.controller.signal,
     })
     backendFallback.value = data.backend_fallback ?? null
     sim.setExperiments(
@@ -4004,11 +4092,18 @@ async function runSimulation() {
     // asked for it (#188).
     scheduleCostSensitivity()
   } catch (e) {
+    if (run.dropped) {
+      // the open tab may show saved results and start no run of its own
+      if (run.id === lastRunId) sim.setIdle()
+      return
+    }
     const stopped = liveRunStopped(e)
     // A newer run took over: it owns the status bar now.
     if (stopped === 'superseded') return
     if (stopped === 'cancelled') sim.setCancelled()
     else sim.setError(errorMessage(e))
+  } finally {
+    stepTabRuns.delete(run)
   }
 }
 
@@ -4458,6 +4553,18 @@ watch(() => obs.obsData.value, scheduleRun)
           </div>
         </div>
 
+        <!-- capped and scrolling on its own, so the settings below always keep room -->
+        <div v-if="stepJobNotices.length" class="step-job-notices" data-testid="step-job-notices">
+          <Message
+            v-for="(notice, i) in stepJobNotices"
+            :key="i"
+            severity="warn"
+            :closable="false"
+            data-testid="step-job-notice"
+          >
+            {{ notice }}
+          </Message>
+        </div>
         <div
           v-if="leftTab !== 'params' && analysisEmpty"
           class="left-pane left-pane-empty"
@@ -4678,6 +4785,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :current-step="wf.currentStep.value"
           :job-states="wf.jobStates.value"
           :job-error="wf.jobError.value"
+          :job-notices="wf.jobNotices.value"
           :lines="wf.lines.value"
           :error="wf.error.value"
           :offered="wf.offered.value"
@@ -4819,6 +4927,16 @@ watch(() => obs.obsData.value, scheduleRun)
             data-testid="point-notice-plots"
             @click="centerTab = 'plots'"
           />
+        </Message>
+
+        <Message
+          v-if="warmupWarning && warmupWarning.modelId === model.modelId.value"
+          severity="warn"
+          :closable="false"
+          class="warn-banner"
+          data-testid="warmup-warning"
+        >
+          {{ warmupWarning.text }}
         </Message>
 
         <Message
@@ -5023,7 +5141,21 @@ watch(() => obs.obsData.value, scheduleRun)
               />
             </div>
           </section>
-          <p v-if="plotGroups.length === 0" class="empty-hint">
+          <div
+            v-if="plotGroups.length === 0 && sim.status.value === 'cancelled' && model.modelId.value"
+            class="saved-view"
+            data-testid="run-cancelled"
+          >
+            <p>The run was cancelled before it gave a result. Simulate to run the model at these values.</p>
+            <Button
+              label="Simulate"
+              icon="pi pi-play"
+              size="small"
+              data-testid="run-cancelled-simulate"
+              @click="runSimulation"
+            />
+          </div>
+          <p v-else-if="plotGroups.length === 0" class="empty-hint">
             Upload a CellML model and run a simulation.
           </p>
           </template>
@@ -5067,6 +5199,7 @@ watch(() => obs.obsData.value, scheduleRun)
             :param-labels="paramLabels"
             :nominal="sa.nominal.value"
             :nominal-source="sa.nominalSource.value"
+            :may-be-wrong="sa.mayBeWrong.value"
             :prediction-outputs="sa.predictionOutputs.value"
             :saved-results="sa.results.value"
             :selected-result-id="sa.selectedId.value"
@@ -5106,6 +5239,7 @@ watch(() => obs.obsData.value, scheduleRun)
           :notice="backendFallbackNotice"
           :info="loadedOutputsSummary"
           :activity="workflowActivityLabel"
+          :has-plots="plotGroups.length > 0"
           @cancel="cancelSimulation"
         />
       </section>
@@ -5134,7 +5268,7 @@ watch(() => obs.obsData.value, scheduleRun)
           v-model:working-dir="workingDir"
           @load-working-dir="loadOutputsFromDirectory"
           :model-id="model.modelId.value"
-          :phlynx-url="phlynxUrl"
+          :phlynx-url="phlynxTarget"
           :current-params="loadedParamsRaw"
           :model-variables="model.variables.value"
           :model-name="model.name.value"
@@ -5525,27 +5659,30 @@ watch(() => obs.obsData.value, scheduleRun)
         <!--
           Developer setting. phlynx.com serves PhLynx's `main`, so the exchange
           cannot be checked against a PhLynx branch without pointing "Edit"
-          somewhere else. Blank is production, which is what every ordinary user
-          wants -- hence the hint rather than a prominent control.
+          somewhere else. Blank is the server's default: production in a released
+          app, which is what every ordinary user wants -- hence the hint rather than a
+          prominent control.
         -->
         <label class="settings-row">
           <span
             class="settings-label"
-            title="Where the Edit button sends a study. Leave blank for the production PhLynx at phlynx.com."
+            :title="`Where the Edit button sends a study. Leave blank for ${phlynxDefaultUrl || 'the default'}.`"
           >
             PhLynx URL (developer)
           </span>
           <InputText
             v-model="phlynxUrl"
             size="small"
-            placeholder="https://www.phlynx.com"
+            :placeholder="phlynxDefaultUrl"
             data-testid="phlynx-url-input"
           />
         </label>
         <p class="settings-hint">
-          Where <strong>Edit</strong> sends a study. Leave blank for the production
-          PhLynx. Set it to a dev server (e.g. <code>http://localhost:5174</code>) to
-          check the exchange against a PhLynx branch before it is merged.
+          Where <strong>Edit</strong> sends a study. Leave blank for
+          <code data-testid="phlynx-default-url">{{ phlynxDefaultUrl }}</code>: the public
+          PhLynx in a released app, staging in a test or dev build. Set it to a dev
+          server (e.g. <code>http://localhost:5174</code>) to check the exchange
+          against a PhLynx branch before it is merged.
         </p>
 
         <hr class="settings-sep" />
@@ -6075,6 +6212,15 @@ watch(() => obs.obsData.value, scheduleRun)
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+.step-job-notices {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 7.5rem;
+  overflow-y: auto;
+  margin: 0.5rem 0.75rem 0;
 }
 .left-pane-empty {
   padding: 1rem;

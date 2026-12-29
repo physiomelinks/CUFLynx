@@ -9,6 +9,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import Checkbox from 'primevue/checkbox'
 import InputNumber from 'primevue/inputnumber'
+import SciNumberInput from './SciNumberInput.vue'
 import InputText from 'primevue/inputtext'
 import RadioButton from 'primevue/radiobutton'
 import Select from 'primevue/select'
@@ -154,10 +155,16 @@ defineExpose({ applySettings, buildSettings, ready, settings: reductionValues })
         </label>
         <label v-else class="field">
           <span :title="opt.description">{{ optionLabel(opt.name) }}</span>
-          <InputNumber
+          <!-- floats in scientific notation: a cost convergence of 1e-12 must not show as 0.0 -->
+          <SciNumberInput
+            v-if="opt.type === 'float'"
             v-model="reductionValues[opt.name]"
-            :min-fraction-digits="opt.type === 'float' ? 1 : undefined"
-            :max-fraction-digits="opt.type === 'float' ? 10 : undefined"
+            class="p-inputtext p-component p-inputtext-sm"
+            :data-testid="'pr-opt-' + opt.name"
+          />
+          <InputNumber
+            v-else
+            v-model="reductionValues[opt.name]"
             size="small"
             :data-testid="'pr-opt-' + opt.name"
           />
