@@ -5332,6 +5332,13 @@ def _library_draft_model(path: str | None, wanted: dict) -> dict | None:
     return {key: model[key] for key in workflow_manager.MODULE_KEYS if key in model}
 
 
+def _give_module_step_files(configured: str, config: dict) -> None:
+    """Give a run's new step on a library module its obs_data and params_for_id with the
+    module's own names (:func:`workflow_manager.module_step_inputs`)."""
+    config["obs_path"], config["params_path"] = workflow_manager.module_step_inputs(
+        config.get("obs_path"), config.get("params_path"), configured)
+
+
 def _study_plan(record: "_ModelRecord", configured: str, config: dict, *, flavour: str,
                 held_out: bool = False, needs_point: bool = False, profile: bool = False):
     """``(plan, notes)``: the study workflow to add this run's steps to, or ``(None,
@@ -5379,6 +5386,9 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
     external = _external_draft_plan(configured, config)
     if external:
         external[0].configure_only = _configuring(config)
+        wanted = config["workflow_target"]
+        if _library_draft_model(wanted["workflow"], wanted) is not None:
+            _give_module_step_files(configured, config)
         return external
     # the CellML the workflow's model is, for a model type CA generates from it; a study
     # opened from a study workflow's step runs as that workflow's own target
@@ -5407,8 +5417,7 @@ def _workflow_plan(record: "_ModelRecord", configured: str, config: dict, *, fla
             # the step is on the box's library module, not the study (its model, generated),
             # and names its constants as CA's step on the module does
             config["study_model"] = module
-            config["obs_path"], config["params_path"] = workflow_manager.module_step_inputs(
-                config.get("obs_path"), config.get("params_path"), configured)
+            _give_module_step_files(configured, config)
         else:
             _give_step_files(record, config)
         if editing:

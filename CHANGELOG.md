@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Saving a **New step** leaves the rest of the workflow file as it was: its indent, line endings and other steps; it wrote the whole file again. A new step on a library module keeps its obs_data and params_for_id in the working dir (`inputs/<kind>/module_steps/`); it named copies in the temp folder, which are gone once that is cleared. (#759)
+- Saving a **New step** leaves the rest of the workflow file as it was: its indent, line endings and other steps; it wrote the whole file again. A new step on a library module keeps its obs_data and params_for_id in the working dir (`inputs/<kind>/module_steps/`); it named copies in the temp folder, which are gone once that is cleared. In a workflow opened from outside the working dir, such a step now names the module's own constants (`mod/p`); its run failed. (#759)
 - A failed calibration or emulator run says why it failed (such as a CellML model that cannot be analysed); it said only "runner exited with code 1" and the reason was only in the log. (#804)
 - Opening or reloading a workflow whose step input (such as an obs_data file) cannot be read says which file and why (`<file>: Permission denied`); it failed with a bare server error. (#799)
 - Opening Send to PhLynx on a model with no params_for_id (such as a module-array target in a workflow tab), in a working dir with a finished calibration, no longer gives a server error when the dialog checks for a best fit; sending with the best fit says there is none. (#808)
