@@ -25,6 +25,7 @@ from calibration import (
     WORKFLOW_RUNNER_PATH,
     _warn_no_mpiexec,
     clear_run_config,
+    fail_message,
     finished_before_exiting,
     read_meta_line,
     resolve_mpiexec,
@@ -175,7 +176,7 @@ class EmulatorManager:
                 job.error = job.error or (
                     "the run finished but wrote no emulator metadata"
                     if finished
-                    else f"runner exited with code {code}"
+                    else fail_message(job.lines, FAIL_MARKER) or f"runner exited with code {code}"
                 )
 
     def status(self, job_id: str, offset: int = 0) -> dict | None:

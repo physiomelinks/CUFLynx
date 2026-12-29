@@ -2,7 +2,7 @@
 import Dialog from 'primevue/dialog'
 import Button from 'primevue/button'
 import {
-  PHLYNX_URL,
+  PHLYNX_FALLBACK_URL,
   PMR_URL,
   EXAMPLE_MODELS,
   EXTERNAL_PYTHON_TUTORIAL_URL,
@@ -10,6 +10,8 @@ import {
 
 defineProps({
   visible: { type: Boolean, default: false },
+  // Where Open PhLynx goes (App.vue's phlynxTarget).
+  phlynxUrl: { type: String, default: '' },
 })
 const emit = defineEmits(['update:visible', 'select-example'])
 
@@ -35,7 +37,7 @@ function chooseExample(example) {
           Design a new CellML model from scratch in PhLynx, the model builder.
         </p>
         <a
-          :href="PHLYNX_URL"
+          :href="phlynxUrl || PHLYNX_FALLBACK_URL"
           target="_blank"
           rel="noopener"
           class="phlynx-link"

@@ -1607,3 +1607,168 @@ def test_fitted_to_reads_the_recorded_file_not_one_edited_since(tmp_path):
     # no step result (a calibration stopped early): the step's own file; else unknown
     assert says(None, same, {"obs_data": "fit.json"}) is True
     assert says(None, same) is None
+
+
+# -- saving writes into the workflow file, never replaces it (#813) -------------------------
+
+def _symlink_or_skip(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system cannot make symbolic links")
+
+
+def test_saving_through_a_symbolic_link_writes_the_file_it_points_to(tmp_path):
+    real = tmp_path / "real" / "calibration_workflow.json"
+    real.parent.mkdir()
+    real.write_text(json.dumps({"workflow_name": "w", "steps": []}))
+    link = tmp_path / "calibration_workflow.json"
+    _symlink_or_skip(link, real)
+
+    study_workflow._write_raw(str(link), {"workflow_name": "w", "steps": [{"id": "fit"}]})
+
+    assert link.is_symlink()
+    assert json.loads(real.read_text())["steps"] == [{"id": "fit"}]
+    assert not (tmp_path / "calibration_workflow.json.tmp").exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+def test_saving_keeps_the_files_permissions_and_refuses_a_read_only_file(tmp_path):
+    path = tmp_path / "calibration_workflow.json"
+    path.write_text(json.dumps({"workflow_name": "w", "steps": []}))
+    path.chmod(0o600)
+    study_workflow._write_raw(str(path), {"workflow_name": "w", "steps": [{"id": "fit"}]})
+    assert path.stat().st_mode & 0o777 == 0o600
+
+    path.chmod(0o444)
+    with pytest.raises(study_workflow.StudyWorkflowError, match="read-only"):
+        study_workflow._write_raw(str(path), {"workflow_name": "w", "steps": []})
+    assert json.loads(path.read_text())["steps"] == [{"id": "fit"}]
+    assert path.stat().st_mode & 0o777 == 0o444
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+def test_a_run_that_would_change_a_read_only_workflow_puts_everything_back(tmp_path):
+    path = tmp_path / "calibration_workflow.json"
+    path.write_text("{}")
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "kept.json").write_text("old")
+    record = tmp_path / ".workflow_builder_files.json"
+    record.write_text('{"version": 1, "workflows": {}}')
+
+    class Builder:
+        name, steps, directory = "study", [], tmp_path
+
+        def __init__(self):
+            self._path = str(path)
+
+        @property
+        def path(self):
+            return Path(self._path)
+
+        def write(self):
+            Path(self._path).write_text('{"steps": []}')
+            (tmp_path / "data" / "kept.json").write_text("new")
+            (tmp_path / "data" / "fit_obs_data.json").write_text("{}")
+            (tmp_path / "study_operation_funcs.py").write_text("")
+            record.write_text('{"version": 1, "workflows": {"x": {}}}')
+
+    builder = Builder()
+    plan = study_workflow.Plan(builder, str(tmp_path))
+    path.chmod(0o444)
+    before = path.stat()
+    with pytest.raises(study_workflow.StudyWorkflowError, match="read-only"):
+        plan.write()
+    after = path.stat()
+    assert path.read_text() == "{}" and after.st_mode & 0o777 == 0o444
+    assert (after.st_ino, after.st_mtime_ns, after.st_ctime_ns) == (
+        before.st_ino, before.st_mtime_ns, before.st_ctime_ns)
+    assert builder.path == path
+    assert sorted(p.name for p in tmp_path.rglob("*")) == [
+        ".workflow_builder_files.json", "calibration_workflow.json", "data", "kept.json"]
+    assert (tmp_path / "data" / "kept.json").read_text() == "old"
+    assert record.read_text() == '{"version": 1, "workflows": {}}'
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+def test_a_run_that_leaves_a_read_only_workflow_as_it_was_records_its_files_under_its_name(
+        tmp_path):
+    """The builder writes a temporary file in place of a read-only workflow; what it records
+    for that file goes to the workflow's own name, and the temporary file is removed."""
+    path = tmp_path / "calibration_workflow.json"
+    path.write_text("{}")
+    record = tmp_path / ".workflow_builder_files.json"
+    record.write_text(json.dumps({"version": 1, "workflows": {
+        "calibration_workflow.json": {"data/a.json": "1"}, "other.json": {"x": "2"}}}))
+
+    class Builder:
+        name, steps, directory = "study", [], tmp_path
+
+        def __init__(self):
+            self._path = str(path)
+
+        @property
+        def path(self):
+            return Path(self._path)
+
+        def write(self):
+            Path(self._path).write_text("{}")
+            (tmp_path / "data").mkdir()
+            (tmp_path / "data" / "fit_obs_data.json").write_text("{}")
+            data = json.loads(record.read_text())
+            data["workflows"][os.path.basename(self._path)] = {"data/fit_obs_data.json": "3"}
+            record.write_text(json.dumps(data))
+
+    path.chmod(0o444)
+    before = path.stat()
+    assert study_workflow.Plan(Builder(), str(tmp_path)).write() == str(path)
+    after = path.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert json.loads(record.read_text())["workflows"] == {
+        "calibration_workflow.json": {"data/a.json": "1", "data/fit_obs_data.json": "3"},
+        "other.json": {"x": "2"}}
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        ".workflow_builder_files.json", "calibration_workflow.json", "data"]
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+def test_a_read_only_file_that_already_holds_the_workflow_is_left_alone(tmp_path):
+    path = tmp_path / "calibration_workflow.json"
+    raw = {"workflow_name": "w", "steps": []}
+    study_workflow._write_raw(str(path), raw)
+    path.chmod(0o444)
+    study_workflow._write_raw(str(path), raw)
+    assert path.stat().st_mode & 0o777 == 0o444
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+def test_copying_a_step_of_a_read_only_workflow_copies_no_data(tmp_path):
+    path = Path(_workflow_at(tmp_path / "calibration_workflow.json", "w"))
+    path.chmod(0o444)
+    with pytest.raises(study_workflow.StudyWorkflowError, match="read-only"):
+        study_workflow.copy_step(str(path), "fit")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["calibration_workflow.json"]
+
+
+def test_a_model_without_params_for_id_offers_no_best_fit_to_phlynx(client, fake_runs, tmp_path):
+    """A model with no params_for_id (a module-array target opened in a workflow tab) in a
+    working dir whose study workflow has a done calibration: nothing to send, never a 500."""
+    work = tmp_path / "w"
+    assert _calibrate(client, _setup(client), work)["state"] == "done"
+    step_dir = work / "workflow" / "study" / "output" / "calibration-1"
+    (step_dir / "step_result.json").write_text(json.dumps({
+        "step": "calibration-1", "kind": "calibration", "status": "done",
+        "finished": "2026-11-17T10:00:00",
+        "param_id_output_dir": str(step_dir / "param_id" / "CMA-ES_case")}))
+    model_id = upload_model(client, LV_MODEL_PATH)["model_id"]
+    r = client.get("/api/phlynx/best-fit", params={"model_id": model_id, "output_dir": str(work)})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"available": False}
+    r = client.post("/api/phlynx/send", json={
+        "model_id": model_id, "source": "best_fit", "output_dir": str(work)})
+    assert r.status_code == 422, r.text

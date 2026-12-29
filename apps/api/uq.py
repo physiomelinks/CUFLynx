@@ -23,6 +23,7 @@ from calibration import (  # noqa: F401  (list_python_interpreters re-exported)
     study_read_dir,
     _warn_no_mpiexec,
     clear_run_config,
+    fail_message,
     finished_before_exiting,
     read_meta_line,
     list_python_interpreters,
@@ -260,8 +261,6 @@ class UQManager:
                     job.state = "error"
                     job.error = f"failed to read results: {exc}"
             else:
-                from sensitivity import fail_message  # noqa: PLC0415
-
                 job.state = "error"
                 job.error = (job.error or fail_message(job.lines, FAIL_MARKER)
                              or f"runner exited with code {code}")

@@ -50,8 +50,9 @@ class UnsetParametersError(ValueError):
 
 
 def _fake_ca(monkeypatch, calls=None, plan_error=None, refuse=None, model_error=None,
-             incomplete=None):
-    """A stand-in for libcuflynx.calibration_workflow, recording what it was asked."""
+             incomplete=None, status_error=None):
+    """A stand-in for libcuflynx.calibration_workflow, recording what it was asked. Its status
+    raises ``status_error``, as CA's does when it cannot read a step's input."""
     calls = calls if calls is not None else []
     mod = types.ModuleType("calibration_workflow")
 
@@ -85,6 +86,8 @@ def _fake_ca(monkeypatch, calls=None, plan_error=None, refuse=None, model_error=
 
     def workflow_status(path, output_dir, module_library_dirs=None):
         calls.append(("status", path, output_dir))
+        if status_error:
+            raise status_error
         return {"steps": {"fit_a": {"status": "done", "stale": False},
                           "rest": {"status": "not_run", "stale": False}}, "complete": False}
 
@@ -181,6 +184,22 @@ def test_opening_a_workflow_asks_ca_with_the_configured_libraries(
     # but every value of the target is in a box by its origin, from CA's plan
     assert [b["id"] for b in body["value_origins"]["boxes"]] == ["measured", "unrecorded"]
     assert client.get("/api/workflow").json()["path"] == str(workflow_file)
+
+
+def test_an_input_file_that_cannot_be_read_is_named_with_its_reason(
+        client, monkeypatch, workflow_file, tmp_path):
+    """CA's status reads each step's inputs; one that cannot be read is a 422 naming the file
+    and why (#799), on opening the workflow and on reloading the Workflow view."""
+    obs = str(workflow_file.parent / "fit_a_obs_data.json")
+    load = {"path": str(workflow_file), "config_outputs_dir": str(tmp_path / "outputs")}
+    _fake_ca(monkeypatch)
+    opened = client.post("/api/workflow/load", json=load)
+    assert opened.status_code == 200, opened.text
+    Path(opened.json()["output_dir"]).mkdir(parents=True)   # a run directory: CA's status is asked
+    _fake_ca(monkeypatch, status_error=PermissionError(13, "Permission denied", obs))
+    for r in (client.get("/api/workflow"), client.post("/api/workflow/load", json=load)):
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"] == f"{obs}: Permission denied"
 
 
 def test_a_workflow_ca_cannot_resolve_still_shows_what_it_says(

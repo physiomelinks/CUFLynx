@@ -254,6 +254,18 @@ def finished_before_exiting(lines: list, done_marker: str, fail_marker: str) -> 
     return any(done_marker in line for line in lines)
 
 
+def fail_message(lines: list, fail_marker: str) -> str | None:
+    """The reason the runner printed after its last FAIL marker, or None.
+
+    CA's own wording (a CellML model that cannot be analysed, a Sobol reduction missing
+    its files) is what the user needs, rather than an exit code.
+    """
+    for line in reversed(lines):
+        if fail_marker in line:
+            return line.split(fail_marker, 1)[1].strip() or None
+    return None
+
+
 def teardown_warning(code: int, lines: list, tail: int = 3) -> str:
     """Message for a run that finished and then failed on the way out."""
     noise = [ln for ln in lines[-tail:] if ln.strip()]
@@ -979,7 +991,8 @@ class CalibrationManager:
                     job.error = f"failed to read results: {exc}"
             else:
                 job.state = "error"
-                job.error = job.error or f"runner exited with code {code}"
+                job.error = (job.error or fail_message(job.lines, FAIL_MARKER)
+                             or f"runner exited with code {code}")
 
     def status(self, job_id: str, offset: int = 0) -> dict | None:
         job = self._job

@@ -9,6 +9,7 @@ GET  /api/models/{model_id}/source     the .py / .mmt the user actually wrote
 POST /api/models/{model_id}/edit       open that source in the user's own editor
 POST /api/simulate                     single run (circulatory_autogen helper)
 POST /api/protocol/run                 multi-experiment protocol run
+POST /api/simulate/drop_waiting        drop a page's live runs that wait to solve
 POST /api/obs_data/upload              load obs_data.json (protocol + overlays)
 POST /api/params_for_id/upload         load a params_for_id (JSON; a CSV is converted) -> slider specs
 
@@ -29,6 +30,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -112,6 +114,7 @@ import study_workflow
 from params_for_id import ParamsForIdError, drop_missing_targets, parse_params_for_id
 import saved_runs
 from param_io import ParamIOError, load_param_values, save_param_values
+import runtime_paths
 from runtime_paths import default_python, frontend_dist, is_frozen, resources_dir
 import settings_store
 from solver_options import (
@@ -156,7 +159,50 @@ from emulator import emulator
 from rom import RomCallError, read_results, rom, summary_rows
 from uq import uq
 
-app = FastAPI(title="CUFLynx API", version=__version__)
+#: The signals that stop the server: uvicorn handles these.
+EXIT_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK")
+                if hasattr(signal, name)]
+
+
+def cancel_live_on_exit_signals() -> None:
+    """Make each exit signal stop the live runs before the server's own handler sees it.
+
+    uvicorn stops on a signal only once the open requests finish, and a live solve can take
+    minutes (#819); an app shutdown event runs after that, too late. Wraps the handlers
+    uvicorn installed, so it works only on the main thread: the desktop shell, which runs
+    the server on another thread, cancels the live runs itself before stopping it.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    cancelling = False
+    for sig in EXIT_SIGNALS:
+        handler = signal.getsignal(sig)
+        if callable(handler):
+            def on_exit(signum, frame, handler=handler):
+                # A second signal can land inside cancel_live, on this thread, while it holds
+                # locks that are not re-entrant: it skips the cancel. uvicorn's handler runs
+                # whatever the cancel does.
+                nonlocal cancelling
+                try:
+                    if not cancelling:
+                        cancelling = True
+                        try:
+                            engine.cancel_live()
+                        finally:
+                            cancelling = False
+                finally:
+                    handler(signum, frame)
+
+            signal.signal(sig, on_exit)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    cancel_live_on_exit_signals()
+    yield
+
+
+app = FastAPI(title="CUFLynx API", version=__version__, lifespan=_lifespan)
 
 #: The Vite dev server's page, which is CUFLynx's own.
 DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -931,6 +977,14 @@ class ProtocolRunRequest(BaseModel):
     outputs: list[str] | None = None
     config_outputs_dir: str = ""
     page: str | None = Field(default=None, max_length=64)  # see SimulateRequest
+    run: int | None = None  # the page's number for this run (see DropWaitingRequest)
+
+
+class DropWaitingRequest(BaseModel):
+    """The page's live runs to drop if they have not started to solve."""
+
+    page: str = Field(max_length=64)
+    runs: list[int]
 
 
 # ---------------------------------------------------------------------------
@@ -1016,8 +1070,20 @@ _analysis_seed: int | None = None
 #: Cores (MPI ranks) runs use unless a panel overrides it (the top bar's Cores).
 _num_cores: int = 1
 
-#: Where the "Edit" button sends a study. Blank means the production PhLynx that
-#: `lib/examples.js` defaults to. A developer setting: the two halves of this
+#: Where Send to PhLynx and Open PhLynx go when the PhLynx URL setting is blank
+#: (:func:`phlynx_default_url`): the public PhLynx in a released app, staging in every test
+#: and dev build, so a test rig never sends a study to the public site (Q-0791).
+PHLYNX_RELEASE_URL = "https://www.phlynx.com"
+PHLYNX_STAGING_URL = "https://staging.phlynx.com"
+
+
+def phlynx_default_url() -> str:
+    """:data:`PHLYNX_RELEASE_URL` in a released app, else :data:`PHLYNX_STAGING_URL`."""
+    return PHLYNX_RELEASE_URL if runtime_paths.is_release_build() else PHLYNX_STAGING_URL
+
+
+#: Where the "Edit" button sends a study. Blank means :func:`phlynx_default_url`.
+#: A developer setting: the two halves of this
 #: exchange live in separate repos, phlynx.com serves PhLynx's `main`, and a
 #: PhLynx change under review is not there -- so checking the exchange against a
 #: branch means pointing the button at a dev server. Persisted like any other
@@ -1180,8 +1246,9 @@ def _config_payload(output_dir: str = "") -> dict:
         "seed": _analysis_seed,
         # Cores runs use unless a panel overrides it.
         "num_cores": _num_cores,
-        # Where "Edit" sends a study; blank = the production PhLynx.
+        # Where "Edit" sends a study; blank = phlynx_default_url.
         "phlynx_url": _phlynx_url,
+        "phlynx_default_url": phlynx_default_url(),
         # Where calibration workflows find their library modules.
         "module_library_dirs": list(_module_library_dirs),
         # The library libcuflynx looks in after those (bundled_library.status).
@@ -3343,6 +3410,13 @@ def simulate_cancel(page: str | None = Query(None, max_length=64)) -> dict:
     return {"cancelled": False, "reason": "No stoppable live run is in progress."}
 
 
+@app.post("/api/simulate/drop_waiting")
+def simulate_drop_waiting(req: DropWaitingRequest) -> dict:
+    """Drop the page's live ``runs`` that still wait to solve (their workflow tabs were
+    left); ``dropped`` names those. A run that is solving goes on."""
+    return {"dropped": engine.drop_waiting(req.page, req.runs)}
+
+
 @app.post("/api/simulate")
 def simulate(req: SimulateRequest) -> dict:
     record = _get_model(req.model_id)
@@ -3433,6 +3507,7 @@ def protocol_run(req: ProtocolRunRequest) -> dict:
             outputs=outputs,
             live=True,
             page=req.page,
+            run=req.run,
         )
     except LiveRunStopped as exc:
         raise _live_run_stopped(exc) from exc
@@ -5163,6 +5238,9 @@ def _study_running_step() -> str | None:
 
 
 def _study_entries(record: "_ModelRecord") -> list:
+    """The parsed entries of the model's params_for_id; [] when it has none or it is unreadable."""
+    if record.params_path is None:
+        return []
     try:
         return parse_params_for_id(Path(record.params_path).read_bytes(),
                                    funcs_dir=record.working_dir)
@@ -5418,6 +5496,8 @@ def _own_target(path: str) -> tuple[str | None, dict | None]:
         target = study_workflow.read_raw(path).get("target") or {}
     except (OSError, ValueError):
         return None, None
+    if isinstance(target, str):  # a module array file named alone, as libcuflynx reads it
+        target = {"module_array": target}
     directory = os.path.dirname(path)
     rel = target.get("cellml_model_path") or target.get("external_model_path")
     if isinstance(rel, str):
@@ -6303,6 +6383,8 @@ def _workflow_http(fn, *args, **kwargs):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:  # a step's input, or another file, that cannot be read or written
+        raise HTTPException(status_code=422, detail=workflow_manager.os_error_message(exc)) from exc
 
 
 def _open_workflow_file(path: str, outputs_dir: str, uploaded: bool = False,
