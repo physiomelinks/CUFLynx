@@ -263,7 +263,8 @@ def _ca_feature_values(pid, nominal) -> dict:
 
 
 def _ca_local_sensitivity(
-    pid, param_names, nominal, mins, maxs, gradient_method=None, rel_step=None
+    pid, param_names, nominal, mins, maxs, gradient_method=None, rel_step=None,
+    features=None,
 ):
     """Local sensitivities via circulatory_autogen's backend-agnostic accessor
     ``ParamID.get_observable_sensitivities``.
@@ -284,7 +285,8 @@ def _ca_local_sensitivity(
     CA returns the raw ``d(feature)/d(param)`` per const (scalar) observable, keyed
     by entry label; this normalises to the dimensionless ``d ln(Y)/d ln(P)`` via
     :func:`relative_coeff` and relabels with :func:`format_output_name`. Returns
-    ``(local, output_names)``.
+    ``(local, output_names)``; a ``features`` dict given is filled with each row's
+    nominal value ``Y``.
     """
     nominal = np.asarray(nominal, dtype=float)
     # `rel_step` is passed explicitly rather than left to CA's default: CUFLynx's
@@ -313,11 +315,13 @@ def _ca_local_sensitivity(
     labels = ca_obs.param_row_labels(pid.param_id_info) or list(param_names)
 
     local: dict[str, dict[str, float | None]] = {}
-    failed: dict[str, list[str]] = {}  # parameter label -> items its stepped runs left empty
+    failed: dict[str, list[str]] = {}  # parameter label -> items with no derivative
     output_names = _data_row_names(pid)
     for oname, obs_idx in zip(output_names, ca_obs.scalar_rows(pid.obs_info)):
         label = pid._observable_label(obs_idx)
         denom = y0.get(label, float("nan"))
+        if features is not None:
+            features[oname] = denom
         deriv_map = sens.get(label, {})
         row: dict[str, float | None] = {}
         for j, pname in enumerate(param_names):
@@ -325,21 +329,53 @@ def _ca_local_sensitivity(
             # Reported under CUFLynx's own key (the entry's first member, which
             # is the slider's key) but read out under CA's label for it.
             entry_label = labels[j] if j < len(labels) else pname
-            deriv = deriv_map.get(entry_label)
-            if deriv is None:
-                deriv = deriv_map.get(pname)
-            # libcuflynx gives None for a derivative whose stepped runs failed or
-            # gave no finite value: that cell stays empty and the log says why (#745).
-            if deriv is None and (entry_label in deriv_map or pname in deriv_map):
-                failed.setdefault(entry_label, []).append(oname)
+            deriv = _derivative(deriv_map, entry_label, pname, oname, failed)
             row[pname] = relative_coeff(
                 np.nan if deriv is None else float(deriv), nominal[j], denom, rng)
         local[oname] = row
-    for param, items in failed.items():
-        print(f"Local sensitivity: no value for {param} on {', '.join(items)}: "
-              "the model did not converge, or gave no finite value, at a stepped "
-              "value of the parameter, so those cells are empty.", flush=True)
+    _log_empty_cells(failed)
     return local, output_names
+
+
+def _derivative(deriv_map, entry_label, pname, row, failed):
+    """d(``row``)/d(parameter) from libcuflynx's ``deriv_map``, under CA's label for the
+    entry, else under the slider's key ``pname``; None when there is none or it is not
+    finite. libcuflynx gives None for an FD derivative whose stepped runs failed, and NaN
+    where FSA or AD gave none: that cell stays empty, and ``failed[entry_label]`` gets
+    ``row`` for :func:`_log_empty_cells` (#745)."""
+    deriv = deriv_map.get(entry_label)
+    if deriv is None:
+        deriv = deriv_map.get(pname)
+    if deriv is not None and not np.isfinite(float(deriv)):
+        deriv = None
+    if deriv is None and (entry_label in deriv_map or pname in deriv_map):
+        failed.setdefault(entry_label, []).append(row)
+    return deriv
+
+
+def empty_cell_lines(failed):
+    """One log line per parameter in ``failed`` ({parameter: [row, ...]}) naming the rows
+    whose cell for it is empty, and why (#745)."""
+    return [f"Local sensitivity: no value for {param} on {', '.join(items)}: "
+            "the model did not converge, or gave no finite value or derivative, "
+            "for this parameter, so those cells are empty." for param, items in failed.items()]
+
+
+def empty_cells(table, param_names):
+    """The empty (None) cells of a ``{row: {parameter: value}}`` table, as
+    ``{parameter: [row, ...]}`` in ``param_names`` order, for :func:`empty_cell_lines`."""
+    failed = {}
+    for pname in param_names:
+        rows = [row for row, values in table.items() if pname in values and values[pname] is None]
+        if rows:
+            failed[pname] = rows
+    return failed
+
+
+def _log_empty_cells(failed):
+    """Say in the run's log which cells :func:`_derivative` left empty, and why."""
+    for line in empty_cell_lines(failed):
+        print(line, flush=True)
 
 
 def _data_row_names(pid) -> list:
@@ -354,7 +390,8 @@ def _data_row_names(pid) -> list:
             for o in ca_obs.scalar_rows(obs)]
 
 
-def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs) -> dict:
+def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs,
+                     features=None) -> dict:
     """The prediction features' rows (``include_prediction_items``), by row name.
 
     Finite differences, so call it before an AD run's sensitivities: those leave the
@@ -367,7 +404,7 @@ def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs) -> dic
     thing libcuflynx's local SA does not let a caller choose (it linearises about the model
     defaults). The rows are named by data_item_name (``" [prediction]"`` on a clash) and
     normalised like the data_item rows. Empty when the option is off or this libcuflynx
-    does not support it.
+    does not support it. A ``features`` dict given is filled with each row's nominal value.
     """
     from obs_data import prediction_features_option  # noqa: PLC0415 (runners/ too)
 
@@ -381,18 +418,20 @@ def _prediction_rows(sa, pid, settings, param_names, nominal, mins, maxs) -> dic
     psens, pnominal, rows = rows_for(pid, nominal, dict.fromkeys(_data_row_names(pid)))
     labels = ca_obs.param_row_labels(pid.param_id_info) or list(param_names)
     out = {}
+    failed: dict[str, list[str]] = {}
     for row in rows:
         denom = float(pnominal.get(row, float("nan")))
+        if features is not None:
+            features[row] = denom
         deriv_map = psens.get(row, {})
         values: dict[str, float | None] = {}
         for j, pname in enumerate(param_names):
             entry_label = labels[j] if j < len(labels) else pname
-            deriv = deriv_map.get(entry_label)
-            if deriv is None:
-                deriv = deriv_map.get(pname)
+            deriv = _derivative(deriv_map, entry_label, pname, row, failed)
             values[pname] = (None if deriv is None else relative_coeff(
                 float(deriv), nominal[j], denom, maxs[j] - mins[j]))
         out[row] = values
+    _log_empty_cells(failed)
     return out
 
 
@@ -514,15 +553,16 @@ def compute_local_sensitivity(
         _check_ad_operations()
     # "Include prediction items": libcuflynx's own local SA supplies the extra rows
     # (always FD), at *this* nominal point -- see _prediction_rows.
+    features: dict[str, float] = {}  # each row's nominal value Y
     prediction_rows = _prediction_rows(
-        sa, pid, settings, param_names, nominal, mins, maxs)
+        sa, pid, settings, param_names, nominal, mins, maxs, features=features)
     # The output names are CA's. It answers for the scalar (const) observables
     # only, and a series row has no local sensitivity to report -- listing one
     # with an empty cell reads as "no sensitivity" rather than "not a question
     # this can answer".
     local, output_names = _ca_local_sensitivity(
         pid, param_names, nominal, mins, maxs,
-        gradient_method=gradient_method, rel_step=h,
+        gradient_method=gradient_method, rel_step=h, features=features,
     )
     local.update(prediction_rows)
     output_names += prediction_rows
@@ -547,4 +587,6 @@ def compute_local_sensitivity(
         "gradient_method": gradient_method,
         "nominal": nominal.tolist(),
         "nominal_source": nominal_source,
+        # each row's nominal value, for libcuflynx's unsigned relative file
+        "nominal_features": features,
     }

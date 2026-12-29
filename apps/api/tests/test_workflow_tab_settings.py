@@ -1,6 +1,7 @@
 """A workflow tab runs live as its step's runs do: with the func files its workflow names
 (not the working dir's) and its step's output step and solver settings (T-0311)."""
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -114,16 +115,47 @@ def test_a_tab_runs_with_its_steps_output_step_and_solver_settings(open_workflow
 
 def test_model_settings_drop_only_that_models_builds():
     eng = engine_mod.SimulationEngine()
-    for model in ("a", "b"):
-        eng._helpers[(model, "cellml", "CVODE_myokit")] = object()
-        eng._runners[(model, "cellml", "CVODE_myokit")] = object()
+    keys = {model: (model, "cellml", "CVODE_myokit") for model in ("a", "b")}
+    for key in keys.values():
+        eng._helpers[key] = eng._runners[key] = object()
+        eng._drop_if_model_changed(key, LV_MODEL_PATH)               # built at these settings
     eng.set_model_settings("a", dt=1e-6, solver_info={"MaximumStep": 1e-6})
-    assert ("a", "cellml", "CVODE_myokit") not in eng._helpers
-    assert ("a", "cellml", "CVODE_myokit") not in eng._runners
-    assert ("b", "cellml", "CVODE_myokit") in eng._helpers
+    for key in keys.values():                                        # each run's lookup
+        eng._drop_if_model_changed(key, LV_MODEL_PATH)
+    assert keys["a"] not in eng._helpers and keys["a"] not in eng._runners
+    assert keys["b"] in eng._helpers and keys["b"] in eng._runners
     assert eng.dt_for("a") == 1e-6 and eng.dt_for("b") == eng.dt
+    eng._helpers[keys["a"]] = object()
+    eng._drop_if_model_changed(keys["a"], LV_MODEL_PATH)             # same settings: kept
+    assert keys["a"] in eng._helpers
     eng.set_model_settings("a")                                       # back to the app's
     assert eng.dt_for("a") == eng.dt and "a" not in eng.model_settings
+    eng._drop_if_model_changed(keys["a"], LV_MODEL_PATH)
+    assert keys["a"] not in eng._helpers
+
+
+def test_a_tab_opens_while_a_solve_holds_the_engine(open_workflow, monkeypatch):
+    """#818: a live run holds the engine for its whole solve; opening a tab with settings
+    of its own must not wait for it, or every other Workflow tab waits behind this one."""
+    record = main._ModelRecord("m", LV_MODEL_PATH, None)
+    monkeypatch.setitem(main._models, "m", record)
+    monkeypatch.setattr(main.engine, "model_settings", {})
+    monkeypatch.setattr(main.engine, "solver", "CVODE_myokit")
+    monkeypatch.setattr(main, "_workflow_view_models", {})
+    monkeypatch.setattr(workflow_manager.workflow, "view_models", {})
+    monkeypatch.setattr(workflow_manager.workflow, "view",
+                        lambda name, work_dir: {"view": name, "kind": "step"})
+    monkeypatch.setattr(main, "_load_cellml_view", lambda view, prefix: {"model_id": "m"})
+    opened = threading.Event()
+
+    def open_tab():
+        main._generate_view(main.WorkflowViewRequest(view="kinetics"), None)
+        opened.set()
+
+    with main.engine._lock:                                           # the solve
+        threading.Thread(target=open_tab, daemon=True).start()
+        assert opened.wait(5), "the tab waited for the running solve"
+    assert main.engine.dt_for("m") == 1e-6
 
 
 def test_a_model_with_its_own_dt_is_built_and_run_with_it(fake_helper, monkeypatch):

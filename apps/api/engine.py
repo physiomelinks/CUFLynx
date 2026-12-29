@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import io
+import json
 import math
 import os
 import subprocess
@@ -24,6 +25,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 import ca_imports
+import solver_yield
 from ca_imports import ca_from
 from compiler_check import compiler_hint
 from runtime_paths import is_frozen, solver_build_cache_dir
@@ -100,19 +102,22 @@ class LiveRunStopped(RuntimeError):
         self.reason = reason
 
 
-def _stop_reporter(stop: threading.Event):
-    """A Myokit progress reporter that ends the run once ``stop`` is set."""
+def _stop_reporter(stop: threading.Event, inner=None):
+    """A Myokit progress reporter that ends the run once ``stop`` is set, passing each call
+    on to ``inner`` (a reporter the run was given, such as :mod:`solver_yield`'s pause)."""
     import myokit  # noqa: PLC0415 - only a Myokit run gets here
 
     class _Stop(myokit.ProgressReporter):
         def enter(self, msg=None):
-            pass
+            if inner is not None:
+                inner.enter(msg)
 
         def exit(self):
-            pass
+            if inner is not None:
+                inner.exit()
 
         def update(self, progress):
-            return not stop.is_set()
+            return not stop.is_set() and (inner is None or inner.update(progress))
 
     return _Stop()
 
@@ -123,18 +128,21 @@ _thread_live_stop = threading.local()
 
 def _hook_stop(sim_class) -> None:
     """Give ``sim_class``'s ``run`` and ``pre`` a stop reporter while the calling thread runs
-    a live request. On the class, because libcuflynx rebuilds a helper's simulation part way
-    through a run when a traced input is bound; no other thread or call is affected."""
+    a live request, around any reporter the call names by keyword (:mod:`solver_yield`'s
+    pause, when it was laid over first). On the class, because libcuflynx rebuilds a helper's
+    simulation part way through a run when a traced input is bound; no other thread or call is
+    affected."""
     if sim_class.__dict__.get("_cuflynx_stop_hook"):
         return
     for name in ("run", "pre"):
         original = getattr(sim_class, name)
 
         @functools.wraps(original)
-        def hooked(self, *args, _original=original, **kwargs):
+        def hooked(self, *args, _original=original, _position=solver_yield.PROGRESS_POSITIONS[name],
+                   **kwargs):
             stop = getattr(_thread_live_stop, "event", None)
-            if stop is not None and "progress" not in kwargs:
-                kwargs["progress"] = _stop_reporter(stop)
+            if stop is not None and len(args) <= _position:
+                kwargs["progress"] = _stop_reporter(stop, kwargs.get("progress"))
             return _original(self, *args, **kwargs)
 
         setattr(sim_class, name, hooked)
@@ -143,24 +151,28 @@ def _hook_stop(sim_class) -> None:
 
 class _LiveRequest:
     """A page's live run, from the request's arrival until it returns: ``stop`` is set to
-    stop it, and ``unstoppable`` while it solves in a way that cannot be stopped."""
+    stop it, ``solving`` once it has started to solve, and ``unstoppable`` while it solves in
+    a way that cannot be stopped. ``run`` is the page's own number for it."""
 
-    def __init__(self, page: str | None):
+    def __init__(self, page: str | None, run: int | None = None):
         self.page = page
+        self.run = run
         self.stop = threading.Event()
+        self.solving = False
         self.unstoppable = False
 
 
 def _registers_live_request(method):
-    """Turn a run method's ``live``/``page`` arguments into a registered ``req``
+    """Turn a run method's ``live``/``page``/``run`` arguments into a registered ``req``
     (:class:`_LiveRequest`, or None for a run that is not live) for the whole call, waiting
     on locks and building the model included, so :meth:`Engine.cancel_live` reaches it."""
 
     @functools.wraps(method)
-    def wrapper(self, *args, live: bool = False, page: str | None = None, **kwargs):
+    def wrapper(self, *args, live: bool = False, page: str | None = None,
+                run: int | None = None, **kwargs):
         if not live:
             return method(self, *args, req=None, **kwargs)
-        req = _LiveRequest(page)
+        req = _LiveRequest(page, run)
         with self._live_lock:
             self._live_requests.append(req)
         try:
@@ -688,6 +700,11 @@ def _solver_reason(captured: str) -> str:
 
 # Actionable follow-ups keyed by what CVODE actually said. Matching on the flag
 # rather than the prose keeps these stable across Sundials wordings.
+_UNITS_HINT = (
+    "This looks like a unit/conversion problem in the model rather than a solver "
+    "setting — check the units of the connected variables."
+)
+
 _HINTS = (
     (
         # BE_batched_c builds each model with CMake and a C compiler when it first
@@ -769,6 +786,27 @@ _HINTS = (
         "evaluates the model's outputs at every output time.",
     ),
     (
+        # A number with no units fails in libCellML's analyser (the entry below), and
+        # is a units problem.
+        ("cellml:units",),
+        _UNITS_HINT,
+    ),
+    (
+        # The solvers that generate code from the CellML (BE_batched_c, the C++ ones)
+        # need libCellML to analyse it first. An algebraic model that still declares
+        # a time nothing uses fails there, before the check above can name it
+        # (#767): "The type of variable 'time' ... is unknown"; so does a variable
+        # nothing defines. Equations first: CVODE_myokit takes an undefined input as
+        # time and runs without an error, so it suits only an unused time. Before the
+        # nan/inf entry, which a component name such as "inflow" would match.
+        ("libcellml analyser errors",),
+        "libCellML could not analyse the model, which this solver needs to generate "
+        "its code. Give each variable named above that an equation uses an equation "
+        "or a value. If the only one named is a time that nothing uses, and no state "
+        "has a derivative (the model is algebraic), switch the solver to CVODE_myokit, "
+        "which evaluates its outputs.",
+    ),
+    (
         # A missing backend library is not a solver-settings problem, and the
         # generic "try a smaller MaximumStep" advice sent users to fiddle with
         # numbers that could never have helped. It matters *which* interpreter is
@@ -807,8 +845,7 @@ _HINTS = (
     ),
     (
         ("units", "conversion", "incompatible"),
-        "This looks like a unit/conversion problem in the model rather than a solver "
-        "setting — check the units of the connected variables.",
+        _UNITS_HINT,
     ),
     (
         # A solver plugin that will not load is an installation problem, not a
@@ -915,6 +952,7 @@ def _default_helper_factory(
 ):
     _ensure_ca_on_path()
     get_simulation_helper = ca_from("solver_wrappers", "get_simulation_helper")
+    solver_yield.install()
 
     return get_simulation_helper(
         model_path=str(model_path),
@@ -932,6 +970,7 @@ def _default_runner_factory(
 ):
     _ensure_ca_on_path()
     ProtocolRunner = ca_from("protocol_runners", "ProtocolRunner")
+    solver_yield.install()
 
     return ProtocolRunner(
         str(model_path),
@@ -1081,18 +1120,13 @@ class SimulationEngine:
         """Run ``model_id`` with its own output step ``dt`` and ``solver_info`` (laid over
         the app's settings), as a workflow tab runs with its step's: a step calibrated at
         1e-6 s has nothing to show at the app's 0.01 s. Neither given: the app's again.
-        What was built with the old ones is dropped."""
+        What was built with the old ones is rebuilt at its next run
+        (:meth:`_drop_if_model_changed`), so this never waits for a running solve."""
         own = {key: value for key, value in (("dt", dt), ("solver_info", solver_info)) if value}
-        if own == self.model_settings.get(model_id, {}):
-            return
         if own:
             self.model_settings[model_id] = own
         else:
             self.model_settings.pop(model_id, None)
-        with self._lock:
-            for cache in (self._helpers, self._runners, self._runner_protocol_info):
-                for key in [k for k in cache if k[0] == model_id]:
-                    cache.pop(key)
 
     def dt_for(self, model_id: str | None) -> float:
         """The output step ``model_id`` runs with: its own (:meth:`set_model_settings`),
@@ -1231,7 +1265,7 @@ class SimulationEngine:
         """
         if forget_ca:
             ca_imports.reset_cache()
-        with self._lock:
+        with solver_yield.holding(self._lock):
             self._helpers.clear()
             self._runners.clear()
             self._runner_protocol_info.clear()
@@ -1241,14 +1275,16 @@ class SimulationEngine:
             worker.stop()
 
     def _drop_if_model_changed(self, cache_key: tuple, model_path) -> None:
-        """Forget a cached helper/runner whose model file is no longer the one it
-        was built from. Call with the lock held, before the cache lookup.
+        """Forget a cached helper/runner whose model file, or the model's own settings
+        (:meth:`set_model_settings`), are no longer the ones it was built from. Call with
+        the lock held, before the cache lookup.
 
         Cheap by design — one ``stat`` — because it runs on every simulation, and
         the alternative (an explicit "reload" the user has to remember to press)
         fails exactly when it matters: silently, in favour of the old model.
         """
-        stamp = model_stamp(model_path)
+        stamp = (model_stamp(model_path),
+                 json.dumps(self.model_settings.get(cache_key[0]), sort_keys=True, default=str))
         if self._model_stamps.get(cache_key, stamp) != stamp:
             self._helpers.pop(cache_key, None)
             self._runners.pop(cache_key, None)
@@ -1336,7 +1372,8 @@ class SimulationEngine:
             if worker is None:
                 return {}
             try:
-                reply = worker.call(op, live=live, stop=req and req.stop, **payload)
+                reply = worker.call(op, live=live, stop=req and req.stop,
+                                    begin=req and (lambda: self._begin_solving(req)), **payload)
                 break
             except WorkerSkipped as exc:
                 raise LiveRunStopped(exc.reason) from exc
@@ -1344,8 +1381,10 @@ class SimulationEngine:
                 self._forget_worker(worker)
                 raise LiveRunStopped(exc.reason) from exc
             except WorkerGone as exc:
-                # Stopped under the run this one waited behind: start anew.
+                # Stopped under the run this one waited behind: start anew, waiting again.
                 self._forget_worker(worker)
+                if req is not None:
+                    req.solving = False
                 if attempt:
                     raise SimulationError(self.failure_message(str(exc), **extra)) from exc
             except WorkerError as exc:
@@ -1383,6 +1422,22 @@ class SimulationEngine:
                 worker.interrupt_for(req.stop, "cancelled")
         return bool(stoppable)
 
+    def drop_waiting(self, page: str, runs: list[int]) -> list[int]:
+        """Stop those of ``page``'s live ``runs`` that have not started to solve; the ones
+        stopped. A run that is solving goes on."""
+        with self._live_lock:
+            waiting = [r for r in self._live_requests
+                       if r.page == page and r.run in runs and not r.solving]
+            for req in waiting:
+                req.stop.set()
+        return [r.run for r in waiting]
+
+    def _begin_solving(self, req: _LiveRequest) -> bool:
+        """Mark ``req`` as solving, unless it was stopped while it waited; whether it may."""
+        with self._live_lock:
+            req.solving = not req.stop.is_set()
+            return req.solving
+
     @contextlib.contextmanager
     def _live_run(self, req: _LiveRequest | None, helper):
         """Solve ``req``'s in-process run so that :meth:`cancel_live` can stop it.
@@ -1401,6 +1456,7 @@ class SimulationEngine:
         myokit_run = type(sim).__module__.startswith("myokit")
         with self._live_lock:
             self._raise_if_stopped(req.stop)
+            req.solving = True
             req.unstoppable = not myokit_run
         if myokit_run:
             _hook_stop(type(sim))
@@ -1597,7 +1653,7 @@ class SimulationEngine:
             )
 
         model_type, solver, fell_back = self.live_backend()
-        with self._lock:
+        with solver_yield.holding(self._lock):
             # Key the cache on the backend too: falling back must not hand back a
             # helper compiled for the format we could not run.
             cache_key = (model_id, model_type, solver)
@@ -1732,7 +1788,7 @@ class SimulationEngine:
             )
 
         model_type, solver, fell_back = self.live_backend()
-        with self._lock:
+        with solver_yield.holding(self._lock):
             cache_key = (model_id, model_type, solver)
             # See simulate(): an edited model file invalidates what was built
             # from it, protocol binding included.
