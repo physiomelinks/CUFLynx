@@ -300,6 +300,12 @@ class UnsetParameters(WorkflowError):
         return {"step_id": self.step_id, "names": self.names}
 
 
+def os_error_message(exc: OSError) -> str:
+    """``<file>: <reason>`` for a file that cannot be read or written, or just the reason."""
+    reason = exc.strerror or str(exc)
+    return f"{exc.filename}: {reason}" if exc.filename else reason
+
+
 def ca_workflow(name: str):
     """``libcuflynx.calibration_workflow.<name>`` from the configured CA.
 
@@ -1354,6 +1360,12 @@ class WorkflowManager:
             content = _params_for_id_json(content)
         path, new = self._step_input_file(raw, step, step_id, role)
         if new:
+            import study_workflow  # noqa: PLC0415
+
+            try:  # before the new file is written beside it
+                study_workflow._writable_mode(self.path)
+            except study_workflow.StudyWorkflowError as exc:
+                raise WorkflowError(str(exc)) from exc
             named = step.get(role)
             if self._edit_root and named and not working_dir.is_inside(
                     self._edit_root, self._resolve(named)):
@@ -1489,8 +1501,7 @@ class WorkflowManager:
             _ca_call("write_default_set", path, output_dir, parameter_set["parameterisation"],
                      module_library_dirs=libs)
         except OSError as exc:      # a file that cannot be read or written: libcuflynx names it
-            reason = exc.strerror or str(exc)
-            raise WorkflowError(f"{exc.filename}: {reason}" if exc.filename else reason) from exc
+            raise WorkflowError(os_error_message(exc)) from exc
         return self.describe()
 
     # -- running -------------------------------------------------------------
