@@ -4883,6 +4883,34 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     openWorkflowView.mockReset().mockResolvedValue(null)
   })
 
+  // #807: Settings shows each step's settings, and fades the global ones the open step does not use
+  it('fades in Settings what the open step does not run with, and says so on the solver chip', async () => {
+    const wrapper = await atChart({ global: { stubs: { Dialog: { template: '<div><slot /></div>' } } } })
+    const row = (value, from) => [{ block: null, key: 'solver', value, from }]
+    wrapper.vm.wf.described.value = { ...DESCRIBED,
+      step_settings: { 'calib-1': row('BE_batched_c', 'step'), 'calib-2': row('CVODE_myokit', 'default') } }
+    wrapper.vm.solver = 'CVODE_myokit'
+    await flushPromises()
+    const list = () => wrapper.findComponent({ name: 'StepSettingsList' })
+    const note = () => wrapper.find('[data-testid="not-used-solver"]')
+    const chip = () => wrapper.find('[data-testid="solver-chip"]').attributes('title')
+    expect(wrapper.find('[data-testid="global-settings-heading"]').exists()).toBe(true)
+    expect(list().props('openStep')).toBeNull()
+    expect(note().exists()).toBe(false)
+    expect(chip()).not.toContain('which is open')
+
+    wrapper.vm.wf.target.value = { mode: 'edit', step: 'calib-1' }
+    await flushPromises()
+    expect(list().props('openStep')).toBe('calib-1')
+    expect(note().text()).toBe('calib-1 runs with BE_batched_c (its own)')
+    expect(wrapper.findAll('.settings-row.not-used').length).toBeGreaterThan(0)
+    expect(chip()).toContain('Step calib-1, which is open, runs with BE_batched_c (its own).')
+
+    wrapper.vm.wf.target.value = { mode: 'edit', step: 'calib-2' }
+    await flushPromises()
+    expect(note().exists()).toBe(false)
+  })
+
   // #598: what the open tab is waiting for is read again once a run has finished steps
   describe('a workflow run that finishes steps', () => {
     afterEach(settle) // the live run each study schedules, which would land in the next test
