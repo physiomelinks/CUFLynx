@@ -3164,6 +3164,39 @@ describe('analysis runs carry the protocol window', () => {
     expect(wrapper.vm.loadedObsFilename).toBe('fig16_obs_data.json')
   })
 
+  it('a clicked reduction shows the study of the Sobol step it ranks, so it can run (T-2787)', async () => {
+    const { openWorkflowView } = await import('./lib/api')
+    const wrapper = await mountApp()
+    wrapper.vm.wf.described.value = {
+      loaded: true, path: '/p/w.json',
+      workflow: { workflow_name: 'w', target: { cellml_model_path: 'm.cellml' },
+                  steps: [{ id: 'sobol-1', kind: 'sensitivity', model: { cellml_model_path: 'm.cellml' },
+                            obs_data: 'o.json', params_for_id: 'p.json' },
+                          { id: 'reduction-1', kind: 'reduction', sensitivity_from: 'sobol-1' },
+                          { id: 'reduction-2', kind: 'reduction', sensitivity_from: 'gone' }] },
+    }
+    openWorkflowView.mockClear()
+    openWorkflowView.mockResolvedValueOnce({
+      model_id: 'm1', model_filename: 'm.cellml',
+      obs_data: { filename: 'o.json', protocol_info: { sim_times: [[1]], pre_times: [0] }, data_items: [] },
+      params_for_id: { filename: 'p.json',
+        params: [{ qname: 'c/a', param_name: 'a', vessel_name: 'c', min: 0, max: 1, value: 0.5 }] },
+      workflow_view: { view: 'sobol-1' },
+    })
+    expect(wrapper.findComponent({ name: 'IAPanel' }).props('canRun')).toBe(false)
+    await wrapper.vm.onSelectWorkflowStep('reduction-1')
+    await flushPromises()
+    expect(openWorkflowView).toHaveBeenCalledWith('sobol-1', expect.anything(), {})
+    expect(wrapper.vm.loadedObsFilename).toBe('o.json')
+    expect(wrapper.findComponent({ name: 'IAPanel' }).props('canRun')).toBe(true)
+    // the reduction, not its Sobol step, is the step the panel runs
+    expect(wrapper.vm.wf.target.value).toEqual({ mode: 'edit', step: 'reduction-1' })
+    // one whose Sobol step is not in the workflow has nothing to load
+    openWorkflowView.mockClear()
+    await wrapper.vm.onSelectWorkflowStep('reduction-2')
+    expect(openWorkflowView).not.toHaveBeenCalled()
+  })
+
   it('Imports name the clicked box while its study is on its way (T-0322)', async () => {
     const { openWorkflowView } = await import('./lib/api')
     const wrapper = await mountApp()
