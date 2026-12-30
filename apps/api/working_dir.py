@@ -227,6 +227,30 @@ def latest_unless(working_dir: str | os.PathLike, kind: str,
             best, best_key = path, key
     return best
 
+
+def is_uq_copy(path: str | os.PathLike) -> bool:
+    """Whether ``path`` is a UQ run's copy of the obs_data: under its own name, or stored
+    after it with the same content under another (a reopen of the copy as the study's).
+    A file stored before the copy is the user's, also when its costs were MLE ones already
+    and the copy is the same."""
+    if os.path.basename(path) == UQ_OBS_DATA:
+        return True
+    found = stored_version(path)
+    if found is None or found[1] != "obs_data":
+        return False
+    root, _kind_, folder = found
+    copies = set()
+    for version in _ca("read_index")(str(root)):  # in the order they were first stored
+        if version.get("kind") != "obs_data" or not version.get("folder"):
+            continue
+        files = version.get("files") or {}
+        if (root / str(version["folder"])).resolve() == folder:
+            return files.get(os.path.basename(path)) in copies
+        if UQ_OBS_DATA in files:
+            copies.add(files[UQ_OBS_DATA])
+    return False
+
+
 MODEL_SUFFIXES = (".cellml", ".omex")
 
 
