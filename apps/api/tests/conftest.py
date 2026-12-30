@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -15,17 +17,26 @@ API_DIR = Path(__file__).resolve().parents[1]
 if str(API_DIR) not in sys.path:
     sys.path.insert(0, str(API_DIR))
 
+# This run's own folder for what the app keeps between sessions (its settings and
+# main.UPLOAD_DIR), removed when the run ends.
+SESSION_DIR = Path(tempfile.mkdtemp(prefix="cuflynx-test-"))
+atexit.register(shutil.rmtree, SESSION_DIR, ignore_errors=True)
+
 # Point the settings store at a throwaway dir *before* importing main, which
 # restores persisted settings at import time. Otherwise the suite would inherit
 # (and overwrite) the developer's real ~/.config/cuflynx/config.json — e.g. their
 # saved ca_dir would leak in and change which CA the tests resolve.
-os.environ["CUFLYNX_CONFIG_DIR"] = tempfile.mkdtemp(prefix="cuflynx-test-config-")
+os.environ["CUFLYNX_CONFIG_DIR"] = tempfile.mkdtemp(prefix="config-", dir=SESSION_DIR)
 # The analysis routes' own tests run them on their direct runners; the study-workflow
 # tests (test_study_workflow*.py) turn it back on with the ``study_workflow_on`` fixture.
 os.environ["CUFLYNX_STUDY_WORKFLOW"] = "0"
 # No background warm-up of a workflow's tabs: tests count CA calls, and a thread would
 # outlive them. test_calibration_workflow turns it on where it is the subject.
 os.environ["CUFLYNX_WARM_VIEWS"] = "0"
+
+# main sets UPLOAD_DIR from the temp folder at import: SESSION_DIR for the imports only, so
+# pytest's tmp_path stays where it can be looked at after a run.
+_tempdir, tempfile.tempdir = tempfile.tempdir, str(SESSION_DIR)
 
 import calibration as calibration_mod  # noqa: E402
 import emulator as emulator_mod  # noqa: E402
@@ -38,6 +49,8 @@ import solver_options as solver_options_mod  # noqa: E402
 import uq as uq_mod  # noqa: E402
 import workflow_manager as workflow_mod  # noqa: E402
 from obs_extract import job as obs_extract_job_mod  # noqa: E402
+
+tempfile.tempdir = _tempdir
 
 # Repo-root resources (apps/api/tests -> parents[3] == repo root).
 RESOURCES_DIR = Path(__file__).resolve().parents[3] / "resources"
