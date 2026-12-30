@@ -191,6 +191,25 @@ def test_every_run_is_a_step_of_one_study_workflow(client, requires_simulation,
         s["id"] for s in steps}
 
 
+def test_uq_runs_with_debug(client, requires_simulation, study_workflow_on, tmp_path):
+    """MCMC, Laplace and profile likelihood with DEBUG ticked (#854)."""
+    work = tmp_path / "study"
+    model_id = _setup(client, work, _well_posed_obs(), WELL_POSED_PARAMS)
+    common = {"config_outputs_dir": str(work), "dt": 0.01, "DEBUG": True}
+    _run(client, "calibration", {"model_id": model_id, "settings": {
+        **common, "param_id_method": "CMA-ES", "num_calls_to_function": 40}})
+    for given in ({"method": "mcmc", "num_steps": 6, "num_walkers": 8,
+                   "posterior_predictive": False},
+                  {"method": "laplace", "posterior_predictive": False}):
+        status, lines = _run(client, "uq", {"model_id": model_id,
+                                            "settings": {**common, **given}})
+        assert status["params"], "\n".join(lines[-40:])
+    status, lines = _run(client, "uq", {"model_id": model_id, "settings": {
+        **common, "method": "laplace", "num_calls_to_function": 20,
+        "ia_options": {"method": "profile_likelihood", "num_points": 3}}})
+    assert status["profiles"], "\n".join(lines[-40:])
+
+
 def test_a_reduction_from_the_identifiability_tab_is_a_reduction_step(
         client, requires_simulation, study_workflow_on, tmp_path):
     """Sobol first, then a reduction of it: a Sobol step and a reduction step that CA runs
