@@ -1142,8 +1142,9 @@ class Plan:
         before = {s["id"]: s for s in original.get("steps") or []}
         raw = read_raw(path)
         mine = set(self.added) | {self.edit}
-        raw["steps"] = [before[s["id"]] if s["id"] in before and s["id"] not in mine else s
-                        for s in raw.get("steps") or []]
+        if raw.get("steps"):
+            raw["steps"] = [before[s["id"]] if s["id"] in before and s["id"] not in mine else s
+                            for s in raw["steps"]]
         if raw == original:
             with open(path, "wb") as handle:
                 handle.write(self.bytes_before)

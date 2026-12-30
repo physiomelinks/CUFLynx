@@ -1501,3 +1501,19 @@ def test_a_model_without_params_for_id_offers_no_best_fit_to_phlynx(client, fake
     r = client.post("/api/phlynx/send", json={
         "model_id": model_id, "source": "best_fit", "output_dir": str(work)})
     assert r.status_code == 422, r.text
+
+
+def test_a_workflow_file_without_steps_that_a_run_leaves_the_same_keeps_its_bytes(tmp_path):
+    path = tmp_path / "calibration_workflow.json"
+    path.write_text("{}")
+
+    class Builder:
+        name, steps, directory = "study", [], tmp_path
+        _path = str(path)
+
+        def write(self):
+            path.write_text("{ }")
+
+    Builder.path = path
+    study_workflow.Plan(Builder(), str(tmp_path)).write()
+    assert path.read_text() == "{}"
