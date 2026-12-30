@@ -58,7 +58,7 @@ permissions:
 
 concurrency:
   group: phlynx-round-trip-${{ github.event_name }}-${{ inputs.phlynx_ref || github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   PHLYNX_REPO: physiomelinks/PhLynx

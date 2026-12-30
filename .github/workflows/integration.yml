@@ -30,6 +30,12 @@ on:
     - cron: "17 4 * * 1"
   workflow_dispatch:
 
+concurrency:
+  # A push to a pull request cancels the runs on its earlier commits. Any other run is in a
+  # group of its own: GitHub also drops a waiting run of a shared group.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Keep UCX off the RDMA devices the Azure runners expose but cannot use. Every job
 # below launches mpiexec, and on a runner whose VM presents a MANA NIC with verbs
 # support UCX probes it, fails, and takes MPI_Init down with it:

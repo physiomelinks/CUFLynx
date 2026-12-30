@@ -5,6 +5,12 @@ on:
     branches: [main]   # a PR branch's push runs once, as its pull_request run
   pull_request:
 
+concurrency:
+  # A push to a pull request cancels the runs on its earlier commits. Any other run is in a
+  # group of its own: GitHub also drops a waiting run of a shared group.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # All workflows pin ubuntu-24.04: the PyPI libcellml wheel needs libxml2.so.2, which ubuntu-latest
 # (26.04) does not have.
 jobs:
