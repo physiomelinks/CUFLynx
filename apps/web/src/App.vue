@@ -37,6 +37,7 @@ import Dialog from 'primevue/dialog'
 import FileBrowserDialog from './components/FileBrowserDialog.vue'
 import TourOverlay from './components/TourOverlay.vue'
 import { TOUR_STEPS } from './lib/tourSteps'
+import { onlyPage } from './lib/onlyPage'
 import { readStoredWorkingDir, storeWorkingDir, workingDirFromUrl, workingDirRefusal } from './lib/workingDir'
 
 import { useModel } from './stores/useModel'
@@ -189,13 +190,13 @@ const dirSwitch = useWorkingDirSwitch(workingDir, wf)
 // The workflow bar shows the working dir's study workflow: a new working dir (or a
 // reload with one stored) closes another folder's and opens this one's. Debounced, as
 // the field changes on every keystroke; a half-typed relative path is not sent. The page
-// load is followed at once, before a workflow can be opened: it closes one the page no
-// longer shows.
+// load is followed at once, before a workflow can be opened: it closes one no page shows
+// any more (another page open on this server may be using it).
 function followDir(onLoad) {
   const dir = (workingDir.value || '').trim()
   if (!dir || /^([a-zA-Z]:)?[\\/]/.test(dir)) dirSwitch.follow(dir, onLoad)
 }
-followDir(true)
+onlyPage().then(followDir)
 let followTimer = null
 watch(workingDir, () => {
   clearTimeout(followTimer)

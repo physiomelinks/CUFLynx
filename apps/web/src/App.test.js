@@ -529,6 +529,19 @@ describe('App.vue', () => {
     wrapper.unmount()
   })
 
+  it('leaves the open workflow to another CUFLynx page that is open (Q-0822)', async () => {
+    localStorage.setItem('cuflynx-working-dir', '/data/study')
+    // another page holds the lock
+    vi.stubGlobal('navigator', { locks: {
+      request: async (name, options, held) => { if (typeof options !== 'function') held(null) } } })
+    followWorkingDir.mockClear()
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    expect(followWorkingDir).toHaveBeenCalledWith('/data/study', '', false)
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  })
+
   it('shows the study workflow the server opened with a working dir', async () => {
     localStorage.setItem('cuflynx-working-dir', '/data/study')
     loadWorkingDir.mockResolvedValueOnce({
