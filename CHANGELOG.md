@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A run after reopening a working dir (the reload button beside Working dir) no longer stores a `<prefix>.omex` in `inputs/model/` that the user never imported. An imported .omex is still kept. (#872)
 - A read-only workflow file is never written to, replaced or made writable. Run only, Configure, a new step, an edit in the Workflow view (moving, copying, renaming or deleting a step, and the like) and saving a step's obs_data or params_for_id are refused when they would change it, with a message naming the file, and leave nothing behind (in a read-only folder every Run only is refused, with a message naming the folder); a Run only that changes nothing in it runs and leaves the file as it was (CUFLynx has the study workflow written to a temporary file beside it and compares the two). Run only and Configure replaced it with a writable copy holding the new settings, and some of these saves failed with "Internal Server Error". An edit in the Workflow view writes a workflow opened through a symbolic link into the file the link points to, and keeps the file's permissions; it replaced the link with a copy. (#813)
 - A failed calibration or emulator run says why it failed (such as a CellML model that cannot be analysed); it said only "runner exited with code 1" and the reason was only in the log. (#804)
 - Opening or reloading a workflow whose step input (such as an obs_data file) cannot be read says which file and why (`<file>: Permission denied`); it failed with a bare server error. (#799)

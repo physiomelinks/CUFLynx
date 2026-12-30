@@ -174,6 +174,33 @@ def test_a_model_stored_after_the_omex_reopens_without_its_stale_state(client, t
     assert "flow.json" not in _sent_members(client, study.json()["model_id"])
 
 
+def test_reopening_a_working_dir_stores_nothing_new(client, tmp_path):
+    """#872: the zip a reopen packs its files in is not an archive the user imported."""
+    work = tmp_path / "W"
+    model_id = client.post(
+        "/api/models/upload", params={"working_dir": str(work)},
+        files={"file": ("lv.cellml", LV_MODEL_PATH.read_bytes(), "application/xml")}
+    ).json()["model_id"]
+    obs = client.post("/api/obs_data/upload", params={"working_dir": str(work)},
+                      json={"model_id": model_id,
+                            "obs_data": json.loads(LV_OBS_DATA_PATH.read_text())})
+    assert obs.status_code == 200, obs.text
+
+    def files():
+        return sorted(p for p in (work / "inputs").rglob("*") if p.is_file())
+
+    before = files()
+    for restarted in (False, True):
+        study = client.post("/api/working-dir/study", json={"dir": str(work)})
+        assert study.status_code == 200, study.text
+        reopened = study.json()["model_id"]
+        if restarted:  # the record is then read back from the uploads folder
+            main._models.pop(reopened)
+        # what every run does first
+        main._bind_working_dir(main._get_model(reopened), str(work))
+        assert [str(p) for p in files() if p not in before] == []
+
+
 def test_a_user_inputs_yaml_is_kept_not_only_its_solver_settings(client, tmp_path):
     work = tmp_path / "W"
     resp = client.post("/api/user_inputs/upload", params={"working_dir": str(work)},
