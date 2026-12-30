@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import os
 import shutil
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -17,10 +18,16 @@ API_DIR = Path(__file__).resolve().parents[1]
 if str(API_DIR) not in sys.path:
     sys.path.insert(0, str(API_DIR))
 
-# This run's own folder for what the app keeps between sessions (its settings and
-# main.UPLOAD_DIR), removed when the run ends.
+# The temp folder of this run and of the processes it starts (main.UPLOAD_DIR, the settings,
+# libcuflynx's flattened models), removed when the run ends. pytest's tmp_path stays in the
+# usual one, where it can be looked at after a run.
+os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", tempfile.gettempdir())
 SESSION_DIR = Path(tempfile.mkdtemp(prefix="cuflynx-test-"))
 atexit.register(shutil.rmtree, SESSION_DIR, ignore_errors=True)
+os.environ.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(SESSION_DIR)))
+tempfile.tempdir = str(SESSION_DIR)
+# SIGTERM ends the run as Ctrl-C does; by default it kills Python before atexit.
+signal.signal(signal.SIGTERM, signal.default_int_handler)
 
 # Point the settings store at a throwaway dir *before* importing main, which
 # restores persisted settings at import time. Otherwise the suite would inherit
@@ -34,10 +41,6 @@ os.environ["CUFLYNX_STUDY_WORKFLOW"] = "0"
 # outlive them. test_calibration_workflow turns it on where it is the subject.
 os.environ["CUFLYNX_WARM_VIEWS"] = "0"
 
-# main sets UPLOAD_DIR from the temp folder at import: SESSION_DIR for the imports only, so
-# pytest's tmp_path stays where it can be looked at after a run.
-_tempdir, tempfile.tempdir = tempfile.tempdir, str(SESSION_DIR)
-
 import calibration as calibration_mod  # noqa: E402
 import emulator as emulator_mod  # noqa: E402
 import rom as rom_mod  # noqa: E402
@@ -49,8 +52,6 @@ import solver_options as solver_options_mod  # noqa: E402
 import uq as uq_mod  # noqa: E402
 import workflow_manager as workflow_mod  # noqa: E402
 from obs_extract import job as obs_extract_job_mod  # noqa: E402
-
-tempfile.tempdir = _tempdir
 
 # Repo-root resources (apps/api/tests -> parents[3] == repo root).
 RESOURCES_DIR = Path(__file__).resolve().parents[3] / "resources"

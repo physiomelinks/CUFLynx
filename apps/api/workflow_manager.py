@@ -601,10 +601,24 @@ class WorkflowManager:
         # the copy of a stored version ``_edit`` is writing into, while it does
         self._edit_root: str | None = None
         # the Draw figures form's last Plot: its folder and {name: path} of the files drawn
-        self._preview_dir: str | None = None
+        # (a TemporaryDirectory, which also goes when Python exits)
+        self._preview_dir: tempfile.TemporaryDirectory | None = None
+        self._preview_run: str | None = None  # the run directory it was drawn from
         self.preview_files: dict[str, str] = {}
         self._job: WorkflowJob | None = None
         self._lock = threading.Lock()
+
+    @property
+    def output_dir(self) -> str | None:
+        """The run directory. Setting another one removes the last Plot, drawn from the
+        previous; None does not, as an edit reopens the workflow without one first."""
+        return self._output_dir
+
+    @output_dir.setter
+    def output_dir(self, value: str | None) -> None:
+        self._output_dir = value
+        if value and os.path.abspath(value) != self._preview_run:
+            self.drop_preview()
 
     def reset(self) -> None:
         with self._lock:
@@ -616,6 +630,7 @@ class WorkflowManager:
             self.module_views = {}
             self.upload_missing = []
             self.upload_libraries = []
+        self.drop_preview()
         if job and job.proc and job.proc.poll() is None:
             job.proc.terminate()
 
@@ -912,7 +927,9 @@ class WorkflowManager:
                                 "then plot")
         from workflow_runner import FAIL_MARKER, FIGURE_MARKER  # noqa: PLC0415
 
-        out_dir = tempfile.mkdtemp(prefix="cuflynx_figure_preview_")
+        folder = tempfile.TemporaryDirectory(prefix="cuflynx_figure_preview_",
+                                             ignore_cleanup_errors=True)
+        out_dir = folder.name
         python = python or calibration.python
         config = {"figure": {"script": script, "function": function, "inputs": inputs,
                              "run_dir": self.output_dir, "out_dir": out_dir}}
@@ -923,7 +940,7 @@ class WorkflowManager:
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                 env=runner_launch_env(python), cwd=self.output_dir, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
-            shutil.rmtree(out_dir, ignore_errors=True)
+            folder.cleanup()
             raise WorkflowError(f"the figure took longer than {timeout:.0f} s") from exc
         finally:
             clear_run_config(config_path)
@@ -931,16 +948,23 @@ class WorkflowManager:
         drawn = next((json.loads(line[len(FIGURE_MARKER):]) for line in lines
                       if line.startswith(FIGURE_MARKER)), None)
         if drawn is None:
-            shutil.rmtree(out_dir, ignore_errors=True)
+            folder.cleanup()
             reason = next((line[len(FAIL_MARKER):].strip() for line in lines
                            if line.startswith(FAIL_MARKER)), "")
             raise WorkflowError(reason or "\n".join(lines[-15:])
                                 or f"the figure script exited with code {done.returncode}")
-        if self._preview_dir:
-            shutil.rmtree(self._preview_dir, ignore_errors=True)
-        self._preview_dir = out_dir
+        self.drop_preview()
+        self._preview_dir = folder
+        self._preview_run = os.path.abspath(config["figure"]["run_dir"])
         self.preview_files = {os.path.relpath(p, out_dir).replace(os.sep, "/"): p for p in drawn}
         return list(self.preview_files)
+
+    def drop_preview(self) -> None:
+        """Remove the last Plot's files."""
+        folder, self._preview_dir = self._preview_dir, None
+        self.preview_files = {}
+        if folder:
+            folder.cleanup()
 
     def preview_path(self, name: str) -> str | None:
         """A file the last Plot drew, by the name ``preview_figure`` returned, or None."""

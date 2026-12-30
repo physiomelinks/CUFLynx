@@ -200,6 +200,8 @@ def cancel_live_on_exit_signals() -> None:
 async def _lifespan(_app):
     cancel_live_on_exit_signals()
     yield
+    # Here, not at Python's exit: uvicorn ends on SIGTERM by raising it again.
+    workflow.drop_preview()
 
 
 app = FastAPI(title="CUFLynx API", version=__version__, lifespan=_lifespan)
