@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import time
 
@@ -806,6 +807,25 @@ def test_create_your_own_figure_opens_a_template_plots_it_and_makes_it_the_step(
     with TestClient(main.app, base_url="http://localhost"):
         pass
     assert not drawn.exists()
+    # An edit, or opening the same workflow again, keeps them: the form still shows them.
+    drawn = plot()
+    path = main.workflow.path
+    for route, body in (("description", {"description": "edited"}),
+                        ("step/move", {"step": draft, "index": 1}),
+                        ("load", {"path": path, "config_outputs_dir": str(work)})):
+        r = client.post(f"/api/workflow/{route}", json=body)
+        assert r.status_code == 200, r.text
+        assert client.get("/api/workflow/figure_preview",
+                          params={"name": "draw.png"}).status_code == 200, route
+    # Another run of it does not.
+    other = tmp_path / "other_run"
+    shutil.copytree(main.workflow.output_dir, other)
+    shutil.copy(path, other / "calibration_workflow.json")  # as CA leaves there
+    r = client.post("/api/workflow/load", json={"run_dir": str(other)})
+    assert r.status_code == 200, r.text
+    assert not drawn.exists()
+    r = client.post("/api/workflow/load", json={"path": path, "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
     drawn = plot()
     assert client.post("/api/workflow/close").status_code == 200
     assert not drawn.exists()

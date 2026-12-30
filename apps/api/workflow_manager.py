@@ -603,9 +603,22 @@ class WorkflowManager:
         # the Draw figures form's last Plot: its folder and {name: path} of the files drawn
         # (a TemporaryDirectory, which also goes when Python exits)
         self._preview_dir: tempfile.TemporaryDirectory | None = None
+        self._preview_run: str | None = None  # the run directory it was drawn from
         self.preview_files: dict[str, str] = {}
         self._job: WorkflowJob | None = None
         self._lock = threading.Lock()
+
+    @property
+    def output_dir(self) -> str | None:
+        """The run directory. Setting another one removes the last Plot, drawn from the
+        previous; None does not, as an edit reopens the workflow without one first."""
+        return self._output_dir
+
+    @output_dir.setter
+    def output_dir(self, value: str | None) -> None:
+        self._output_dir = value
+        if value and os.path.abspath(value) != self._preview_run:
+            self.drop_preview()
 
     def reset(self) -> None:
         with self._lock:
@@ -657,12 +670,9 @@ class WorkflowManager:
             if not (isinstance(raw, dict) and isinstance(raw.get("steps"), list)):
                 raise
             name = raw.get("workflow_name") or Path(path).stem
-        output_dir = os.path.abspath(output_dir) if output_dir else None
-        if (path, output_dir) != (self.path, self.output_dir):
-            self.drop_preview()
         self.path = path
         self.name = name
-        self.output_dir = output_dir
+        self.output_dir = os.path.abspath(output_dir) if output_dir else None
         self.module_library_dirs = list(module_library_dirs)
         self.upload_missing = []
         self.upload_libraries = []
@@ -945,6 +955,7 @@ class WorkflowManager:
                                 or f"the figure script exited with code {done.returncode}")
         self.drop_preview()
         self._preview_dir = folder
+        self._preview_run = os.path.abspath(config["figure"]["run_dir"])
         self.preview_files = {os.path.relpath(p, out_dir).replace(os.sep, "/"): p for p in drawn}
         return list(self.preview_files)
 
