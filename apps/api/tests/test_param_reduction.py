@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import time
+from pathlib import Path
 
 import pytest
 
@@ -373,8 +374,12 @@ def test_sobol_runs_endpoint_scans_the_outputs_directory(client, tmp_path):
 
 def test_sobol_runs_endpoint_finds_a_study_workflow_steps_run(client, tmp_path):
     """A Sobol run from the Sensitivity tab is a study workflow step: its results are in
-    <W>/workflows/study/sobol-1/sensitivity, and a reopened working dir must offer it."""
-    step = tmp_path / "workflows" / "study" / "sobol-1" / "sensitivity"
+    that workflow's run directory, and a reopened working dir must offer it."""
+    import study_workflow  # noqa: PLC0415
+
+    work = str(tmp_path)
+    runs = study_workflow.run_dir(study_workflow.workflow_path(work), "study", work)
+    step = Path(runs, "sobol-1", "sensitivity")
     step.mkdir(parents=True)
     for suffix in ("indices", "samples", "outputs"):
         (step / f"all_outputs_n64_Sobol_{suffix}.csv").write_text("Parameter\n")

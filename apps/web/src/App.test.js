@@ -5565,6 +5565,17 @@ describe('App.vue runs of the step open for editing', () => {
     expect(api.runWorkflow).toHaveBeenCalledTimes(1)
   })
 
+  // #760: a reduction's Sobol run showed "no results yet" after the workflow had run it
+  it.each(['done', 'error'])('looks for Sobol runs again when a workflow run ends (%s)', async (end) => {
+    const { wrapper, api } = await openStep()
+    wrapper.vm.wf.jobState.value = 'running'
+    await flushPromises()
+    api.listSobolRuns.mockClear()
+    wrapper.vm.wf.jobState.value = end
+    await flushPromises()
+    expect(api.listSobolRuns).toHaveBeenCalledTimes(1)
+  })
+
   it('runs nothing when the write is refused, and says which step and tab', async () => {
     const { wrapper, api } = await openStep()
     panelNow.num_calls_to_function = 5

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A parameter-reduction step saved with **Run a Sobol analysis first** can be run and configured from its Identifiability tab before its Sobol step has run: **Run up to here** and **Run what's left** run the Sobol step, then the reduction. Every run from the tab was refused with "choose the Sobol run to reduce (no directory ...)". The tab's Sobol run list shows that step's run as having no results yet; it was blank. The list also finds the Sobol runs of the study workflow's steps when a working dir is reopened, and is read again when a workflow run ends. (#760)
 - A failed calibration or emulator run says why it failed (such as a CellML model that cannot be analysed); it said only "runner exited with code 1" and the reason was only in the log. (#804)
 - Opening or reloading a workflow whose step input (such as an obs_data file) cannot be read says which file and why (`<file>: Permission denied`); it failed with a bare server error. (#799)
 - Opening Send to PhLynx on a model with no params_for_id (such as a module-array target in a workflow tab), in a working dir with a finished calibration, no longer gives a server error when the dialog checks for a best fit; sending with the best fit says there is none. (#808)

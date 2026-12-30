@@ -33,4 +33,15 @@ describe('ReductionSettingsForm', () => {
       param_reduction_options: { method: 'sobol', threshold: 0.2 } })
     expect(w.vm.ready).toBe(true)
   })
+
+  it('lists the chosen Sobol run before it has results, and once when it has (#760)', async () => {
+    const dir = '/w/sobol-2/sensitivity'
+    const w = form({ initial: { param_reduction_options: { sensitivity_dir: dir } },
+      sobolRuns: [{ dir: '/w/sobol-1/sensitivity', num_samples: 8, has_samples: true }] })
+    const labels = () => w.vm.sobolRunChoices
+      .map((o) => o.label)
+    expect(labels()).toEqual([`${dir} (no results yet)`, '/w/sobol-1/sensitivity (n=8)'])
+    await w.setProps({ sobolRuns: [{ dir, num_samples: 16, has_samples: true }] })
+    expect(labels()).toEqual([`${dir} (n=16)`])
+  })
 })
