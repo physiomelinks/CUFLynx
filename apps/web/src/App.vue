@@ -421,7 +421,7 @@ function applyLoadedOutputs(found) {
   // own leaves both as they are.
   if (found.uq?.params?.length) {
     uq.params.value = found.uq.params
-    uq.method.value = found.uq.method ?? 'mcmc'
+    uq.method.value = found.uq.method ?? null
     // null is "not scored", which the panel says out loud.
     uq.coverage.value = found.uq.coverage ?? null
     // The predictive band the run saved (a reopened direct run's, or a study workflow uq

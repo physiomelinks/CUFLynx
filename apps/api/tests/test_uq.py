@@ -387,6 +387,23 @@ def test_a_laplace_covariance_with_nan_samples_the_identified_parameters(
     assert reopened()["available"] and reopened()["held"] == []
 
 
+def test_a_reopened_run_says_which_method_it_was(client, monkeypatch, tmp_path):
+    """Nothing in the folder said it, so every reopened run was headed MCMC."""
+    import ca_run_history
+
+    def reopened():
+        return client.get("/api/working-dir/load", params={"dir": str(tmp_path)}).json()["uq"]
+
+    _run_laplace(monkeypatch, tmp_path, np.eye(3) * 0.04, None)
+    assert reopened()["params"] and reopened()["method"] == "laplace"
+    # an MCMC run after it, in the same working dir
+    ca_run_history.write_uq_samples(str(tmp_path), np.ones((4, 1)), ["m/a"], method="mcmc")
+    assert reopened()["method"] == "mcmc"
+    # a folder from before the method was recorded: not guessed
+    (tmp_path / ca_run_history.UQ_METHOD_FILE).unlink()
+    assert reopened()["params"] and reopened()["method"] is None
+
+
 def test_a_laplace_covariance_that_identifies_nothing_stops_and_says_so(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="does not identify any parameter.*m/a, m/b, m/c"):
         _run_laplace(monkeypatch, tmp_path, np.full((3, 3), np.nan), None)

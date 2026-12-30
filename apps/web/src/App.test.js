@@ -4183,6 +4183,14 @@ describe('App.vue reopening a working dir', () => {
       + 'uq laplace-1')
   })
 
+  it('does not call a reopened posterior MCMC when the folder does not say what it is', async () => {
+    const wrapper = await load(FOUND({
+      uq: { params: [{ qname: 'a/alpha', mean: 1 }], method: null, coverage: null, progress: null },
+    }))
+    expect(wrapper.vm.uq.params.value).toHaveLength(1)
+    expect(wrapper.vm.uq.method.value).toBe(null)
+  })
+
   it('a step with no posterior leaves the posterior and its predictive check as they were', async () => {
     const band = { available: true, labels: ['a/x'], lo: [-1], median: [0], hi: [1] }
     const coverage = { coverage: { levels: {} } }

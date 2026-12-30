@@ -148,6 +148,7 @@ def test_the_posterior_comes_from_the_chosen_run_too(tmp_path):
 
     result = load_outputs.load_outputs(str(tmp_path), run_dir=a)
     assert result["uq"]["params"][0]["mean"] == pytest.approx(7.0)
+    assert result["uq"]["method"] == "mcmc"  # a chain, with no samples of a run's own
 
 
 # --- tolerance ----------------------------------------------------------------
