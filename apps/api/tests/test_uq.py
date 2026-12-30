@@ -8,6 +8,7 @@ import json
 import time
 
 import calibration as calibration_mod
+import numpy as np
 import pytest
 import uq as uq_mod
 from conftest import (
@@ -290,6 +291,106 @@ def test_the_posterior_predictive_check_is_left_to_find_the_mcmc_runs_dir(monkey
     assert uq_runner._posterior_predictive({}, engine, samples=draws,
                                            output_dir="/w") is not None
     assert seen["samples"] is draws and seen["output_dir"] == "/w"
+
+
+def _run_laplace(monkeypatch, tmp_path, covariance, check):
+    """``uq_runner.run`` of a Laplace approximation on a fake CA giving ``covariance``."""
+    import types
+
+    import uq_runner
+    from conftest import set_ca_module
+
+    class FakeParamID:
+        param_id = object()
+
+        def get_param_names(self):
+            return [["m/a"], ["m/b"], ["m/c"]]
+
+    class FakeIA:
+        rank = 0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def set_best_param_vals(self, best):
+            self.mean_Laplace = best
+
+        def run(self, options):
+            self.covariance_matrix_Laplace = np.array(covariance, dtype=float)
+
+    set_ca_module(monkeypatch, "param_id.paramID", types.SimpleNamespace(
+        ensure_mle_cost_type_for_bayesian_inner=lambda *args: None))
+    set_ca_module(monkeypatch, "identifiabilty_analysis.identifiabilityAnalysis",
+                  types.SimpleNamespace(IdentifiabilityAnalysis=FakeIA))
+    set_ca_module(monkeypatch, "param_id.posterior_predictive",
+                  types.SimpleNamespace(posterior_predictive=check))
+    monkeypatch.setattr(uq_runner, "_ensure_ca_on_path", lambda: None)
+    monkeypatch.setattr(uq_runner, "with_ca_obs_path", lambda config: config)
+    monkeypatch.setattr(uq_runner, "_mle_obs_path", lambda *args: "obs.json")
+    monkeypatch.setattr(uq_runner, "_make_param_id", lambda *args, **kwargs: FakeParamID())
+    monkeypatch.setattr(uq_runner, "_ia_options", lambda settings: {"method": uq_runner.LAPLACE})
+    return uq_runner.run({
+        "model_path": "m.cellml", "params_path": str(tmp_path / "p.json"), "seed": 1,
+        "output_dir": str(tmp_path), "settings": {"method": "laplace"},
+        "best_params": {"m/a": 1.0, "m/b": 2.0, "m/c": 3.0}})
+
+
+def _saved_check(seen):
+    """A fake CA posterior predictive check that saves its predictions where CA does."""
+    import types
+
+    def check(**kwargs):
+        seen.update(kwargs)
+        np.savez(f"{kwargs['output_dir']}/posterior_predictive.npz",
+                 predictions=np.random.normal(size=(3, 1)), ground_truth=[0.0], std=[1.0],
+                 labels=["obs"])
+        return types.SimpleNamespace(
+            summary=lambda: "", coverage={"levels": {}},
+            predictions=types.SimpleNamespace(shape=(3,)), used_emulator=False, failures=0)
+
+    return check
+
+
+def test_a_laplace_covariance_with_nan_samples_the_identified_parameters(
+        client, monkeypatch, tmp_path, capsys):
+    """CA gives NaN for the row and column of a parameter the data does not identify; numpy
+    cannot sample that covariance ("SVD did not converge")."""
+    import ca_run_history
+
+    seen = {}
+    nan = float("nan")
+    result = _run_laplace(monkeypatch, tmp_path,
+                          [[0.04, nan, 0.03], [nan, nan, nan], [0.03, nan, 0.09]],
+                          _saved_check(seen))
+
+    a, b, c = result["params"]
+    assert a["std"] == pytest.approx(0.2, rel=0.05) and c["std"] == pytest.approx(0.3, rel=0.05)
+    assert b["std"] is None and b["mean"] == 2.0 and b["not_identifiable"]
+    assert ca_run_history.uq_distributions(str(tmp_path)) == [a, b, c]
+    json.dumps(result, allow_nan=False)
+
+    # The model is run with the parameter at its best fit, never at NaN, and the log says so.
+    draws = seen["samples"]
+    assert np.isfinite(draws).all() and (draws[:, 1] == 2.0).all()
+    assert np.cov(draws[:, 0], draws[:, 2])[0, 1] == pytest.approx(0.03, rel=0.1)
+    out = capsys.readouterr().out
+    assert "not identified by the Laplace approximation: m/b" in out
+    assert "m/b held at the best fit" in out
+
+    # ... and so does the reopened check, until a run identifies every parameter
+    def reopened():
+        found = client.get("/api/working-dir/load", params={"dir": str(tmp_path)}).json()
+        return found["uq"]["posterior_predictive"]
+
+    assert reopened()["held"] == ["m/b"]
+    _run_laplace(monkeypatch, tmp_path, np.eye(3) * 0.04, _saved_check(seen))
+    assert reopened()["available"] and reopened()["held"] == []
+
+
+def test_a_laplace_covariance_that_identifies_nothing_stops_and_says_so(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError, match="does not identify any parameter.*m/a, m/b, m/c"):
+        _run_laplace(monkeypatch, tmp_path, np.full((3, 3), np.nan), None)
+    assert not list(tmp_path.glob("uq_*"))
 
 
 @pytest.mark.integration

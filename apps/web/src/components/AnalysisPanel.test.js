@@ -811,12 +811,49 @@ describe('AnalysisPanel — posterior predictive', () => {
     expect(wrapper.find('[data-testid="coverage-table"]').exists()).toBe(false)
   })
 
+  it('says a run is not scored because a parameter is not identifiable', () => {
+    const wrapper = mount(AnalysisPanel, {
+      props: {
+        uqParams: [...UQ_PARAMS, {
+          qname: 'm/spare', mean: 1, std: null, q05: null, q50: 1, q95: null,
+          bins: [], counts: [], not_identifiable: 'not identifiable',
+        }],
+        uqMethod: 'laplace',
+      },
+    })
+    const hint = wrapper.find('[data-testid="no-coverage"]').text()
+    expect(hint).toContain('not identifiable')
+    expect(hint).not.toContain('turned off')
+  })
+
   it('shows nothing at all until a UQ run exists', () => {
     const wrapper = mount(AnalysisPanel, {
       props: { coverage: coverageStub(), posteriorPredictive: predictiveStub() },
     })
     expect(wrapper.find('[data-testid="coverage"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="posterior-predictive"]').exists()).toBe(false)
+  })
+
+  it('names the parameters whose uncertainty the check leaves out', async () => {
+    const wrapper = mount(AnalysisPanel, {
+      props: {
+        uqParams: UQ_PARAMS, uqMethod: 'laplace', coverage: coverageStub(),
+        posteriorPredictive: { ...predictiveStub(), held: ['m/spare', 'm/k'] },
+        paramLabels: { 'm/k': 'k_{on}' },
+      },
+    })
+    for (const id of ['predictive-held', 'coverage-held']) {
+      const note = wrapper.find(`[data-testid="${id}"]`)
+      expect(note.text()).toContain('Leaves out the uncertainty of m/spare, ')
+      expect(note.text()).toContain('(not identifiable)')
+      expect(note.find('.katex').exists()).toBe(true)
+    }
+    for (const held of [[], undefined]) {
+      await wrapper.setProps({ posteriorPredictive: { ...predictiveStub(), held } })
+      expect(wrapper.find('[data-testid="predictive-chart"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="predictive-held"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="coverage-held"]').exists()).toBe(false)
+    }
   })
 
   it('reports coverage against its nominal level', () => {

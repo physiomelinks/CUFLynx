@@ -801,6 +801,9 @@ const predictiveBars = computed(() => {
   })
 })
 
+/** The parameters a Laplace run's check held at their best fit (qnames). */
+const predictiveHeld = computed(() => props.posteriorPredictive?.held ?? [])
+
 const hasPredictive = computed(() => predictiveBars.value.length > 0)
 const predictiveBandLeft = computed(
   () => `${((PREDICTIVE_LIMIT - 1) / (2 * PREDICTIVE_LIMIT)) * 100}%`,
@@ -1571,6 +1574,14 @@ function sectionOpen(key) {
             Far below and the posterior is too narrow or biased; far above and it
             is too wide to be saying much.
           </p>
+          <p v-if="predictiveHeld.length" class="held-note" data-testid="coverage-held">
+            Leaves out the uncertainty of
+            <template v-for="(q, i) in predictiveHeld" :key="q"
+              ><template v-if="i">, </template
+              ><span v-html="renderMath(paramLabels[q] ?? q)"
+            /></template>
+            (not identifiable): held at the best fit, so the model's intervals can be too narrow.
+          </p>
           <table class="coverage-table" data-testid="coverage-table">
             <thead>
               <tr>
@@ -1603,6 +1614,14 @@ function sectionOpen(key) {
             that measurement's own standard deviation. The shaded band is the
             measurement ± 1 std, so a bar that misses it is an observable the fit
             does not reproduce.
+          </p>
+          <p v-if="predictiveHeld.length" class="held-note" data-testid="predictive-held">
+            Leaves out the uncertainty of
+            <template v-for="(q, i) in predictiveHeld" :key="q"
+              ><template v-if="i">, </template
+              ><span v-html="renderMath(paramLabels[q] ?? q)"
+            /></template>
+            (not identifiable): held at the best fit, so the model's intervals can be too narrow.
           </p>
           <div class="bar-list" data-testid="predictive-chart">
             <div v-for="(b, i) in predictiveBars" :key="`pp${i}`" class="bar-row">
@@ -1640,8 +1659,14 @@ function sectionOpen(key) {
           class="empty-hint"
           data-testid="no-coverage"
         >
-          This run was not scored against its data — the engine it ran on has no
-          posterior predictive check, or it was turned off for the run.
+          <template v-if="uqPlots.some((p) => !p.geom)">
+            This run was not scored against its data: the parameters that are not
+            identifiable have no spread to draw from.
+          </template>
+          <template v-else>
+            This run was not scored against its data — the engine it ran on has no
+            posterior predictive check, or it was turned off for the run.
+          </template>
         </p>
       </template>
     </section>
@@ -2150,6 +2175,11 @@ function sectionOpen(key) {
 .coverage-low {
   color: #c0392b;
   font-weight: 600;
+}
+.held-note {
+  margin: 0.25rem 0;
+  font-size: 0.8rem;
+  color: var(--p-orange-400, #d97706);
 }
 .predictive-band {
   position: absolute;

@@ -1409,16 +1409,26 @@ def emulator_metadata(emu_dir: str) -> dict | None:
     }
 
 
-def write_uq_samples(output_dir: str, flat, qnames) -> str:
-    """Persist the posterior samples plus their labels."""
+def write_uq_samples(output_dir: str, flat, qnames, best=None) -> str:
+    """Persist the posterior samples plus their labels.
+
+    ``best`` (the best fit, given for a Laplace approximation) is written beside the name
+    of each parameter whose samples are all NaN: one the approximation does not identify,
+    which :func:`uq_distributions` reports as that, with its best fit.
+    """
     import numpy as np  # noqa: PLC0415
 
     os.makedirs(output_dir, exist_ok=True)
     path = os.path.join(output_dir, UQ_SAMPLES_FILE)
-    np.save(path, np.asarray(flat, dtype=float))
+    flat = np.asarray(flat, dtype=float)
+    np.save(path, flat)
+    rows = [[name] for name in qnames]
+    if best is not None:
+        for i in np.flatnonzero(np.isnan(flat).all(axis=0)):
+            rows[i].append(repr(float(best[i])))
     with open(os.path.join(output_dir, "uq_param_names.csv"), "w", newline="",
               encoding="utf-8") as fh:
-        csv.writer(fh).writerows([[name] for name in qnames])
+        csv.writer(fh).writerows(rows)
     return path
 
 
@@ -1456,16 +1466,20 @@ def uq_distributions(output_dir: str) -> list | None:
     """Per-parameter posterior summary + histogram, or None if nothing was written.
 
     ``{qname, mean, std, q05, q50, q95, bins, counts}`` per parameter -- the shape
-    the UQ panel plots.
+    the UQ panel plots. A parameter a Laplace approximation did not identify
+    (:func:`write_uq_samples`) has the entry :func:`laplace_marginals` gives it.
     """
     import numpy as np  # noqa: PLC0415
 
     path = os.path.join(output_dir, UQ_SAMPLES_FILE)
     names_path = os.path.join(output_dir, "uq_param_names.csv")
+    best = {}
     if os.path.isfile(path) and os.path.isfile(names_path):
         flat = np.load(path, allow_pickle=False)
         with open(names_path, newline="", encoding="utf-8") as fh:
-            qnames = [row[0].strip() for row in csv.reader(fh) if row]
+            rows = [row for row in csv.reader(fh) if row]
+        qnames = [row[0].strip() for row in rows]
+        best = {i: float(row[1]) for i, row in enumerate(rows) if len(row) > 1}
     else:
         # A run this app did not produce. uq_posterior_samples.npy is written by
         # our own runner; circulatory_autogen writes the chain itself, and a run
@@ -1475,10 +1489,17 @@ def uq_distributions(output_dir: str) -> list | None:
         flat, qnames = _chain_samples(output_dir)
         if flat is None:
             return None
-    return _sample_marginals(flat, qnames)
+    return _sample_marginals(flat, qnames, best)
 
 
-def _sample_marginals(flat, qnames) -> list:
+def _not_identifiable(qname, mean: float) -> dict:
+    """The marginal of a parameter that is not identified: its best fit, and no spread."""
+    return {"qname": qname, "mean": mean, "std": None, "q05": None, "q50": mean,
+            "q95": None, "bins": [], "counts": [], "not_identifiable": NOT_IDENTIFIABLE}
+
+
+def _sample_marginals(flat, qnames, best=None) -> list:
+    """``best`` holds, by column, the best fit of the parameters that are not identified."""
     import numpy as np  # noqa: PLC0415
 
     out = []
@@ -1488,6 +1509,8 @@ def _sample_marginals(flat, qnames) -> list:
         col = np.asarray(flat[:, i], dtype=float)
         col = col[np.isfinite(col)]
         if col.size == 0:
+            if best and i in best:
+                out.append(_not_identifiable(qname, best[i]))
             continue
         counts, edges = np.histogram(col, bins=NUM_BINS)
         q05, q50, q95 = (float(x) for x in np.percentile(col, [5, 50, 95]))
@@ -1641,6 +1664,21 @@ def stored_sample_count(directory: str) -> int | None:
 PREDICTIVE_FILE = "posterior_predictive.npz"
 PREDICTIVE_COVERAGE_FILE = "posterior_predictive_coverage.json"
 PREDICTIVE_SERIES_FILE = "posterior_predictive_series.npz"
+#: Written by a direct Laplace run beside its check: the names of the parameters the
+#: approximation does not identify, which the check held at their best fit ([] for none).
+PREDICTIVE_HELD_FILE = "posterior_predictive_held.json"
+
+
+def write_predictive_held(directory: str, names: list) -> None:
+    with open(os.path.join(directory, PREDICTIVE_HELD_FILE), "w", encoding="utf-8") as fh:
+        json.dump(list(names), fh)
+
+
+def predictive_held(directory: str | None) -> list:
+    """The parameters the check in ``directory`` held at their best fit, so its intervals
+    leave out their uncertainty."""
+    found = _json(directory, PREDICTIVE_HELD_FILE) if directory else None
+    return found if isinstance(found, list) else []
 
 
 def predictive_coverage(directory: str | None) -> dict | None:
@@ -1666,7 +1704,8 @@ def posterior_predictive_band(directory: str | None, coverage: dict | None = Non
     """The posterior predictive check saved in ``directory``, for plotting: per observable,
     the 2.5 / 50 / 97.5 percentiles of the draws' predictions, in units of the measurement's
     standard deviation from the measured value (so observables on different scales share
-    one axis), and under ``outputs`` the draws themselves (:func:`predictive_outputs`).
+    one axis), under ``outputs`` the draws themselves (:func:`predictive_outputs`), and under
+    ``held`` the parameters whose uncertainty they leave out (:func:`predictive_held`).
     ``{"available": False, ...}`` when there is none, or it cannot be read."""
     import numpy as np  # noqa: PLC0415
 
@@ -1700,6 +1739,7 @@ def posterior_predictive_band(directory: str | None, coverage: dict | None = Non
         "median": centred(np.nanmedian(preds[:, idx], axis=0)),
         "hi": centred(np.nanpercentile(preds[:, idx], 97.5, axis=0)),
         "num_samples": int(preds.shape[0]),
+        "held": predictive_held(directory),
         "units": "measurement standard deviations from the measured value",
         "outputs": predictive_outputs(preds, truth, std, labels, _predictive_items(directory)),
     }
@@ -1860,9 +1900,7 @@ def laplace_marginals(mean, covariance, names: list | None = None,
         reported = given_std[i] if i < len(given_std) else 0.0
         reported = float("nan") if reported is None else float(reported)
         if not (math.isfinite(variance) and variance > 0) or math.isnan(reported):
-            out.append({"qname": qname, "mean": float(mu), "std": None, "q05": None,
-                        "q50": float(mu), "q95": None, "bins": [], "counts": [],
-                        "not_identifiable": NOT_IDENTIFIABLE})
+            out.append(_not_identifiable(qname, float(mu)))
             continue
         std = math.sqrt(variance)
         if std > 0:
