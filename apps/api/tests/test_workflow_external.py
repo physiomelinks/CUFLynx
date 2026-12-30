@@ -310,6 +310,20 @@ def test_a_page_reload_shows_the_working_dirs_own_workflow_instead(client, opene
         assert "closed" not in again and again["loaded"]
 
 
+def test_a_page_load_with_no_working_dir_closes_the_workflow_until_its_folder_is_chosen(
+        client, opened, study):
+    """With no working dir no workflow is its own, so any closes; choosing the folder the
+    workflow belongs to opens it again, under the path ``closed`` gave."""
+    own = opened / "workflow" / "mine" / "calibration_workflow.json"
+    own.parent.mkdir(parents=True)
+    shutil.copy(study / "workflow.json", own)
+    assert _reload(client, opened)["path"] == str(own)
+    answer = _reload(client, "")
+    assert not answer["loaded"] and answer["closed"]["path"] == str(own)
+    r = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(opened)})
+    assert r.json()["path"] == answer["closed"]["path"]
+
+
 def test_a_page_reload_names_the_run_a_workflow_was_reopened_from(client, opened, study, tmp_path):
     run = tmp_path / "old-run"
     run.mkdir()

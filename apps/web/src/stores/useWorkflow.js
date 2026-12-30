@@ -526,6 +526,8 @@ export function useWorkflow(options = {}) {
       unset.value = null
     }
     if (onLoad) closedOnLoad.value = d.closed ?? null
+    // the working dir chosen since is the closed workflow's own: it is open again
+    else if (d.path && d.path === closedOnLoad.value?.path) closedOnLoad.value = null
     setReread(d, onLoad)
     return d
   }
