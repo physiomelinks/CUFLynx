@@ -334,6 +334,11 @@ def _why_no_model(prefix, files, names, no_run):
     return "the folder holds no model"
 
 
+def _is_uq_copy(path) -> bool:
+    """Whether ``path`` is the copy of the obs_data a UQ run stores."""
+    return os.path.basename(path) == working_dir.UQ_OBS_DATA
+
+
 def _stored_input(output_dir, kind):
     """The newest ``kind`` input in the working dir's ``inputs/`` that is not a UQ run's copy
     of the obs_data (unless there is no other), or None (also for a libcuflynx without
@@ -342,8 +347,7 @@ def _stored_input(output_dir, kind):
         from ca_imports import ensure_ca_path  # noqa: PLC0415
 
         ensure_ca_path()
-        found = (working_dir.latest_unless(output_dir, kind,
-                                           lambda path: path.name == working_dir.UQ_OBS_DATA)
+        found = (working_dir.latest_unless(output_dir, kind, _is_uq_copy)
                  or working_dir.latest(output_dir, kind))
         return str(found) if found else None
     except Exception:  # noqa: BLE001 - an older CA, or a dir that is not a working dir
@@ -992,7 +996,8 @@ def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
                       run_dir: str | None = None) -> dict:
     """``study`` with what it could not find taken from the study workflow: the model the
     steps ran (the target) and the obs_data and params_for_id of the latest calibration step
-    (else of the latest step; a uq step's obs_data is its MLE copy). A working dir reopened
+    (else of the latest step). A uq step and the calibration it runs first are given an MLE
+    copy of the obs_data, taken only when the study has no other. A working dir reopened
     with no model loaded has no file prefix to find them by. An input recorded where it is
     not now comes from ``workflow_file``'s step, else is named in ``warnings``.
 
@@ -1031,7 +1036,7 @@ def _study_from_steps(study: dict | None, steps: dict, workflow_file: str,
             os.path.basename(found["model"]))[0]
     own_wins = source.get("step") in shown
     for key, path in found.items():
-        if own_wins and key != "model" and path:
+        if own_wins and key != "model" and path and not (study.get(key) and _is_uq_copy(path)):
             study[key] = _saved_last(key, path, study.get(key), source,
                                      study.setdefault("input_notes", []), run_dir)
         else:

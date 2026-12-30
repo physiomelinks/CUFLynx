@@ -516,6 +516,11 @@ def test_a_uq_runs_copy_of_the_obs_data_is_not_the_study_reopened(client, tmp_pa
     assert working_dir.latest(work, "obs_data") == Path(copy)
     study = client.get("/api/working-dir/load", params={"dir": str(work)}).json()["study"]
     assert study["obs_data"] == str(own)
+    # nor is it by the calibration the UQ run made first, which was given the copy
+    ran = {"calibration": {"step": "calibration-1", "inputs": {"obs_data": {"path": copy}}}}
+    for study, opened in ((study, str(own)), ({}, copy)):
+        assert load_outputs._study_from_steps(study, ran, str(work / "none.json"), [],
+                                              {"calibration-1"})["obs_data"] == opened
 
 
 # --- wire names and routes -------------------------------------------------------------
