@@ -392,6 +392,9 @@ class _ModelRecord:
         self.step_files: dict | None = None
         #: The model is one CA generated for a workflow's tab, not a file of the user's.
         self.generated_model = False
+        #: The tab of a library module no step uses yet (a New step on it): its obs_data and
+        #: params_for_id are the new step's, never the study's (:func:`_stored_kind`).
+        self.module_tab = False
         #: The calibration whose results this study was opened with -- a calibration
         #: step's tab in the Workflow tab -- as ``{"results_dir", "step", "workflow"}``.
         #: Its best fit is the previous best fit until this session calibrates.
@@ -617,11 +620,18 @@ def _write_study_file(record: "_ModelRecord", suffix: str, data: bytes,
     if own is not None:
         return own
     if record.working_dir:
-        stored = working_dir.store(record.working_dir, kind, path, saved=saved)
+        stored = working_dir.store(record.working_dir, _stored_kind(record, kind), path,
+                                   saved=saved)
         if saved:
             record.saved_inputs[kind].add(_store_root(record.working_dir))
         return stored
     return path
+
+
+def _stored_kind(record: "_ModelRecord | None", kind: str) -> str:
+    """The kind the record's ``kind`` input is stored as: a library module's tab's is of a kind
+    of its own (``<kind>/module_steps``), so a reopen never takes it for the study's."""
+    return f"{kind}/module_steps" if record and record.module_tab else kind
 
 
 def _store_root(directory: str) -> str:
@@ -901,7 +911,8 @@ def _bind_working_dir(record: "_ModelRecord", directory: str | None) -> None:
                 # a file the user saved counts as saved in the first working dir it is
                 # stored in; one read back, or stored here before, keeps its time
                 saved = kind in record.saved_inputs and root not in record.saved_inputs[kind]
-                setattr(record, attr, working_dir.store(directory, kind, current, saved=saved))
+                setattr(record, attr, working_dir.store(
+                    directory, _stored_kind(record, kind), current, saved=saved))
                 if saved:
                     record.saved_inputs[kind].add(root)
     except OSError as exc:
@@ -3876,7 +3887,8 @@ async def upload_obs_data(
             _models[model_id], "_obs_data.json", json.dumps(obj).encode("utf-8"))
 
     saved_path = _save_edited_copy(
-        output_dir, filename, json.dumps(obj, indent=1).encode("utf-8"), "obs_data"
+        output_dir, filename, json.dumps(obj, indent=1).encode("utf-8"),
+        _stored_kind(_models.get(model_id), "obs_data")
     )
 
     return {
@@ -5121,7 +5133,8 @@ async def upload_params_for_id(
         record.params_path = _save_params_file(record, data)
 
     raw = data if isinstance(data, bytes) else data.encode()
-    saved_path = _save_edited_copy(output_dir, filename, raw, "params_for_id")
+    saved_path = _save_edited_copy(output_dir, filename, raw,
+                                   _stored_kind(record, "params_for_id"))
 
     return {"params": [e.as_dict() for e in entries], "saved_path": saved_path}
 
@@ -7405,6 +7418,7 @@ def _generate_view(req: WorkflowViewRequest, key: tuple | None) -> dict:
             result = _load_cellml_view(view, prefix)
         record = _models[result["model_id"]]
         record.generated_model = not external
+        record.module_tab = view.get("kind") == "module"
         # the target's tab has the inputs of a step on it, which CA names
         step_id = req.inputs_from or (
             view.get("step_id") if view.get("kind") == "target" else req.view)

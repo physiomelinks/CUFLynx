@@ -146,7 +146,7 @@ def _mle_obs_path(config, cost_type: str) -> str:
     import working_dir  # noqa: E402 (shipped into runners/ too)
 
     return str(working_dir.store(config["output_dir"], "obs_data",
-                                 json.dumps(obs).encode("utf-8"), "uq_obs_data.json"))
+                                 json.dumps(obs).encode("utf-8"), working_dir.UQ_OBS_DATA))
 
 
 #: CA's ia_options method whose result is a Gaussian posterior.

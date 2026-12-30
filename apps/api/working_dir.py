@@ -17,6 +17,7 @@ CUFLynx and libcuflynx scripts write one layout.
                                      a dropped multi-file CellML as given
           obs_data                   <prefix>_obs_data.json, edited copies, uq_obs_data.json
           params_for_id              <prefix>_params_for_id.json, edited copies
+                                     (module_steps/ in either: a library module's tab's)
           user_inputs                user_inputs.yaml as given
           funcs                      operation/cost/modifier_funcs_user.py, user_model.py
           variable_mapping           <prefix>_variable_mapping.csv
@@ -46,6 +47,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from ca_imports import CaImportError, ca_from
@@ -56,6 +58,9 @@ INDEX = "index.json"
 
 #: The kinds an upload stores; a run never writes into their folders.
 UPLOAD_KINDS = ("model", "obs_data", "params_for_id")
+
+#: The copy of the obs_data a UQ run stores, its costs set to MLE ones: never the study's own.
+UQ_OBS_DATA = "uq_obs_data.json"
 
 #: Kinds of input, each a folder of ``inputs/``. ``workflows`` and ``generated_models``
 #: take a subfolder (``workflows/<wf>``); a workflow opened from an archive or upload runs
@@ -196,6 +201,54 @@ def latest(working_dir: str | os.PathLike, kind: str, name: str | None = None) -
         return None
     found = latest_input(str(working_dir), kind, name)
     return Path(found) if found else None
+
+
+
+def latest_unless(working_dir: str | os.PathLike, kind: str,
+                  skip: Callable[[Path], bool]) -> Path | None:
+    """As :func:`latest` (any name), of the versions whose file ``skip`` leaves: every version
+    is looked at, so an older one under the name of a newer skipped one is still found."""
+    _kind(kind)
+    try:
+        read_index = _ca("read_index")
+    except WorkingDirUnavailable:
+        return None
+    root = Path(one_copy(working_dir) or os.path.abspath(working_dir))
+    best, best_key = None, None
+    for position, version in enumerate(read_index(str(root))):
+        if version.get("kind") != kind or not version.get("folder"):
+            continue
+        path = root / str(version["folder"]) / str(version.get("file") or "")
+        if not path.exists() or skip(path):
+            continue
+        key = (str(version.get("stored") or version.get("updated") or version.get("first_used")
+                   or ""), position)
+        if best_key is None or key > best_key:
+            best, best_key = path, key
+    return best
+
+
+def is_uq_copy(path: str | os.PathLike) -> bool:
+    """Whether ``path`` is a UQ run's copy of the obs_data: under its own name, or stored
+    after it with the same content under another (a reopen of the copy as the study's).
+    A file stored before the copy is the user's, also when its costs were MLE ones already
+    and the copy is the same."""
+    if os.path.basename(path) == UQ_OBS_DATA:
+        return True
+    found = stored_version(path)
+    if found is None or found[1] != "obs_data":
+        return False
+    root, _kind_, folder = found
+    copies = set()
+    for version in _ca("read_index")(str(root)):  # in the order they were first stored
+        if version.get("kind") != "obs_data" or not version.get("folder"):
+            continue
+        files = version.get("files") or {}
+        if (root / str(version["folder"])).resolve() == folder:
+            return files.get(os.path.basename(path)) in copies
+        if UQ_OBS_DATA in files:
+            copies.add(files[UQ_OBS_DATA])
+    return False
 
 
 MODEL_SUFFIXES = (".cellml", ".omex")

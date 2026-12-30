@@ -506,6 +506,60 @@ def test_load_outputs_finds_the_dated_inputs_without_a_manifest(tmp_path, requir
     assert found["user_inputs"] == str(user_inputs)
 
 
+def test_a_uq_runs_copy_of_the_obs_data_is_not_the_study_reopened(client, tmp_path):
+    """The copy a UQ run stores has every cost set to an MLE one (#869)."""
+    import uq_runner
+
+    work = tmp_path / "W"
+    own = main._models[_study(client, work)].obs_path
+    copy = uq_runner._mle_obs_path({"obs_path": str(own), "output_dir": str(work)}, "gaussian_MLE")
+    assert working_dir.latest(work, "obs_data") == Path(copy)
+    study = client.get("/api/working-dir/load", params={"dir": str(work)}).json()["study"]
+    assert study["obs_data"] == str(own)
+    # nor is it by the calibration the UQ run made first, which was given the copy
+    ran = {"calibration": {"step": "calibration-1", "inputs": {"obs_data": {"path": copy}}}}
+    for study, opened in ((study, str(own)), ({}, copy)):
+        assert load_outputs._study_from_steps(study, ran, str(work / "none.json"), [],
+                                              {"calibration-1"})["obs_data"] == opened
+
+
+@pytest.mark.parametrize("own_is_mle", [False, True])
+def test_a_uq_copy_stored_under_the_studys_name_is_not_the_study(client, tmp_path, own_is_mle):
+    """A reopen that took the copy for the study's obs_data stored it under the study's name
+    (#869). The user's own file is the one stored before the copy, also when its costs were
+    MLE ones already and the copy is the same."""
+    import uq_runner
+
+    work = tmp_path / "W"
+    model_id = _study(client, work)
+    older = own = main._models[model_id].obs_path
+    if own_is_mle:
+        obs = json.loads(Path(own).read_text())
+        for item in obs["data_items"]:
+            item["cost_type"] = "gaussian_MLE"
+        r = client.post("/api/obs_data/upload", json={"model_id": model_id, "obs_data": obs})
+        assert r.status_code == 200, r.text
+        own = main._models[model_id].obs_path
+        assert own != older
+    copy = uq_runner._mle_obs_path({"obs_path": str(own), "output_dir": str(work)}, "gaussian_MLE")
+    if own_is_mle:
+        assert Path(copy).read_bytes() == Path(own).read_bytes()
+    else:
+        r = client.post("/api/obs_data/upload",
+                        json={"model_id": model_id, "obs_data": json.loads(Path(copy).read_text())})
+        assert r.status_code == 200, r.text
+        reopened = main._models[model_id].obs_path
+        assert Path(reopened).read_bytes() == Path(copy).read_bytes()
+        assert working_dir.latest(work, "obs_data") == Path(reopened)
+        # nor by a calibration run on it
+        ran = {"calibration": {"step": "calibration-1",
+                               "inputs": {"obs_data": {"path": str(reopened)}}}}
+        assert load_outputs._study_from_steps({"obs_data": str(own)}, ran, str(work / "none.json"),
+                                              [], {"calibration-1"})["obs_data"] == str(own)
+    study = client.get("/api/working-dir/load", params={"dir": str(work)}).json()["study"]
+    assert study["obs_data"] == str(own)
+
+
 # --- wire names and routes -------------------------------------------------------------
 
 def test_working_dir_is_copied_onto_the_old_names_at_any_depth():
