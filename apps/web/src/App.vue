@@ -3331,9 +3331,11 @@ async function refreshSobolRuns() {
 }
 watch(workingDir, refreshSobolRuns)
 watch(
-  () => [sa.state.value, reduction.state.value],
-  ([saState, rdState]) => {
-    if (saState === 'done' || rdState === 'done') refreshSobolRuns()
+  // a workflow run that failed or was cancelled may have finished its Sobol step
+  () => [sa.state.value, reduction.state.value, wf.jobState.value],
+  ([saState, rdState, wfState], [, , wfBefore]) => {
+    if (saState === 'done' || rdState === 'done'
+      || (wfBefore === 'running' && wfState !== 'running')) refreshSobolRuns()
   },
 )
 
