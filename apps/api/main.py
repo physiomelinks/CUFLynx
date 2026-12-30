@@ -5906,6 +5906,7 @@ def _study_reduction(record, config: dict, configured: str, options: dict, *,
             raise HTTPException(status_code=422, detail=f"the study workflow: {exc}") from exc
         owner = study_workflow.working_dir_of(found["workflow"])
         plan = study_workflow.Plan(builder, owner or configured, edit=edit)
+        plan.configure_only = _configuring(config)
         if owner is None:
             # the open workflow, from elsewhere: its own run directory and module libraries
             plan.external_run_dir = found["run_dir"]
@@ -8784,7 +8785,8 @@ def param_reduction_run(req: ParamReductionRequest) -> dict:
                 "params_for_id; upload one first",
             )
         sensitivity_dir = (options.get("sensitivity_dir") or "").strip()
-        if not sensitivity_dir or not os.path.isdir(sensitivity_dir):
+        # a step that is only set up may take from a Sobol step that has not run yet
+        if not sensitivity_dir or not (configuring or os.path.isdir(sensitivity_dir)):
             raise HTTPException(
                 status_code=422,
                 detail="choose the Sobol run to reduce (no directory "

@@ -57,12 +57,19 @@ const reductionOptions = computed(() =>
     .filter((o) => !NOT_FIELDS.includes(o.name)),
 )
 
-const sobolRunChoices = computed(() =>
-  props.sobolRuns.map((r) => ({
+// The runs found, and the chosen one when it is not among them: the Sobol step a workflow
+// step takes from, before it has run.
+const sobolRunChoices = computed(() => {
+  const choices = props.sobolRuns.map((r) => ({
     value: r.dir,
     label: `${r.dir} (n=${r.num_samples ?? '?'}${r.has_samples ? '' : ', indices only'})`,
-  })),
-)
+  }))
+  const chosen = reductionValues[SOBOL_RUN_OPTION]
+  if (chosen && !choices.some((c) => c.value === chosen)) {
+    choices.unshift({ value: chosen, label: `${chosen} (no results yet)` })
+  }
+  return choices
+})
 
 /** Whether it says enough to run: a Sobol run to reduce, or one run first. */
 const ready = computed(

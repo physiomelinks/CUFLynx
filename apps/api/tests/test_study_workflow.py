@@ -342,6 +342,38 @@ def test_a_sobol_first_reduction_is_a_sobol_step_and_its_reduction(client, fake_
     assert _steps(work)["reduction-2"]["sensitivity_from"] == "sobol-2"
 
 
+def test_a_reduction_of_a_sobol_step_that_has_not_run_can_be_set_up(client, fake_runs, tmp_path):
+    """#760: writing the settings of a reduction saved with "Run a Sobol analysis first" was
+    refused, as its Sobol step had no results folder yet."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+
+    def post(sensitivity_dir, source="existing", target=None):
+        return client.post("/api/param_reduction/run", json={"model_id": model_id, "settings": {
+            "config_outputs_dir": str(work), "source": source, "num_samples": 8,
+            "param_reduction_options": {"method": "sobol", "n_params": 2,
+                                        "sensitivity_dir": sensitivity_dir},
+            **({"workflow_target": target} if target else {})}})
+
+    r = post(None, "sobol_first", {"mode": "new_step", "configure_only": True})
+    assert r.json() == {"configured": ["sobol-1", "reduction-1"]}, r.text
+    sobol = work / "workflow" / "study" / "output" / "sobol-1" / "sensitivity"
+    assert not sobol.exists()
+    edit = {"mode": "edit", "step": "reduction-1", "configure_only": True}
+
+    r = post(str(sobol), target=edit)
+
+    assert r.status_code == 200, r.text
+    steps = _steps(work)
+    assert list(steps) == ["sobol-1", "reduction-1"]
+    assert steps["reduction-1"]["sensitivity_from"] == "sobol-1"
+    # a run of the reduction alone needs the results, and a folder that is no step's is refused
+    assert "choose the Sobol run" in post(str(sobol)).json()["detail"]
+    r = post(str(tmp_path / "nowhere" / "sensitivity"), target=edit)
+    assert r.status_code == 422 and "is not a step of a workflow" in r.json()["detail"]
+    assert _steps(work) == steps
+
+
 def test_a_sobol_run_that_is_no_step_is_reduced_directly(client, fake_runs, tmp_path,
                                                           monkeypatch):
     work = tmp_path / "w"
