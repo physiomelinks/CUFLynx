@@ -345,6 +345,81 @@ def test_a_box_unticked_in_an_open_step_is_turned_off(client, fake_runs, tmp_pat
     assert now["own"] == 3
 
 
+@pytest.mark.parametrize("module", [False, True])
+def test_a_new_step_keeps_the_file_as_it_was_and_its_inputs_in_the_working_dir(
+        client, fake_runs, tmp_path, module):
+    """#759: saving a new step wrote the whole file again (indent 1, every step's paths), and
+    one on a library module named obs_data and params_for_id in the temp folder."""
+    work = tmp_path / "w"
+    model_id = _setup(client)
+    _new_workflow(client, model_id, work)
+    assert _configure(client, "calibration", model_id, work, _box(_draft(client)),
+                      **CALIBRATION).status_code == 200
+    path = work / "workflow" / "study" / "calibration_workflow.json"
+    raw = json.loads(path.read_text())
+    first = raw["steps"][0]
+    first["obs_data"] = "./" + first["obs_data"]      # as a user may write it
+    if module:              # a library module is a step's model in a module-array workflow
+        for name in ("m_module_array.csv", "m_parameters.json"):
+            (work / name).write_text("{}")
+        raw["target"] = first["model"] = {"module_array": "../../m_module_array.csv",
+                                          "parameters": "../../m_parameters.json"}
+    path.write_bytes((json.dumps(raw, indent=2) + "\n").replace("\n", "\r\n").encode())
+
+    katp = {"module_type": "Katp_SS", "version": "Katp", "parameterisation": "Katp_SS"}
+    box = client.post("/api/workflow/draft",
+                      json={"model": katp} if module else {}).json()["draft"]
+    r = _configure(client, "calibration", model_id, work, _box(box), **CALIBRATION)
+    assert r.status_code == 200, r.text
+
+    text = path.read_bytes().decode()
+    assert text.count("\n") == text.count("\r\n") and study_workflow.file_indent(text) == 2
+    steps = _steps(work)
+    assert steps["calibration-1"] == first
+    new = steps["calibration-2"]
+    assert (new.get("model") == katp) is module
+    for key in ("obs_data", "params_for_id"):
+        stored = (path.parent / new[key]).resolve()
+        assert stored.is_file() and stored.is_relative_to((work / "inputs" / key).resolve())
+
+
+def test_a_new_step_on_a_module_of_a_workflow_from_elsewhere_names_the_modules_constants(
+        client, fake_runs, tmp_path):
+    """#759: a new step on a library module, in a workflow opened from outside the working dir,
+    was given the generated model's names (parameters/p_mod), which the module does not have:
+    its run failed."""
+    work, folder = tmp_path / "w", tmp_path / "lib"
+    folder.mkdir()
+    for name in ("m_module_array.csv", "m_parameters.json", "obs.json", "p.json"):
+        (folder / name).write_text("{}")
+    target = {"module_array": "m_module_array.csv", "parameters": "m_parameters.json"}
+    path = folder / "calibration_workflow.json"
+    path.write_text(json.dumps({"schema_version": 1, "workflow_name": "arr", "target": target,
+                                "steps": [{"id": "fit", "model": target, "obs_data": "obs.json",
+                                           "params_for_id": "p.json", "settings": {
+                                               "param_id_method": "CMA-ES"}}]}))
+    model_id = _setup(client)
+    record = main._models[model_id]
+    params = tmp_path / "p.json"
+    params.write_text(json.dumps({"version": 1, "params": [
+        {"targets": ["parameters/p_mod"], "min": 0, "max": 1}]}))
+    record.params_path = params
+    r = client.post("/api/workflow/load", json={"path": str(path),
+                                                "config_outputs_dir": str(work)})
+    assert r.status_code == 200, r.text
+    box = client.post("/api/workflow/draft", json={"model": {
+        "module_type": "lin_a", "version": "v1", "parameterisation": "fit_a"}}).json()["draft"]
+
+    r = _configure(client, "calibration", model_id, work, {**_box(box), "workflow": str(path)},
+                   **CALIBRATION)
+    assert r.status_code == 200, r.text
+    new = json.loads(path.read_text())["steps"][-1]
+    assert new["model"]["module_type"] == "lin_a"
+    stored = (folder / new["params_for_id"]).resolve()
+    assert stored.is_relative_to((work / "inputs").resolve())
+    assert json.loads(stored.read_text())["params"][0]["targets"] == ["mod/p"]
+
+
 def test_a_uq_step_keeps_its_own_cost(client, fake_runs, tmp_path):
     """The UQ panel does not show the cost, which decides the likelihood sampled: the step's
     own stays, in its options and on the obs_data it is given."""

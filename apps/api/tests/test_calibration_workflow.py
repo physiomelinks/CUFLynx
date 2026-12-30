@@ -2290,7 +2290,7 @@ def test_a_library_module_steps_inputs_name_its_constants_as_ca_does(tmp_path):
     obs = tmp_path / "o.json"
     obs.write_text(_json.dumps({"protocol_info": {"params_to_change": {
         "parameters/ATP_conc_mod": [[1.0]]}}, "data_items": []}))
-    new_obs, new_params = wm.module_step_inputs(str(obs), str(params), str(tmp_path / "out"))
+    new_obs, new_params = wm.module_step_inputs(str(obs), str(params), str(tmp_path / "w"))
     entry = _json.loads(Path(new_params).read_text())["params"][0]
     assert entry["targets"] == ["mod/alpha"] and entry["name"] == "mod/alpha"
     assert _json.loads(Path(new_obs).read_text())["protocol_info"]["params_to_change"] == {
@@ -2298,6 +2298,13 @@ def test_a_library_module_steps_inputs_name_its_constants_as_ca_does(tmp_path):
     # the study's own files are left as they were
     assert "parameters/alpha_mod" in params.read_text()
     assert wm.module_step_inputs(None, "None", str(tmp_path / "x")) == (None, "None")
+    # kept in the working dir, once, and never as the study's own latest inputs (#759)
+    inputs = tmp_path / "w" / "inputs"
+    assert Path(new_obs).parents[1] == inputs / "obs_data" / "module_steps"
+    assert Path(new_params).parents[1] == inputs / "params_for_id" / "module_steps"
+    assert wm.module_step_inputs(str(obs), str(params), str(tmp_path / "w")) == (
+        new_obs, new_params)
+    assert wm.working_dir.latest(tmp_path / "w", "obs_data") is None
 
 
 def _scaled_study(client, tmp_path):
