@@ -530,6 +530,31 @@ def _save_model_archive(model_id: str, data: bytes) -> Path | None:
     return None
 
 
+#: The comment of a zip CUFLynx packed itself, in the file so a restart still knows it.
+_PACKED_COMMENT = b"packed by CUFLynx"
+
+
+def _pack_members(members: dict[str, bytes]) -> bytes:
+    """``members`` as an archive for :func:`import_omex_bytes`, marked as CUFLynx's own."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.comment = _PACKED_COMMENT
+        for name, blob in members.items():
+            zf.writestr(name, blob)
+    return buf.getvalue()
+
+
+def _is_imported_archive(path: Path | None) -> bool:
+    """Whether ``path`` is an archive the user imported, not one of :func:`_pack_members`."""
+    if path is None or not path.is_file():
+        return False
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return zf.comment != _PACKED_COMMENT
+    except zipfile.BadZipFile:
+        return False
+
+
 def _model_archive_path(model_id: str) -> Path | None:
     """The stored source archive for *model_id*, or None when it has none."""
     if not _SAFE_MODEL_ID.match(str(model_id or "")):
@@ -892,7 +917,7 @@ def _bind_working_dir(record: "_ModelRecord", directory: str | None) -> None:
         source = _model_source_path(record.model_id)
         if source is not None and source.suffix != ".py" and not generated:
             working_dir.store(directory, "model", source, f"{prefix}{source.suffix}")
-        if record.archive_path and Path(record.archive_path).is_file() and not generated:
+        if not generated and _is_imported_archive(record.archive_path):
             working_dir.store(directory, "model", record.archive_path, f"{prefix}.omex")
         root = _store_root(directory)
         for kind, attr in step_inputs.ATTRS.items():
@@ -4964,13 +4989,8 @@ def open_study_from_outputs(req: OpenStudyRequest) -> dict:
             ),
         )
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        for name, blob in members.items():
-            zf.writestr(name, blob)
-
-    result = import_omex_bytes(buf.getvalue(), req.dir, source="run directory", bind=False,
-                               saved=False)
+    result = import_omex_bytes(_pack_members(members), req.dir, source="run directory",
+                               bind=False, saved=False)
     # which of a step's files and newer stored inputs opened, when only file times told
     result["warnings"] = list(result.get("warnings") or []) + list(study.get("input_notes") or [])
     # The model is already in the working dir: run it from there rather than from a copy.
@@ -7642,12 +7662,9 @@ def _load_cellml_view(view: dict, prefix: str) -> dict:
     for part in _view_inputs(view, prefix):
         if part:
             members[part[0]] = part[1]
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        for name, blob in members.items():
-            zf.writestr(name, blob)
     # the workflow's files, read back: not a save of the user's (:func:`_bind_working_dir`)
-    return import_omex_bytes(buf.getvalue(), None, source="calibration workflow", saved=False)
+    return import_omex_bytes(_pack_members(members), None, source="calibration workflow",
+                             saved=False)
 
 
 def _load_external_view(view: dict, prefix: str, output_dir: str) -> dict:
