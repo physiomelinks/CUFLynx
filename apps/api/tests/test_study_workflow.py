@@ -10,6 +10,7 @@ The real runs are in ``test_study_workflow_integration.py``.
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import os
@@ -1481,6 +1482,125 @@ def test_a_new_working_dir_closes_a_workflow_opened_in_another(client, tmp_path)
     client.post("/api/workflow/working-dir",
                 json={"config_outputs_dir": str(other), "action": "close"})
     assert not main.workflow.loaded
+
+
+# ---- which calibration "the previous best fit" is (#850) -------------------------------
+
+def _done_calibration(work, step, finished) -> None:
+    """Give calibration `step` the step result libcuflynx writes, with the files it was fitted
+    to and their hashes."""
+    folder, raw = _workflow_dir(work), _steps(work)[step]
+    step_dir = folder / "output" / step
+    inputs = {key: {"path": str((folder / raw[key]).resolve()),
+                    "sha256": hashlib.sha256((folder / raw[key]).read_bytes()).hexdigest()}
+              for key in ("obs_data", "params_for_id")}
+    (step_dir / "step_result.json").write_text(json.dumps({
+        "step": step, "kind": "calibration", "status": "done", "finished": finished,
+        "inputs": inputs, "param_id_output_dir": str(step_dir / "param_id" / "CMA-ES_case")}))
+
+
+def _obs(value) -> dict:
+    obs = json.loads(LV_OBS_DATA_PATH.read_text())
+    obs["data_items"][0]["value"] = value
+    return obs
+
+
+@pytest.fixture
+def two_fits(client, fake_runs, tmp_path):
+    """The model loaded with obs_data A and calibrated (calibration-1), then loaded with B and
+    calibrated as a new step (calibration-2, the latest): the working dir and both models."""
+    work = tmp_path / "w"
+    first, second = _setup(client, _obs(1.0)), _setup(client, _obs(2.0))
+    assert _calibrate(client, first, work)["state"] == "done"
+    _done_calibration(work, "calibration-1", "2026-12-30T10:00:00")
+    assert _calibrate(client, second, work, workflow_target=NEW_STEP)["state"] == "done"
+    _done_calibration(work, "calibration-2", "2026-12-30T11:00:00")
+    return work, first, second
+
+
+AT_BEST_FIT = [
+    ("uq", {"method": "laplace"}),
+    ("uq", {"method": "mcmc", "num_steps": 20, "num_walkers": 8}),
+    ("uq", {"method": "laplace", "ia_options": {"method": "profile_likelihood"}}),
+    ("sensitivity", {"method": "local", "nominal": "best_fit"}),
+    ("calibration", {"start_from": "best_fit", "param_id_method": "CMA-ES",
+                     "num_calls_to_function": 50, "workflow_target": NEW_STEP}),
+]
+
+
+def _at_best_fit(client, work, model_id, kind, settings) -> tuple[dict, str]:
+    """The step the run adds, and its log."""
+    before = set(_steps(work))
+    done = _run(client, kind, {"model_id": model_id, "settings": {
+        "config_outputs_dir": str(work), **settings}})
+    (new,) = [s for i, s in _steps(work).items() if i not in before]
+    return new, "\n".join(done.get("log") or done.get("lines") or [])
+
+
+@pytest.mark.parametrize("kind,settings", AT_BEST_FIT)
+@pytest.mark.parametrize("session", ["other", "new"])
+def test_a_run_at_the_best_fit_takes_the_calibration_of_its_own_data(
+        client, two_fits, kind, settings, session):
+    """Not the workflow's latest, fitted to another obs_data, whether this session's last
+    calibration was the other one or none has run."""
+    work, first, _ = two_fits
+    if session == "new":
+        calibration_mod.calibration.reset()
+    step, log = _at_best_fit(client, work, first, kind, settings)
+    assert step.get("result_from", step.get("start_from")) == "calibration-1"
+    assert "fitted to another" not in log
+
+
+def test_the_latest_calibration_of_the_same_data_is_taken(client, two_fits):
+    work, first, _ = two_fits
+    assert _calibrate(client, first, work, workflow_target=NEW_STEP)["state"] == "done"
+    _done_calibration(work, "calibration-3", "2026-12-30T12:00:00")
+    calibration_mod.calibration.reset()
+    step, _ = _at_best_fit(client, work, first, "uq", {"method": "laplace"})
+    assert step["result_from"] == "calibration-3"
+
+
+def test_data_changed_after_this_sessions_calibration_takes_the_one_fitted_to_it(
+        client, two_fits):
+    """The session's own last calibration was fitted to B; the model then gets A again."""
+    work, _, second = two_fits
+    client.post("/api/obs_data/upload", json={"model_id": second, "obs_data": _obs(1.0)})
+    step, _ = _at_best_fit(client, work, second, "uq", {"method": "laplace"})
+    assert step["result_from"] == "calibration-1"
+
+
+@pytest.mark.parametrize("kind,settings", AT_BEST_FIT)
+def test_no_calibration_of_the_runs_data_runs_and_says_so(client, two_fits, kind, settings):
+    work, _, _ = two_fits
+    third = _setup(client, _obs(3.0))
+    step, log = _at_best_fit(client, work, third, kind, settings)
+    assert step.get("result_from", step.get("start_from")) == "calibration-2"
+    assert ("takes its best fit from calibration step calibration-2, which was fitted to "
+            "another obs_data:") in log
+
+
+def test_fitted_to_reads_the_recorded_file_not_one_edited_since(tmp_path):
+    from study_workflow import fitted_to
+
+    fit, same, other = tmp_path / "fit.json", tmp_path / "same.json", tmp_path / "other.json"
+    fit.write_text('{"a": 1}')
+    same.write_text('{\n "a": 1\n}')
+    other.write_text('{"a": 2}')
+    sha = hashlib.sha256(fit.read_bytes()).hexdigest()
+    folder = str(tmp_path)
+
+    def says(path, run, step=None, sha=sha):
+        result = {"inputs": {"obs_data": {"path": path, "sha256": sha}}} if path else None
+        return fitted_to(result, step, folder, {"obs_data": [str(run)]})["obs_data"]
+
+    assert says(str(fit), same) is True and says(str(fit), other) is False
+    # a study moved since: the recorded path is gone, the step's file is what was fitted
+    assert says("/gone/fit.json", same, {"obs_data": "fit.json"}) is True
+    # edited in place since the fit: the run on the edited file is not the fit's
+    assert says(str(other), other) is False
+    # no step result (a calibration stopped early): the step's own file; else unknown
+    assert says(None, same, {"obs_data": "fit.json"}) is True
+    assert says(None, same) is None
 
 
 # -- saving writes into the workflow file, never replaces it (#813) -------------------------

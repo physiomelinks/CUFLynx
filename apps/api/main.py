@@ -5537,17 +5537,39 @@ def _calibration_in(record: "_ModelRecord", results_dir: str) -> dict | None:
     return {"best": best, "modifiers": ca_run_history.modifiers(results_dir)}
 
 
+def _done_calibrations(record: "_ModelRecord", results: list[dict]) -> list[dict]:
+    """:func:`_calibration_in`, with its ``step`` and step ``result``, for each of the
+    calibration step ``results`` that calibrated this study's parameters."""
+    found = []
+    for result in results:
+        case = result.get("param_id_output_dir")
+        fit = _calibration_in(record, os.path.dirname(case)) if case else None
+        if fit:
+            found.append({"step": result.get("step"), "result": result, **fit})
+    return found
+
+
+def _fitted_to(fit: dict, files: dict, step: dict | None = None, folder: str = "") -> dict:
+    return study_workflow.fitted_to(fit.get("result"), step, folder, files)
+
+
+def _data_rank(fitted: dict) -> tuple:
+    """Sorts calibrations by whether they were fitted to a run's own obs_data, then to its own
+    params_for_id (:func:`study_workflow.fitted_to`); one that does not say is in between."""
+    return tuple({True: 2, None: 1, False: 0}[fitted[key]] for key in ("obs_data", "params_for_id"))
+
+
 def _reopened_calibration(record: "_ModelRecord", settings: dict) -> dict | None:
-    """:func:`_calibration_in` and its ``step``, for the latest done calibration step of the
-    study workflow in the run's working dir. What "the previous best fit" is in a working
-    dir reopened in a new session, where no calibration has run yet."""
+    """:func:`_calibration_in` and its ``step``, for the done calibration step of the study
+    workflow in the run's working dir that was fitted to this study's obs_data and
+    params_for_id, the latest of several; the latest of all when none was. What "the previous
+    best fit" is in a working dir reopened in a new session, where no calibration has run yet."""
     directory = _working_dir_arg(settings.get("config_outputs_dir"))
     if not directory:
         return None
-    step = load_outputs.latest_study_steps(directory).get("calibration")
-    case = (step or {}).get("param_id_output_dir")
-    found = _calibration_in(record, os.path.dirname(case)) if case else None
-    return found and {"step": step.get("step"), **found}
+    files = {"obs_data": [record.obs_path], "params_for_id": [record.params_path]}
+    return max(_done_calibrations(record, load_outputs.study_calibrations(directory)),
+               key=lambda fit: _data_rank(_fitted_to(fit, files)), default=None)
 
 
 def _opened_calibration(record: "_ModelRecord") -> dict | None:
@@ -5573,53 +5595,75 @@ def _previous_best_fit(record: "_ModelRecord", settings: dict) -> dict | None:
     return (_previous_calibration(record, settings) or {}).get("best")
 
 
-def _study_point(plan, model_id: str, qnames: list, key: str = "result_from") -> str | None:
+def _study_point(plan, record: "_ModelRecord", config: dict, notes: list,
+                 key: str = "result_from", obs_path: str | None = None) -> str | None:
     """The step a run starts from or is analysed at when it asks for the previous best fit:
-    that calibration's step when it finished in this workflow (this session's, else the
-    latest done one of a reopened working dir), else a set step with the best fit (or the
-    best-so-far of a calibration stopped early), its reason saying which. A step only set up
-    takes it from the ``key`` arrow drawn to it instead (None here; the arrow is written with
-    the step)."""
+    of the calibrations it may mean, the one fitted to the run's own obs_data (``config``'s, or
+    its copy ``obs_path`` with an MLE cost) and params_for_id. They are, in this order when
+    several are as good: this session's (one stopped early counts, with its best so far), the
+    one the study was opened with, then the workflow's done ones, the latest first. When the one
+    used was fitted to other files, ``notes`` says so.
+
+    That calibration's step when it finished in this workflow, else a set step with its best
+    fit, its reason saying which. A step only set up takes it from the ``key`` arrow drawn to it
+    instead (None here; the arrow is written with the step)."""
     if getattr(plan, "configure_only", False):
         _drawn_point(plan, key)
         return None
+    model_id = record.model_id
+    fits = []
+    best = calibration.last_completed_best_params(model_id)
     finished = calibration.last_completed_step(model_id)
-    if finished and finished["workflow"] == plan.path and finished["step"] == plan.edit:
+    ran = finished or calibration.last_completed_step(model_id, finished_only=False)
+    if best or finished:
+        reason = "best fit of the previous calibration, run outside the study workflow"
+        if ran and not finished:
+            reason = f"best so far of calibration step {ran['step']}, which was stopped early"
+        fits.append({"step": ran and ran["step"], "workflow": ran and ran["workflow"],
+                     "best": best, "whole": bool(finished), "reason": reason,
+                     "result": ca_run_history.step_result(finished["step_dir"])
+                     if finished else None})
+    opened = _opened_calibration(record)
+    if opened:
+        fits.append({**opened, "whole": True,
+                     "result": ca_run_history.step_result(
+                         os.path.dirname(record.opened_calibration["results_dir"])),
+                     "reason": f"best fit of calibration step {opened['step']} of "
+                               f"{opened['workflow']}"})
+    later = study_workflow.descendants({"steps": list(plan.before.values())}, plan.edit) \
+        if plan.edit else set()
+    done = [r for panel, r in load_outputs.done_steps(plan.run_dir)
+            if panel == "calibration" and r.get("step") in plan.builder.steps
+            and r.get("step") not in later]
+    fits += [{**fit, "workflow": plan.path, "whole": True, "reason": ""}
+             for fit in _done_calibrations(record, done)]
+    if not fits:
+        return None
+
+    files = {"obs_data": [config["obs_path"], obs_path], "params_for_id": [config["params_path"]]}
+
+    def fitted(fit):
+        here = fit["workflow"] == plan.path
+        return _fitted_to(fit, files, plan.before.get(fit["step"]) if here else None,
+                          os.path.dirname(plan.path))
+
+    fit = max(fits, key=lambda f: _data_rank(fitted(f)))
+    other = [key for key, same in fitted(fit).items() if same is False]
+    if other:
+        name = f"calibration step {fit['step']}" if fit["step"] else "the previous calibration"
+        notes.append(_study_note(
+            f"it takes its best fit from {name}, which was fitted to another "
+            f"{' and another '.join(other)}: no calibration here was fitted to this run's own."))
+    if fit["whole"] and fit["workflow"] == plan.path and fit["step"] in plan.builder.steps:
+        if fit["step"] != plan.edit:
+            return fit["step"]
         # the step this run changes: its best fit as it stands, as values, since a step
         # cannot start from itself
-        best = calibration.last_completed_best_params(model_id)
-        if best:
-            return plan.add_set("best_fit", study_workflow.set_entries(
-                best, qnames, f"best fit of step {plan.edit} before this run changed it"))
-    if finished and finished["workflow"] == plan.path and \
-            finished["step"] in plan.builder.steps and finished["step"] != plan.edit:
-        return finished["step"]
-    best = calibration.last_completed_best_params(model_id)
-    if not best and finished is None:
-        record = _get_model(model_id)
-        opened = _opened_calibration(record)
-        if opened:
-            if opened["workflow"] == plan.path and opened["step"] in plan.builder.steps \
-                    and opened["step"] != plan.edit:
-                return opened["step"]
-            return plan.add_set("best_fit", study_workflow.set_entries(
-                opened["best"], qnames,
-                f"best fit of calibration step {opened['step']} of {opened['workflow']}"))
-        reopened = _reopened_calibration(record, {"config_outputs_dir": plan.working_dir})
-        if reopened and reopened["step"] in plan.builder.steps:
-            if reopened["step"] != plan.edit:
-                return reopened["step"]
-            return plan.add_set("best_fit", study_workflow.set_entries(
-                reopened["best"], qnames,
-                f"best fit of step {plan.edit} before this run changed it"))
-    if not best:
+        fit["reason"] = f"best fit of step {plan.edit} before this run changed it"
+    if not fit["best"]:
         return None
-    stopped = calibration.last_completed_step(model_id, finished_only=False)
-    if stopped and not finished:
-        reason = f"best so far of calibration step {stopped['step']}, which was stopped early"
-    else:
-        reason = "best fit of the previous calibration, run outside the study workflow"
-    return plan.add_set("best_fit", study_workflow.set_entries(best, qnames, reason))
+    qnames = [q for e in _study_entries(record) for q in e.qnames]
+    return plan.add_set("best_fit", study_workflow.set_entries(fit["best"], qnames, fit["reason"]))
 
 
 def _study_start(plan, config: dict, markers: tuple, notes: list) -> None:
@@ -5737,7 +5781,7 @@ def _study_calibration(record, req, config: dict, configured: str) -> list:
             start = plan.add_set("sliders", study_workflow.set_entries(
                 req.current_params, qnames, study_workflow.SLIDER_REASON))
         elif start_from == "best_fit":
-            start = _study_point(plan, record.model_id, qnames, key="start_from")
+            start = _study_point(plan, record, config, notes, key="start_from")
         extra = _calibration_step_extra(settings, config["model_type"])
         method = extra["param_id_method"]
         if start and method == "genetic_algorithm":
@@ -5788,7 +5832,7 @@ def _study_sensitivity(record, req, config: dict, configured: str) -> list:
                           **_study_inputs(config), settings=_study_settings(config, settings, ga),
                           description=study_workflow.first_description(own))
         elif local and nominal == "best_fit":
-            at = _study_point(plan, record.model_id, qnames)
+            at = _study_point(plan, record, config, notes)
         elif local and nominal == "current" and req.current_params:
             at = plan.add_set("sliders", study_workflow.set_entries(
                 req.current_params, qnames, study_workflow.SLIDER_REASON))
@@ -5959,7 +6003,6 @@ def _study_uq(record, config: dict, configured: str) -> list:
                                   needs_point=not first, profile=profile)
         if plan is None:
             return notes
-        qnames = [q for e in _study_entries(record) for q in e.qnames]
         # MCMC and Laplace take ln L = -cost: the obs_data with an MLE cost on every item,
         # stored as an input of its own (as the direct runner stores it)
         settings = {**plan.own_options("UQ_options", method, ("cost_type", "cost_convergence")),
@@ -5978,7 +6021,7 @@ def _study_uq(record, config: dict, configured: str) -> list:
                           settings=_study_settings(config, settings, ga),
                           description=study_workflow.first_description(own))
         else:
-            at = _study_point(plan, record.model_id, qnames)
+            at = _study_point(plan, record, config, notes, obs_path=obs)
         if profile:
             # a profile likelihood re-calibrates at each held value: it needs the budget a
             # calibration made first gets (CA's GA refuses a step with none)
