@@ -5455,21 +5455,6 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     }
   })
 
-  it('a step that fails to load says why in the Step view, until it loads', async () => {
-    const wrapper = await atChart()
-    const shown = () => wrapper.find('[data-testid="step-view-error"]')
-    view(wrapper).vm.$emit('open-step', 'calib-1')
-    await flushPromises()
-    expect(shown().exists()).toBe(false)
-    openWorkflowView.mockRejectedValueOnce(new Error('obs.json: Permission denied'))
-    miniMap(wrapper).vm.$emit('open', 'calib-2')
-    await flushPromises()
-    expect(shown().exists()).toBe(true)
-    miniMap(wrapper).vm.$emit('open', 'calib-2')
-    await flushPromises()
-    expect(shown().exists()).toBe(false)
-  })
-
   const bar = (wrapper) => wrapper.findComponent({ name: 'WorkflowBar' })
 })
 

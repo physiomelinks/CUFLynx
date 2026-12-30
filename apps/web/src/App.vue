@@ -4741,16 +4741,6 @@ watch(() => obs.obsData.value, scheduleRun)
         >
           {{ wf.jobError.value }}
         </Message>
-        <!-- a step that failed to load, as the chart shows it -->
-        <Message
-          v-if="workflowLevel === 'step' && wf.error.value"
-          severity="error"
-          :closable="false"
-          class="warn-banner"
-          data-testid="step-view-error"
-        >
-          {{ wf.error.value }}
-        </Message>
         <WorkflowView
           v-if="workflowLevel === 'chart'"
           :inspect="workflowInspect"
