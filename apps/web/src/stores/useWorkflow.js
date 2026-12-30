@@ -535,23 +535,28 @@ export function useWorkflow(options = {}) {
     }
   }
 
-  /** Load one tab as the current study; returns the import-shaped response. */
+  // The latest tab asked for: a slower load it overtook changes nothing here, error included.
+  let selectSeq = 0
+  /** Load one tab as the current study; returns the import-shaped response, or null. */
   async function select(tabId, workingDir = '', options = {}) {
+    const mine = ++selectSeq
     busy.value = true
     touch()
     error.value = ''
     try {
       const result = await openWorkflowView(tabId, workingDir, options)
+      if (mine !== selectSeq) return null
       selected.value = tabId
       view.value = result.workflow_view ?? null
       if (unset.value?.step_id === tabId) unset.value = null
       return result
     } catch (e) {
+      if (mine !== selectSeq) return null
       error.value = errorMessage(e)
       unset.value = unsetParameters(e) ?? unset.value
       return null
     } finally {
-      busy.value = false
+      if (mine === selectSeq) busy.value = false
     }
   }
 

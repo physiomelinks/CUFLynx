@@ -874,6 +874,9 @@ function onSimulateSavedStep() {
   runSimulation()
 }
 
+// The step opened last when it, or its obs_data or params_for_id, failed to load (opened
+// again, it loads again), or null.
+let failedStep = null
 /**
  * Load a step as the current study, so Imports show its model, obs_data and params_for_id;
  * a sweep or simulation on the target shows the target's model with its own obs_data and
@@ -904,6 +907,7 @@ async function loadWorkflowStep(step) {
   try {
     // a step run on the target takes the target's model with its own inputs; a shared fit part has its own
     loaded = await onSelectWorkflowTab(view, view === 'target' ? { inputsFrom: stepId } : {})
+    if (!loaded && mine === holdSeq && wf.error.value) failedStep = stepId
   } finally {
     if (hold && mine === holdSeq) {
       if (loaded) {
@@ -1385,6 +1389,8 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       if (wf.error.value) sim.setError(wf.error.value)
       return false
     }
+    failedStep = opened.obs_data?.error || opened.params_for_id?.error
+      ? options.inputsFrom ?? tabId.split('/')[0] : null
     warmupWarning.value = opened.warmup_warning
       ? { modelId: opened.model_id, text: opened.warmup_warning } : null
     await onModelLoaded({ ...opened, filename: opened.model_filename })
@@ -2016,11 +2022,12 @@ watch(workflowOpen, (open) => { if (!open) pickedStep.value = null })
 /**
  * A box clicked in the workflow is the Step tab's step. One of a kind a panel makes is
  * selected, as its Change its settings does: its panel holds its settings, and its Run
- * changes it.
+ * changes it. The box already selected is left as it is, unless its load failed.
  */
 async function onPickWorkflowStep(stepId) {
   const step = workflowFileSteps.value.find((s) => s.id === stepId)
-  if (step && stepPanel(step.kind) && wf.target.value?.step !== stepId) await editWorkflowStep(step)
+  if (step && stepPanel(step.kind)
+    && (wf.target.value?.step !== stepId || failedStep === stepId)) await editWorkflowStep(step)
   pickedStep.value = stepId
 }
 /**
@@ -2082,8 +2089,8 @@ async function onStepView() {
 async function onOpenWorkflowStep(stepId, tab = null) {
   // a box's view button: that tab of the step (its Output plots, Progress or Analysis)
   if (tab) centerTab.value = tab
-  // the step already open: nothing to load again
-  if (workflowLevel.value === 'step' && workflowStep.value === stepId) return
+  // the step already open: nothing to load again, unless its load failed
+  if (workflowLevel.value === 'step' && workflowStep.value === stepId && failedStep !== stepId) return
   workflowInspect.value = null
   workflowStep.value = stepId
   workflowLevel.value = 'step'

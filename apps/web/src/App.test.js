@@ -5423,6 +5423,38 @@ describe('App.vue: a step opened to look at it (#467, user testing)', () => {
     expect(openWorkflowView).toHaveBeenCalledTimes(2)
   })
 
+  it.each([
+    ['its box on the chart', 'pick', (w) => view(w).vm.$emit('pick', 'calib-1')],
+    ['its dot of the mini map', 'open-step', (w) => miniMap(w).vm.$emit('open', 'calib-1')],
+  ])('a click on %s loads the open step again when its load failed', async (_, first, click) => {
+    const wrapper = await atChart()
+    openWorkflowView.mockRejectedValueOnce(new Error('params.json: Permission denied'))
+    view(wrapper).vm.$emit(first, 'calib-1')
+    await flushPromises()
+    expect(openWorkflowView).toHaveBeenCalledTimes(1)
+    expect(wrapper.vm.wf.error.value).toContain('Permission denied')
+    click(wrapper)
+    await flushPromises()
+    expect(openWorkflowView).toHaveBeenCalledTimes(2)
+    expect(wrapper.vm.wf.error.value).toBe('')
+    // loaded now: once more is none
+    click(wrapper)
+    await flushPromises()
+    expect(openWorkflowView).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['obs_data', 'params_for_id'])('a click loads the open step again when its %s failed to load', async (role) => {
+    const wrapper = await atChart()
+    const loads = { model_id: 'm1', model_filename: 'm.cellml', variables: [], workflow_view: { view: 'calib-1' } }
+    openWorkflowView.mockResolvedValueOnce({ ...loads, [role]: { filename: 'f.json', error: 'not JSON' } })
+    openWorkflowView.mockResolvedValueOnce(loads)
+    for (const times of [1, 2, 2]) {
+      view(wrapper).vm.$emit('pick', 'calib-1')
+      await flushPromises()
+      expect(openWorkflowView).toHaveBeenCalledTimes(times)
+    }
+  })
+
   const bar = (wrapper) => wrapper.findComponent({ name: 'WorkflowBar' })
 })
 
