@@ -335,13 +335,17 @@ def _why_no_model(prefix, files, names, no_run):
 
 
 def _stored_input(output_dir, kind):
-    """The newest ``kind`` input in the working dir's ``inputs/``, or None (also for a
-    libcuflynx without working dirs)."""
+    """The newest ``kind`` input in the working dir's ``inputs/`` that is not a UQ run's copy
+    of the obs_data (unless there is no other), or None (also for a libcuflynx without
+    working dirs)."""
     try:
-        from ca_imports import ca_from, ensure_ca_path  # noqa: PLC0415
+        from ca_imports import ensure_ca_path  # noqa: PLC0415
 
         ensure_ca_path()
-        return ca_from("utilities.cuflynx_study", "latest_input")(output_dir, kind)
+        found = (working_dir.latest_unless(output_dir, kind,
+                                           lambda path: path.name == working_dir.UQ_OBS_DATA)
+                 or working_dir.latest(output_dir, kind))
+        return str(found) if found else None
     except Exception:  # noqa: BLE001 - an older CA, or a dir that is not a working dir
         return None
 

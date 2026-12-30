@@ -2254,6 +2254,22 @@ def test_a_library_module_no_step_uses_opens_alone_without_inputs(
     assert tab["workflow_view"]["obs_data_path"] is None
     assert tab["workflow_view"]["params_for_id_path"] is None
     assert tab["name"] == "lin_a · fit_a"
+    # files given to it are the new step's: a reopen of the working dir leaves them out (#869)
+    work = tmp_path / "out"
+    fit = tmp_path / "library/modules/lin_a/versions/v1/parameterisations/fit_a"
+    for role in ("obs_data", "params_for_id"):
+        doc = json.loads((fit / f"fit_a_{role}.json").read_text())
+        for entry in doc.get("params") or []:
+            entry["targets"] = ["parameters/p_mod"]  # its name in the tab's generated model
+        r = client.post(f"/api/{role}/upload", files={"file": (f"my_{role}.json", json.dumps(doc))},
+                        params={"model_id": tab["model_id"], "output_dir": str(work),
+                                "filename": f"my_{role}.json"})
+        assert r.status_code == 200, r.text
+        assert "module_steps" in r.json()["saved_path"]
+        assert sorted((work / "inputs" / role).glob("module_steps/*/*.json"))
+        assert not list((work / "inputs" / role).glob("*/*.json"))
+    main._bind_working_dir(main._models[tab["model_id"]], str(tmp_path / "other"))
+    assert not list((tmp_path / "other/inputs").glob("*/*/*.json"))
     # one that cannot run alone (lin_c takes x_mod from another module) is refused with CA's reason
     lin_c = {"module_type": "lin_c", "version": "v1", "parameterisation": "default"}
     r = client.post("/api/workflow/view", json={"view": "", "module": lin_c})

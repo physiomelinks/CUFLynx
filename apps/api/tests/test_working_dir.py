@@ -506,6 +506,18 @@ def test_load_outputs_finds_the_dated_inputs_without_a_manifest(tmp_path, requir
     assert found["user_inputs"] == str(user_inputs)
 
 
+def test_a_uq_runs_copy_of_the_obs_data_is_not_the_study_reopened(client, tmp_path):
+    """The copy a UQ run stores has every cost set to an MLE one (#869)."""
+    import uq_runner
+
+    work = tmp_path / "W"
+    own = main._models[_study(client, work)].obs_path
+    copy = uq_runner._mle_obs_path({"obs_path": str(own), "output_dir": str(work)}, "gaussian_MLE")
+    assert working_dir.latest(work, "obs_data") == Path(copy)
+    study = client.get("/api/working-dir/load", params={"dir": str(work)}).json()["study"]
+    assert study["obs_data"] == str(own)
+
+
 # --- wire names and routes -------------------------------------------------------------
 
 def test_working_dir_is_copied_onto_the_old_names_at_any_depth():
