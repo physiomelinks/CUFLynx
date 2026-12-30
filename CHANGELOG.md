@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In the Workflow view, clicking a step whose load failed loads it again (such as when a file that could not be read has been put right), on the chart and in the mini map; the click did nothing, and the error stayed, until another step was clicked. (T-2786)
 - A failed calibration or emulator run says why it failed (such as a CellML model that cannot be analysed); it said only "runner exited with code 1" and the reason was only in the log. (#804)
 - Opening or reloading a workflow whose step input (such as an obs_data file) cannot be read says which file and why (`<file>: Permission denied`); it failed with a bare server error. (#799)
 - Opening Send to PhLynx on a model with no params_for_id (such as a module-array target in a workflow tab), in a working dir with a finished calibration, no longer gives a server error when the dialog checks for a best fit; sending with the best fit says there is none. (#808)
