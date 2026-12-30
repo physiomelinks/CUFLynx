@@ -17,7 +17,9 @@ import sys
 import time
 
 import pytest
+from fastapi.testclient import TestClient
 
+import main
 import study_workflow
 import workflow_layout
 from test_study_workflow import (  # noqa: F401  (fake_runs is a fixture)
@@ -790,6 +792,25 @@ def test_create_your_own_figure_opens_a_template_plots_it_and_makes_it_the_step(
         "draft": draft, "function": "figures/mine.py:draw", "inputs": inputs})
     assert r.status_code == 200, r.text
     assert _steps(work)[draft]["function"] == "figures/mine.py:draw"
+
+    # The last Plot's files go when the workflow closes, and when the server stops.
+    def plot():
+        r = client.post("/api/workflow/figure_preview", json={
+            "name": "mine", "function": "draw", "inputs": inputs})
+        assert r.status_code == 200, r.text
+        folder = Path(main.workflow.preview_path("draw.png")).parent
+        assert folder.is_dir()
+        return folder
+
+    drawn = plot()
+    with TestClient(main.app, base_url="http://localhost"):
+        pass
+    assert not drawn.exists()
+    drawn = plot()
+    assert client.post("/api/workflow/close").status_code == 200
+    assert not drawn.exists()
+    assert client.get("/api/workflow/figure_preview",
+                      params={"name": "draw.png"}).status_code == 404
 
 
 def test_an_action_box_combines_the_calibrations_drawn_into_it(client, fake_runs, tmp_path):
