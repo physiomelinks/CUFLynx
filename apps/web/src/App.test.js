@@ -508,6 +508,40 @@ describe('App.vue', () => {
     wrapper.unmount()
   })
 
+  it('says which workflow the page load closed, and opens it again (Q-0822)', async () => {
+    localStorage.setItem('cuflynx-working-dir', '/data/study')
+    followWorkingDir.mockResolvedValueOnce({
+      loaded: false, closed: { name: 'outside', path: '/library/outside.json', run_dir: null } })
+    const wrapper = shallowMount(App, { global: { stubs: { Message: { template: '<div><slot /></div>' } } } })
+    await flushPromises()
+    expect(followWorkingDir).toHaveBeenCalledWith('/data/study', '', true)
+    const line = wrapper.find('[data-testid="workflow-closed-on-load"]')
+    expect(line.text()).toContain('outside')
+    expect(line.text()).toContain('/library/outside.json')
+    expect(line.text()).toContain("this working dir's own workflow")
+    loadWorkflow.mockResolvedValueOnce({ loaded: true, path: '/library/outside.json', workflow: {} })
+    wrapper.findComponent('[data-testid="workflow-reopen-closed"]').vm.$emit('click')
+    await flushPromises()
+    expect(loadWorkflow).toHaveBeenCalledWith(
+      { path: '/library/outside.json', runDir: '', workingDir: '/data/study' })
+    expect(wrapper.vm.workflowOpen).toBe(true)
+    expect(wrapper.find('[data-testid="workflow-closed-on-load"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('leaves the open workflow to another CUFLynx page that is open (Q-0822)', async () => {
+    localStorage.setItem('cuflynx-working-dir', '/data/study')
+    // another page holds the lock
+    vi.stubGlobal('navigator', { locks: {
+      request: async (name, options, held) => { if (typeof options !== 'function') held(null) } } })
+    followWorkingDir.mockClear()
+    const wrapper = shallowMount(App)
+    await flushPromises()
+    expect(followWorkingDir).toHaveBeenCalledWith('/data/study', '', false)
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  })
+
   it('shows the study workflow the server opened with a working dir', async () => {
     localStorage.setItem('cuflynx-working-dir', '/data/study')
     loadWorkingDir.mockResolvedValueOnce({

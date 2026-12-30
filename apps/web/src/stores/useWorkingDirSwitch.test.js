@@ -26,10 +26,10 @@ describe('a new working dir while a workflow runs', () => {
   it('switches at once when nothing runs, or the run is in that working dir', async () => {
     const { wf, s } = setup()
     s.follow('/b')
-    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b', '')
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b', '', false)
     await startRun(wf)
     s.follow('/a')
-    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/a', '')
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/a', '', false)
     expect(s.ask.value).toBeNull()
   })
 
@@ -42,7 +42,7 @@ describe('a new working dir while a workflow runs', () => {
     expect(wf.followWorkingDir).not.toHaveBeenCalled()
     await s.cancelAndSwitch()
     expect(wf.cancel).toHaveBeenCalled()
-    expect(wf.followWorkingDir).toHaveBeenCalledWith('/b', '')
+    expect(wf.followWorkingDir).toHaveBeenCalledWith('/b', '', false)
     expect(s.ask.value).toBeNull()
   })
 
@@ -88,7 +88,7 @@ describe('a new working dir that would close a workflow the user opened (#689)',
     expect(s.closing.value).toEqual(WOULD)
     wf.followWorkingDir.mockResolvedValueOnce({ loaded: true, path: '/b/inputs/workflows/study/x/w.json' })
     await s.bring()
-    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b', 'bring')
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b', 'bring', false)
     expect(s.closing.value).toBeNull()
   })
 
@@ -111,7 +111,7 @@ describe('a new working dir that would close a workflow the user opened (#689)',
     await s.follow('/b')
     wf.followWorkingDir.mockResolvedValueOnce({ loaded: false })
     await s.closeIt()
-    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b', 'close')
+    expect(wf.followWorkingDir).toHaveBeenLastCalledWith('/b', 'close', false)
     expect(s.closing.value).toBeNull()
   })
 

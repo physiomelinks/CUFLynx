@@ -410,6 +410,9 @@ export function useWorkflow(options = {}) {
     noticesOf = path
   }, { flush: 'sync' })
 
+  // The workflow the page load closed ({name, path, run_dir}), until one is opened.
+  const closedOnLoad = ref(null)
+
   // The workflow the server still had open when the page loaded, until it is used here
   // (`touch`: a step opened or run; an edit or another workflow sets the chart anew).
   let carried = null
@@ -456,6 +459,7 @@ export function useWorkflow(options = {}) {
     }
     if (d) {
       described.value = d
+      closedOnLoad.value = null
       selected.value = null
       view.value = null
       // kept while its workflow is the open one: how the study's model differs still holds
@@ -503,14 +507,15 @@ export function useWorkflow(options = {}) {
   /**
    * The working dir changed: show its study workflow, not another folder's. The server's
    * answer is returned: its `would_close` asks what to do with a workflow the user opened.
+   * `onLoad`: the page has just loaded, and a workflow that is not the folder's own closes.
    */
-  async function followWorkingDir(dir, action = '') {
+  async function followWorkingDir(dir, action = '', onLoad = false) {
     const before = described.value?.path ?? null
     // the server opens the folder's workflow, which takes as long as any open
     opening.value = "the working dir's workflow"
     let d
     try {
-      d = await guarded(() => postWorkingDir(dir, action))
+      d = await guarded(() => postWorkingDir(dir, action, onLoad))
     } finally {
       opening.value = ''
     }
@@ -520,7 +525,10 @@ export function useWorkflow(options = {}) {
       view.value = null
       unset.value = null
     }
-    setReread(d)
+    if (onLoad) closedOnLoad.value = d.closed ?? null
+    // the working dir chosen since is the closed workflow's own: it is open again
+    else if (d.path && d.path === closedOnLoad.value?.path) closedOnLoad.value = null
+    setReread(d, onLoad)
     return d
   }
 
@@ -972,6 +980,7 @@ export function useWorkflow(options = {}) {
     close,
     followWorkingDir,
     carriedOver,
+    closedOnLoad,
     select,
     saveStepInput,
     run,

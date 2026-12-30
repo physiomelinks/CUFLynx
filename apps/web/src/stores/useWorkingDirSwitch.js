@@ -33,23 +33,26 @@ export function useWorkingDirSwitch(workingDir, wf) {
   // and its buttons act on the open one.
   watch(() => wf.described?.value?.path, () => { closing.value = null }, { flush: 'sync' })
 
-  async function switchTo(dir, action = '') {
+  async function switchTo(dir, action = '', onLoad = false) {
     closing.value = null
     const unused = wf.carriedOver?.()
-    const d = await wf.followWorkingDir(dir, action)
+    const d = await wf.followWorkingDir(dir, action, onLoad)
     if (!d?.would_close) return
     if (unused && d.would_close.opened_in) await wf.followWorkingDir(dir, 'close')
     else closing.value = d.would_close
   }
 
-  /** Switch the workflow to `dir`, unless that has to be asked first. */
-  function follow(dir) {
+  /**
+   * Switch the workflow to `dir`, unless that has to be asked first. `onLoad`: the page has
+   * just loaded, so a workflow that is not `dir`'s own closes (`wf.closedOnLoad`).
+   */
+  function follow(dir, onLoad = false) {
     if (wf.running.value && runDir.value && dir !== runDir.value) {
       ask.value = { from: runDir.value, to: dir }
       window.value = { url: '', starting: false, error: '' }
       return
     }
-    return switchTo(dir)
+    return switchTo(dir, '', onLoad)
   }
 
   async function cancelAndSwitch() {

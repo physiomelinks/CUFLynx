@@ -276,6 +276,72 @@ def test_a_running_workflow_is_not_asked_about(client, opened, tmp_path, monkeyp
     assert r["loaded"] and "would_close" not in r
 
 
+def _reload(client, directory):
+    r = client.post("/api/workflow/working-dir",
+                    json={"config_outputs_dir": str(directory), "reloaded": True})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_page_reload_closes_a_workflow_from_another_folder(client, opened, study):
+    """Q-0822: the page no longer shows it, and a run would go to the working dir's own
+    workflow. The answer names it, so the page can open it again."""
+    path = str(study / "workflow.json")
+    closed = _reload(client, opened)["closed"]
+    assert closed == {"name": "heat", "path": path, "run_dir": None}
+    assert main.workflow.path is None
+    assert (study / "workflow.json").is_file()
+    # nothing open: nothing to say
+    assert "closed" not in _reload(client, opened)
+
+
+def test_a_page_reload_shows_the_working_dirs_own_workflow_instead(client, opened, study):
+    own = opened / "workflow" / "mine" / "calibration_workflow.json"
+    own.parent.mkdir(parents=True)
+    shutil.copy(study / "workflow.json", own)
+    answer = _reload(client, opened)
+    assert answer["closed"]["path"] == str(study / "workflow.json")
+    assert answer["path"] == str(own)
+    # its own workflow stays open over the next reload, also through a link to the folder
+    link = opened.parent / "link"
+    link.symlink_to(opened)
+    for directory in (opened, link):
+        again = _reload(client, directory)
+        assert "closed" not in again and again["loaded"]
+
+
+def test_a_page_load_with_no_working_dir_closes_the_workflow_until_its_folder_is_chosen(
+        client, opened, study):
+    """With no working dir no workflow is its own, so any closes; choosing the folder the
+    workflow belongs to opens it again, under the path ``closed`` gave."""
+    own = opened / "workflow" / "mine" / "calibration_workflow.json"
+    own.parent.mkdir(parents=True)
+    shutil.copy(study / "workflow.json", own)
+    assert _reload(client, opened)["path"] == str(own)
+    answer = _reload(client, "")
+    assert not answer["loaded"] and answer["closed"]["path"] == str(own)
+    r = client.post("/api/workflow/working-dir", json={"config_outputs_dir": str(opened)})
+    assert r.json()["path"] == answer["closed"]["path"]
+
+
+def test_a_page_reload_names_the_run_a_workflow_was_reopened_from(client, opened, study, tmp_path):
+    run = tmp_path / "old-run"
+    run.mkdir()
+    shutil.copy(study / "workflow.json", run / "calibration_workflow.json")
+    (run / "workflow_result.json").write_text(
+        json.dumps({"workflow_file": str(study / "workflow.json")}))
+    r = client.post("/api/workflow/load",
+                    json={"run_dir": str(run), "config_outputs_dir": str(opened)})
+    assert r.status_code == 200, r.text
+    assert _reload(client, opened)["closed"]["run_dir"] == str(run)
+
+
+def test_a_page_reload_leaves_a_running_workflow_open(client, opened, monkeypatch):
+    monkeypatch.setattr(type(main.workflow), "busy", property(lambda self: True))
+    answer = _reload(client, opened)
+    assert answer["loaded"] and "closed" not in answer
+
+
 @pytest.mark.parametrize("kind", ["calibration", "sensitivity"])
 def test_a_calibration_steps_tab_remembers_its_results_for_reuse(
         client, monkeypatch, study, tmp_path, requires_parameters_file, kind):

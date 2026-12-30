@@ -37,6 +37,7 @@ import Dialog from 'primevue/dialog'
 import FileBrowserDialog from './components/FileBrowserDialog.vue'
 import TourOverlay from './components/TourOverlay.vue'
 import { TOUR_STEPS } from './lib/tourSteps'
+import { onlyPage } from './lib/onlyPage'
 import { readStoredWorkingDir, storeWorkingDir, workingDirFromUrl, workingDirRefusal } from './lib/workingDir'
 
 import { useModel } from './stores/useModel'
@@ -188,20 +189,19 @@ const dirSwitch = useWorkingDirSwitch(workingDir, wf)
 
 // The workflow bar shows the working dir's study workflow: a new working dir (or a
 // reload with one stored) closes another folder's and opens this one's. Debounced, as
-// the field changes on every keystroke; a half-typed relative path is not sent.
+// the field changes on every keystroke; a half-typed relative path is not sent. The page
+// load is followed at once, before a workflow can be opened: it closes one no page shows
+// any more (another page open on this server may be using it).
+function followDir(onLoad) {
+  const dir = (workingDir.value || '').trim()
+  if (!dir || /^([a-zA-Z]:)?[\\/]/.test(dir)) dirSwitch.follow(dir, onLoad)
+}
+onlyPage().then(followDir)
 let followTimer = null
-watch(
-  workingDir,
-  (v) => {
-    clearTimeout(followTimer)
-    const dir = (v || '').trim()
-    if (dir && !/^([a-zA-Z]:)?[\\/]/.test(dir)) return
-    followTimer = setTimeout(() => {
-      dirSwitch.follow(dir)
-    }, 400)
-  },
-  { immediate: true },
-)
+watch(workingDir, () => {
+  clearTimeout(followTimer)
+  followTimer = setTimeout(() => followDir(false), 400)
+})
 
 // What the working dir already holds, once someone asks for it (#255).
 const loadedOutputs = ref(null)
@@ -1485,6 +1485,13 @@ async function onOpenWorkflow(source) {
   const opened = await wf.open({ ...source, workingDir: workingDir.value.trim() })
   // Straight to the supermodule: it is what the workflow is about.
   if (opened?.loaded && !opened.plan_error) await onSelectWorkflowTab('target')
+}
+
+/** Open the workflow the page load closed again, in the Workflow view. */
+async function onReopenClosedWorkflow() {
+  const { path, run_dir: runDir } = wf.closedOnLoad.value
+  workflowOpen.value = true
+  await onOpenWorkflow(runDir ? { runDir } : { path })
 }
 
 // A run keeps every input and output in the working dir, so without one it is
@@ -4941,6 +4948,28 @@ watch(() => obs.obsData.value, scheduleRun)
         </Message>
 
         <Message
+          v-if="wf.closedOnLoad.value"
+          severity="info"
+          closable
+          class="warn-banner"
+          data-testid="workflow-closed-on-load"
+          @close="wf.closedOnLoad.value = null"
+        >
+          The workflow <strong>{{ wf.closedOnLoad.value.name }}</strong>
+          (<code>{{ wf.closedOnLoad.value.path }}</code>) was closed when the page was reloaded.
+          <template v-if="workingDir.trim()">
+            Runs now go to this working dir's own workflow.
+          </template>
+          <Button
+            :label="`Open ${wf.closedOnLoad.value.name} again`"
+            text
+            size="small"
+            data-testid="workflow-reopen-closed"
+            @click="onReopenClosedWorkflow"
+          />
+        </Message>
+
+        <Message
           v-if="loadedOutputsWarnings.length"
           severity="warn"
           :closable="false"
@@ -6273,6 +6302,9 @@ watch(() => obs.obsData.value, scheduleRun)
 }
 .warn-banner {
   margin: 0.5rem;
+}
+.warn-banner code {
+  overflow-wrap: anywhere;
 }
 /* The install hint is copy-pasteable shell commands, so keep its line breaks. */
 .compiler-hint {

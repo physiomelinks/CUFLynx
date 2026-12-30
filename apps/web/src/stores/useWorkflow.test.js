@@ -436,7 +436,7 @@ describe('useWorkflow', () => {
 
     followWorkingDir.mockResolvedValueOnce({ loaded: false })
     await wf.followWorkingDir('/new')
-    expect(followWorkingDir).toHaveBeenCalledWith('/new', '')
+    expect(followWorkingDir).toHaveBeenCalledWith('/new', '', false)
     expect(wf.loaded.value).toBe(false)
     expect(wf.selected.value).toBeNull()
     expect(wf.view.value).toBeNull()
@@ -460,6 +460,37 @@ describe('useWorkflow', () => {
     await wf.refresh({ onLoad: true })
     await wf.open({ path: '/w/calibration_workflow.json' })
     expect(wf.carriedOver()).toBe(false)
+  })
+
+  it('names the workflow a page load closed, until one is opened (Q-0822)', async () => {
+    const closed = { name: 'outside', path: '/lib/w.json', run_dir: null }
+    followWorkingDir.mockResolvedValueOnce({ loaded: false, closed })
+    const wf = useWorkflow()
+    await wf.followWorkingDir('/mine', '', true)
+    expect(followWorkingDir).toHaveBeenLastCalledWith('/mine', '', true)
+    expect(wf.closedOnLoad.value).toEqual(closed)
+    // following another working dir is no page load: the line stays
+    followWorkingDir.mockResolvedValueOnce({ loaded: false })
+    await wf.followWorkingDir('/other')
+    expect(wf.closedOnLoad.value).toEqual(closed)
+    loadWorkflow.mockResolvedValueOnce({ ...DESCRIBED })
+    await wf.open({ path: '/lib/w.json' })
+    expect(wf.closedOnLoad.value).toBeNull()
+  })
+
+  it('drops the closed line when a working dir chosen after the load opens that workflow (Q-0822)', async () => {
+    const path = '/mine/workflow/study/calibration_workflow.json'
+    followWorkingDir.mockResolvedValueOnce({ loaded: false, closed: { name: 'study', path, run_dir: null } })
+    const wf = useWorkflow()
+    await wf.followWorkingDir('', '', true)
+    expect(wf.closedOnLoad.value.path).toBe(path)
+    // another folder's workflow leaves it closed, and the line true
+    followWorkingDir.mockResolvedValueOnce({ ...DESCRIBED, path: '/other/w.json' })
+    await wf.followWorkingDir('/other')
+    expect(wf.closedOnLoad.value.path).toBe(path)
+    followWorkingDir.mockResolvedValueOnce({ ...DESCRIBED, path })
+    await wf.followWorkingDir('/mine')
+    expect(wf.closedOnLoad.value).toBeNull()
   })
 
   it('the same workflow kept across a working dir change keeps its tab', async () => {
