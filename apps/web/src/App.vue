@@ -877,8 +877,8 @@ function onSimulateSavedStep() {
 /**
  * Load a step as the current study, so Imports show its model, obs_data and params_for_id;
  * a sweep or simulation on the target shows the target's model with its own obs_data and
- * params_for_id, and a step with no model at all (a set, a figure, a reduction) has nothing
- * to load. A step that has run (done, or stale) is held from the live run (`liveHold`).
+ * params_for_id, a reduction shows the study of the Sobol step it ranks, and a step with no
+ * model at all (a set, a figure) has nothing to load. A step that has run (done, or stale) is held from the live run (`liveHold`).
  */
 async function loadWorkflowStep(step) {
   const stepId = step.id
@@ -887,9 +887,11 @@ async function loadWorkflowStep(step) {
   if (parts.length && !parts.includes(workflowParts.value[stepId])) {
     workflowParts.value = { ...workflowParts.value, [stepId]: parts[0] }
   }
+  const ranked = step.sensitivity_from
   const view = parts.length ? `${stepId}/${workflowParts.value[stepId]}`
     : workflowDetails.value[stepId]?.viewable !== false ? stepId
-      : step.on_target ? 'target' : null
+      : step.on_target ? 'target'
+        : workflowDetails.value[ranked]?.viewable ? ranked : null
   if (!view) return false
   const mine = ++holdSeq
   const hold = ['done', 'stale'].includes(wf.stateOf(stepId))
