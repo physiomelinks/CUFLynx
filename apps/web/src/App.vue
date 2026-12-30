@@ -6302,6 +6302,9 @@ watch(() => obs.obsData.value, scheduleRun)
 .warn-banner {
   margin: 0.5rem;
 }
+.warn-banner code {
+  overflow-wrap: anywhere;
+}
 /* The install hint is copy-pasteable shell commands, so keep its line breaks. */
 .compiler-hint {
   margin: 0.4rem 0 0;
