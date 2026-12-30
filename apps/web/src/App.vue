@@ -874,7 +874,8 @@ function onSimulateSavedStep() {
   runSimulation()
 }
 
-// The step opened last when its load failed (opened again, it loads again), or null.
+// The step opened last when it, or its obs_data or params_for_id, failed to load (opened
+// again, it loads again), or null.
 let failedStep = null
 /**
  * Load a step as the current study, so Imports show its model, obs_data and params_for_id;
@@ -1388,7 +1389,8 @@ async function onSelectWorkflowTab(tabId, options = {}) {
       if (wf.error.value) sim.setError(wf.error.value)
       return false
     }
-    failedStep = null
+    failedStep = opened.obs_data?.error || opened.params_for_id?.error
+      ? options.inputsFrom ?? tabId.split('/')[0] : null
     warmupWarning.value = opened.warmup_warning
       ? { modelId: opened.model_id, text: opened.warmup_warning } : null
     await onModelLoaded({ ...opened, filename: opened.model_filename })
@@ -4738,6 +4740,16 @@ watch(() => obs.obsData.value, scheduleRun)
           data-testid="step-view-job-error"
         >
           {{ wf.jobError.value }}
+        </Message>
+        <!-- a step that failed to load, as the chart shows it -->
+        <Message
+          v-if="workflowLevel === 'step' && wf.error.value"
+          severity="error"
+          :closable="false"
+          class="warn-banner"
+          data-testid="step-view-error"
+        >
+          {{ wf.error.value }}
         </Message>
         <WorkflowView
           v-if="workflowLevel === 'chart'"

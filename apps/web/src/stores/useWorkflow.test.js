@@ -473,6 +473,24 @@ describe('useWorkflow', () => {
     expect(wf.selected.value).toBe('rest')
   })
 
+  it.each(['fails', 'loads'])('a slower load overtaken by a later one changes nothing when it %s', async (how) => {
+    const wf = useWorkflow()
+    let end
+    openWorkflowView.mockReturnValueOnce(new Promise((resolve, reject) => {
+      end = () => (how === 'loads' ? resolve({ model_id: 'm0', workflow_view: { view: 'target' } })
+        : reject(new Error('chain_obs.json: Permission denied')))
+    }))
+    const target = wf.select('target')
+    openWorkflowView.mockResolvedValueOnce({ model_id: 'm1', workflow_view: { view: 'chain' } })
+    expect(await wf.select('chain')).toMatchObject({ model_id: 'm1' })
+    end()
+    expect(await target).toBeNull()
+    expect(wf.error.value).toBe('')
+    expect(wf.selected.value).toBe('chain')
+    expect(wf.view.value).toEqual({ view: 'chain' })
+    expect(wf.busy.value).toBe(false)
+  })
+
   it('selecting a tab keeps the view the server returned', async () => {
     openWorkflowView.mockResolvedValueOnce({
       model_id: 'm1', workflow_view: { view: 'rest', fixed: [{ model_name: 'p_mod_A' }] },
